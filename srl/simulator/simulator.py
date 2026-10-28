@@ -36,6 +36,23 @@ from ..telemetry.writer import SimTelemetry
 from .config import SimConfig, SimResult, clip_total_length
 from .runtime import SchedulingRuntime
 
+# Tie-break key for the training-deadline entry pushed into `_run_engine`'s shared queue.
+# Sorts after every real instance id, so a same-time instance event is always committed
+# before the deadline fires, matching the strict `>` comparison this entry replaces.
+_TRAINING_DEADLINE_KEY = math.inf
+
+
+def _top_instance_event(queue: list[tuple[float, float]]) -> tuple[float, int] | None:
+    """Earliest real instance event still pending, ignoring the deadline entry.
+
+    `advance_iterations` prices the deadline cutoff itself from its own `deadline`
+    argument, so this must stay instance-only: the C++ binding's `top` parameter
+    casts its second element to an instance id, and the deadline entry's tie-break
+    key is a float.
+    """
+    candidates = [item for item in queue if item[1] != _TRAINING_DEADLINE_KEY]
+    return min(candidates) if candidates else None
+
 
 class Simulator:
     """
@@ -850,7 +867,7 @@ class Simulator:
     def _undo_and_align(
         self,
         events: dict[int, EngineEvent],
-        queue: list[tuple[float, int]],
+        queue: list[tuple[float, float]],
         t: float,
         force_align_t_local: bool = False,
     ) -> None:
@@ -862,9 +879,14 @@ class Simulator:
     def _seed_events(
         self,
         events: dict[int, EngineEvent],
-        queue: list[tuple[float, int]],
+        queue: list[tuple[float, float]],
+        deadline: float | None = None,
     ) -> None:
-        """Produce one pending event for every active instance."""
+        """Produce one pending event for every active instance, plus the training deadline.
+
+        `deadline` re-arms the training-deadline queue entry. `_undo_and_align` clears
+        `queue` wholesale, so every reseed after that has to put it back.
+        """
         assert not events and not queue, "Events must be empty before seeding."
         for inst in self.instances:
             # `n_active` because reading `running`/`waiting` converts a whole vector on C++.
@@ -874,6 +896,8 @@ class Simulator:
             if event is not None:
                 events[inst.instance_id] = event
                 heapq.heappush(queue, (event.t, inst.instance_id))
+        if deadline is not None:
+            heapq.heappush(queue, (deadline, _TRAINING_DEADLINE_KEY))
 
     def _run_engine(
         self,
@@ -883,9 +907,12 @@ class Simulator:
         """
         Unified engine loop driving all instances in global time order.
 
-        Processes events from a priority queue, always advancing the instance
-        with the earliest next event. Stops when either condition is met:
-        - deadline is reached (simulation time exceeds it), or
+        Processes events from a shared priority queue, always advancing the instance
+        with the earliest next event. A pending training deadline is itself an entry in
+        that same queue (`_TRAINING_DEADLINE_KEY`), so reaching it is a pop like any
+        other rather than a check against every popped event. Stops when either
+        condition is met:
+        - the deadline entry is the one popped, or
         - stop_on_batch is True and the policy reports a complete batch.
 
         When a stop condition triggers, all pending events are undone, then all
@@ -893,13 +920,13 @@ class Simulator:
         consistent final state.
 
         Args:
-            deadline (float | None): Stop when event time exceeds this value.
+            deadline (float | None): Stop when this time is reached.
                 None means no time limit (use stop_on_batch instead).
             stop_on_batch (bool): Stop as soon as a training batch is ready.
         """
         # events maps instance_id -> the pending (not yet committed) event.
         events: dict[int, EngineEvent] = {}
-        queue: list[tuple[float, int]] = []  # (event_time, instance_id)
+        queue: list[tuple[float, float]] = []  # (event_time, instance_id), or the deadline entry
 
         # Place whatever is waiting before seeding. Entry to the engine loop is
         # a committed point, and without this an instance that went idle while
@@ -912,20 +939,20 @@ class Simulator:
         # step_stats / occupancy for an event that may still be undone.
         self.telemetry.sync_all(self.instances)
 
-        # Seed: each active instance produces its first event.
-        self._seed_events(events, queue)
+        # Seed: each active instance produces its first event, plus the deadline entry.
+        self._seed_events(events, queue, deadline)
 
         while queue:
             t_event, iid = heapq.heappop(queue)
-            event = events.pop(iid)
-            inst = self.instances[iid]
 
-            # --- Deadline exceeded: undo this event and all remaining ---
-            if deadline is not None and t_event > deadline:
-                events[iid] = event
+            # --- Training deadline reached: undo everything still pending ---
+            if iid == _TRAINING_DEADLINE_KEY:
                 self._undo_and_align(events, queue, deadline, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 break
+
+            event = events.pop(iid)
+            inst = self.instances[iid]
 
             # --- Cross-instance event: commit on owning instance and align others ---
             cross_instance = self._is_cross_instance(event)
@@ -993,11 +1020,11 @@ class Simulator:
                     self.telemetry.sync_all(self.instances)
                     if not self._stage():
                         self._dispatch_router()
-                    self._seed_events(events, queue)
+                    self._seed_events(events, queue, deadline)
                     continue
 
             if cross_instance:
-                self._seed_events(events, queue)
+                self._seed_events(events, queue, deadline)
                 continue
 
             # --- Produce next event from this instance ---
@@ -1012,7 +1039,7 @@ class Simulator:
                         self.rollout_version,
                         speculative,
                         self._iteration_speculative,
-                        queue[0] if queue else None,
+                        _top_instance_event(queue),
                         math.inf if deadline is None else deadline,
                     )
                     if n_done:
