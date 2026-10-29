@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..component.rollout.engine import Request
+from ..workload.agentic import AgenticTrajectory, AgenticWorkload, ToolTurn
 from ..workload.grouped import GroupedWorkload
 from .report import StalenessReport, summarize
 
@@ -79,6 +80,62 @@ def clip_total_length(
     budget = max_prompt_length + max_output_length - prompt
     # At least one token, so a prompt pinned at its cap still generates.
     return prompt, max(1, min(output_len, budget))
+
+
+def clip_agentic_trajectory(
+    prompt_len: int,
+    trajectory: AgenticTrajectory,
+    max_prompt_length: int | None,
+    max_output_length: int | None,
+) -> tuple[int, AgenticTrajectory]:
+    """
+    Cap a multi-turn trajectory the way `clip_total_length` caps a single turn.
+
+    Each turn is its own generate call in the real system, so the same total
+    budget (`max_prompt_length + max_output_length`) applies turn by turn
+    against a context length that also grows by the tool tokens injected
+    between turns. A turn whose available budget falls under one token ends
+    the trajectory there, dropping later turns, rather than generating a
+    degenerate zero-length turn.
+
+    Args:
+        prompt_len: Sampled prompt length.
+        trajectory: The unclipped multi-turn plan.
+        max_prompt_length: Prompt cap. None means uncapped.
+        max_output_length: Per-turn output cap, shared with `clip_total_length`.
+            None means uncapped and returns the trajectory unchanged.
+
+    Returns:
+        tuple[int, AgenticTrajectory]: The capped prompt length and the
+        possibly-truncated trajectory.
+    """
+    prompt = clip_length(prompt_len, max_prompt_length)
+    if max_output_length is None:
+        return prompt, trajectory
+
+    def budget(context_len: int) -> int:
+        if max_prompt_length is None:
+            return max_output_length
+        return max_prompt_length + max_output_length - context_len
+
+    context_len = prompt
+    first_gen_len = max(1, min(trajectory.first_gen_len, budget(context_len)))
+    context_len += first_gen_len
+    kept_turns: list[ToolTurn] = []
+    for turn in trajectory.turns:
+        context_len += turn.tool_tokens
+        if budget(context_len) < 1:
+            break
+        next_gen_len = max(1, min(turn.next_gen_len, budget(context_len)))
+        kept_turns.append(
+            ToolTurn(
+                tool_tokens=turn.tool_tokens,
+                tool_latency=turn.tool_latency,
+                next_gen_len=next_gen_len,
+            )
+        )
+        context_len += next_gen_len
+    return prompt, AgenticTrajectory(first_gen_len=first_gen_len, turns=tuple(kept_turns))
 
 
 @dataclass
@@ -202,6 +259,13 @@ class SimConfig:
     workload: GroupedWorkload = field(
         default_factory=lambda: GroupedWorkload.from_lengths([512], [100])
     )
+    agentic_workload: AgenticWorkload | None = None
+    """Multi-turn workload source, used instead of `workload` when set.
+
+    A trajectory from this source pauses for a simulated tool call between
+    turns rather than generating its whole response in one pass. See
+    `srl/workload/agentic.py`.
+    """
     max_prompt_length: int | None = None
     max_output_length: int | None = None
     n_instances: int = 1
@@ -238,10 +302,15 @@ class SimConfig:
             raise ValueError(f"group_size must be >= 1, got {self.group_size}.")
         # Agreement is required rather than derived, so a directly constructed
         # SimConfig cannot silently disagree with its own workload.
-        if self.group_size != self.workload.group_size:
+        active_group_size = (
+            self.agentic_workload.group_size
+            if self.agentic_workload is not None
+            else self.workload.group_size
+        )
+        if self.group_size != active_group_size:
             raise ValueError(
                 f"group_size {self.group_size} does not match the workload's "
-                f"{self.workload.group_size}."
+                f"{active_group_size}."
             )
         if "request_complete" not in self.undoable_events:
             raise ValueError(
@@ -300,6 +369,12 @@ class SimResult:
 
     @property
     def throughput(self) -> float:
+        """Tokens per simulated second, summed over `r.generated`.
+
+        For an agentic trajectory, `generated` also carries simulated
+        tool-injected tokens (see `Simulator._resume_from_tool_call`), so this
+        is not model-decode throughput alone on that workload.
+        """
         if self.sim_time <= 0:
             return 0.0
         total_tokens = sum(r.generated for r in self.consumed)
@@ -312,7 +387,8 @@ class SimResult:
         trajectories can vary enormously in length, so a count would weight a
         short response the same as a long one. Tokens are also directly
         comparable with `throughput`, the same quantity without the staleness
-        filter.
+        filter. Includes tool-injected tokens on an agentic workload; see
+        `throughput`.
 
         Uses staleness_true (v_min of segments), not staleness_reported (v_max).
         The two differ on any trajectory interrupted by a weight update, and using

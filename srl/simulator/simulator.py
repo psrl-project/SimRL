@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from dataclasses import dataclass
 from typing import get_args
 
 from tqdm import tqdm
@@ -33,7 +34,8 @@ from ..policy.base import Cancel, CancelAction, CompleteAction, PauseMode, SimSt
 from ..policy.ledger import GroupLedger
 from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
-from .config import SimConfig, SimResult, clip_total_length
+from ..workload.agentic import AgenticTrajectory, ToolTurn
+from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .runtime import SchedulingRuntime
 
 # Tie-break key for the training-deadline entry pushed into `_run_engine`'s shared queue.
@@ -42,15 +44,27 @@ from .runtime import SchedulingRuntime
 _TRAINING_DEADLINE_KEY = math.inf
 
 
+@dataclass
+class _PendingTurn:
+    """One request parked for a simulated tool call, between two generation turns."""
+
+    req: Request
+    fire_time: float
+    tool_tokens: int
+    next_gen_len: int
+
+
 def _top_instance_event(queue: list[tuple[float, float]]) -> tuple[float, int] | None:
-    """Earliest real instance event still pending, ignoring the deadline entry.
+    """Earliest real instance event still pending, ignoring the deadline and tool-wait entries.
 
     `advance_iterations` prices the deadline cutoff itself from its own `deadline`
     argument, so this must stay instance-only: the C++ binding's `top` parameter
-    casts its second element to an instance id, and the deadline entry's tie-break
-    key is a float.
+    casts its second element to an instance id. The training-deadline entry's
+    tie-break key is a float (`_TRAINING_DEADLINE_KEY`) and a tool-wait entry's is a
+    negative int (see `_seed_events`), so real instance ids are exactly the range
+    `[0, _TRAINING_DEADLINE_KEY)`.
     """
-    candidates = [item for item in queue if item[1] != _TRAINING_DEADLINE_KEY]
+    candidates = [item for item in queue if 0 <= item[1] < _TRAINING_DEADLINE_KEY]
     return min(candidates) if candidates else None
 
 
@@ -88,6 +102,7 @@ class Simulator:
         self.policy = policy
         self.policy.validate(cfg.batch_size, cfg.group_size, cfg.n_instances)
         self.workload = cfg.workload
+        self.agentic_workload = cfg.agentic_workload
         self.cfg = cfg
         # Upper-cased to match `EventKind.name`, so the per-event test is one set lookup.
         self._undoable_kinds = frozenset(name.upper() for name in cfg.undoable_events)
@@ -219,6 +234,18 @@ class Simulator:
         self.dropped_reasons: list[tuple[Request, str]] = []
         """Parallel to `dropped`, since the reason lives here rather than on `Request`:
         a C++-backed request does not support new attributes."""
+        self._turn_plans: dict[int, list[ToolTurn]] = {}
+        """rid -> remaining turns of an agentic trajectory, same reason as `dropped_reasons`.
+
+        Empty for every request from a non-agentic workload, which is what keeps this
+        feature's cost at a single always-False dict lookup for every existing config.
+        """
+        self._tool_wait: dict[int, _PendingTurn] = {}
+        """rid -> a request currently parked for a simulated tool call.
+
+        Populated in `_collect` when a turn ends with more turns left, consumed in
+        `_resume_from_tool_call` when the pending entry's fire time is reached.
+        """
         self.n_admitted: int = 0
         self.n_consumed: int = 0
         self.train_timestamps: list[tuple[float, float]] = []
@@ -404,6 +431,25 @@ class Simulator:
         )
         return group_id, prompt, target
 
+    def _next_agentic_request_shape(self) -> tuple[int, int, AgenticTrajectory]:
+        """
+        Return `(group_id, prompt_len, trajectory)` for the next agentic request.
+
+        Mirrors `_next_request_shape`, capped the same way via `clip_agentic_trajectory`.
+
+        Returns:
+            tuple[int, int, AgenticTrajectory]: The group id, the system-capped
+                prompt length, and the system-capped turn plan.
+        """
+        group_id, prompt_len, trajectory = self.agentic_workload.request(self.next_rid)
+        prompt, trajectory = clip_agentic_trajectory(
+            prompt_len,
+            trajectory,
+            self.cfg.max_prompt_length,
+            self.cfg.max_output_length,
+        )
+        return group_id, prompt, trajectory
+
     def _training_sequence_length(self, req: Request) -> int:
         """Return the length the trainer sees, which is not the length generated.
 
@@ -489,7 +535,12 @@ class Simulator:
         """
         staged = 0
         while self._ingress_group_credits > 0:
-            staged += len(self._stage_one_group())
+            group = (
+                self._stage_one_agentic_group()
+                if self.agentic_workload is not None
+                else self._stage_one_group()
+            )
+            staged += len(group)
             self._ingress_group_credits -= 1
         if staged:
             self.telemetry.emit_gateway(self.t, self.router, self.instances)
@@ -512,6 +563,37 @@ class Simulator:
                 target_len=target_len,
                 v_traj=self.rollout_version,
             )
+            self.next_rid += 1
+            group.append(req)
+
+        self.next_group_id += 1
+        self._staged_groups[group_id] = group
+        self.router.enqueue(group, self.t)
+        for req in group:
+            self.telemetry.write_request("enqueue", self.t, req)
+        return group
+
+    def _stage_one_agentic_group(self) -> list[Request]:
+        """Create one prompt group of multi-turn trajectories and expose it to placement.
+
+        `target_len` is set to the *first* turn's length only; the rest of the plan
+        sits in `self._turn_plans` and is consumed turn by turn from `_collect`.
+        """
+        group: list[Request] = []
+        group_id = self.next_group_id
+        for index in range(self.cfg.group_size):
+            source_group_id, prompt_len, trajectory = self._next_agentic_request_shape()
+            req = self._Request(
+                rid=self.next_rid,
+                group_id=group_id,
+                group_index=index,
+                source_group_id=source_group_id,
+                prompt_len=prompt_len,
+                target_len=trajectory.first_gen_len,
+                v_traj=self.rollout_version,
+            )
+            if trajectory.turns:
+                self._turn_plans[req.rid] = list(trajectory.turns)
             self.next_rid += 1
             group.append(req)
 
@@ -597,6 +679,8 @@ class Simulator:
         """Retire finished responses, releasing a group once it is whole."""
         complete: list[list[Request]] = []
         for req in done:
+            if self._park_for_tool_call(req):
+                continue
             if req in self.inflight:
                 self.inflight.remove(req)
             # complete_time is already set by _retire via t_local. Do not overwrite.
@@ -626,6 +710,60 @@ class Simulator:
                 self.ready_groups.append(group)
                 self.ready.extend(group)
         self._emit_inventory()
+
+    def _park_for_tool_call(self, req: Request) -> bool:
+        """Pause a just-retired agentic turn for its tool call instead of finishing it.
+
+        Called first in `_collect`'s per-request loop, which only ever sees an
+        already-committed completion, so these mutations need no undo protection
+        (same reasoning as `instance_id`/`consume_version` in `_REQUEST_FIELDS`'s
+        docstring). Reuses `ReqStatus.WAITING` rather than a new status: nothing
+        reads that status as implying instance residency, and a new C++-side enum
+        member would need a rebuild of the committed `.so`.
+
+        `req.prefilled` must be reset here, not just `status`/`complete_time`:
+        `_retire` (unlike `_release`) leaves it at its pre-completion value, and a
+        nonzero `prefilled` skips the prefix-hit lookup entirely on the next
+        `add_request` (`_apply_prefix_hit` returns early), which would silently
+        defeat cross-turn KV reuse through a different mechanism than the one
+        freezing `prompt_len` fixes.
+
+        Returns:
+            bool: Whether `req` was parked. `_collect` skips its normal
+                completion bookkeeping when this is True.
+        """
+        turns = self._turn_plans.get(req.rid)
+        if turns is None:
+            return False
+        turn = turns.pop(0)
+        if not turns:
+            del self._turn_plans[req.rid]
+        req.status = ReqStatus.WAITING
+        req.complete_time = None
+        req.prefilled = 0
+        self._tool_wait[req.rid] = _PendingTurn(
+            req=req,
+            fire_time=self.t + turn.tool_latency,
+            tool_tokens=turn.tool_tokens,
+            next_gen_len=turn.next_gen_len,
+        )
+        return True
+
+    def _resume_from_tool_call(self, rid: int) -> None:
+        """Fold a tool's output into `req`'s context and send it back to the router.
+
+        `prompt_len` stays frozen (see `_park_for_tool_call`'s docstring and the
+        module-level design note in the agentic plan): the tool tokens and the
+        next turn's budget both go into `generated`/`target_len` instead, which is
+        what keeps every block this rid has ever cached addressable under the same
+        `("r", rid, j)` key. No `cancel()`/`abort_all()` call is needed: `_retire`
+        already freed this request's KV with its hashes kept, when the turn ended.
+        """
+        pending = self._tool_wait.pop(rid)
+        req = pending.req
+        req.generated += pending.tool_tokens
+        req.target_len += pending.tool_tokens + pending.next_gen_len
+        self.router.enqueue([req], self.t)
 
     def _drop_reason_for_complete(self, group: list[Request]) -> str:
         """Why a policy's `on_group_complete` refused this finished group.
@@ -711,6 +849,12 @@ class Simulator:
                 to_cancel.append(req)
             if req in self.ready:
                 self.ready.remove(req)
+            # A request parked for a tool call is in neither list above (it left
+            # its instance when the turn ended), so without this its pending
+            # entries would outlive the drop and `_resume_from_tool_call` would
+            # later re-enqueue a request the rest of the simulator has written off.
+            self._turn_plans.pop(req.rid, None)
+            self._tool_wait.pop(req.rid, None)
             req.status = ReqStatus.DROPPED
             self.dropped.append(req)
             reason, retry = (group_reasons or {}).get(req.group_id, ("l2_cancel", False))
@@ -882,10 +1026,12 @@ class Simulator:
         queue: list[tuple[float, float]],
         deadline: float | None = None,
     ) -> None:
-        """Produce one pending event for every active instance, plus the training deadline.
+        """Produce one pending event for every active instance, plus the training deadline
+        and every pending tool-wait.
 
-        `deadline` re-arms the training-deadline queue entry. `_undo_and_align` clears
-        `queue` wholesale, so every reseed after that has to put it back.
+        `deadline` re-arms the training-deadline queue entry, and `self._tool_wait` re-arms
+        one entry per request currently parked for a tool call. `_undo_and_align` clears
+        `queue` wholesale, so every reseed after that has to put all of this back.
         """
         assert not events and not queue, "Events must be empty before seeding."
         for inst in self.instances:
@@ -898,6 +1044,10 @@ class Simulator:
                 heapq.heappush(queue, (event.t, inst.instance_id))
         if deadline is not None:
             heapq.heappush(queue, (deadline, _TRAINING_DEADLINE_KEY))
+        # Negative tie-break: disjoint from real instance ids (always >= 0) and from
+        # _TRAINING_DEADLINE_KEY (+inf), so `_top_instance_event` can exclude both ranges.
+        for rid, pending in self._tool_wait.items():
+            heapq.heappush(queue, (pending.fire_time, -(rid + 1)))
 
     def _run_engine(
         self,
@@ -908,10 +1058,14 @@ class Simulator:
         Unified engine loop driving all instances in global time order.
 
         Processes events from a shared priority queue, always advancing the instance
-        with the earliest next event. A pending training deadline is itself an entry in
-        that same queue (`_TRAINING_DEADLINE_KEY`), so reaching it is a pop like any
-        other rather than a check against every popped event. Stops when either
-        condition is met:
+        with the earliest next event. A pending training deadline, and every request
+        currently parked for a simulated tool call, are themselves entries in that
+        same queue (`_TRAINING_DEADLINE_KEY`, and a negative tie-break per rid), so
+        reaching either is a pop like any other rather than a check against every
+        popped event. A tool-wait entry is handled inline and the loop continues,
+        since nothing outside this method needs to react to it, unlike the training
+        deadline whose follow-up (`_publish_weights`) runs in `_train`. Stops when
+        either condition is met:
         - the deadline entry is the one popped, or
         - stop_on_batch is True and the policy reports a complete batch.
 
@@ -950,6 +1104,19 @@ class Simulator:
                 self._undo_and_align(events, queue, deadline, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 break
+
+            # --- Tool call returned: undo everything still pending, then resume ---
+            # iid is negative only for a tool-wait entry (`_seed_events`). Must be
+            # checked before `self.instances[iid]` below: Python silently indexes
+            # from the end on a negative int instead of raising.
+            if iid < 0:
+                self._undo_and_align(events, queue, t_event, force_align_t_local=True)
+                self.telemetry.sync_all(self.instances)
+                self._resume_from_tool_call(-iid - 1)
+                if not self._stage():
+                    self._dispatch_router()
+                self._seed_events(events, queue, deadline)
+                continue
 
             event = events.pop(iid)
             inst = self.instances[iid]

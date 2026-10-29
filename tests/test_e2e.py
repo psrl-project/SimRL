@@ -15,8 +15,9 @@ from srl.policy.psrl import PSRLPolicy
 from srl.policy.roll import RollPolicy
 from srl.policy.slime import SlimePolicy
 from srl.policy.verl import VerlPolicy
-from srl.simulator import SimConfig, Simulator, clip_length, clip_total_length
+from srl.simulator import SimConfig, Simulator, clip_agentic_trajectory, clip_length, clip_total_length
 from srl.telemetry.store import JsonlStore
+from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn
 from srl.workload.distributions import bimodal, uniform
 from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
@@ -754,6 +755,49 @@ class TestLengthCaps:
         _, output = clip_total_length(1024, 20_000, 1024, 0 + 1)
         assert output >= 1
 
+    def test_clip_agentic_trajectory_uncapped_passes_through(self):
+        traj = AgenticTrajectory(
+            first_gen_len=900,
+            turns=(ToolTurn(tool_tokens=50, tool_latency=1.0, next_gen_len=200),),
+        )
+        prompt, out = clip_agentic_trajectory(100, traj, None, None)
+        assert (prompt, out) == (100, traj)
+
+    def test_clip_agentic_trajectory_leaves_turns_alone_within_budget(self):
+        traj = AgenticTrajectory(
+            first_gen_len=10,
+            turns=(ToolTurn(tool_tokens=4, tool_latency=0.5, next_gen_len=6),),
+        )
+        prompt, out = clip_agentic_trajectory(50, traj, 1024, 10_240)
+        assert (prompt, out) == (50, traj)
+
+    def test_clip_agentic_trajectory_truncates_a_turn_and_drops_the_rest(self):
+        """Same total-budget rule as `clip_total_length`, applied turn by turn.
+
+        Budget is prompt(100) + output(50) = 150. The first turn's generation
+        is cut from 30 to the 5 tokens left once its tool tokens land; the
+        second turn has no budget left at all and is dropped, not kept as a
+        degenerate zero-length turn.
+        """
+        traj = AgenticTrajectory(
+            first_gen_len=40,
+            turns=(
+                ToolTurn(tool_tokens=5, tool_latency=2.0, next_gen_len=30),
+                ToolTurn(tool_tokens=1, tool_latency=3.0, next_gen_len=10),
+            ),
+        )
+        prompt, out = clip_agentic_trajectory(100, traj, 100, 50)
+        assert prompt == 100
+        assert out.first_gen_len == 40
+        assert out.turns == (ToolTurn(tool_tokens=5, tool_latency=2.0, next_gen_len=5),)
+
+    def test_clip_agentic_trajectory_always_leaves_one_token_for_the_first_turn(self):
+        """A prompt filling the whole budget must still generate something."""
+        prompt, out = clip_agentic_trajectory(100, AgenticTrajectory(first_gen_len=5_000), 100, 1)
+        assert prompt == 100
+        assert out.first_gen_len == 1
+        assert out.turns == ()
+
     def test_simulator_truncates_prompt_and_output(self):
         cfg = SimConfig(
             batch_size=4,
@@ -853,3 +897,16 @@ class TestGrouping:
         )
         with pytest.raises(ValueError, match="does not match the workload"):
             SimConfig(batch_size=2, group_size=4, workload=workload)
+
+    def test_config_rejects_group_size_disagreeing_with_agentic_workload(self):
+        agentic = AgenticWorkload.from_groups(
+            [
+                AgenticGroup(
+                    group_id=0,
+                    prompt_len=8,
+                    trajectories=(AgenticTrajectory(first_gen_len=10), AgenticTrajectory(first_gen_len=20)),
+                )
+            ]
+        )
+        with pytest.raises(ValueError, match="does not match the workload"):
+            SimConfig(batch_size=2, group_size=4, agentic_workload=agentic)

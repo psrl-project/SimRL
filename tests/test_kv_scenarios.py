@@ -121,6 +121,34 @@ class TestContinuedPrefix:
         assert inst.kv.pool.cached_block(("p", 7, 0)) is not None
 
 
+class TestAgenticTurnBoundary:
+    """A multi-turn trajectory's own prior turn and tool tokens stay cached.
+
+    The corrected pattern: the same `Request` object, `prompt_len` frozen,
+    `generated`/`target_len` bumped by the tool tokens and the next turn's
+    budget, `prefilled` reset to 0. Unlike `TestContinuedPrefix` above (which
+    extends `prompt_len` and is the anti-pattern the design note warns
+    against), nothing here ever changes `prompt_len`.
+    """
+
+    def test_a_turn_boundary_hits_its_own_prior_turn_and_tool_tokens(self):
+        inst = _inst()
+        req = _req(1, _PROMPT, group=7, target_len=64)
+        assert inst.add_request(req, t=0.0)
+        _drain(inst)
+
+        queries_before, hits_before = inst.kv.queries, inst.kv.hits
+        tool_tokens, next_gen_len = 16, 48
+        req.generated += tool_tokens
+        req.target_len += tool_tokens + next_gen_len
+        req.prefilled = 0
+        assert inst.add_request(req, t=0.0)
+        _drain(inst)
+
+        hit_rate = (inst.kv.hits - hits_before) / (inst.kv.queries - queries_before)
+        assert hit_rate > 0.9, "the prior turn's own output must still be cached"
+
+
 class TestHitRateAfterReset:
     """`reset_prefix_cache`, then resend: the weight-sync path.
 
