@@ -58,8 +58,12 @@ def block_hashes(
             token count the engine knows about so far.
         block_size: Tokens per KV block.
         start: First block index to emit. Defaults to the start of the context.
-        stop: One past the last block index to emit, clamped to the context's
-            own block count. Defaults to that count, i.e. the whole context.
+        stop: One past the last block index to emit. Defaults to the context's
+            own block count, i.e. the whole context. An explicit `stop` is
+            trusted even past that count: `allocate` asks for the range a
+            decode call is about to fill before `req.generated` has moved to
+            reflect it, which is the one legitimate reason to ask ahead of the
+            request's current state.
 
     Returns:
         One id per full block, in block order. A block lying wholly inside the
@@ -86,7 +90,7 @@ def block_hashes(
         raise ValueError(f"Expected block_size > 0, got {block_size!r}.")
 
     n_blocks = (req.prompt_len + req.generated) // block_size
-    if stop is None or stop > n_blocks:
+    if stop is None:
         stop = n_blocks
     if start < 0:
         start = 0

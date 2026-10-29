@@ -26,7 +26,11 @@ inline int block_count(const Request& req, int block_size) {
 // Hash ids for full blocks [start, stop) of this request's context.
 //
 // A negative stop (the default) means "whole context". start is clamped to 0.
-// Prompt blocks key on source_group_id. Response blocks key on rid.
+// Prompt blocks key on source_group_id. Response blocks key on rid. An
+// explicit stop past the context's own block count is trusted rather than
+// clamped: allocate() asks for the range a decode call is about to fill
+// before req.generated has moved to reflect it, which is the one legitimate
+// reason to ask ahead of the request's current state.
 inline std::vector<BlockHash> block_hashes(const Request& req, int block_size,
                                            int start = 0, int stop = -1) {
   if (block_size <= 0) {
@@ -35,7 +39,7 @@ inline std::vector<BlockHash> block_hashes(const Request& req, int block_size,
   }
 
   int n_blocks = (req.prompt_len + req.generated) / block_size;
-  if (stop < 0 || stop > n_blocks) stop = n_blocks;
+  if (stop < 0) stop = n_blocks;
   if (start < 0) start = 0;
   if (start >= stop) return {};
 
