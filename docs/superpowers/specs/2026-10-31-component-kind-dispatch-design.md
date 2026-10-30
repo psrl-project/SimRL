@@ -44,7 +44,14 @@ same change — not just rename things.
 
 ### `ComponentKind`
 
-A plain Python `IntEnum` in `srl/simulator/simulator.py`:
+A plain Python `IntEnum` in `srl/component/rollout/engine/event.py` (**not** `simulator.py` —
+corrected after checking the layering: `PythonRolloutInstance.advance_iterations`, which also
+needs this value for its own comparison, lives in `component.rollout.engine`, a layer *below*
+`simulator`. Putting `ComponentKind` in `simulator.py` would force the engine to import from the
+simulator, inverting the established dependency direction. `event.py` already holds `EventKind`
+for exactly this reason — a small tagging enum shared by the engine and everything above it —
+and is re-exported through `engine/__init__.py`, so `simulator.py` imports `ComponentKind` the
+same way it already imports `EngineEvent`/`PythonRolloutInstance`/etc.):
 
 ```python
 class ComponentKind(IntEnum):
@@ -219,7 +226,8 @@ compared before id, so the collision can't happen.
 
 ## Files touched
 
-- `srl/simulator/simulator.py` — `ComponentKind`, `_queue_top` (replacing `_top_instance_event`),
+- `srl/component/rollout/engine/event.py` — `ComponentKind`, re-exported via `engine/__init__.py`.
+- `srl/simulator/simulator.py` — `_queue_top` (replacing `_top_instance_event`),
   all heap-construction sites, `_run_engine` dispatch, the one `advance_iterations` call site.
 - `srl/component/rollout/engine/instance.py` — `PythonRolloutInstance.advance_iterations`.
 - `srl/component/rollout/engine_cpp/include/engine/instance.h`, `src/instance.cc` — mirror enum,
