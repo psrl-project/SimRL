@@ -293,12 +293,18 @@ length, in groups.
 `num_warmup_batches: 1.0`, `max_off_policy_threshold: 8` (`null` disables L3),
 `max_off_policy_strategy: drop`, `pause_mode: abort`.
 
-Admission is a step-clocked feed and is not staleness-gated: `floor(warmup * B)` groups
-are credited once and `B` more at every publish. The only staleness-aware control is
-`OffPolicySpan`, keyed on `admit_version`. With `drop`, finished groups whose span exceeds
-the threshold are `REPLACE`d at publish. Running groups are never cancelled. With `wait`,
-`can_sample` stays false while any unfinished group has span `>= threshold`, and nothing is
-evicted. Selection takes the oldest admission versions first.
+Admission is a step-clocked feed and is not staleness-gated: `floor(warmup * B) + B` groups
+are credited once at startup -- the warmup prefetch plus round 1's own normal per-round
+share, granted up front because `on_train_version_advance` only fires after a round
+finishes, too late to cover round 1 itself -- and `B` more at every later version advance.
+The only staleness-aware control is `OffPolicySpan`, keyed on `admit_version`, checked live
+in `on_batch_attempt` immediately before every batch-assembly attempt: real verl's `drop`
+strategy re-checks a group's span inside the same loop that assembles the training batch,
+not on a publish timer decoupled from consumption, and `VerlV1Policy.on_publish` no longer
+exists. With `drop`, finished groups whose span exceeds the threshold are `REPLACE`d there;
+running groups are never cancelled. With `wait`, `can_sample` stays false while any
+unfinished group has span `>= threshold`, and nothing is evicted. Selection takes the oldest
+admission versions first.
 
 ### `skyrl`
 
@@ -363,23 +369,52 @@ every `B` groups admitted. They differ in selection:
 
 `max_staleness: 4`, `max_inflight_tasks: -1`, `pause_mode: in_place`.
 
-One bounded queue of admitted-unconsumed groups, capped at `max_inflight_tasks` (`-1`
-resolves to `max(max_staleness, 1) * B` when the first quota is asked). Selection is FIFO.
-At publish `VersionWindow(max_staleness, refill=True)` replaces finished groups with
-`new_version - admit_version > max_staleness`. Real TRL drops single samples after groups
-are disaggregated. The simulator keeps groups atomic, so the whole group is dropped.
+`max_inflight_tasks` (`-1` resolves to `max(max_staleness, 1) * B` when the first quota is
+asked) bounds concurrent generation, not buffer residency: `on_group_complete` always
+returns `KEEP` and only frees the generation slot (`self._buffered -= 1`) the instant a task
+finishes generating, whatever its eventual staleness verdict, so new work is admitted
+without waiting on the training side to consume this one. Buffered, completed groups then
+drain FIFO. `VersionWindow(max_staleness, refill=True)` is checked live, in
+`on_batch_attempt` immediately before every batch-assembly attempt, replacing finished
+groups with `new_version - admit_version > max_staleness` -- matching real TRL's
+`RolloutQueueDataset`, which checks the live model version the instant the trainer reads a
+sample, not on a periodic sweep decoupled from consumption; `TRLPolicy.on_publish` no longer
+exists. Real TRL drops single samples after groups are disaggregated. The simulator keeps
+groups atomic, so the whole group is dropped.
 
 ### `prime_rl`
 
-`max_off_policy_steps: 8`, `max_inflight: 1024`, `target_lag: 1`, `action: drop`.
+`max_off_policy_steps: 8`, `max_inflight: 1024`, `min_inflight: 1`, `target_lag: 1`,
+`action: replace`.
 
-Admission is independent of the staleness window: fewer than `max_inflight` groups
-outstanding, and `dispatch_index < train_version + target_lag` (the dispatch index advances
-every `B` groups). At publish two sweeps run over the same horizon: `CancelBelowVersion`
-over live groups with the configured `action` (`drop`, `replace` or `retry_from_scratch`)
-and `VersionWindow(refill=True)` over finished groups. A finished group matches both, and
-the refilling cancel wins. Generation is never interrupted by a publish except for these
-cancels, so the pause mode is always `in_place`. `gc_dropped` counts the cancels.
+Admission has two independent gates, neither keyed on the staleness window itself: a
+dispatch-lag check, `_ship_index - train_version <= target_lag` (`_ship_index` advances once
+per `batch_size` groups completed, regardless of whether training has consumed any earlier
+shipped window), and a ramping inflight cap. The cap does not snap to `max_inflight`
+immediately: it starts at `min_inflight` and grows multiplicatively on every group
+completion, by at most `TURNOVER_GROWTH_MAX = 1.2` per full pool turnover, until it reaches
+the `max_inflight` ceiling -- matching real prime-rl's `ConcurrencyController`, whose
+adaptive cap starts at a pessimistic KV-derived bound rather than jumping straight to the
+configured ceiling. Setting `min_inflight = max_inflight` recovers the old flat-cap
+behaviour. The cap (and the ramp) bound concurrent generation, not buffer residency: a slot
+frees the instant a group finishes generating, whatever its eventual staleness verdict, via
+`on_group_complete` (always `KEEP`).
+
+The staleness window itself is enforced by two genuinely separate mechanisms, both keyed on
+`_ship_index` rather than on the published `train_version`, and now disjoint -- there is no
+merge or overlap handling between them:
+
+- **L2**, `CancelBelowVersion(max_off_policy_steps, action)`, runs in `on_publish` over live
+  (still-generating) groups, cancelling those too far behind the current ship index with the
+  configured `action` (`replace`, `drop` or `retry_from_scratch`).
+- **L3**, `VersionWindow(max_off_policy_steps, refill=True)`, runs live in `on_batch_attempt`
+  immediately before every batch-assembly attempt, over the finished, ready pool.
+
+`action` defaults to `replace`, not `drop`: L3's own sweep already backfills every group it
+expires, and matching the runtime cancel to that means a wider `target_lag`, which produces
+more cancelled stragglers, does not permanently shrink the dataset pool relative to L3's own
+replacement behaviour. Generation is never interrupted by a publish except for these cancels,
+so the pause mode is always `in_place`. `gc_dropped` counts both sweeps' cancels.
 
 ## Writing a policy
 

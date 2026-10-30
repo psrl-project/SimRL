@@ -76,7 +76,10 @@ srl rollout.n_instances=4 rollout.router.strategy=length_aware \
 | `prefix_aware` | the instance with the largest prefix hit for this request, unless the hit covers at most `cache_threshold` of its context or the fleet is imbalanced, in which case fewest requests | `cache_threshold` (0.3), `balance_abs_threshold` (64), `balance_rel_threshold` (1.5) |
 | `throughput_balance` | smallest predicted step-time increase from `InstanceView.step_time_delta`, which calls the rollout cost model | none |
 | `length_aware` | orders whole groups by their longest predicted member and places by predicted load | `order` (default `lpt`, one of `fifo`, `lpt`, `spt`), `balance` (default `load`, one of `count`, `load`), `window_groups` (0), `kv_watermark` (0.0), `length_model` (`oracle`), `length_model_args` |
+| `tier_threshold` | routes a heterogeneous-TP fleet's two tiers by predicted total length, see below | see below |
 | `inventory_deadline` | forecasts the training pipeline, see below | see below |
+| `slack_lane` | plans the whole fleet's placement at every dispatch burst, see below | see below |
+| `length_lane` | `slack_lane`'s static ablation: a fixed fast instance set behind one length threshold, see below | see below |
 
 `imbalanced` in `prefix_aware` means the load gap exceeds both the absolute and the relative
 threshold.
@@ -108,6 +111,27 @@ The `LengthPredictor` (`srl/forecast/length.py`) is `oracle`, which reads the tr
 per-request lognormal error. Both read oracle information, so they bound what a real
 predictor could buy.
 
+### `tier_threshold`
+
+`length_aware` balances load across an otherwise homogeneous fleet. `tier_threshold`
+instead assumes the fleet itself is heterogeneous, some instances at `tail_tp` and the
+rest at `bulk_tp` (a static `SlotFleet` awake set, or the same fleet reshaping mid-round
+under a `ReshapePlanner`), and decides which tier one request may land in: a request
+predicted to need at least `tail_threshold` total tokens goes only to `tail_tp`
+instances, everything else only to `bulk_tp` ones. Tier membership is read off each
+candidate's own `tp` field rather than a fixed instance-id list, so the split stays
+correct no matter which concrete slots are currently awake at that degree. Among the
+instances of the chosen tier, placement goes to the one with the fewest predicted
+tokens left.
+
+Required arguments, with no default: `tail_tp`, `bulk_tp`, `tail_threshold`; plus
+`length_model` (`oracle`) and `length_model_args`. Raises `ValueError` if `tail_tp`
+equals `bulk_tp`. The split is deliberately a single fixed threshold rather than a
+replanned boundary: `TierPlanner`'s three solvers (deprecated, see
+`deprecated/srl/simulator/dynamic_parallel/planner.py`) already explored boundary
+search and replanning, and a deployable, non-oracle length predictor lost to a fixed
+threshold in every one of those trials.
+
 ## Strategy hooks
 
 Only `select(req, candidates) -> index | None` is required. The rest are optional and
@@ -133,6 +157,13 @@ fleet, and `now`. `InstanceView` is what a strategy may read about an instance: 
 views and `TrajView` projections, never `PythonRolloutInstance`, so the same code runs on both
 engine backends.
 
+Before any of that, `Router._active_instances()` decides which instances exist at all for this
+dispatch: every instance when `router.awake` is `None`, or only the subset named by `awake`
+otherwise. A `SlotFleet` driving a reshaping, dynamic-parallel fleet sets `awake` to narrow the
+router down to the instances currently serving, without shrinking `self.instances` itself (which
+must stay dense and positionally indexed by `instance_id`). A strategy never sees a sleeping
+slot as a candidate.
+
 Adding a strategy means one module under `srl/component/rollout/router/strategies/`, one
 class decorated with `@register_strategy("name")`, and an import in that package's
 `__init__.py`.
@@ -156,10 +187,23 @@ leaving a request that does not fit on its own waiting queue.
 
 A request that no candidate can take stays queued. Without `allow_version_bypass`, a blocked
 head stops dispatch for all newer versions. After every successful placement dispatch
-restarts at the oldest version. A group-sticky pin (`enable_group_sticky`) pins a group's
-responses to the instance that took the first one. It is soft, falling through to the full
-candidate set when the pinned instance cannot help, and it is released when the group is
-consumed or dropped.
+restarts at the oldest version.
+
+Two sticky pins narrow the candidate set before a strategy ever sees it, both soft: each
+falls through to the full candidate set when the pinned instance cannot help.
+`rollout.router.enable_trajectory_sticky` (`srl/component/rollout/router/router.py`, default
+`true`) is checked first, since it is the more specific of the two. It pins a *resumed*
+request, one already carrying an `instance_id` from an earlier placement, back onto that
+same instance -- covering both loopback paths that re-enqueue an already-placed request, a
+weight-update abort and a preemption overflow. It is on by default, unlike
+`enable_group_sticky`, because none of the systems this study models migrate a resumed
+trajectory across instances at all. (This "trajectory" is an unrelated, older use of the
+word from the newer agentic-trajectory `Trajectory` class -- the same English word, a
+different concept; see {doc}`/development/architecture` for the latter.) Only when
+trajectory-sticky does not apply, typically a request's very first placement, does a
+group-sticky pin (`enable_group_sticky`) get a chance: it pins every response of a group to
+the instance that took the group's first one, and is released when the group is consumed or
+dropped.
 
 ## When dispatch runs
 
@@ -207,6 +251,7 @@ tokens, and requeues it locally. Which resident is a separate registry from rout
 |---|---|
 | `vllm_lru` (default) | latest `dispatch_time`, vLLM's reverse arrival order |
 | `longest_ctx` | deepest context, freeing the most blocks |
+| `shortest_ctx` | shallowest context: the mirror of `longest_ctx`. Protects the residents that have invested the most context (and are therefore the most expensive to re-prefill) by paying with whichever request has invested the least so far |
 | `latest_deadline` | the largest `deadline_buffer`, then deepest context. Requests with `deadline_buffer == 0` are treated as most urgent |
 
 A strategy returning `None` defers to the engine's default. `deadline_buffer` is stamped
@@ -348,3 +393,86 @@ buffer reservation and must go somewhere. It checks the instance that would take
 member. The group's remaining members are placed afterwards by soonest finish and are
 subject to `kv_overflow` only. This is a different quantity from `length_aware`'s
 `kv_watermark`, which compares committed blocks now, with no growth, to the pool.
+
+## `slack_lane`
+
+Where `length_aware` balances load one placement at a time and `inventory_deadline` prices
+one placement at a time against DEFER, `slack_lane` plans the *whole* fleet at every
+dispatch burst: `begin_dispatch` calls `_build_plan`, which hands every unplaced request and
+every slot to `plan_lanes` (or `plan_cadence`, see below) and gets back an assignment for
+all of them at once. `narrow_candidates` then confines a planned request to its assigned
+instance, and `select_context` takes that instance (falling back to the least-loaded
+candidate for a request enqueued too late to be in the plan). Requests already decoding when
+a mid-burst dispatch happens are pinned to their current instance: moving one outside a
+publish would discard KV the plan has no way to pay back. Planning the fleet as a unit is
+what lets a straggler end up alone on an instance -- deliberately thinned out so nothing else
+competes with it for decode throughput -- which no per-placement rule can arrange, and a
+weight publish is what makes replanning the whole fleet affordable: psrl aborts every
+in-flight request and hands them all back at once, so the plan is rebuilt on an empty fleet
+at no extra cost. The strategy is `python_engine_only`: like `inventory_deadline`, it binds
+to `SchedulingRuntime.inventory()`, which only `policy=psrl` implements.
+
+Arguments, under `rollout.router.strategy_args`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `length_model` | `oracle` | name in `LENGTH_PREDICTORS` |
+| `length_model_args` | none | constructor keywords for the predictor |
+| `horizon_buffers` | 2 | pending buffers the objective sums over |
+| `c_max` | 4 | requests a fast lane may hold |
+| `eps_frac` | 0.01 | fraction of one training cycle an upgrade must save to be kept |
+| `max_moves` | 8 | upgrades one plan may accept |
+| `enable_upgrade` | `true` | whether to search for fast lanes at all. `false` leaves the balanced assignment untouched, isolating what the lanes themselves buy from what planning the fleet as a unit buys |
+| `cadence_target` | `false` | plan for the smallest uniform step period the fleet can hold (`plan_cadence`) instead of greedily fixing the nearest late buffer (`plan_lanes`) |
+
+Raises `ValueError` if `horizon_buffers` is below 1.
+
+### The lane planner (`srl/forecast/lanes.py`)
+
+The planner is a pure function of the jobs, the slots, and the inventory snapshot it is
+given; nothing here touches the engine.
+
+- `LaneJob` is one request to place: `rid`, `group_id`, `prompt_key`, `prompt_len`,
+  `generated`, and `remaining` (predicted decode tokens still to generate, at least 1).
+  `final_ctx` is `prompt_len + generated + remaining`, the context the job holds once it
+  finishes, which bounds the blocks it will ever need.
+- `LaneSlot` is one instance to assign jobs to: `instance_id`, `cost`, `block_size`,
+  `kv_blocks`, `token_budget`, `max_concurrency` and `tp`.
+- `lpt_assign` assigns every job to a slot, longest predicted remaining first, onto the
+  least-loaded slot, keeping a pinned job on its named slot.
+- `kv_safe_concurrency` returns the largest running count a slot's jobs could share without
+  ever overflowing the pool, by summing `blocks_for(final_ctx)` over jobs taken longest-first
+  until the pool would be exceeded -- a job's block usage only grows, so the sum of those
+  bounds the running set's peak.
+- `price(assignment, ...)` prices one closed assignment as a whole training pipeline: each
+  slot's jobs are drained independently through `InstanceForecast`, the resulting member
+  finish times become group ETAs (`group_etas`), `PipelineForecast.evaluate` turns those into
+  each buffer's READY time, and the objective is the sum of `train_end` over
+  `horizon_buffers` buffers -- `inf` if any of them is infeasible.
+- `plan_lanes` starts from the balanced `lpt_assign` and repeatedly asks which pending buffer
+  would make the trainer idle and which group holds it up, then tries giving that group's
+  late members fewer neighbours -- joining a fast lane with room, or thinning a fresh bulk
+  lane by rebalancing its jobs over the remaining bulk lanes -- and keeps whichever candidate
+  move lowers the objective the most, by more than `eps = eps_frac * train.cycle`. It stops
+  once no late buffer can be improved or `max_moves` is spent: a greedy, move-until-no-gain
+  search, not an optimal one.
+- `plan_cadence` asks a different question: the smallest uniform step period `P` such that
+  spacing every deadline `P` apart leaves a feasible plan, found by bisection between
+  `train.cycle` and the balanced plan's own mean spacing. It returns whichever of that
+  feasible plan and `plan_lanes`'s own plan prices lower, since the two searches optimize
+  different things (uniform spacing vs. total pipeline cost) and `plan_cadence` must never
+  regress relative to `plan_lanes`.
+
+### `length_lane`
+
+`length_lane` is `slack_lane`'s static ablation, by its own docstring: the fast instance set
+is fixed for the whole run, instance ids `0 .. n_fast - 1`, and membership is decided once by
+a request's own predicted total length against one fixed `threshold`. Nothing is replanned
+and nothing is priced. A result matching `slack_lane` means the planning and the slack
+signal bought nothing a fixed threshold does not. Unlike `slack_lane`, it is **not**
+`python_engine_only`.
+
+Required arguments, with no default: `n_fast`, `threshold`, `c_fast`; plus `length_model`
+(`oracle`) and `length_model_args`. Raises `ValueError` if `n_fast` is below 1 or `c_fast` is
+below 1. `narrow_candidates` itself raises `ValueError` if the candidate set it is given
+holds no fast instance or no bulk instance.

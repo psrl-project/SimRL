@@ -57,6 +57,10 @@ Notes that the comments do not carry:
 `rollout.router.eviction`
 : One of `vllm_lru`, `longest_ctx` or `latest_deadline`. `latest_deadline` needs the Python engine.
 
+`rollout.router.enable_trajectory_sticky`
+: Default `true`. Checked before `enable_group_sticky`: pins a resumed or aborted request back to
+  the instance it was already on.
+
 `sync_cost`
 : `name` is `fixed`, the only model.   `weight_load_time` is read from this block whatever the `name`.
 
@@ -232,12 +236,18 @@ running policy is:
 | `dressage` | `keep_versions` (0), `max_active_groups` (null), `output_queue_size` (1000), `max_partial_rollout_preempts` (null), `pause_mode` (in_place) | `keep_versions`, none when 0 | `cap + 2 * batch_size`, with `cap` as `max_active_groups` or `batch_size` |
 | `nemo_rl` | `sampler` (in_order), `max_staleness_versions` (1), `max_lookahead_versions` (1), `sample_freshest_first` (false), `max_inflight_prompts` (32), `max_buffered_rollouts` (64), `pause_mode` (abort) | `max_staleness_versions` for `windowed` and `weight_fifo`, `max_lookahead_versions` for `in_order`, none for `ready_first` | `max_buffered_rollouts + batch_size` |
 | `trl` | `max_staleness` (4), `max_inflight_tasks` (-1), `pause_mode` (in_place) | `max_staleness` | `cap + batch_size`, with `cap` as `max_inflight_tasks` or `max(max_staleness, 1) * batch_size` when negative |
-| `prime_rl` | `max_off_policy_steps` (8), `max_inflight` (1024), `target_lag` (1), `action` (drop) | `max_off_policy_steps` | `min(max_inflight, max((target_lag + 1) * batch_size, (max_off_policy_steps + 2) * batch_size))` |
+| `prime_rl` | `max_off_policy_steps` (8), `max_inflight` (1024), `min_inflight` (1), `target_lag` (1), `action` (replace) | `max_off_policy_steps` | `min(max_inflight, max((target_lag + 1) * batch_size, (max_off_policy_steps + 2) * batch_size))` |
 
 `rollout.max_inflight` is forwarded to the presets whose policy takes a cap on concurrently
 generating groups. `prime_rl` has its own `policy.max_inflight` instead. `pause_mode` is `abort`
 (a weight publish interrupts and re-enqueues every request, losing its KV) or `in_place`
 (requests keep running under the new weights).
+
+`prime_rl`'s admission cap is not flat. It ramps from `min_inflight` toward the `max_inflight`
+ceiling, growing by at most 1.2x per full pool turnover, matching real prime-rl's
+`ConcurrencyController`. Set `min_inflight = max_inflight` to recover a flat cap. `action`
+defaults to `replace`, not `drop`: prime-rl's ready-pool sweep already backfills every group it
+expires, so a cancel that only dropped would double-count what the sweep replaces.
 
 `psrl` is built on the external `psrl` package's staleness inventory. The `inventory_deadline`
 router strategy and the forecast modules also require `policy=psrl`. Defaults for each preset are

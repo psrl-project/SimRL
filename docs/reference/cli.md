@@ -1,7 +1,7 @@
 # CLI reference
 
-`pyproject.toml` installs seven console scripts. `srl` is a Hydra app and takes `key=value`
-overrides. The other six are argparse programs. Flags below were read from `--help` and from
+`pyproject.toml` installs nine console scripts. `srl` is a Hydra app and takes `key=value`
+overrides. The other eight are argparse programs. Flags below were read from `--help` and from
 `srl/cli/*.py`. See {doc}`/reference/configuration` for every `srl` key.
 
 | Script | Entry point | Purpose |
@@ -11,6 +11,8 @@ overrides. The other six are argparse programs. Flags below were read from `--he
 | `srl-regress` | `srl.cli.regress:main` | Fit rollout and training cost artifacts from profile JSONL |
 | `srl-plot` | `srl.cli.plot:main` | Re-render plots from a simulation's logs |
 | `srl-psrl-plot` | `srl.cli.psrl_plot:main` | Convert a real PSRL run's logs and plot them |
+| `srl-verl-plot` | `srl.cli.verl_plot:main` | Convert a real verl run's telemetry and plot it |
+| `srl-staleness-plot` | `srl.cli.staleness_plot:main` | Draw a staleness-throughput sweep from finished runs |
 | `srl-compare` | `srl.cli.compare:main` | Tabulate where a simulation differs from a converted real run |
 | `srl-workload` | `srl.cli.workload:main` | Collect and validate joint grouped workload traces |
 
@@ -73,7 +75,10 @@ key, so it takes the `+` form shown above.
 
 `cpp` (default)
 : Require the C++ engine. A missing module raises `ImportError`. A router strategy or eviction
-  policy marked `python_engine_only` (`inventory_deadline`, `latest_deadline`) raises `ValueError`.
+  policy marked `python_engine_only` (`inventory_deadline`, `latest_deadline`, `slack_lane`)
+  raises `ValueError`. So does a config shape rather than a component: setting `dynamic_parallel`
+  raises the same way, because `SlotFleet` builds plain `PythonRolloutInstance` objects and
+  reshapes them with Python-side bookkeeping the C++ engine has no equivalent for.
 
 `auto`
 : Use the C++ engine when `srl._engine_cpp` imports and no configured component is
@@ -149,7 +154,7 @@ srl-profile kernels {run,fit-floor,holdout,verify-shapes,validate} ...
 
 | Subcommand | Flags | Behaviour |
 |---|---|---|
-| `run` | `--config`, `--family {all,attention,attention_training,collective,elementwise,gdn,gemm,optimizer}` | Measure every registered family, or one, and write parquet tables. Needs a GPU. The family choices come from the op registry |
+| `run` | `--config`, `--family {all,attention,attention_training,collective,elementwise,gdn,gemm,moe,optimizer}` | Measure every registered family, or one, and write parquet tables. Needs a GPU. The family choices come from the op registry |
 | `fit-floor` | `--config`, `--candidates-us US [US ...]` | Scan dispatch-floor candidates and write `floors.json` beside each floor-taking table. Defaults to 0, 2, 4, 6, 8, 12, 16, 22, 32, 45, 60, 80 microseconds |
 | `holdout` | `--config`, `--fraction F` (1.0), `--seed N` (0), `--gate G` (5.0), `--output PATH` | Score leave-one-out interpolation accuracy per `(op, backend)` table |
 | `verify-shapes` | `--config` or `--model-path`, `--model-path PATH` | Compare the declared GEMM shapes with a meta-device module graph. Exits non-zero on a mismatch |
@@ -270,6 +275,55 @@ the PSRL naming and is printed by `srl-psrl-plot --help`: `--stats-glob`, `--rol
 `--gateway-stats`, `--phase-log`, `--train-worker-glob`, `--recompute-begin-marker`,
 `--train-begin-marker`, `--train-end-marker`, `--sync-end-marker`, `--trajectory-glob` and
 `--route-trace`.
+
+---
+
+## `srl-verl-plot`
+
+```bash
+srl-verl-plot LOG_DIR --output-dir DIR [options]
+```
+
+The verl counterpart to `srl-psrl-plot`: converts a real verl `separate_async` run's telemetry
+directory into the same telemetry streams a simulation writes, via
+`telemetry.verl_log.convert_verl_logs`, then renders the `instance_load` plot with the same
+`SimPlotter`. `LOG_DIR` is read only. The converted streams land in `<output-dir>/logs`, so
+`srl-plot DIR` can re-render them later and `srl-compare` can read them.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output-dir` | required | Where the converted logs and the plot go |
+| `--time-label` | `Wall-clock Time (s)` | X-axis label |
+| `--logs-subdir`, `--plots-subdir` | `logs`, `plots` | Subdirectories under `--output-dir` |
+| `--request-trace-glob` | `request_trace_pid*.jsonl` | Per-process completion trace. One file per writer process (named by its own pid), so every match is read and merged |
+| `--stats-glob` | `stats_r*.jsonl` | Per-replica engine occupancy. `{r}` in the filename is the replica rank |
+| `--train-metrics-filename` | `train_metrics.jsonl` | One JSON object per training step. Optional: an older telemetry directory predating this file still converts, just without a `train` stream |
+
+---
+
+## `srl-staleness-plot`
+
+```bash
+srl-staleness-plot MANIFEST --primary-label LABEL --out PNG [options]
+```
+
+Never re-simulates. Reads a TSV manifest of `panel<TAB>label<TAB>run_dir` rows (an empty panel
+column puts every row in one unnamed panel), reduces each run's `request.jsonl` stream through
+`diagnosis.staleness.staleness_breakdown`, and draws one figure with
+`visualizer.staleness_sweep.plot_staleness_throughput`. The manifest exists because the sweep
+runner is bash, which writes columns far more cleanly than it writes JSON.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `MANIFEST` | required | TSV of panel/label/run_dir rows, one per bar |
+| `--primary-label` | required | X-axis label, naming the knob and its unit |
+| `--out` | required | Destination PNG |
+| `--logs-subdir` | `logs` | Name of the logs subdirectory under each `run_dir` |
+| `--allow-unequal-consumption` | off | Draw even when points finished different amounts of training work. Off by default: throughput is a rate, so a point that ended early scores arbitrarily well |
+
+Unless `--allow-unequal-consumption` is given, every point across every panel must have consumed
+the same number of trajectories, enforced by `diagnosis.staleness.check_same_consumption` before
+any drawing happens.
 
 ---
 

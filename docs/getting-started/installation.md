@@ -37,7 +37,7 @@ pip install -e ".[dev]"
 
 This installs the core dependencies (`hydra-core`, `omegaconf`, `numpy`, `scipy`,
 `matplotlib`, `tqdm`) plus `pytest`, `pytest-xdist` and `ruff` from the `dev` extra. It
-registers seven console scripts:
+registers nine console scripts:
 
 | Script | Purpose |
 |---|---|
@@ -46,6 +46,8 @@ registers seven console scripts:
 | `srl-regress` | Fit a cost model from profiling JSONL: `rollout`, `training` |
 | `srl-plot` | Re-render the plots of a finished run from its telemetry |
 | `srl-psrl-plot` | Convert a real PSRL run's logs to telemetry and plot instance load |
+| `srl-verl-plot` | Convert a real verl `separate_async` run's logs to telemetry and plot instance load |
+| `srl-staleness-plot` | Render a staleness-throughput sweep from already-run points |
 | `srl-compare` | Quantify where a simulation disagrees with a converted real run |
 | `srl-workload` | Collect and validate joint grouped workload traces |
 

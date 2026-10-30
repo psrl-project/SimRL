@@ -52,7 +52,7 @@ methods, with no further file I/O during the run.
 
 The simulator engine has two interchangeable backends. The C++ engine runs by default. Set
 `SIMRL_BACKEND=native` for the Python reference engine. See
-[`docs/simulation/backends.md`](docs/simulation/backends.md).
+[`docs/pipeline/simulation/backends.md`](docs/pipeline/simulation/backends.md).
 
 ## 📦 Install
 
@@ -115,6 +115,8 @@ Exact knobs, defaults, and which one bounds staleness for each preset are in
 | `srl-workload` | Collect and validate joint grouped workload traces. |
 | `srl-plot` | Re-render plots for an existing run without re-simulating. |
 | `srl-psrl-plot` | Convert and plot a real PSRL run for comparison. |
+| `srl-verl-plot` | Convert and plot a real verl `separate_async` run for comparison. |
+| `srl-staleness-plot` | Render a staleness-throughput sweep from already-run points. |
 | `srl-compare` | Quantify where a simulation disagrees with a real run. |
 
 ## ✅ Verify

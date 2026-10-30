@@ -59,6 +59,7 @@ Families are directories under the table root. Ops are the rows inside them.
 | `attention_training` | `training_attention_forward`, `training_attention_backward` | `num_key_value_heads, head_dim, attn_dtype, attn_mask_type` | `num_heads, total_tokens` | yes | no |
 | `gdn` | `gdn_context` | `num_key_heads, num_value_heads, head_dim, attn_dtype, chunk_size` | `total_tokens` | yes | no |
 | `gdn` | `gdn_decode` | same | `batch_size` | yes | yes |
+| `moe` | `moe` | `hidden_size, intermediate_size, num_experts, top_k, moe_dtype` | `num_tokens` | yes | yes |
 | `optimizer` | `optimizer_step` | `optimizer, state_kind` | `param_count` | yes | no |
 
 Slice columns are categorical and matched exactly at query time. Axis columns are numeric and
@@ -90,6 +91,13 @@ Notes on individual families:
   its depth. Its prefill is varlen and linear in the token total, so it has one axis
   `total_tokens`. Its decode state is a fixed size whatever the KV depth, so it has one axis
   `batch_size` and no `step`.
+- **`moe`** prices the routed-expert grouped GEMM `fused_experts()` dispatches, measured directly
+  off vLLM's real kernel rather than derived from the generic GEMM table plus an analytical
+  weight-read correction, so the activated-expert weight traffic is in the measured latency
+  already. One `num_tokens` axis covers both decode- and prefill-shaped regimes: the Triton
+  `fused_moe_kernel` it dispatches to is the same kernel at every token count on this hardware,
+  only its autotuned launch config changes. The router GEMM, and an optional shared expert every
+  token traverses unconditionally, both stay on the generic `gemm` table.
 - **`optimizer`** prices Transformer Engine's `FusedAdam`, which is what megatron-core calls, over
   the parameter shard one rank updates. It is the only op with no token axis: an Adam step costs
   the same however many tokens produced the gradients.
@@ -117,6 +125,7 @@ Adding an op adds a block under `sweep/` and nothing in the config schema.
 | `collective` | `message_bytes`, `topologies`, `hostnames`, `dtypes` |
 | `attention_training` | `total_tokens`, `num_heads`, `mask_types` |
 | `gdn` | `total_tokens`, `batch_sizes` |
+| `moe` | `num_tokens` |
 | `optimizer` | `param_counts` |
 
 Two attention fields truncate the grid before it is measured, both counted in KV elements, which
@@ -142,7 +151,7 @@ cost four bytes each at bfloat16 because K and V are both stored:
 
 `kernel_source` is a **column** of each table, not a path segment, so one table may mix kernels
 (the collective tables normally do). `framework` and `version` name what timed the kernel:
-`vllm` for GEMM, elementwise, softmax attention and GDN. `flashinfer` for the FlashInfer
+`vllm` for GEMM, elementwise, softmax attention, GDN and MoE. `flashinfer` for the FlashInfer
 attention tables. `nccl` for the collective control tables. `megatron` for training
 attention and the optimizer, because Transformer Engine is what megatron-core calls.
 

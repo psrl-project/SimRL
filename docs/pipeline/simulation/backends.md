@@ -39,10 +39,30 @@ SIMRL_BACKEND=native srl policy=psrl ...   # the reference engine
 SIMRL_BACKEND=auto   srl policy=verl ...   # degrade to native if the extension is missing
 ```
 
-`inventory_deadline` and the `latest_deadline` eviction strategy stamp `deadline_buffer` on
-requests, which a `CppRequest` cannot carry. Components marked `python_engine_only` make `auto`
-resolve to the Python engine, and the default `cpp` raise `ValueError` rather than silently
-degrade. Use the Python engine also when you want to step through engine code, or when the
+Some components declare themselves `python_engine_only`
+(`srl/component/rollout/router/strategies/`, `srl/component/rollout/engine/eviction/`). The
+default `cpp` then raises `ValueError` rather than silently degrading, and `auto` resolves to
+the Python engine instead of trying the extension:
+
+- `inventory_deadline` (router strategy) and `latest_deadline` (eviction) stamp
+  `deadline_buffer` on requests, which a `CppRequest`'s fixed schema cannot carry.
+- `slack_lane` (router strategy) also declares `python_engine_only`: its `begin_dispatch`
+  binds to `SchedulingRuntime.inventory()`, the same psrl-only staleness snapshot
+  `inventory_deadline` reads, through the forecast pipeline (`srl/forecast/lanes.py`) the two
+  strategies share.
+- A fleet shape can trigger the same gate without naming a strategy or eviction object at
+  all: `Simulator._python_engine_only_components` (`srl/simulator/simulator.py`) appends the
+  literal string `"dynamic_parallel"` to the same list whenever `cfg.dynamic_parallel is not
+  None`, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
+  with Python-side abort/requeue bookkeeping the C++ engine has no equivalent for.
+
+Not every new rollout feature needs the Python engine this way. `SIMRL_BACKEND=cpp` fully
+supports multi-turn agentic trajectories and the unified `RolloutInstance`/`TrainingSystem`/
+`AgentProxy` event queue they run on: `tests/test_agentic_simulator.py` runs the same
+configuration under both backends and asserts identical results. See
+{doc}`/development/architecture` for what agentic trajectories are.
+
+Use the Python engine also when you want to step through engine code, or when the
 extension is stale.
 
 ## Building the extension

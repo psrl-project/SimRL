@@ -45,7 +45,7 @@ pytest tests/test_forecast_plan.py -q
 `pyproject.toml` sets `testpaths = ["tests"]`. The dev extra installs `pytest`,
 `pytest-xdist` and `ruff`, with ruff configured for `E`, `F`, `W` and `I` at a line length of 119.
 
-Each of the seven console scripts can be smoke-tested with `--help`, which builds its parser
+Each of the nine console scripts can be smoke-tested with `--help`, which builds its parser
 without running a workflow:
 
 ```bash

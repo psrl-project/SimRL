@@ -81,7 +81,17 @@ Weight update in abort mode
   reclaim a preempted request, and the interface for round boundaries where the next round
   should hit.
 
-The separation of `free` from `reset_hashes` is what makes the last two cases different.
+Agentic turn boundary
+: a parked trajectory (`Trajectory.park_for_next_turn`) retires through the normal completion
+  path, so its blocks free with hashes intact exactly like the within-a-group case above.
+  Resuming after the tool call resets `prefilled` to 0 so the next `add_request` looks up the
+  prefix hit again. This depends on `prompt_len` staying frozen across every turn: `lineage.py`'s
+  `shared_blocks = prompt_len // block_size` threshold would otherwise reclassify a turn's own
+  response blocks from `"r"` to `"p"` and make them unfindable. See
+  {doc}`/development/architecture` for the rest of the agentic-trajectory mechanics.
+
+The separation of `free` from `reset_hashes` is what makes the preemption/weight-update cases
+different.
 
 ## Turning it off
 

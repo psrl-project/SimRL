@@ -43,8 +43,11 @@ myst_heading_anchors = 3
 source_suffix = {".md": "markdown", ".rst": "restructuredtext"}
 master_doc = "index"
 
+# `superpowers/` holds AI scratch (specs, plans, working notes) that is deliberately not part of
+# the published site; without excluding it Sphinx tries to build every plan.
 exclude_patterns = [
     "_build",
+    "superpowers",
     "Thumbs.db",
     ".DS_Store",
 ]

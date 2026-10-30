@@ -14,21 +14,40 @@ Model: `srl/cost/` turns those records into predictions. Fitted models (`rooflin
 (`ComposedRollout`, `ComposedTraining`) sum measured kernels through `cost/kernel/database.py`.
 Models interpolate and never measure.
 
-Simulate: `srl/simulator/` drives the loop admit -> dispatch -> generate -> complete -> select batch
--> recompute + train + sync -> publish, under one of twelve typed policy presets, asking the cost
-models for every step. `srl/component/` holds the engine and the per-stage cost models,
-`srl/policy/` the staleness presets, `srl/workload/` the request source, `srl/forecast/` what a
-scheduler may predict, `srl/telemetry/` and `srl/visualizer/` the outputs, and `srl/cli/` the seven
-console scripts.
+Simulate: `srl/simulator/` drives one unified event queue (`Simulator._run_engine`) over admit ->
+dispatch -> generate -> complete -> select batch -> recompute + train + sync -> publish, under one
+of twelve typed policy presets, asking the cost models for every step. Three kinds of component
+share that queue: a `RolloutInstance` per fleet member, the single `TrainingSystem`, and the
+single `AgentProxy` (multi-turn tool-call park/resume). `srl/component/` holds all three plus the
+per-stage cost model wiring, `srl/policy/` the staleness presets, `srl/workload/` the request
+source (single-turn and agentic), `srl/forecast/` what a scheduler may predict ahead of time,
+`srl/diagnosis/` what a finished run can be shown to have done after the fact, `srl/telemetry/`
+and `srl/visualizer/` the outputs, and `srl/cli/` the nine console scripts.
 
-The rollout engine has two interchangeable backends: `NativeInstance` in Python and
-`component/rollout/engine_cpp/` in C++, selected by `SIMRL_BACKEND` (`auto`, `cpp`, `native`).
-The C++ module is built to `srl/_engine_cpp*.so`.
+The rollout engine has two interchangeable backends: `PythonRolloutInstance` in Python and
+`CppRolloutInstance` in `component/rollout/engine_cpp/` (C++, pybind11), selected by the
+`Simulator(backend=...)` argument (`auto`, `cpp`, `native`). The C++ module is built to
+`srl/_engine_cpp*.so`. A feature that needs Python-only request state (agentic trajectories,
+dynamic-parallel reshaping) forces `native` and `Simulator` raises if `cpp` is requested anyway.
+
+`srl/simulator/dynamic_parallel/` adds a second fleet shape on top of the static,
+uniform-TP `n_instances` path: a `SlotFleet` of fixed-identity TP slots that a `ReshapePlanner`
+wakes and sleeps mid-run, GPU-disjoint subset by GPU-disjoint subset. It is wired into `Simulator`
+itself, not just a validate-time harness: setting `SimConfig.dynamic_parallel` makes
+`Simulator.__init__` build the `SlotFleet` in place of the static instance list, and `_run_engine`
+calls `_maybe_reshape` after every batch-ending completion. The only shipped planner
+(`resident_threshold`) merges and splits same-degree sibling slots on a per-slot resident-count
+threshold. Nothing has yet measured whether a reshape pays for its `abort_all` re-prefill tax on a
+real workload.
 
 Configuration is Hydra: structured dataclasses in `config/schema.py`, typed policy presets in
 `config/policies/`, YAML defaults in `config/defaults/`, overrides via `srl key=value`.
 
 `deprecated/` is an archive. It is not packaged, not collected by pytest and not importable.
+`workflow/` holds two agent-oriented units, `validate/` (does a change improve end-to-end
+performance, from real simulator runs) and `analysis/` (where did a finished run's span go,
+diagnosed from telemetry, never re-simulated) -- renamed from the single `workflow/validate_performance/`
+directory this file used to describe.
 
 ## Directory Tree
 
@@ -37,11 +56,27 @@ srl/
 ├── __init__.py
 ├── _logging.py              # srl_logger, SIMRL_LOG_LEVEL
 ├── _engine_cpp*.so          # Committed build of engine_cpp (CPython 3.12, linux x86_64)
-├── component/               # One subpackage per RL loop stage
+├── buffer/
+│   └── queue.py             # CompletionBuffer and friends, between pipeline stages
+├── cli/                     # The nine console scripts (see pyproject.toml [project.scripts])
+│   ├── main.py               # srl: Hydra entrypoint, runs a simulation end to end
+│   ├── profile.py             # srl-profile: YAML-driven vLLM / Megatron-Bridge / FSDP profiling
+│   ├── regress.py             # srl-regress: fit rollout/training cost artifacts from profile JSONL
+│   ├── plot.py                 # srl-plot: re-render plots from a prior run's logs, no re-simulation
+│   ├── psrl_plot.py            # srl-psrl-plot: convert+plot a real PSRL run's logs
+│   ├── verl_plot.py            # srl-verl-plot: convert+plot a real verl separate_async run's telemetry
+│   ├── staleness_plot.py       # srl-staleness-plot: draw a staleness-throughput sweep from finished runs
+│   ├── compare.py              # srl-compare: scalar sim-vs-real error report, no plotting
+│   └── workload.py             # srl-workload: collect/validate joint grouped workload traces
+├── component/               # One subpackage per RL-loop participant, all wired into Simulator
+│   ├── agent/                # Multi-turn agentic trajectory orchestration (new)
+│   │   ├── trajectory.py        # Trajectory, PendingToolCall: one response's full multi-turn container
+│   │   └── proxy.py             # AgentProxy, AgentEvent: the shared-queue participant owning parked turns
+│   ├── recompute/cost.py    # Fixed, Analytical, TrainingForward recompute models
 │   ├── rollout/
 │   │   ├── engine/           # The Python engine
 │   │   │   ├── request.py       # Request, Segment, ReqStatus (shared vocabulary)
-│   │   │   ├── instance.py      # NativeInstance: continuous batching, KV, preemption
+│   │   │   ├── instance.py      # PythonRolloutInstance: continuous batching, KV, preemption
 │   │   │   ├── event.py         # EventKind, EngineEvent
 │   │   │   ├── state.py         # StepStat, InstanceLoad, InstanceView, TrajView, traj_view
 │   │   │   ├── snapshot.py      # record_request, InstanceSnapshot (event rollback)
@@ -50,19 +85,20 @@ srl/
 │   │   │   │   │                    #   build_eviction. Importing the package registers all
 │   │   │   │   ├── vllm_lru.py      # vllm_lru (default)
 │   │   │   │   ├── longest_ctx.py   # longest_ctx
+│   │   │   │   ├── shortest_ctx.py  # shortest_ctx (new)
 │   │   │   │   └── latest_deadline.py  # latest_deadline
 │   │   │   ├── kv/              # KV block pool, a state machine
 │   │   │   │   ├── block.py         # KVBlock
 │   │   │   │   ├── free_list.py     # LRU queue of unheld blocks
 │   │   │   │   ├── lineage.py       # Block hashes from workload provenance
 │   │   │   │   ├── pool.py          # BlockPool
-│   │   │   │   └── manager.py       # KVCacheManager, what NativeInstance talks to
+│   │   │   │   └── manager.py       # KvCacheManager, what PythonRolloutInstance talks to
 │   │   │   └── undo/            # Reversible mutations for speculative events
 │   │   │       ├── protocol.py      # The reversible-mutation protocol
 │   │   │       ├── entries.py       # Captured-old-value shapes
 │   │   │       └── log.py           # UndoLog for one event
 │   │   ├── engine_cpp/       # C++ engine (pybind11), built to srl/_engine_cpp*.so
-│   │   │   ├── CMakeLists.txt, bindings.cc
+│   │   │   ├── CMakeLists.txt, bindings.cc  # exposes CppRolloutInstance, CppRequest, CppSegment, ...
 │   │   │   ├── include/engine/  # block, cost_model, event, free_list, instance, kv_manager,
 │   │   │   │                    #   lineage, pool, request, undo, version
 │   │   │   └── src/             # cost_model, free_list, instance, kv_manager, pool, request,
@@ -72,15 +108,19 @@ srl/
 │   │       ├── strategy.py      # RoutingStrategy, RoutingContext, STRATEGY_REGISTRY,
 │   │       │                    #   register_strategy, build_strategy, optional-hook dispatch
 │   │       ├── router.py        # Router (queue + AdmissionGate + dispatch)
-│   │       └── strategies/      # Importing the package registers every strategy
+│   │       └── strategies/      # Importing the package registers every strategy (11 total)
 │   │           ├── request_num_balance.py  # default
 │   │           ├── round_robin.py, random_choice.py
 │   │           ├── kv_cache_aware.py, prefix_aware.py, throughput_balance.py
 │   │           ├── length_aware.py         # group ordering + predicted-load placement
-│   │           └── inventory_deadline.py   # forecasts each option against forecast/plan.py
-│   ├── recompute/cost.py    # Fixed, Analytical, TrainingForward recompute models
+│   │           ├── inventory_deadline.py   # forecasts each option against forecast/plan.py
+│   │           ├── length_lane.py          # (new) lane placement keyed on predicted length
+│   │           ├── slack_lane.py           # (new) lane placement keyed on deadline slack
+│   │           └── tier_threshold.py       # (new) tiered placement for heterogeneous-TP fleets
 │   ├── sync/cost.py         # Fixed and Bandwidth sync models
-│   └── training/__init__.py # Namespace, the training models live in cost/training/
+│   └── training/
+│       ├── __init__.py       # Namespace only, the training cost models live in cost/training/
+│       └── system.py         # TrainingSystem, TrainEvent: the shared-queue training-step participant
 ├── config/
 │   ├── __init__.py          # register_configs() for the Hydra ConfigStore
 │   ├── schema.py            # SimulateConfig and its blocks
@@ -98,7 +138,7 @@ srl/
 │   │   │   ├── base.py        # KernelOp protocol, OP_REGISTRY, op_for/ops_for_family/
 │   │   │   │                  #   families/ops_in
 │   │   │   ├── gemm.py, attention.py, attention_training.py, elementwise.py, collective.py,
-│   │   │   │   gdn.py, optimizer.py
+│   │   │   │   gdn.py, moe.py, optimizer.py   # moe.py is new
 │   │   ├── database.py      # Query dataclasses, KernelDatabase (SOL / interpolated utility)
 │   │   ├── floor.py         # fit_floors, fit_floors_report, load_floors, write_floors
 │   │   ├── hardware.py      # GpuSpec, gpu_slug, load_gpu_spec, data/gpu_specs.yaml
@@ -134,9 +174,18 @@ srl/
 │       ├── latency.py       # The shared four-term form and its diagnostics
 │       ├── microbatch.py    # BatchingMode, MicrobatchPlanner, verl_workload
 │       ├── inventory.py, activation.py, fitting.py, validate.py
+├── diagnosis/                # Post-hoc diagnosis of a finished run. Reads telemetry, never simulates (new)
+│   ├── __init__.py            # Entry points: request_phases, steps, staleness_breakdown, bounds
+│   ├── timeline.py            # RequestTimeline, Phase, Check: reconstructs per-request phases from telemetry
+│   ├── critical_path.py       # Decomposition, StepWait, decompose, steps: which request bound each training step
+│   ├── fleet.py                # IdleWindow, InstanceImbalance: what the fleet was doing while the trainer waited
+│   ├── pricer.py               # SoloPricer: prices a request as if it had an instance to itself
+│   ├── bounds.py                # Bound, span_solo_all, span_tail_only: optimistic counterfactual spans
+│   └── staleness.py             # StalenessBreakdown, staleness_breakdown: throughput by staleness level
 ├── forecast/
 │   ├── drain.py             # InstanceForecast, DrainResult (replays one instance)
 │   ├── fleet.py             # FleetForecast, forecast, estimate_queued, evaluate_placement
+│   ├── lanes.py             # (new) LaneJob and lane placement: which instance an unplaced request goes to
 │   ├── length.py            # LengthPredictor, OracleLength, NoisyOracleLength
 │   ├── pipeline.py          # Pipeline, PipelineForecast, TrainState, compare, group_etas
 │   ├── plan.py              # PlanSession (one dispatch burst)
@@ -157,9 +206,9 @@ srl/
 │   ├── adapters/
 │   │   ├── __init__.py      # Re-exports the CLI-safe surface of all three adapters
 │   │   ├── base/            # run.py (run_candidate, read_status, OOM markers), sidecar.py
-│   │   ├── vllm/            # config, prepare, execute, parse, collect
-│   │   ├── megatron/        # config, prepare, execute, launch, measure, collect
-│   │   └── fsdp/            # config, prepare, execute, launch, measure, collect
+│   │   ├── vllm/             # config, prepare, execute, parse, collect
+│   │   ├── megatron/          # config, prepare, execute, launch, measure, collect
+│   │   └── fsdp/              # config, prepare, execute, launch, measure, collect
 │   └── kernel/
 │       ├── config.py        # KernelProfileConfig, MeasurementConfig (torch-free)
 │       ├── measurements.py  # PerfTableWriter (atomic parquet, columns from the op)
@@ -167,8 +216,9 @@ srl/
 │       ├── collective.py    # Multi-node collective driver (torchrun / ssh)
 │       ├── collective_launch.py  # torchrun child, named as a string by collective.py
 │       ├── grid/            # Which shapes a sweep enumerates. TORCH-FREE
-│       │   ├── families.py      # ModelFamily, FAMILY_REGISTRY, imports the families at its tail
-│       │   ├── families_dense.py, families_moe.py
+│       │   ├── families.py      # ModelFamily, FAMILY_REGISTRY, imports every families_* module at its tail
+│       │   ├── families_dense.py, families_hybrid.py, families_moe.py, families_qwen3_moe.py
+│       │   │                    # hybrid/qwen3_moe are new (GDN hybrid attention, plain-MoE architectures)
 │       │   ├── shape.py         # GemmShape
 │       │   └── gemm, attention, attention_training, elementwise, gdn, moe, optimizer
 │       ├── sweep/           # One *Sweep parsed from each op's YAML subtree. TORCH-FREE
@@ -179,19 +229,27 @@ srl/
 │       │   └── _vllm_attn.py, _flashinfer_attn.py  # backend probes
 │       └── utils/           # timing.py (the one torch importer), model_dims.py, validators.py
 ├── simulator/
-│   ├── config.py            # SimConfig, SimResult
-│   ├── simulator.py         # Simulator: stage, dispatch, engine loop, train, publish
+│   ├── config.py            # SimConfig, SimResult, clip_total_length, clip_agentic_trajectory
+│   ├── simulator.py         # Simulator: _run_engine (the unified event queue), stage, dispatch, train, publish
 │   ├── runtime.py           # SchedulingRuntime, the read-only facade for strategies
 │   ├── report.py            # StalenessReport, summarize
-│   └── dynamic_parallel/    # FleetPlan, DynamicParallelFleet. Not constructed by Simulator
+│   └── dynamic_parallel/    # SlotFleet mid-round reshape (new), wired into Simulator
+│       ├── plan.py             # Slot, SlotTable, DynamicParallelConfig
+│       ├── planner.py          # ReshapeState, ReshapePlanner, ResidentThresholdPlanner
+│       └── fleet.py             # SlotFleet: owns every slot's instance, reshapes the awake subset
 ├── telemetry/
 │   ├── store.py             # JsonlStore
 │   ├── writer.py            # SimTelemetry (instance/*, rollout_step, gateway, request, train)
-│   └── psrl_log.py          # convert_psrl_logs, extract_workload_trace
-├── visualizer/plots.py      # SimPlotter
+│   ├── psrl_log.py          # convert_psrl_logs, extract_workload_trace
+│   └── verl_log.py          # (new) convert_verl_logs: a real verl separate_async run's telemetry -> JsonlStore
+├── visualizer/
+│   ├── plots.py              # SimPlotter
+│   ├── diagnosis.py           # (new) figures derived from srl/diagnosis outputs
+│   └── staleness_sweep.py      # (new) stacked-bar staleness-throughput sweep figure
 └── workload/
     ├── distributions.py     # uniform, fixed, bimodal, lognormal, normal, powerlaw
-    ├── grouped.py           # GroupedWorkload, the simulator's request source
+    ├── grouped.py           # GroupedWorkload, the simulator's single-turn request source
+    ├── agentic.py           # (new) AgenticTrajectory, AgenticWorkload, ToolTurn: multi-turn request source
     ├── trace.py             # RequestGroup trace read/write
     ├── fitting.py           # Dataset prompt deduplication and rendering
     ├── inference.py         # Joint group collection against a served engine
@@ -199,21 +257,50 @@ srl/
     ├── prefix_probe.py      # vLLM prefix-cache counters
     └── prefix_probe_run.py  # Controlled prefix-cache scenarios
 deprecated/                  # Archive. Not packaged, not collected, not importable
-workflow/                    # Agent-oriented validation workflows and reference notes
+workflow/                    # Agent-oriented workflow units
+├── README.md                 # Conventions, the validate/analysis handoff contract
+├── validate/                  # Decide whether a change improves end-to-end performance (renamed
+│                               #   from workflow/validate_performance/)
+└── analysis/                  # Diagnose where a finished run's span went (new unit)
 scripts/                     # Standalone analysis scripts
-examples/                    # profile/ configs, simulate/ arms, analysis/ scripts, regress/
-tests/                       # Flat. Prefixes group them (kernel_, engine_cpp_, forecast_, ...)
+examples/                    # profile/, regress/, simulate/, analysis/, visualize/, workload/ configs and arms
+tests/                       # Flat. Prefixes group them (kernel_, engine_, training_, workload_, rollout_,
+                              #   fsdp_, diagnosis_, kv_, forecast_, router_, policy_, dynamic_, ...)
 ```
 
 ## Key Interfaces
 
 ### Request (`srl/component/rollout/engine/request.py`)
 The unit of work every component handles. Import from the engine package:
-`from ..component.rollout.engine import Request`. The C++ backend substitutes `CppRequest` with the
-same attribute surface.
+`from ..component.rollout.engine import Request`. The C++ backend substitutes `CppRequest` with
+the same attribute surface.
 - `remaining`, `ctx`, `v_min`, `v_max` properties
 - `add_tokens(version, n)`, which appends to the request's current `Segment`
 - `staleness_true()`, `staleness_reported()`
+
+### Trajectory (`srl/component/agent/trajectory.py`)
+The full multi-turn container for one response, across every turn it takes, the thing a
+`Request`'s `rid` identifies end to end. The rollout engine never sees this type: it only ever
+operates on a bare `Request`, one turn's worth of live state at a time.
+- `request: Request`, `pending_turns: list[ToolTurn]`, `tool_wait: PendingToolCall | None`
+- `park_for_next_turn(now) -> bool`: parks for the next turn if any remain. A `False` return is a
+  real completion, not a park.
+- `resume() -> None`: folds a returned tool call's output back into `request`
+
+### AgentProxy (`srl/component/agent/proxy.py`)
+The single agent-layer participant in `Simulator._run_engine`'s shared event queue, shaped like a
+`RolloutInstance` on purpose: it contributes at most one speculative event (the earliest pending
+tool-call return) at a time, with the same `advance_one_event`/`commit_last_event`/
+`undo_last_event`/`advance_to` shape.
+- `add_call(traj, now) -> bool`: parks `traj` for its next turn, registers it, returns whether a
+  park happened
+- `advance_one_event() -> AgentEvent | None`, `commit_last_event() -> Request` (the resumed
+  request, routing it onward is the caller's job)
+
+### TrainingSystem (`srl/component/training/system.py`)
+The single training-layer participant in the same shared queue, representing the training step
+currently in progress if any. Unlike the other two kinds, its one event is never revised once
+`start(deadline)` sets it, so `undo_last_event`/`advance_to` assert rather than no-op.
 
 ### RolloutCostModel (`srl/cost/rollout/base.py`)
 - `predict(workload) -> float` (abstract)
@@ -227,7 +314,9 @@ same attribute surface.
 - Fitted variants add `fit(records, ...)` and `from_artifact(path, **selectors)`. Unknown selectors
   raise.
 
-### NativeInstance (`srl/component/rollout/engine/instance.py`)
+### PythonRolloutInstance (`srl/component/rollout/engine/instance.py`)
+Renamed from `NativeInstance`. The C++ backend's equivalent is `CppRolloutInstance`
+(`srl/component/rollout/engine_cpp/bindings.cc`), selected by `Simulator(backend=...)`.
 - `add_request(req, t) -> bool` (the authority on admission, while the router only gates eligibility)
 - `advance_one_event(version) -> EngineEvent | None` with `undo_last_event()` or
   `commit_last_event()`. Exactly one of the two must follow. A snapshot left open outlives its event.
@@ -246,6 +335,14 @@ same attribute surface.
 - Strategies are duck-typed beyond `select`: `narrow_candidates`, `allow_version_bypass`,
   `select_context`, `rank_queued`, `pick_queued`, `observe_enqueue`. `RoutingContext` carries the
   blocked versions, the fleet TP bounds and the clock.
+- 11 registered strategies (`grep -rn "@register_strategy" srl/component/rollout/router/strategies/`):
+  `request_num_balance` (default), `round_robin`, `random`, `kv_cache_aware`, `prefix_aware`,
+  `throughput_balance`, `length_aware`, `inventory_deadline`, and three new lane/tier strategies:
+  `slack_lane`, `length_lane`, `tier_threshold`.
+
+### EvictionStrategy (`srl/component/rollout/engine/eviction/strategy.py`)
+4 registered strategies (`grep -rn "@register_eviction" srl/component/rollout/engine/eviction/`):
+`vllm_lru` (default), `longest_ctx`, `latest_deadline`, and the new `shortest_ctx`.
 
 ### StalenessPolicy (`srl/policy/base.py`)
 - `admit_quota(st) -> int` and `peek_batch(st) / take_batch(st)` are abstract
@@ -259,11 +356,29 @@ same attribute surface.
 
 ### Simulator (`srl/simulator/simulator.py`)
 - `__init__(rollout_cost, policy, cfg, training_cost=None, sync_cost=None, recompute_cost=None,
-  store=None, backend="native")`
+  store=None, backend="native", rollout_costs=None)`
+- `rollout_costs` (TP degree -> cost model) is required instead of `rollout_cost` when
+  `cfg.dynamic_parallel` is set, since the fleet then spans multiple TP degrees.
 - `run() -> SimResult`
-- `SimConfig` requires `group_size == workload.group_size` and `request_complete` in
-  `undoable_events`.
+- `_run_engine(deadline=None, stop_on_batch=False)`: the unified priority-queue loop. Component ids
+  `< len(self.instances)` are `RolloutInstance`s, `len(self.instances)` is `self.training_system`,
+  `len(self.instances) + 1` is `self.agent_proxy`.
+- `SimConfig` requires `group_size` to match `workload.group_size` (or `agentic_workload.group_size`
+  when set) and `request_complete` in `undoable_events`.
 - `SimResult`: `throughput`, `scg(s)`, `scg_count(s)`, `scg_curve()`, `staleness_report()`
+
+### SlotFleet (`srl/simulator/dynamic_parallel/fleet.py`)
+Owns every slot's `PythonRolloutInstance` for the whole run and tracks which GPU-disjoint subset is
+awake. Built once by `Simulator.__init__` when `cfg.dynamic_parallel` is set, then reshaped by
+`Simulator._maybe_reshape` after a batch-ending completion.
+- `reshape(awake, t, reconfig_time_s=0.0) -> list[Request]`: aborts everything leaving the awake
+  set (charging `reprefill_tokens` the same way a weight-update rebuild does), wakes the rest, and
+  hands the aborted requests back for the caller to re-enqueue into the router.
+- `instances` (fixed-length, position-equals-slot-id, awake or not), `awake_instances` (what the
+  router may place work on)
+- The one shipped planner, `ResidentThresholdPlanner` (`srl/simulator/dynamic_parallel/planner.py`),
+  merges same-degree sibling slots whose resident counts both drop below `merge_below` and splits a
+  merged slot back down once its own residents exceed `split_above`.
 
 ### CostArtifact (`srl/cost/artifact.py`)
 - `load(path)`, `save(path)` (atomic)
@@ -277,6 +392,28 @@ Read-only facade for a routing strategy that declares `bind_runtime`: `now`, `tr
 `mean_cycle`, `train_state`, `instances`, `inflight`, `staged_groups`, `admitted_group_ids`,
 `pending`, `queued`, `cost_model`, `instance_state`.
 
+### `srl/diagnosis` entry points (`srl/diagnosis/__init__.py`)
+Post-hoc diagnosis of a finished run: reads only the JSONL telemetry streams the run already
+wrote, so a diagnosis never re-simulates and never changes what it measures.
+- `request_phases` (`timeline.py`): reconstructs each `RequestTimeline`'s phases (`router_queue`,
+  `engine_wait`, `prefill`, `reprefill`, `decode`, `weight_load`, ...) from the `instance/N`
+  stream, cross-checked against the `request` stream it does not use to build phases.
+- `steps` / `decompose` (`critical_path.py`): attribute each training step's wait to the request
+  that bound it, the last member of that step's batch to finish.
+- `idle_windows` / `instance_imbalance` (`fleet.py`): whether an idle window was fleet saturation
+  (every instance busy) or missing work (empty router queue with idle instances).
+- `span_solo_all` / `span_tail_only` (`bounds.py`): optimistic counterfactual spans that hold the
+  consumed set and training durations fixed and remove only contention. An upper bound on what any
+  scheduling change could still win, never a sufficient condition for one to win.
+- `staleness_breakdown` (`staleness.py`): which staleness level produced each part of the run's
+  generation throughput, tokens consumed per level plus tokens generated and discarded.
+- `SoloPricer` (`pricer.py`): prices one request as if it had an instance to itself, the shared
+  counterfactual both `bounds.py` and `critical_path.py` build on.
+
+This is the purpose-reversal of `srl/forecast/`: `forecast` predicts ahead of time, inside a
+running simulation, what a scheduler may act on. `diagnosis` explains after the fact, from a
+finished run's telemetry, why it turned out the way it did. Neither package imports the other.
+
 ## Import Dependency Order
 
 1. `_logging` (no internal deps)
@@ -284,7 +421,7 @@ Read-only facade for a routing strategy that declares `bind_runtime`: `now`, `tr
    `surface`. `workload.distributions`, `workload.trace`, `workload.sharding`
 3. `profiler.kernel.utils.{model_dims,validators}`, `profiler.kernel.sweep.*`,
    `profiler.kernel.grid.*` (depend on `profiler.schema`, and `grid.gemm` dispatches through
-   `grid.families`, whose tail imports the family modules). All must stay torch-free.
+   `grid.families`, whose tail imports every `families_*` module). All must stay torch-free.
 4. `cost.kernel.ops.*` (depend on `cost.kernel.{hardware,sol,interp}`. `ops/__init__` imports every
    op module, the only registration path. `parse_sweep` and `measure` import the profiler lazily).
    MUST stay torch-free.
@@ -302,22 +439,30 @@ Read-only facade for a routing strategy that declares `bind_runtime`: `now`, `tr
 11. `component.rollout.engine.{request,event,state,snapshot,undo,kv,eviction}`. Importing
     `eviction` registers the strategies.
 12. `component.rollout.engine.instance` (depends on the engine modules and `cost.rollout.advance`).
-13. `forecast.{length,snapshot}`, then `forecast.{drain,pipeline,fleet,plan}`.
+    `component.agent.{trajectory,proxy}` (depend on `component.rollout.engine` and
+    `workload.agentic`). `component.training.system` (no internal deps beyond stdlib).
+13. `forecast.{length,snapshot}`, then `forecast.{drain,pipeline,fleet,plan,lanes}`.
 14. `component.rollout.router.*` (depends on the engine and `forecast.length`. `strategies/` imports
     `forecast` at module level, and importing the package registers every strategy).
 15. `policy.base`, `policy.ledger`, `policy.rules`, `policy.*`, `policy.registry`.
-16. `workload.grouped`, `workload.fitting`, `workload.inference`.
+16. `workload.grouped`, `workload.agentic`, `workload.fitting`, `workload.inference`.
 17. `buffer.queue`.
-18. `telemetry.store`, `telemetry.writer` (depends on the engine), `telemetry.psrl_log`.
-19. `visualizer.plots` (depends on `telemetry.store` only).
-20. `simulator.config` (depends on the engine and `workload.grouped`). `simulator.report`.
-    `simulator.runtime` (depends on `forecast`). `simulator.simulator`.
-    `simulator.dynamic_parallel.{plan,fleet}` (nothing in `simulator.simulator` imports them).
-21. `config.policies.*` (import the policy classes). `config.schema`. `config.__init__`.
-22. `profiler.hf`, `profiler.search_space`, `profiler.fsdp_search_space`.
+18. `telemetry.store`, `telemetry.writer` (depends on the engine), `telemetry.psrl_log`,
+    `telemetry.verl_log`.
+19. `visualizer.plots` (depends on `telemetry.store` only). `visualizer.diagnosis` (depends on
+    `diagnosis.*`). `visualizer.staleness_sweep` (depends on `diagnosis.staleness`).
+20. `simulator.config` (depends on the engine, `workload.grouped`, `workload.agentic`).
+    `simulator.report`. `simulator.runtime` (depends on `forecast`). `simulator.simulator`
+    (depends on `component.agent`, `component.training.system`, `simulator.dynamic_parallel`
+    when `cfg.dynamic_parallel` is set). `simulator.dynamic_parallel.{plan,planner,fleet}`.
+21. `diagnosis.{timeline,pricer}`, then `diagnosis.{critical_path,fleet,staleness}`, then
+    `diagnosis.bounds`, then `diagnosis.__init__`. Depends only on `telemetry.store` and stdlib,
+    never on `simulator` or `component`.
+22. `config.policies.*` (import the policy classes). `config.schema`. `config.__init__`.
+23. `profiler.hf`, `profiler.search_space`, `profiler.fsdp_search_space`.
     `profiler.adapters.base`. `profiler.adapters.{vllm,megatron,fsdp}`.
     `profiler.adapters.__init__`.
-23. `cli.*`, with `cli.main` on top of almost everything.
+24. `cli.*`, with `cli.main` on top of almost everything.
 
 Two cycles are deliberate and confined to torch-free modules:
 
@@ -325,11 +470,22 @@ Two cycles are deliberate and confined to torch-free modules:
   `profiler.kernel.utils.model_dims`, while `profiler.adapters` calls the cost fitters. The
   modules `cost` imports must stay free of `torch` and vLLM,
   `tests/test_kernel_package_imports.py` enforces that module by module.
-- `component.rollout.router.strategies` imports `forecast`, and `forecast.fleet`/`plan` import the
-  engine's request views. `forecast.snapshot` reads an instance through `TrajView`, so the
-  forecast cannot mutate either backend.
+- `component.rollout.router.strategies` imports `forecast`, and `forecast.fleet`/`plan`/`lanes`
+  import the engine's request views. `forecast.snapshot` reads an instance through `TrajView`, so
+  the forecast cannot mutate either backend.
+
+`srl.diagnosis` reads `psrl.workers.ps.staleness` (`cadence.py`) and `srl.forecast.lanes` does too,
+an external dependency on the real psrl package's staleness internals rather than on anything in
+`srl` itself. Neither module is on the import path of `simulator` or `cli.main`.
 
 ## Naming Notes
+
+**The engine rename.** `NativeInstance` was renamed to `PythonRolloutInstance`, and the C++
+binding gained its own explicit name, `CppRolloutInstance` (previously the C++ side had no
+separate Python-facing name in this doc). `Request` is unchanged in Python, its C++ counterpart is
+`CppRequest`. Other docs, specs and tests in this repository may still say `NativeInstance`. That
+name no longer exists in `srl`, read `srl/component/rollout/engine/instance.py` for the current
+one.
 
 Two unrelated concepts use the word "segment":
 
@@ -343,5 +499,17 @@ Two unrelated concepts use the word "segment":
 adapter's `config.py` is its workflow YAML type, and `srl/simulator/config.py` holds `SimConfig`,
 the simulator's own run input rather than a Hydra node.
 
-`srl/component/training/` is an empty namespace. The training cost models live in
-`srl/cost/training/`, and `srl/profiler/adapters/` holds the training profilers.
+`srl/component/training/` no longer an empty namespace: it holds `TrainingSystem`, the
+shared-event-queue participant. The training cost *models* still live in `srl/cost/training/`, and
+`srl/profiler/adapters/` still holds the training profilers. Do not confuse "the training system
+component" with "a training cost model".
+
+`srl/diagnosis/` and `srl/forecast/` are mirror images, not duplicates. `forecast` runs inside a
+live simulation and predicts. `diagnosis` runs after a simulation ends and explains, reading only
+what telemetry already recorded. A module that needs to change simulator state belongs in
+`forecast` or `component`, never in `diagnosis`.
+
+`workflow/validate_performance/` no longer exists. It is now `workflow/validate/`, alongside the
+new `workflow/analysis/` unit. `.claude/agents/validate.md` and `.claude/skills/validate/SKILL.md`
+point at `workflow/validate/AGENT.md`. The new `.claude/agents/analysis.md` and
+`.claude/skills/analysis/SKILL.md` point at `workflow/analysis/AGENT.md`.

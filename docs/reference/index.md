@@ -6,7 +6,7 @@ today. Every page was written from the code, so when a page and the code disagre
 
 | Page | Contents |
 |---|---|
-| {doc}`/reference/cli` | The seven console scripts, their subcommands and flags, and the environment variables the code reads |
+| {doc}`/reference/cli` | The nine console scripts, their subcommands and flags, and the environment variables the code reads |
 | {doc}`/reference/configuration` | The `srl` Hydra app: config groups, every key, defaults, and how a preset becomes a policy |
 | {doc}`/reference/schemas` | `ProfileRecord`, `CostArtifact`, and the telemetry streams |
 | {doc}`/reference/validation` | How accuracy is measured, the gates, and the figures that reproduce from local data or pinned tests |
