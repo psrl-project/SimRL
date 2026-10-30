@@ -167,9 +167,11 @@ must be present, because completions decide the order batches are collected in.
 **Iteration batching.** When the `instance/<id>` telemetry stream is suppressed
 (`+log_exclude='instance'`), the simulator lets the engine commit consecutive
 `ITERATION_DONE` events itself (`advance_iterations`), stopping at the first event that is
-anything else, passes the deadline, or would not be popped next. The order of steps is the
-same. Every committed state and written row is reproduced except the per-event occupancy
-sample, which is why it is only enabled when that stream is not written.
+not `ITERATION_DONE`, or does not sort before `_queue_top(queue)`: whatever is
+nearest-pending in the shared queue right now, of any kind (another instance, training, or
+the agent proxy). The order of steps is the same. Every committed state and written row is
+reproduced except the per-event occupancy sample, which is why it is only enabled when that
+stream is not written.
 
 ## What is exact and what is not
 

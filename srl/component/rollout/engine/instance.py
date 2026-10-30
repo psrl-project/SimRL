@@ -811,10 +811,10 @@ class PythonRolloutInstance:
         The simulator only commits an ITERATION_DONE and asks for the next event, so doing
         that here takes the same steps in the same order. An event ends the batch,
         uncommitted, when it is not ITERATION_DONE or does not sort below `top`. `top` is
-        "whatever's nearest-pending in the shared queue" (see `Simulator._queue_top`), which
-        already covers what a separate `deadline` argument used to: whenever training is
-        active, its own queue entry's time already equals the deadline. Mirrors the C++
-        engine's method of the same name.
+        "whatever's nearest-pending in the shared queue" (see `_queue_top` in
+        `srl/simulator/simulator.py`), which already covers what a separate `deadline`
+        argument used to: whenever training is active, its own queue entry's time already
+        equals the deadline. Mirrors the C++ engine's method of the same name.
 
         Args:
             version (int): Rollout version the generated tokens belong to.

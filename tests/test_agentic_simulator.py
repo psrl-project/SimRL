@@ -95,9 +95,10 @@ def test_dropping_a_parked_trajectory_cleans_up_its_trajectory_entry():
 def test_native_and_cpp_agree_on_a_multi_turn_trajectory_with_batching():
     """Forces the batched advance_iterations path (instance stream suppressed).
 
-    This is exactly the path commit 1's first attempt missed: a queue entry
-    with a non-instance tie-break reaching the C++ `top` parameter crashes with
-    a pybind11 cast error unless `_top_instance_event` excludes it.
+    Guards the invariant this path relies on: a queue entry with a
+    non-instance tie-break (training or agent) can legitimately be the "top"
+    bound an instance batches against, and the 3-tuple `(t, ComponentKind, id)`
+    casts correctly at the pybind boundary on both backends when that happens.
     """
     traj = AgenticTrajectory(first_gen_len=40, turns=(ToolTurn(tool_tokens=8, tool_latency=1.0, next_gen_len=30),))
 

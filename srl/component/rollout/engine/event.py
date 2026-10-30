@@ -40,7 +40,7 @@ class ComponentKind(IntEnum):
 
     Ordering matters, not just identity: queue entries sort by
     `(t, kind, id)`, so on an exact-time tie this is the tie-break
-    precedence -- an instance's own event is committed before training's,
+    precedence. An instance's own event is committed before training's,
     which is committed before the agent proxy's, matching the historical
     behavior when these were encoded as numeric ranges
     (`cid < n_instances < n_instances + 1`).

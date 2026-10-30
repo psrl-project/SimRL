@@ -39,6 +39,7 @@ from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .runtime import SchedulingRuntime
 
+
 def _queue_top(
     queue: list[tuple[float, ComponentKind, int]],
 ) -> tuple[float, ComponentKind, int] | None:
@@ -1085,9 +1086,12 @@ class Simulator:
 
         Three kinds of component share the queue, each contributing at most one
         speculative event at a time: a `RolloutInstance` per fleet member
-        (component id `< len(self.instances)`), the single `self.training_system`
-        (id `len(self.instances)`), and the single `self.agent_proxy` (id
-        `len(self.instances) + 1`). All three share the same advance_one_event/
+        (`ComponentKind.INSTANCE`, tagged with that instance's own id), the
+        single `self.training_system` (`ComponentKind.TRAINING`), and the
+        single `self.agent_proxy` (`ComponentKind.AGENT`). Only `INSTANCE`
+        entries carry a meaningful id: `TRAINING` and `AGENT` are singletons,
+        so their entries use a fixed placeholder id of 0. All three share the
+        same advance_one_event/
         commit_last_event/undo_last_event/advance_to shape, so the loop always
         commits whichever has the earliest pending event and asks it (or, in the
         broadcast cases below, every instance) to produce its next one.
@@ -1122,8 +1126,8 @@ class Simulator:
         """
         # events maps instance_id -> the pending (not yet committed) event.
         # training_system/agent_proxy are not tracked here: each already knows
-        # internally what it last speculated, so a popped (t, cid) for either
-        # is handled without ever consulting this dict.
+        # internally what it last speculated, so a popped (t, kind, id) for
+        # either is handled without ever consulting this dict.
         events: dict[int, EngineEvent] = {}
         queue: list[tuple[float, ComponentKind, int]] = []  # (event_time, kind, id)
 
