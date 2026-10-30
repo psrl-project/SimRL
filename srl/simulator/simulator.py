@@ -15,7 +15,7 @@ from tqdm import tqdm
 
 from ..component.agent import AgentProxy, Trajectory
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
-from ..component.rollout.engine import EngineEvent, PythonRolloutInstance, ReqStatus, Request
+from ..component.rollout.engine import ComponentKind, EngineEvent, PythonRolloutInstance, ReqStatus, Request
 from ..component.rollout.engine.eviction import build_eviction
 from ..component.rollout.engine.eviction.strategy import EVICTION_REGISTRY
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
@@ -39,17 +39,24 @@ from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .runtime import SchedulingRuntime
 
-def _top_instance_event(queue: list[tuple[float, int]], n_instances: int) -> tuple[float, int] | None:
-    """Earliest real instance event still pending, ignoring the training and agent entries.
+def _queue_top(
+    queue: list[tuple[float, ComponentKind, int]],
+) -> tuple[float, ComponentKind, int] | None:
+    """Whatever is nearest-pending in the shared queue right now, of any kind.
 
-    `advance_iterations` prices the deadline cutoff itself from its own `deadline`
-    argument, so this must stay instance-only: the C++ binding's `top` parameter
-    casts its second element to an instance id. Real instance component ids are
-    exactly `[0, n_instances)`; the training system and agent proxy are the two
-    fixed component ids right after that range (see `_run_engine`).
+    Correct as `advance_iterations`' batching bound for whichever instance is
+    currently producing its next event: that instance's own entry was already
+    popped this loop iteration (see `_run_engine`), so everything left in
+    `queue` is legitimately "someone else" -- another instance, training, or
+    the agent proxy. `heapq`'s own invariant guarantees `queue[0]` is the
+    minimum, no scan needed. This single value replaces two previously
+    separate bounds: the old instance-only `_top_instance_event`, and
+    `advance_iterations`' old separate `deadline` argument -- whenever
+    training is active, its own queue entry already equals `deadline`
+    (`TrainingSystem.start(deadline)` is what puts it there), so passing
+    both was always redundant.
     """
-    candidates = [item for item in queue if item[1] < n_instances]
-    return min(candidates) if candidates else None
+    return queue[0] if queue else None
 
 
 class Simulator:
@@ -751,7 +758,7 @@ class Simulator:
         resumed = self.agent_proxy.commit_last_event()
         self.router.enqueue([resumed], self.t)
 
-    def _refresh_agent_proxy_event(self, queue: list[tuple[float, int]]) -> None:
+    def _refresh_agent_proxy_event(self, queue: list[tuple[float, ComponentKind, int]]) -> None:
         """Re-derive `agent_proxy`'s queued entry after `_collect` may have
         parked a trajectory via `_park_for_tool_call`.
 
@@ -773,7 +780,7 @@ class Simulator:
         self.agent_proxy.undo_last_event()
         event = self.agent_proxy.advance_one_event()
         if event is not None:
-            heapq.heappush(queue, (event.t, len(self.instances) + 1))
+            heapq.heappush(queue, (event.t, ComponentKind.AGENT, 0))
 
     def _drop_reason_for_complete(self, group: list[Request]) -> str:
         """Why a policy's `on_group_complete` refused this finished group.
@@ -1024,7 +1031,7 @@ class Simulator:
     def _undo_and_align(
         self,
         events: dict[int, EngineEvent],
-        queue: list[tuple[float, float]],
+        queue: list[tuple[float, ComponentKind, int]],
         t: float,
         force_align_t_local: bool = False,
     ) -> None:
@@ -1036,7 +1043,7 @@ class Simulator:
     def _seed_events(
         self,
         events: dict[int, EngineEvent],
-        queue: list[tuple[float, float]],
+        queue: list[tuple[float, ComponentKind, int]],
         deadline: float | None = None,
     ) -> None:
         """Produce one pending event for every active instance, plus the training
@@ -1052,7 +1059,6 @@ class Simulator:
         that has to put all of this back.
         """
         assert not events and not queue, "Events must be empty before seeding."
-        n_instances = len(self.instances)
         for inst in self.instances:
             # `n_active` because reading `running`/`waiting` converts a whole vector on C++.
             if inst.n_active == 0:
@@ -1060,14 +1066,14 @@ class Simulator:
             event = inst.advance_one_event(self.rollout_version)
             if event is not None:
                 events[inst.instance_id] = event
-                heapq.heappush(queue, (event.t, inst.instance_id))
+                heapq.heappush(queue, (event.t, ComponentKind.INSTANCE, inst.instance_id))
         if deadline is not None:
             train_event = self.training_system.advance_one_event()
             if train_event is not None:
-                heapq.heappush(queue, (train_event.t, n_instances))
+                heapq.heappush(queue, (train_event.t, ComponentKind.TRAINING, 0))
         agent_event = self.agent_proxy.advance_one_event()
         if agent_event is not None:
-            heapq.heappush(queue, (agent_event.t, n_instances + 1))
+            heapq.heappush(queue, (agent_event.t, ComponentKind.AGENT, 0))
 
     def _run_engine(
         self,
@@ -1119,7 +1125,7 @@ class Simulator:
         # internally what it last speculated, so a popped (t, cid) for either
         # is handled without ever consulting this dict.
         events: dict[int, EngineEvent] = {}
-        queue: list[tuple[float, float]] = []  # (event_time, component_id)
+        queue: list[tuple[float, ComponentKind, int]] = []  # (event_time, kind, id)
 
         if deadline is not None:
             self.training_system.start(deadline)
@@ -1139,11 +1145,10 @@ class Simulator:
         self._seed_events(events, queue, deadline)
 
         while queue:
-            t_event, cid = heapq.heappop(queue)
-            n_instances = len(self.instances)
+            t_event, kind, extra = heapq.heappop(queue)
 
             # --- Training deadline reached: broadcast undo, commit, exit ---
-            if cid == n_instances:
+            if kind is ComponentKind.TRAINING:
                 self._undo_and_align(events, queue, deadline, force_align_t_local=True)
                 self.agent_proxy.undo_last_event()
                 self.training_system.commit_last_event()
@@ -1151,7 +1156,7 @@ class Simulator:
                 break
 
             # --- Agent proxy entry: a tool call may have fired ---
-            if cid == n_instances + 1:
+            if kind is ComponentKind.AGENT:
                 # May be a stale duplicate left behind by an earlier targeted
                 # refresh (`_refresh_agent_proxy_event`): heapq cannot remove an
                 # arbitrary element, so a superseded entry is just discarded
@@ -1170,8 +1175,10 @@ class Simulator:
                 self._seed_events(events, queue, deadline)
                 continue
 
-            event = events.pop(cid)
-            inst = self.instances[cid]
+            # kind is ComponentKind.INSTANCE
+            iid = extra
+            event = events.pop(iid)
+            inst = self.instances[iid]
 
             # --- Cross-instance event: commit on owning instance and align others ---
             cross_instance = self._is_cross_instance(event)
@@ -1261,8 +1268,7 @@ class Simulator:
                         self.rollout_version,
                         speculative,
                         self._iteration_speculative,
-                        _top_instance_event(queue, n_instances),
-                        math.inf if deadline is None else deadline,
+                        _queue_top(queue),
                     )
                     if n_done:
                         self.t = max(self.t, t_done)
@@ -1274,7 +1280,7 @@ class Simulator:
                     next_event = inst.advance_one_event_committed(self.rollout_version)
                 if next_event is not None:
                     events[inst.instance_id] = next_event
-                    heapq.heappush(queue, (next_event.t, inst.instance_id))
+                    heapq.heappush(queue, (next_event.t, ComponentKind.INSTANCE, inst.instance_id))
 
         # --- Finalize: advance all instances to stop_time ---
         # For deadline, align all the instances to the exact deadline time.

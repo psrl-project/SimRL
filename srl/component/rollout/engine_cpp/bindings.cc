@@ -613,19 +613,21 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def(
           "advance_iterations",
           [](srl::engine::RolloutInstance& self, int version,
-             bool first_speculative, bool iter_speculative, py::object top,
-             double deadline) -> py::tuple {
+             bool first_speculative, bool iter_speculative,
+             py::object top) -> py::tuple {
             bool has_top = !top.is_none();
             double t_top = 0.0;
-            int iid_top = 0;
+            auto kind_top = srl::engine::ComponentKind::kInstance;
+            int id_top = 0;
             if (has_top) {
-              auto pair = top.cast<py::tuple>();
-              t_top = pair[0].cast<double>();
-              iid_top = pair[1].cast<int>();
+              auto tup = top.cast<py::tuple>();
+              t_top = tup[0].cast<double>();
+              kind_top = static_cast<srl::engine::ComponentKind>(tup[1].cast<int>());
+              id_top = tup[2].cast<int>();
             }
             auto batch = self.advance_iterations(version, first_speculative,
                                                  iter_speculative, has_top,
-                                                 t_top, iid_top, deadline);
+                                                 t_top, kind_top, id_top);
             py::object pending = batch.pending.has_value()
                                      ? py::cast(*batch.pending)
                                      : py::object(py::none());
@@ -634,7 +636,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
                                   batch.n_stats_committed);
           },
           py::arg("version"), py::arg("first_speculative"),
-          py::arg("iter_speculative"), py::arg("top"), py::arg("deadline"))
+          py::arg("iter_speculative"), py::arg("top"))
       .def(
           "advance_one_event_committed",
           [](srl::engine::RolloutInstance& self,

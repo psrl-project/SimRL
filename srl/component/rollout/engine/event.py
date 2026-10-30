@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, IntEnum
 
 from .request import Request
 
@@ -33,6 +33,22 @@ class EventKind(Enum):
 
     REQUEST_COMPLETE = "request_complete"
     PREEMPT = "preempt"
+
+
+class ComponentKind(IntEnum):
+    """Which kind of participant produced a shared-queue entry.
+
+    Ordering matters, not just identity: queue entries sort by
+    `(t, kind, id)`, so on an exact-time tie this is the tie-break
+    precedence -- an instance's own event is committed before training's,
+    which is committed before the agent proxy's, matching the historical
+    behavior when these were encoded as numeric ranges
+    (`cid < n_instances < n_instances + 1`).
+    """
+
+    INSTANCE = 0
+    TRAINING = 1
+    AGENT = 2
 
 
 @dataclass

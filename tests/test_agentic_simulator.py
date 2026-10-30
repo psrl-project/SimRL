@@ -4,7 +4,7 @@ Each trajectory is one `Request` object wrapped in a `Trajectory`
 (`srl.component.agent`), kept in `Simulator.trajectories`. A turn ending with
 more turns left pauses it (`Trajectory.park_for_next_turn`) instead of
 retiring it, and it resumes via the engine's unified event queue (see
-`_seed_events`/`_run_engine`'s `iid < 0` branch). `tests/test_kv_scenarios.py
+`_seed_events`/`_run_engine`'s `ComponentKind.AGENT` branch). `tests/test_kv_scenarios.py
 ::TestAgenticTurnBoundary` covers the KV mechanism in isolation; these tests
 cover the Simulator-level wiring around it.
 """

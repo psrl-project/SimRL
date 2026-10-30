@@ -545,7 +545,7 @@ std::optional<EngineEvent> RolloutInstance::advance_one_event_committed(
 
 RolloutInstance::IterationBatch RolloutInstance::advance_iterations(
     int version, bool first_speculative, bool iter_speculative, bool has_top,
-    double t_top, int iid_top, double deadline) {
+    double t_top, ComponentKind kind_top, int id_top) {
   IterationBatch out;
   out.last_committed_t = t_local_;
   bool speculative = first_speculative;
@@ -555,9 +555,10 @@ RolloutInstance::IterationBatch RolloutInstance::advance_iterations(
                                         ? advance_one_event(version)
                                         : advance_one_event_committed(version);
     if (!ev.has_value()) return out;
-    bool earliest = !has_top || ev->t < t_top ||
-                    (ev->t == t_top && instance_id_ < iid_top);
-    if (ev->kind != EventKind::kIterationDone || ev->t > deadline || !earliest) {
+    bool earliest = !has_top ||
+                    std::make_tuple(ev->t, ComponentKind::kInstance, instance_id_) <
+                        std::make_tuple(t_top, kind_top, id_top);
+    if (ev->kind != EventKind::kIterationDone || !earliest) {
       out.pending = std::move(ev);
       return out;
     }

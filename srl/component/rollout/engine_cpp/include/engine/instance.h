@@ -31,6 +31,20 @@ inline int blocks_for(int n_tokens, int block_size) {
   return (n_tokens + block_size - 1) / block_size;
 }
 
+// Which kind of participant produced a shared-queue entry on the Python
+// side. Ordering matters: entries there sort by (t, kind, id), so on an
+// exact-time tie this is the precedence -- mirrors
+// srl.component.rollout.engine.event.ComponentKind. Not exposed to Python
+// via pybind: this value only ever flows Python -> C++, as an opaque
+// tie-break tag this engine never hands back, so a plain int crossing the
+// boundary (same as t_top/id_top already do) is enough -- see the design
+// doc for why a shared pybind-registered type isn't needed here.
+enum class ComponentKind : int {
+  kInstance = 0,
+  kTraining = 1,
+  kAgent = 2,
+};
+
 struct StepStat {
   int n_tokens = 0;
   int n_decode = 0;
@@ -152,12 +166,14 @@ class RolloutInstance {
   // ITERATION_DONE that the loop would pop next anyway.
   //
   // NOTE(claude): An event ends the batch, uncommitted, when it is not
-  // ITERATION_DONE, ends after `deadline`, or does not sort below
-  // `(t_top, iid_top)`, the other instances' earliest pending event. The flags
-  // mirror the loop's `undoable_events` choice for the first event and the rest.
+  // ITERATION_DONE, or does not sort below (t_top, kind_top, id_top), the
+  // nearest other pending entry in the shared queue (any kind -- another
+  // instance, training, or the agent proxy). The flags mirror the loop's
+  // `undoable_events` choice for the first event and the rest.
   IterationBatch advance_iterations(int version, bool first_speculative,
                                     bool iter_speculative, bool has_top,
-                                    double t_top, int iid_top, double deadline);
+                                    double t_top, ComponentKind kind_top,
+                                    int id_top);
 
   void commit_last_event();
   void undo_last_event();

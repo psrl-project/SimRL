@@ -7,7 +7,7 @@ accounting, and preemption.
 from __future__ import annotations
 
 from ....cost.rollout import RolloutCostModel, advance
-from .event import EngineEvent, EventKind
+from .event import ComponentKind, EngineEvent, EventKind
 from .kv import KvCacheManager
 from .request import ReqStatus, Request
 from .snapshot import InstanceSnapshot
@@ -803,24 +803,25 @@ class PythonRolloutInstance:
         version: int,
         first_speculative: bool,
         iter_speculative: bool,
-        top: tuple[float, int] | None,
-        deadline: float,
+        top: tuple[float, ComponentKind, int] | None,
     ) -> tuple[EngineEvent | None, int, float, int]:
         """
         Produce events, committing each ITERATION_DONE the simulator would pop next.
 
         The simulator only commits an ITERATION_DONE and asks for the next event, so doing
         that here takes the same steps in the same order. An event ends the batch,
-        uncommitted, when it is not ITERATION_DONE, ends past `deadline`, or does not sort
-        below `top`. Mirrors the C++ engine's method of the same name.
+        uncommitted, when it is not ITERATION_DONE or does not sort below `top`. `top` is
+        "whatever's nearest-pending in the shared queue" (see `Simulator._queue_top`), which
+        already covers what a separate `deadline` argument used to: whenever training is
+        active, its own queue entry's time already equals the deadline. Mirrors the C++
+        engine's method of the same name.
 
         Args:
             version (int): Rollout version the generated tokens belong to.
             first_speculative (bool): Whether the first event is produced with a snapshot.
             iter_speculative (bool): Whether each event after a committed one is.
-            top (tuple[float, int] | None): `(t, instance_id)` of the other instances'
-                earliest pending event, or None if there is none.
-            deadline (float): Latest time a committed event may end at.
+            top (tuple[float, ComponentKind, int] | None): `(t, kind, id)` of whatever is
+                nearest-pending elsewhere in the shared queue, or None if there is none.
 
         Returns:
             tuple[EngineEvent | None, int, float, int]: The event left for the caller, how
@@ -839,8 +840,8 @@ class PythonRolloutInstance:
             )
             if event is None:
                 return None, n_committed, last_committed_t, n_stats
-            earliest = top is None or (event.t, self.instance_id) < top
-            if event.kind is not EventKind.ITERATION_DONE or event.t > deadline or not earliest:
+            earliest = top is None or (event.t, ComponentKind.INSTANCE, self.instance_id) < top
+            if event.kind is not EventKind.ITERATION_DONE or not earliest:
                 return event, n_committed, last_committed_t, n_stats
             self.commit_last_event()
             n_committed += 1
