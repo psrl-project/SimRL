@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import heapq
 import math
-from dataclasses import dataclass
 from typing import get_args
 
 from tqdm import tqdm
 
+from ..component.agent import Trajectory
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
 from ..component.rollout.engine import EngineEvent, PythonRolloutInstance, ReqStatus, Request
 from ..component.rollout.engine.eviction import build_eviction
@@ -34,7 +34,7 @@ from ..policy.base import Cancel, CancelAction, CompleteAction, PauseMode, SimSt
 from ..policy.ledger import GroupLedger
 from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
-from ..workload.agentic import AgenticTrajectory, ToolTurn
+from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .runtime import SchedulingRuntime
 
@@ -42,16 +42,6 @@ from .runtime import SchedulingRuntime
 # Sorts after every real instance id, so a same-time instance event is always committed
 # before the deadline fires, matching the strict `>` comparison this entry replaces.
 _TRAINING_DEADLINE_KEY = math.inf
-
-
-@dataclass
-class _PendingTurn:
-    """One request parked for a simulated tool call, between two generation turns."""
-
-    req: Request
-    fire_time: float
-    tool_tokens: int
-    next_gen_len: int
 
 
 def _top_instance_event(queue: list[tuple[float, float]]) -> tuple[float, int] | None:
@@ -234,17 +224,13 @@ class Simulator:
         self.dropped_reasons: list[tuple[Request, str]] = []
         """Parallel to `dropped`, since the reason lives here rather than on `Request`:
         a C++-backed request does not support new attributes."""
-        self._turn_plans: dict[int, list[ToolTurn]] = {}
-        """rid -> remaining turns of an agentic trajectory, same reason as `dropped_reasons`.
+        self.trajectories: dict[int, Trajectory] = {}
+        """rid -> the Trajectory wrapping that response, one entry per response ever
+        staged, agentic or not. Lives here rather than on `Request` for the same reason
+        as `dropped_reasons`: a C++-backed request does not support new attributes.
 
-        Empty for every request from a non-agentic workload, which is what keeps this
-        feature's cost at a single always-False dict lookup for every existing config.
-        """
-        self._tool_wait: dict[int, _PendingTurn] = {}
-        """rid -> a request currently parked for a simulated tool call.
-
-        Populated in `_collect` when a turn ends with more turns left, consumed in
-        `_resume_from_tool_call` when the pending entry's fire time is reached.
+        `component.rollout.engine` never reads this -- it is Simulator-level
+        bookkeeping, same layering `Trajectory` itself documents.
         """
         self.n_admitted: int = 0
         self.n_consumed: int = 0
@@ -563,6 +549,7 @@ class Simulator:
                 target_len=target_len,
                 v_traj=self.rollout_version,
             )
+            self.trajectories[req.rid] = Trajectory(request=req)
             self.next_rid += 1
             group.append(req)
 
@@ -577,7 +564,8 @@ class Simulator:
         """Create one prompt group of multi-turn trajectories and expose it to placement.
 
         `target_len` is set to the *first* turn's length only; the rest of the plan
-        sits in `self._turn_plans` and is consumed turn by turn from `_collect`.
+        lives on the `Trajectory` wrapping each request and is consumed turn by turn
+        from `_collect`.
         """
         group: list[Request] = []
         group_id = self.next_group_id
@@ -592,8 +580,7 @@ class Simulator:
                 target_len=trajectory.first_gen_len,
                 v_traj=self.rollout_version,
             )
-            if trajectory.turns:
-                self._turn_plans[req.rid] = list(trajectory.turns)
+            self.trajectories[req.rid] = Trajectory(request=req, pending_turns=list(trajectory.turns))
             self.next_rid += 1
             group.append(req)
 
@@ -715,55 +702,45 @@ class Simulator:
         """Pause a just-retired agentic turn for its tool call instead of finishing it.
 
         Called first in `_collect`'s per-request loop, which only ever sees an
-        already-committed completion, so these mutations need no undo protection
-        (same reasoning as `instance_id`/`consume_version` in `_REQUEST_FIELDS`'s
-        docstring). Reuses `ReqStatus.WAITING` rather than a new status: nothing
+        already-committed completion, so the state transition this delegates to
+        (`Trajectory.park_for_next_turn`) needs no undo protection (same reasoning
+        as `instance_id`/`consume_version` in `_REQUEST_FIELDS`'s docstring). That
+        transition reuses `ReqStatus.WAITING` rather than a new status: nothing
         reads that status as implying instance residency, and a new C++-side enum
-        member would need a rebuild of the committed `.so`.
+        member would need a rebuild of the committed `.so`. It also resets
+        `req.prefilled`, not just `status`/`complete_time`: `_retire` (unlike
+        `_release`) leaves it at its pre-completion value, and a nonzero
+        `prefilled` skips the prefix-hit lookup entirely on the next `add_request`
+        (`_apply_prefix_hit` returns early), which would silently defeat
+        cross-turn KV reuse through a different mechanism than the one freezing
+        `prompt_len` fixes.
 
-        `req.prefilled` must be reset here, not just `status`/`complete_time`:
-        `_retire` (unlike `_release`) leaves it at its pre-completion value, and a
-        nonzero `prefilled` skips the prefix-hit lookup entirely on the next
-        `add_request` (`_apply_prefix_hit` returns early), which would silently
-        defeat cross-turn KV reuse through a different mechanism than the one
-        freezing `prompt_len` fixes.
+        Looks up `req.rid` with `.get`, not `[]`: a request that reached
+        `_collect` without ever being staged (as in white-box tests that
+        construct a `Request` directly) has no trajectory entry, which is
+        indistinguishable from one with no pending turns -- same tolerant
+        reasoning as `_discard`'s `self.trajectories.pop(req.rid, None)`.
 
         Returns:
             bool: Whether `req` was parked. `_collect` skips its normal
                 completion bookkeeping when this is True.
         """
-        turns = self._turn_plans.get(req.rid)
-        if turns is None:
-            return False
-        turn = turns.pop(0)
-        if not turns:
-            del self._turn_plans[req.rid]
-        req.status = ReqStatus.WAITING
-        req.complete_time = None
-        req.prefilled = 0
-        self._tool_wait[req.rid] = _PendingTurn(
-            req=req,
-            fire_time=self.t + turn.tool_latency,
-            tool_tokens=turn.tool_tokens,
-            next_gen_len=turn.next_gen_len,
-        )
-        return True
+        traj = self.trajectories.get(req.rid)
+        return traj is not None and traj.park_for_next_turn(self.t)
 
     def _resume_from_tool_call(self, rid: int) -> None:
-        """Fold a tool's output into `req`'s context and send it back to the router.
+        """Fold a tool's output into the trajectory's request and send it back to the router.
 
-        `prompt_len` stays frozen (see `_park_for_tool_call`'s docstring and the
-        module-level design note in the agentic plan): the tool tokens and the
-        next turn's budget both go into `generated`/`target_len` instead, which is
-        what keeps every block this rid has ever cached addressable under the same
-        `("r", rid, j)` key. No `cancel()`/`abort_all()` call is needed: `_retire`
-        already freed this request's KV with its hashes kept, when the turn ended.
+        `prompt_len` stays frozen (see `Trajectory.park_for_next_turn`'s docstring):
+        the tool tokens and the next turn's budget both go into `generated`/
+        `target_len` instead, which is what keeps every block this rid has ever
+        cached addressable under the same `("r", rid, j)` key. No `cancel()`/
+        `abort_all()` call is needed: `_retire` already freed this request's KV
+        with its hashes kept, when the turn ended.
         """
-        pending = self._tool_wait.pop(rid)
-        req = pending.req
-        req.generated += pending.tool_tokens
-        req.target_len += pending.tool_tokens + pending.next_gen_len
-        self.router.enqueue([req], self.t)
+        traj = self.trajectories[rid]
+        traj.resume()
+        self.router.enqueue([traj.request], self.t)
 
     def _drop_reason_for_complete(self, group: list[Request]) -> str:
         """Why a policy's `on_group_complete` refused this finished group.
@@ -850,11 +827,10 @@ class Simulator:
             if req in self.ready:
                 self.ready.remove(req)
             # A request parked for a tool call is in neither list above (it left
-            # its instance when the turn ended), so without this its pending
-            # entries would outlive the drop and `_resume_from_tool_call` would
+            # its instance when the turn ended), so without this its Trajectory
+            # entry would outlive the drop and `_resume_from_tool_call` would
             # later re-enqueue a request the rest of the simulator has written off.
-            self._turn_plans.pop(req.rid, None)
-            self._tool_wait.pop(req.rid, None)
+            self.trajectories.pop(req.rid, None)
             req.status = ReqStatus.DROPPED
             self.dropped.append(req)
             reason, retry = (group_reasons or {}).get(req.group_id, ("l2_cancel", False))
@@ -1027,10 +1003,10 @@ class Simulator:
         deadline: float | None = None,
     ) -> None:
         """Produce one pending event for every active instance, plus the training deadline
-        and every pending tool-wait.
+        and every trajectory currently parked for a tool call.
 
-        `deadline` re-arms the training-deadline queue entry, and `self._tool_wait` re-arms
-        one entry per request currently parked for a tool call. `_undo_and_align` clears
+        `deadline` re-arms the training-deadline queue entry, and each `Trajectory`
+        with `tool_wait is not None` re-arms its own entry. `_undo_and_align` clears
         `queue` wholesale, so every reseed after that has to put all of this back.
         """
         assert not events and not queue, "Events must be empty before seeding."
@@ -1046,8 +1022,9 @@ class Simulator:
             heapq.heappush(queue, (deadline, _TRAINING_DEADLINE_KEY))
         # Negative tie-break: disjoint from real instance ids (always >= 0) and from
         # _TRAINING_DEADLINE_KEY (+inf), so `_top_instance_event` can exclude both ranges.
-        for rid, pending in self._tool_wait.items():
-            heapq.heappush(queue, (pending.fire_time, -(rid + 1)))
+        for traj in self.trajectories.values():
+            if traj.tool_wait is not None:
+                heapq.heappush(queue, (traj.tool_wait.fire_time, -(traj.tid + 1)))
 
     def _run_engine(
         self,
