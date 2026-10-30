@@ -13,7 +13,7 @@ from typing import get_args
 
 from tqdm import tqdm
 
-from ..component.agent import Trajectory
+from ..component.agent import AgentProxy, Trajectory
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
 from ..component.rollout.engine import EngineEvent, PythonRolloutInstance, ReqStatus, Request
 from ..component.rollout.engine.eviction import build_eviction
@@ -21,6 +21,7 @@ from ..component.rollout.engine.eviction.strategy import EVICTION_REGISTRY
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
 from ..component.rollout.router.strategy import STRATEGY_REGISTRY
 from ..component.sync.cost import FixedSyncCost, SyncCostModel
+from ..component.training import TrainingSystem
 from ..cost.rollout import RolloutCostModel
 from ..cost.training import (
     FixedTrainingLatency,
@@ -38,23 +39,16 @@ from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .runtime import SchedulingRuntime
 
-# Tie-break key for the training-deadline entry pushed into `_run_engine`'s shared queue.
-# Sorts after every real instance id, so a same-time instance event is always committed
-# before the deadline fires, matching the strict `>` comparison this entry replaces.
-_TRAINING_DEADLINE_KEY = math.inf
-
-
-def _top_instance_event(queue: list[tuple[float, float]]) -> tuple[float, int] | None:
-    """Earliest real instance event still pending, ignoring the deadline and tool-wait entries.
+def _top_instance_event(queue: list[tuple[float, int]], n_instances: int) -> tuple[float, int] | None:
+    """Earliest real instance event still pending, ignoring the training and agent entries.
 
     `advance_iterations` prices the deadline cutoff itself from its own `deadline`
     argument, so this must stay instance-only: the C++ binding's `top` parameter
-    casts its second element to an instance id. The training-deadline entry's
-    tie-break key is a float (`_TRAINING_DEADLINE_KEY`) and a tool-wait entry's is a
-    negative int (see `_seed_events`), so real instance ids are exactly the range
-    `[0, _TRAINING_DEADLINE_KEY)`.
+    casts its second element to an instance id. Real instance component ids are
+    exactly `[0, n_instances)`; the training system and agent proxy are the two
+    fixed component ids right after that range (see `_run_engine`).
     """
-    candidates = [item for item in queue if 0 <= item[1] < _TRAINING_DEADLINE_KEY]
+    candidates = [item for item in queue if item[1] < n_instances]
     return min(candidates) if candidates else None
 
 
@@ -232,6 +226,13 @@ class Simulator:
         `component.rollout.engine` never reads this -- it is Simulator-level
         bookkeeping, same layering `Trajectory` itself documents.
         """
+        self.training_system = TrainingSystem()
+        """The training-layer participant in `_run_engine`'s shared event queue.
+        Idle (contributes nothing) until a `deadline=...` call starts it."""
+        self.agent_proxy = AgentProxy()
+        """The agent-layer participant in `_run_engine`'s shared event queue.
+        Owns every `Trajectory` currently parked for a simulated tool call --
+        always a subset of `self.trajectories`, never the other way around."""
         self.n_admitted: int = 0
         self.n_consumed: int = 0
         self.train_timestamps: list[tuple[float, float]] = []
@@ -721,26 +722,58 @@ class Simulator:
         indistinguishable from one with no pending turns -- same tolerant
         reasoning as `_discard`'s `self.trajectories.pop(req.rid, None)`.
 
+        Delegates the actual parking decision to `self.agent_proxy.add_call`:
+        a successful park is a dispatch to that component, exactly as placing
+        a request on an instance is a dispatch to that instance, which is what
+        lets `_run_engine` seed/refresh it the same way.
+
         Returns:
             bool: Whether `req` was parked. `_collect` skips its normal
                 completion bookkeeping when this is True.
         """
         traj = self.trajectories.get(req.rid)
-        return traj is not None and traj.park_for_next_turn(self.t)
+        return traj is not None and self.agent_proxy.add_call(traj, self.t)
 
-    def _resume_from_tool_call(self, rid: int) -> None:
-        """Fold a tool's output into the trajectory's request and send it back to the router.
+    def _resume_from_tool_call(self) -> None:
+        """Fold the tool call `AgentProxy` just committed into its trajectory's
+        request and send it back to the router.
 
-        `prompt_len` stays frozen (see `Trajectory.park_for_next_turn`'s docstring):
-        the tool tokens and the next turn's budget both go into `generated`/
-        `target_len` instead, which is what keeps every block this rid has ever
-        cached addressable under the same `("r", rid, j)` key. No `cancel()`/
-        `abort_all()` call is needed: `_retire` already freed this request's KV
-        with its hashes kept, when the turn ended.
+        No argument: `AgentProxy.commit_last_event` already knows which
+        pending call it last advanced to -- `_run_engine` only calls this right
+        after confirming that component's queued event is the one that fired.
+        `prompt_len` stays frozen (see `Trajectory.park_for_next_turn`'s
+        docstring): the tool tokens and the next turn's budget both go into
+        `generated`/`target_len` instead, which is what keeps every block this
+        rid has ever cached addressable under the same `("r", rid, j)` key. No
+        `cancel()`/`abort_all()` call is needed: `_retire` already freed this
+        request's KV with its hashes kept, when the turn ended.
         """
-        traj = self.trajectories[rid]
-        traj.resume()
-        self.router.enqueue([traj.request], self.t)
+        resumed = self.agent_proxy.commit_last_event()
+        self.router.enqueue([resumed], self.t)
+
+    def _refresh_agent_proxy_event(self, queue: list[tuple[float, int]]) -> None:
+        """Re-derive `agent_proxy`'s queued entry after `_collect` may have
+        parked a trajectory via `_park_for_tool_call`.
+
+        Targeted, not broadcast: parking never puts anything in front of the
+        router, so it cannot invalidate any `RolloutInstance`'s or
+        `TrainingSystem`'s speculation -- only `agent_proxy`'s own "nearest
+        pending call" answer can have changed. Cheap even when nothing did:
+        `advance_one_event` is pure computation over however many calls are
+        currently pending, no undo log to roll back, so calling this
+        unconditionally after every `REQUEST_COMPLETE` costs one dict scan,
+        not a fleet-wide undo.
+
+        The queue entry this may be superseding (if any) is left in `queue`
+        rather than removed -- `heapq` cannot remove an arbitrary element
+        cheaply. It becomes a stale duplicate, silently discarded when
+        popped (see `_run_engine`'s agent-proxy branch): its time no longer
+        matches what `advance_one_event` currently reports.
+        """
+        self.agent_proxy.undo_last_event()
+        event = self.agent_proxy.advance_one_event()
+        if event is not None:
+            heapq.heappush(queue, (event.t, len(self.instances) + 1))
 
     def _drop_reason_for_complete(self, group: list[Request]) -> str:
         """Why a policy's `on_group_complete` refused this finished group.
@@ -831,6 +864,10 @@ class Simulator:
             # entry would outlive the drop and `_resume_from_tool_call` would
             # later re-enqueue a request the rest of the simulator has written off.
             self.trajectories.pop(req.rid, None)
+            # Same reasoning, one layer up: a still-parked trajectory is also
+            # registered in `agent_proxy.pending`, and `AgentProxy` has no other
+            # way to learn this rid was written off.
+            self.agent_proxy.pending.pop(req.rid, None)
             req.status = ReqStatus.DROPPED
             self.dropped.append(req)
             reason, retry = (group_reasons or {}).get(req.group_id, ("l2_cancel", False))
@@ -1002,14 +1039,20 @@ class Simulator:
         queue: list[tuple[float, float]],
         deadline: float | None = None,
     ) -> None:
-        """Produce one pending event for every active instance, plus the training deadline
-        and every trajectory currently parked for a tool call.
+        """Produce one pending event for every active instance, plus the training
+        system and the agent proxy if either has something pending.
 
-        `deadline` re-arms the training-deadline queue entry, and each `Trajectory`
-        with `tool_wait is not None` re-arms its own entry. `_undo_and_align` clears
-        `queue` wholesale, so every reseed after that has to put all of this back.
+        `deadline` is only consulted to tell whether a training step is
+        meant to be running this call -- it does not (re-)start
+        `self.training_system`, which happens once, in `_run_engine`, before
+        the first seed. Every later reseed within that same `_run_engine`
+        call just re-asks it: `TrainingSystem.advance_one_event` always
+        returns the same fixed answer once started, so this is idempotent.
+        `_undo_and_align` clears `queue` wholesale, so every reseed after
+        that has to put all of this back.
         """
         assert not events and not queue, "Events must be empty before seeding."
+        n_instances = len(self.instances)
         for inst in self.instances:
             # `n_active` because reading `running`/`waiting` converts a whole vector on C++.
             if inst.n_active == 0:
@@ -1019,12 +1062,12 @@ class Simulator:
                 events[inst.instance_id] = event
                 heapq.heappush(queue, (event.t, inst.instance_id))
         if deadline is not None:
-            heapq.heappush(queue, (deadline, _TRAINING_DEADLINE_KEY))
-        # Negative tie-break: disjoint from real instance ids (always >= 0) and from
-        # _TRAINING_DEADLINE_KEY (+inf), so `_top_instance_event` can exclude both ranges.
-        for traj in self.trajectories.values():
-            if traj.tool_wait is not None:
-                heapq.heappush(queue, (traj.tool_wait.fire_time, -(traj.tid + 1)))
+            train_event = self.training_system.advance_one_event()
+            if train_event is not None:
+                heapq.heappush(queue, (train_event.t, n_instances))
+        agent_event = self.agent_proxy.advance_one_event()
+        if agent_event is not None:
+            heapq.heappush(queue, (agent_event.t, n_instances + 1))
 
     def _run_engine(
         self,
@@ -1032,32 +1075,54 @@ class Simulator:
         stop_on_batch: bool = False,
     ) -> None:
         """
-        Unified engine loop driving all instances in global time order.
+        Unified engine loop driving every component in global time order.
 
-        Processes events from a shared priority queue, always advancing the instance
-        with the earliest next event. A pending training deadline, and every request
-        currently parked for a simulated tool call, are themselves entries in that
-        same queue (`_TRAINING_DEADLINE_KEY`, and a negative tie-break per rid), so
-        reaching either is a pop like any other rather than a check against every
-        popped event. A tool-wait entry is handled inline and the loop continues,
-        since nothing outside this method needs to react to it, unlike the training
-        deadline whose follow-up (`_publish_weights`) runs in `_train`. Stops when
-        either condition is met:
-        - the deadline entry is the one popped, or
-        - stop_on_batch is True and the policy reports a complete batch.
+        Three kinds of component share the queue, each contributing at most one
+        speculative event at a time: a `RolloutInstance` per fleet member
+        (component id `< len(self.instances)`), the single `self.training_system`
+        (id `len(self.instances)`), and the single `self.agent_proxy` (id
+        `len(self.instances) + 1`). All three share the same advance_one_event/
+        commit_last_event/undo_last_event/advance_to shape, so the loop always
+        commits whichever has the earliest pending event and asks it (or, in the
+        broadcast cases below, every instance) to produce its next one.
 
-        When a stop condition triggers, all pending events are undone, then all
+        Undo scope is deliberately not uniform across the three kinds:
+        - An ordinary instance completion with nothing dispatchable: nobody else
+          is touched (cheap path).
+        - An instance completion that parks a trajectory (`_park_for_tool_call`
+          inside `_collect`): only `agent_proxy` is refreshed
+          (`_refresh_agent_proxy_event`), targeted, not broadcast -- parking
+          never reaches the router, so no instance's speculation can be wrong
+          because of it.
+        - An instance completion that makes something dispatchable, or
+          `agent_proxy`'s own event firing (a tool call actually returned,
+          which does reach the router): every instance is undone and realigned
+          (broadcast).
+        - `training_system`'s event firing: every instance AND `agent_proxy` are
+          undone and realigned, then the loop exits -- the follow-up
+          (`_publish_weights`) runs in `_train`.
+
+        When a stop condition triggers (the training deadline, or stop_on_batch
+        finding a complete batch), all pending events are undone, then all
         instances are advanced to the stop time via `advance_to` to ensure a
         consistent final state.
 
         Args:
-            deadline (float | None): Stop when this time is reached.
-                None means no time limit (use stop_on_batch instead).
+            deadline (float | None): Stop when this time is reached. Also starts
+                `self.training_system`, once, for this call -- see
+                `TrainingSystem.start`. None means no time limit (use
+                stop_on_batch instead).
             stop_on_batch (bool): Stop as soon as a training batch is ready.
         """
         # events maps instance_id -> the pending (not yet committed) event.
+        # training_system/agent_proxy are not tracked here: each already knows
+        # internally what it last speculated, so a popped (t, cid) for either
+        # is handled without ever consulting this dict.
         events: dict[int, EngineEvent] = {}
-        queue: list[tuple[float, float]] = []  # (event_time, instance_id), or the deadline entry
+        queue: list[tuple[float, float]] = []  # (event_time, component_id)
+
+        if deadline is not None:
+            self.training_system.start(deadline)
 
         # Place whatever is waiting before seeding. Entry to the engine loop is
         # a committed point, and without this an instance that went idle while
@@ -1070,33 +1135,43 @@ class Simulator:
         # step_stats / occupancy for an event that may still be undone.
         self.telemetry.sync_all(self.instances)
 
-        # Seed: each active instance produces its first event, plus the deadline entry.
+        # Seed: each active instance produces its first event, plus training/agent.
         self._seed_events(events, queue, deadline)
 
         while queue:
-            t_event, iid = heapq.heappop(queue)
+            t_event, cid = heapq.heappop(queue)
+            n_instances = len(self.instances)
 
-            # --- Training deadline reached: undo everything still pending ---
-            if iid == _TRAINING_DEADLINE_KEY:
+            # --- Training deadline reached: broadcast undo, commit, exit ---
+            if cid == n_instances:
                 self._undo_and_align(events, queue, deadline, force_align_t_local=True)
+                self.agent_proxy.undo_last_event()
+                self.training_system.commit_last_event()
                 self.telemetry.sync_all(self.instances)
                 break
 
-            # --- Tool call returned: undo everything still pending, then resume ---
-            # iid is negative only for a tool-wait entry (`_seed_events`). Must be
-            # checked before `self.instances[iid]` below: Python silently indexes
-            # from the end on a negative int instead of raising.
-            if iid < 0:
+            # --- Agent proxy entry: a tool call may have fired ---
+            if cid == n_instances + 1:
+                # May be a stale duplicate left behind by an earlier targeted
+                # refresh (`_refresh_agent_proxy_event`): heapq cannot remove an
+                # arbitrary element, so a superseded entry is just discarded
+                # once its time no longer matches the live answer.
+                current = self.agent_proxy.advance_one_event()
+                if current is None or current.t != t_event:
+                    continue
+                # A tool call genuinely fired. Broadcast: the resumed request can
+                # land on any instance once routed, same as any other
+                # dispatchable completion -- not targeted, unlike parking.
                 self._undo_and_align(events, queue, t_event, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
-                self._resume_from_tool_call(-iid - 1)
+                self._resume_from_tool_call()
                 if not self._stage():
                     self._dispatch_router()
                 self._seed_events(events, queue, deadline)
                 continue
 
-            event = events.pop(iid)
-            inst = self.instances[iid]
+            event = events.pop(cid)
+            inst = self.instances[cid]
 
             # --- Cross-instance event: commit on owning instance and align others ---
             cross_instance = self._is_cross_instance(event)
@@ -1126,6 +1201,9 @@ class Simulator:
             # --- Process completions ---
             if event.kind.name == "REQUEST_COMPLETE" and event.completed:
                 self._collect(event.completed)
+                # Targeted refresh: cheap regardless of whether anything in
+                # `event.completed` actually parked.
+                self._refresh_agent_proxy_event(queue)
 
                 if stop_on_batch:
                     if self._next_batch(consume=False) is not None:
@@ -1183,7 +1261,7 @@ class Simulator:
                         self.rollout_version,
                         speculative,
                         self._iteration_speculative,
-                        _top_instance_event(queue),
+                        _top_instance_event(queue, n_instances),
                         math.inf if deadline is None else deadline,
                     )
                     if n_done:
