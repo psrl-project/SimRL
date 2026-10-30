@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.component.rollout.router import (
     AdmissionGate,
     Router,
@@ -26,9 +26,9 @@ def _req(rid: int, prompt_len: int = 100, group_id: int = 0, v_traj: int = 0) ->
     )
 
 
-def _instances(n: int, kv_blocks: int = 1000, **kwargs) -> list[NativeInstance]:
+def _instances(n: int, kv_blocks: int = 1000, **kwargs) -> list[PythonRolloutInstance]:
     return [
-        NativeInstance(
+        PythonRolloutInstance(
             LinearLPS(),
             token_budget=8192,
             kv_blocks=kv_blocks,
@@ -278,9 +278,9 @@ class _TierStub:
 
 class TestNarrowedDispatch:
     @staticmethod
-    def _heterogeneous_router(reference_version: int, cap: int) -> tuple[Router, list[NativeInstance]]:
+    def _heterogeneous_router(reference_version: int, cap: int) -> tuple[Router, list[PythonRolloutInstance]]:
         instances = [
-            NativeInstance(LinearLPS(), token_budget=8192, kv_blocks=1000, instance_id=i, tp=tp)
+            PythonRolloutInstance(LinearLPS(), token_budget=8192, kv_blocks=1000, instance_id=i, tp=tp)
             for i, tp in enumerate((1, 2))
         ]
         router = Router(

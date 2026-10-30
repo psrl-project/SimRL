@@ -38,7 +38,7 @@ class EventKind(Enum):
 @dataclass
 class EngineEvent:
     """
-    A single discrete event produced by one `NativeInstance`.
+    A single discrete event produced by one `PythonRolloutInstance`.
 
     Attributes:
         kind: Category of state change this event represents. A step can both

@@ -1,6 +1,6 @@
 """Owning every TP slot a run may use, and reshaping which GPU-disjoint subset is awake.
 
-A slot's TP degree never changes: `SlotFleet` builds one `NativeInstance` per slot at
+A slot's TP degree never changes: `SlotFleet` builds one `PythonRolloutInstance` per slot at
 construction and never discards or renumbers it, so per-instance telemetry history (`step_stats`,
 `instance_id`) lines up for the whole run -- `Simulator.instances[event.instance_id]` indexing
 depends on this. Only the *awake* subset is handed to the router; a sleeping slot holds no
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ...component.rollout.engine import NativeInstance, Request
+from ...component.rollout.engine import PythonRolloutInstance, Request
 
 if TYPE_CHECKING:
     from ...component.rollout.router import Router
@@ -68,7 +68,7 @@ class SlotFleet:
         if not table.awake_is_valid(initial_awake):
             raise ValueError(f"Initial awake set {sorted(initial_awake)} is not GPU-disjoint.")
 
-        self._by_slot_id: dict[int, NativeInstance] = {
+        self._by_slot_id: dict[int, PythonRolloutInstance] = {
             slot.slot_id: self._new_instance(slot) for slot in table.slots
         }
         for inst in self._by_slot_id.values():
@@ -83,7 +83,7 @@ class SlotFleet:
         return self._table
 
     @property
-    def instances(self) -> list[NativeInstance]:
+    def instances(self) -> list[PythonRolloutInstance]:
         """Every slot's instance, in slot-id order -- what `Simulator.instances` binds to.
 
         Fixed length and fixed order for the whole run: position `i` is always slot id `i`'s
@@ -93,7 +93,7 @@ class SlotFleet:
         return [self._by_slot_id[slot.slot_id] for slot in self._table.slots]
 
     @property
-    def awake_instances(self) -> list[NativeInstance]:
+    def awake_instances(self) -> list[PythonRolloutInstance]:
         """Currently awake instances only -- what the router may place work on."""
         return [self._by_slot_id[sid] for sid in sorted(self.awake)]
 
@@ -148,10 +148,10 @@ class SlotFleet:
         self._router.instances = self.instances
         self._router.awake = self.awake
 
-    def _new_instance(self, slot: "Slot") -> NativeInstance:
+    def _new_instance(self, slot: "Slot") -> PythonRolloutInstance:
         """Construct the one instance this slot will ever have."""
         cfg = self._instance_cfg
-        return NativeInstance(
+        return PythonRolloutInstance(
             cost=self._cost_models[slot.tp],
             token_budget=cfg["token_budget"],
             kv_blocks=self._kv_blocks_per_tp[slot.tp],

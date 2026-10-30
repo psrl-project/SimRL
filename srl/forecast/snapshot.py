@@ -147,7 +147,7 @@ class InstanceState:
         chunk_cap: int | None = None,
     ) -> InstanceState:
         """
-        Read a live `NativeInstance` or `CppInstance`.
+        Read a live `PythonRolloutInstance` or `CppRolloutInstance`.
 
         Args:
             inst: The engine instance. Only its public read surface is used.

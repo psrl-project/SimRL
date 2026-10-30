@@ -16,7 +16,7 @@ import random
 import pytest
 
 try:
-    from srl._engine_cpp import CppInstance, CppRequest, UnifiedRooflineCostModel
+    from srl._engine_cpp import CppRolloutInstance, CppRequest, UnifiedRooflineCostModel
 
     HAS_CPP = True
 except ImportError:
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled")
 
 def _make(kv_blocks: int, caching: bool, token_budget: int, max_concurrency: int):
     cost = UnifiedRooflineCostModel(F=0.005, W=0.001, G=0.0001, A_p=1e-6, A_d=1e-7)
-    return CppInstance(
+    return CppRolloutInstance(
         cost=cost,
         token_budget=token_budget,
         kv_blocks=kv_blocks,

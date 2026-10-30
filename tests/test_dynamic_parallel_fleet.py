@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.component.rollout.engine.state import InstanceLoad
 from srl.component.rollout.router import Router
 from srl.component.rollout.router.strategy import build_strategy
@@ -79,7 +79,7 @@ def test_slot_rejects_a_gpu_count_mismatched_with_tp():
 
 
 def test_get_load_propagates_tp():
-    inst = NativeInstance(cost=_cost(), token_budget=1000, kv_blocks=500, tp=2)
+    inst = PythonRolloutInstance(cost=_cost(), token_budget=1000, kv_blocks=500, tp=2)
     assert inst.get_load().tp == 2
 
 

@@ -1,7 +1,7 @@
 """Engine module: the request model and instance simulation."""
 
 from .event import EngineEvent, EventKind
-from .instance import NativeInstance, blocks_for
+from .instance import PythonRolloutInstance, blocks_for
 from .request import ReqStatus, Request, Segment
 from .snapshot import InstanceSnapshot, record_request
 from .state import InstanceLoad, InstanceView, StepStat, TrajView, traj_view
@@ -12,7 +12,7 @@ __all__ = [
     "InstanceLoad",
     "InstanceSnapshot",
     "InstanceView",
-    "NativeInstance",
+    "PythonRolloutInstance",
     "ReqStatus",
     "Request",
     "Segment",

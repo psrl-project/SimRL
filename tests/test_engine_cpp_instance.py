@@ -1,4 +1,4 @@
-"""Verify CppInstance matches NativeInstance on identical inputs."""
+"""Verify CppRolloutInstance matches PythonRolloutInstance on identical inputs."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 
 try:
     from srl._engine_cpp import (
-        CppInstance,
+        CppRolloutInstance,
         CppRequest,
         UnifiedRooflineCostModel,
     )
@@ -16,7 +16,7 @@ try:
 except ImportError:
     HAS_CPP = False
 
-from srl.component.rollout.engine.instance import NativeInstance
+from srl.component.rollout.engine.instance import PythonRolloutInstance
 from srl.component.rollout.engine.request import Request
 from srl.cost.rollout import UnifiedRoofline
 
@@ -32,7 +32,7 @@ def _cpp_cost():
 
 
 def _full_state_py(inst):
-    """Extract comparable state from the Python NativeInstance."""
+    """Extract comparable state from the Python PythonRolloutInstance."""
     return {
         "t_local": inst.t_local,
         "waiting": [r.rid for r in inst.waiting],
@@ -51,7 +51,7 @@ def _full_state_py(inst):
 
 
 def _full_state_cpp(inst):
-    """Extract comparable state from the C++ CppInstance."""
+    """Extract comparable state from the C++ CppRolloutInstance."""
     return {
         "t_local": inst.t_local,
         "waiting": [r.rid for r in inst.waiting],
@@ -82,7 +82,7 @@ def test_cpp_matches_python_event_by_event(kv_blocks, caching):
     max_concurrency = rng.choice([8, 64, 1024])
     token_budget = rng.choice([2048, 4096, 12800])
 
-    py_inst = NativeInstance(
+    py_inst = PythonRolloutInstance(
         cost=_py_cost(),
         token_budget=token_budget,
         kv_blocks=kv_blocks,
@@ -90,7 +90,7 @@ def test_cpp_matches_python_event_by_event(kv_blocks, caching):
         max_concurrency=max_concurrency,
         enable_prefix_caching=caching,
     )
-    cpp_inst = CppInstance(
+    cpp_inst = CppRolloutInstance(
         cost=_cpp_cost(),
         token_budget=token_budget,
         kv_blocks=kv_blocks,
@@ -160,7 +160,7 @@ def test_cpp_matches_python_event_by_event(kv_blocks, caching):
 def test_cpp_undo_matches_python_undo(kv_blocks, caching):
     rng = random.Random(kv_blocks)
 
-    py_inst = NativeInstance(
+    py_inst = PythonRolloutInstance(
         cost=_py_cost(),
         token_budget=4096,
         kv_blocks=kv_blocks,
@@ -168,7 +168,7 @@ def test_cpp_undo_matches_python_undo(kv_blocks, caching):
         max_concurrency=64,
         enable_prefix_caching=caching,
     )
-    cpp_inst = CppInstance(
+    cpp_inst = CppRolloutInstance(
         cost=_cpp_cost(),
         token_budget=4096,
         kv_blocks=kv_blocks,

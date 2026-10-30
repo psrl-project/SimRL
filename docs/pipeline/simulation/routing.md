@@ -130,7 +130,7 @@ duck-typed, so a strategy implements what it needs.
 fleet, and `now`. `InstanceView` is what a strategy may read about an instance: load,
 `free_blocks`, `committed_blocks`, `kv_blocks`, `block_size`, `prefix_hit_tokens(req)`,
 `step_time_delta(req)`, `residents()` and the cost model. Strategies receive read-only
-views and `TrajView` projections, never `NativeInstance`, so the same code runs on both
+views and `TrajView` projections, never `PythonRolloutInstance`, so the same code runs on both
 engine backends.
 
 Adding a strategy means one module under `srl/component/rollout/router/strategies/`, one
@@ -238,7 +238,7 @@ is rejected.
 
 | Module | Role |
 |---|---|
-| `forecast/snapshot.py` | read-only value types: `Resident`, `Arrival`, `Interrupt`, `InstanceState` (built from a live `NativeInstance` or `CppInstance`, so it works on either backend) |
+| `forecast/snapshot.py` | read-only value types: `Resident`, `Arrival`, `Interrupt`, `InstanceState` (built from a live `PythonRolloutInstance` or `CppRolloutInstance`, so it works on either backend) |
 | `forecast/drain.py` | `InstanceForecast`: replays one instance to get every completion time, peak KV blocks and a `kv_overflow` flag |
 | `forecast/fleet.py` | `FleetForecast`: the same for all instances, plus `fold_member`, `placement_order`, `chain_buffers` |
 | `forecast/pipeline.py` | `PipelineForecast`, `Pipeline`, `TrainState`, `compare` |

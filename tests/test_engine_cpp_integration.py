@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 try:
-    from srl._engine_cpp import CppInstance, CppRequest  # noqa: F401
+    from srl._engine_cpp import CppRolloutInstance, CppRequest  # noqa: F401
 
     HAS_CPP = True
 except ImportError:

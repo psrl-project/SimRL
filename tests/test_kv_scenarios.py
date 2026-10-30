@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 
 _BLOCK = 16
@@ -21,8 +21,8 @@ _PROMPT = 2048
 _GROUP = 8
 
 
-def _inst(kv_blocks: int = 100_000, **kwargs) -> NativeInstance:
-    return NativeInstance(
+def _inst(kv_blocks: int = 100_000, **kwargs) -> PythonRolloutInstance:
+    return PythonRolloutInstance(
         cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
         token_budget=65536,
         kv_blocks=kv_blocks,
@@ -42,7 +42,7 @@ def _req(rid: int, prompt_len: int, group: int, target_len: int = 16) -> Request
     )
 
 
-def _drain(inst: NativeInstance, version: int = 0, cap: int = 5000) -> None:
+def _drain(inst: PythonRolloutInstance, version: int = 0, cap: int = 5000) -> None:
     for _ in range(cap):
         if inst.advance_one_event(version=version) is None:
             return

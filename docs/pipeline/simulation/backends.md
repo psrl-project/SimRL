@@ -4,12 +4,12 @@ The rollout engine exists twice. The Python engine is the reference and the only
 every feature is implemented. The C++ engine is a port of the same event loop, request
 model and KV pool, built as a pybind11 extension for speed. Everything above the engine
 (simulator, router, policy, forecast, telemetry) is Python and shared, so a backend is a
-choice of how `NativeInstance` and `Request` are implemented, not a different simulator.
+choice of how `PythonRolloutInstance` and `Request` are implemented, not a different simulator.
 
 | | Python engine | C++ engine |
 |---|---|---|
 | Location | `srl/component/rollout/engine/` | `srl/component/rollout/engine_cpp/` |
-| Instance class | `NativeInstance` | `CppInstance` (`srl._engine_cpp`) |
+| Instance class | `PythonRolloutInstance` | `CppRolloutInstance` (`srl._engine_cpp`) |
 | Request class | `Request` dataclass | `CppRequest` |
 | KV pool, free list, undo | `kv/`, `undo/` | `kv_manager.h`, `pool.h`, `free_list.h`, `undo.h` and their sources |
 | Cost model | called directly | called through `PyWrappedCostModel`, see below |
@@ -111,7 +111,7 @@ recomputation. `PyWrappedCostModel.term_fast_path` reports whether the memo path
 
 A model without a spec is called through Python on every step. That is slower and exact.
 The native `UnifiedRooflineCostModel` and `PsrlCostModel` classes in C++ are used by tests
-that build a `CppInstance` directly. The simulator always goes through the trampoline.
+that build a `CppRolloutInstance` directly. The simulator always goes through the trampoline.
 
 The router and the forecast package see the Python cost model, not the wrapper, so a strategy
 that prices a hypothetical batch uses the same coefficients on both backends.

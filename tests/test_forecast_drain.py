@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request, TrajView, traj_view
+from srl.component.rollout.engine import PythonRolloutInstance, Request, TrajView, traj_view
 from srl.cost.rollout import UnifiedRoofline
 from srl.forecast import (
     Arrival,
@@ -22,7 +22,7 @@ from srl.forecast import (
 )
 
 try:
-    from srl._engine_cpp import CppInstance, CppRequest, PyWrappedCostModel
+    from srl._engine_cpp import CppRolloutInstance, CppRequest, PyWrappedCostModel
 
     HAS_CPP = True
 except ImportError:
@@ -59,8 +59,8 @@ def cost(request):
     return ComposedRollout(database, ModelOps.from_checkpoint(str(MODEL), tensor_parallel=1), tensor_parallel=1)
 
 
-class TrackedInstance(NativeInstance):
-    """A `NativeInstance` that records the pool's peak usage and whether it ever refused a decode block."""
+class TrackedInstance(PythonRolloutInstance):
+    """A `PythonRolloutInstance` that records the pool's peak usage and whether it ever refused a decode block."""
 
     peak_blocks = 0
     refused = False
@@ -105,7 +105,7 @@ class Engine:
                 enable_prefix_caching=prefix_caching,
             )
         else:
-            self.inst = CppInstance(
+            self.inst = CppRolloutInstance(
                 PyWrappedCostModel(cost),
                 token_budget=BUDGET,
                 kv_blocks=kv_blocks,

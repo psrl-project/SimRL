@@ -1,6 +1,6 @@
 """Forecast of when every request on one rollout instance finishes.
 
-The forecast replays what `NativeInstance` does, without running it. With nothing queued the engine
+The forecast replays what `PythonRolloutInstance` does, without running it. With nothing queued the engine
 advances whole decode segments, so the replay prices each one with the same
 `RolloutCostModel.decode_segment_time` call and matches the engine to rounding error. With a queue
 the engine iterates, so the replay does too: a decode pass over the running batch, then first-come

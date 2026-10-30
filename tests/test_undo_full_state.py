@@ -22,11 +22,11 @@ import random
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 
 
-def full_state(inst: NativeInstance) -> dict:
+def full_state(inst: PythonRolloutInstance) -> dict:
     """Every piece of state an event can touch, pool internals included."""
     pool = inst.kv.pool
     return {
@@ -74,10 +74,10 @@ def full_state(inst: NativeInstance) -> dict:
     }
 
 
-def _loaded_instance(seed: int, kv_blocks: int, caching: bool) -> NativeInstance:
+def _loaded_instance(seed: int, kv_blocks: int, caching: bool) -> PythonRolloutInstance:
     """An instance whose batch oversubscribes its pool, so events preempt."""
     rng = random.Random(seed)
-    inst = NativeInstance(
+    inst = PythonRolloutInstance(
         cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
         token_budget=rng.choice([2048, 4096, 12_800]),
         kv_blocks=kv_blocks,

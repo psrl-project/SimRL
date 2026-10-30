@@ -77,9 +77,9 @@ struct InstanceLoad {
   int n_active() const { return n_waiting + n_running; }
 };
 
-class NativeInstance {
+class RolloutInstance {
  public:
-  NativeInstance(std::shared_ptr<RolloutCostModel> cost, int token_budget,
+  RolloutInstance(std::shared_ptr<RolloutCostModel> cost, int token_budget,
                 int kv_blocks, int block_size = 16,
                 int max_running = -1,
                 int max_concurrency = -1,

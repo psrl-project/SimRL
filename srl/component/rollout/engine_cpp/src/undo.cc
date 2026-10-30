@@ -86,7 +86,7 @@ void FieldSnapshot3::restore() {
       break;
     }
     case Kind::kInstanceScalars: {
-      auto* inst = static_cast<NativeInstance*>(target);
+      auto* inst = static_cast<RolloutInstance*>(target);
       // Fields stored: d0 = t_local_, i0 = n_preemptions_,
       // b0 = last_decode_blocked_.
       inst->t_local_ = d0;
@@ -98,7 +98,7 @@ void FieldSnapshot3::restore() {
 }
 
 void VectorRestore::restore() {
-  auto* inst = static_cast<NativeInstance*>(instance);
+  auto* inst = static_cast<RolloutInstance*>(instance);
   if (which == Which::kWaiting) {
     inst->waiting_ = std::move(old_list);
   } else {
@@ -107,7 +107,7 @@ void VectorRestore::restore() {
 }
 
 void VectorTruncate::restore() {
-  auto* inst = static_cast<NativeInstance*>(target);
+  auto* inst = static_cast<RolloutInstance*>(target);
   if (which == Which::kCompleted) {
     inst->completed_.resize(old_size);
   } else if (which == Which::kStepStats) {

@@ -26,7 +26,7 @@ class StepStat:
     for a closed-form segment covering many steps of a batch with no prefill in
     it. The names match `RolloutWorkload.phase`, which the cost models key
     their fitted coefficients on. `t` is the simulation time at which the step
-    ends (commits), matching `NativeInstance.t_local` after the step.
+    ends (commits), matching `PythonRolloutInstance.t_local` after the step.
 
     `n_prefill` is the work this step charged. `n_prefill_hit` is what the
     prefix cache absorbed and `n_prefill_computed` is what was really computed,
@@ -81,7 +81,7 @@ class InstanceView(InstanceLoad):
 
     Extends `InstanceLoad` with the two things a cache-aware or cost-based
     strategy needs and a pure load-balancer does not. Strategies read this
-    rather than `NativeInstance` so that a strategy cannot mutate the engine,
+    rather than `PythonRolloutInstance` so that a strategy cannot mutate the engine,
     and so that a strategy can be unit tested without building one.
 
     Attributes:

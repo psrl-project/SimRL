@@ -19,7 +19,7 @@ def blocks_for(n_tokens: int, block_size: int) -> int:
     return (n_tokens + block_size - 1) // block_size
 
 
-class NativeInstance:
+class PythonRolloutInstance:
     """A single simulated engine instance."""
 
     def __init__(

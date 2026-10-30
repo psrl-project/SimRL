@@ -6,7 +6,7 @@ without consuming policy inventory. That is what makes router queue depth a
 signal rather than a constant zero.
 
 **When dispatch runs.** A dispatch attempt can only succeed if KV capacity was
-released, because `NativeInstance.add_request`'s binding gate is a block count
+released, because `PythonRolloutInstance.add_request`'s binding gate is a block count
 and nothing else in the attempt varies with time. Capacity is released in
 exactly three places, all of them already event boundaries: a request retiring
 (`REQUEST_COMPLETE`), a preemption freeing its victim, and a weight update
@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from ..engine import InstanceView, NativeInstance, Request, blocks_for, traj_view
+from ..engine import InstanceView, PythonRolloutInstance, Request, blocks_for, traj_view
 from .request_queue import RouterQueue, SortKey
 from .strategy import (
     RoutingContext,
@@ -42,7 +42,7 @@ class AdmissionGate:
     """Which instances may be offered a request at all.
 
     Mirrors SMG's `admission_reject_reason`. This decides *eligibility* only.
-    `NativeInstance.add_request` stays the authority on whether the request
+    `PythonRolloutInstance.add_request` stays the authority on whether the request
     actually fits, and is not duplicated here: two places deciding admission is
     how the two drift apart.
     """
@@ -84,7 +84,7 @@ class Router:
     def __init__(
         self,
         strategy: RoutingStrategy,
-        instances: list[NativeInstance],
+        instances: list[PythonRolloutInstance],
         gate: AdmissionGate | None = None,
         sort_key: SortKey = SortKey.SMALL_ID,
         enable_group_sticky: bool = False,
@@ -197,14 +197,14 @@ class Router:
 
     # --- dispatch --------------------------------------------------------
 
-    def _active_instances(self) -> list[NativeInstance]:
+    def _active_instances(self) -> list[PythonRolloutInstance]:
         """Instances a placement or context build may consider: every instance when `awake`
         is unset, or only the awake subset when a `SlotFleet` has narrowed it."""
         if self.awake is None:
             return self.instances
         return [inst for inst in self.instances if inst.instance_id in self.awake]
 
-    def _view(self, inst: NativeInstance) -> InstanceView:
+    def _view(self, inst: PythonRolloutInstance) -> InstanceView:
         load = inst.get_load()
         return InstanceView(
             instance_id=load.instance_id,

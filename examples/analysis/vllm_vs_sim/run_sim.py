@@ -1,7 +1,7 @@
 """
 Replay a workload spec on one simulated instance and record the same logs as `run_vllm.py`.
 
-The instance is `NativeInstance` driven directly, with the composed rollout cost model the
+The instance is `PythonRolloutInstance` driven directly, with the composed rollout cost model the
 aligned runs use, so what differs from the real engine is the scheduler model and the cost
 model and nothing else. A weight update is `abort_all`, a pause, then the same requests
 re-added in id order. A boundary (arrival or abort) cuts a pure decode segment with `advance_to`.
@@ -23,7 +23,7 @@ from pathlib import Path
 from omegaconf import OmegaConf
 
 from srl.cli.main import build_rollout_cost
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.component.rollout.engine.eviction import build_eviction
 
 MODEL_PATH = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
@@ -44,7 +44,7 @@ def _cost_model(model: str, kernel_root: str):
     )
 
 
-def _state(inst: NativeInstance, pre: dict | None) -> dict:
+def _state(inst: PythonRolloutInstance, pre: dict | None) -> dict:
     row = {
         "t": inst.t_local,
         "running": len(inst.running),
@@ -56,7 +56,7 @@ def _state(inst: NativeInstance, pre: dict | None) -> dict:
     return row
 
 
-def _watch_retire(inst: NativeInstance) -> dict:
+def _watch_retire(inst: PythonRolloutInstance) -> dict:
     """Capture occupancy at the moment a step ends, before completions free their blocks."""
     seen: dict = {}
     retire = inst._retire
@@ -81,10 +81,10 @@ def run(
     engine = spec["engine"]
     cost = _cost_model(model, kernel_root)
     if backend == "cpp":
-        from srl._engine_cpp import CppInstance, CppRequest, PyWrappedCostModel
+        from srl._engine_cpp import CppRolloutInstance, CppRequest, PyWrappedCostModel
 
         RequestCls = CppRequest
-        inst = CppInstance(
+        inst = CppRolloutInstance(
             cost=PyWrappedCostModel(cost),
             token_budget=engine["max_num_batched_tokens"],
             kv_blocks=blocks,
@@ -96,7 +96,7 @@ def run(
         pre = {}
     else:
         RequestCls = Request
-        inst = NativeInstance(
+        inst = PythonRolloutInstance(
             cost,
             token_budget=engine["max_num_batched_tokens"],
             kv_blocks=blocks,

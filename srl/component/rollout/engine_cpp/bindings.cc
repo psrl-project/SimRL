@@ -397,7 +397,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def("decode_saturated_steps",
            &srl::engine::RolloutCostModel::decode_saturated_steps);
 
-  // Trampoline: wraps any Python RolloutCostModel so C++ NativeInstance can call it.
+  // Trampoline: wraps any Python RolloutCostModel so C++ RolloutInstance can call it.
   py::class_<PyRolloutCostModel, srl::engine::RolloutCostModel,
              std::shared_ptr<PyRolloutCostModel>>(m, "PyWrappedCostModel")
       .def(py::init<py::object>(), py::arg("py_cost"))
@@ -449,7 +449,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_property_readonly("n_active",
                              &srl::engine::InstanceLoad::n_active);
 
-  py::class_<srl::engine::NativeInstance>(m, "CppInstance", py::dynamic_attr())
+  py::class_<srl::engine::RolloutInstance>(m, "CppRolloutInstance", py::dynamic_attr())
       .def(py::init([](std::shared_ptr<srl::engine::RolloutCostModel> cost,
                        int token_budget, int kv_blocks, int block_size,
                        int max_concurrency, bool enable_prefix_caching,
@@ -457,7 +457,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
                        int chunk_cap, bool reject_if_kv_full,
                        bool reject_if_waiting,
                        bool reject_if_running_full) {
-             return std::make_unique<srl::engine::NativeInstance>(
+             return std::make_unique<srl::engine::RolloutInstance>(
                  std::move(cost), token_budget, kv_blocks, block_size,
                  max_running, max_concurrency, chunk_cap, instance_id, tp,
                  reject_if_kv_full, reject_if_waiting, reject_if_running_full,
@@ -474,7 +474,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       // The whole KV state as plain Python data, so tests can compare it at block
       // level. Counters alone miss a wrong free-list order or a stale hash.
       .def("debug_kv_state",
-           [](const srl::engine::NativeInstance& self) {
+           [](const srl::engine::RolloutInstance& self) {
              const auto& kv = self.kv();
              const auto& pool = kv.pool();
              py::dict out;
@@ -508,15 +508,15 @@ PYBIND11_MODULE(_engine_cpp, m) {
              return out;
            })
       .def_property("t_local",
-                    &srl::engine::NativeInstance::t_local,
-                    &srl::engine::NativeInstance::set_t_local)
+                    &srl::engine::RolloutInstance::t_local,
+                    &srl::engine::RolloutInstance::set_t_local)
       // The strategy is the same Python object the native engine uses, so both
       // backends pick the same victim. It is also stored as `inst.eviction`,
       // which the router binds a valuator to. None restores the vLLM default.
       .def(
           "set_eviction",
           [](py::object self_obj, py::object strategy) {
-            auto& self = self_obj.cast<srl::engine::NativeInstance&>();
+            auto& self = self_obj.cast<srl::engine::RolloutInstance&>();
             self_obj.attr("eviction") = strategy;
             if (strategy.is_none()) {
               self.set_eviction(nullptr);
@@ -533,77 +533,77 @@ PYBIND11_MODULE(_engine_cpp, m) {
           },
           py::arg("strategy"))
       .def_property_readonly("instance_id",
-                             &srl::engine::NativeInstance::instance_id)
-      .def_property_readonly("tp", &srl::engine::NativeInstance::tp)
+                             &srl::engine::RolloutInstance::instance_id)
+      .def_property_readonly("tp", &srl::engine::RolloutInstance::tp)
       .def_property_readonly("kv_blocks",
-                             &srl::engine::NativeInstance::kv_blocks)
+                             &srl::engine::RolloutInstance::kv_blocks)
       .def_property_readonly(
           "block_size",
-          [](const srl::engine::NativeInstance& self) {
+          [](const srl::engine::RolloutInstance& self) {
             return self.block_size();
           })
       .def_property_readonly("n_preemptions",
-                             &srl::engine::NativeInstance::n_preemptions)
+                             &srl::engine::RolloutInstance::n_preemptions)
       .def_property_readonly("kv_queries",
-                             &srl::engine::NativeInstance::kv_queries)
+                             &srl::engine::RolloutInstance::kv_queries)
       .def_property_readonly("kv_hits",
-                             &srl::engine::NativeInstance::kv_hits)
+                             &srl::engine::RolloutInstance::kv_hits)
       .def_property_readonly("has_pending_event",
-                             &srl::engine::NativeInstance::has_pending_event)
+                             &srl::engine::RolloutInstance::has_pending_event)
       // NOTE(claude): pybind's `stl.h` converts a `std::vector` into a new list on
       // every read, whatever the return-value policy. Prefer the size queries and
       // `step_stats_since` below in any per-event path.
       .def_property_readonly("waiting",
-                             &srl::engine::NativeInstance::waiting)
+                             &srl::engine::RolloutInstance::waiting)
       .def_property_readonly("running",
-                             &srl::engine::NativeInstance::running)
+                             &srl::engine::RolloutInstance::running)
       .def_property_readonly("completed",
-                             &srl::engine::NativeInstance::completed)
+                             &srl::engine::RolloutInstance::completed)
       .def_property_readonly("step_stats",
-                             &srl::engine::NativeInstance::step_stats)
+                             &srl::engine::RolloutInstance::step_stats)
       // sizes without converting the vectors
       .def_property_readonly("n_active",
-                             &srl::engine::NativeInstance::n_active)
+                             &srl::engine::RolloutInstance::n_active)
       .def_property_readonly(
           "n_running",
-          [](const srl::engine::NativeInstance& self) {
+          [](const srl::engine::RolloutInstance& self) {
             return self.running().size();
           })
       .def_property_readonly(
           "n_waiting",
-          [](const srl::engine::NativeInstance& self) {
+          [](const srl::engine::RolloutInstance& self) {
             return self.waiting().size();
           })
       .def_property_readonly(
           "n_step_stats",
-          [](const srl::engine::NativeInstance& self) {
+          [](const srl::engine::RolloutInstance& self) {
             return self.step_stats().size();
           })
       // only the entries from `start` on, for a reader holding a cursor
       .def(
           "step_stats_since",
-          [](const srl::engine::NativeInstance& self, std::size_t start) {
+          [](const srl::engine::RolloutInstance& self, std::size_t start) {
             const auto& all = self.step_stats();
             if (start >= all.size()) return std::vector<srl::engine::StepStat>{};
             return std::vector<srl::engine::StepStat>(all.begin() + start,
                                                          all.end());
           },
           py::arg("start"))
-      .def("blocks_used", &srl::engine::NativeInstance::blocks_used)
-      .def("free_blocks", &srl::engine::NativeInstance::free_blocks)
+      .def("blocks_used", &srl::engine::RolloutInstance::blocks_used)
+      .def("free_blocks", &srl::engine::RolloutInstance::free_blocks)
       .def("committed_blocks",
-           &srl::engine::NativeInstance::committed_blocks)
-      .def("get_load", &srl::engine::NativeInstance::get_load)
+           &srl::engine::RolloutInstance::committed_blocks)
+      .def("get_load", &srl::engine::RolloutInstance::get_load)
       .def("step_time_delta",
-           &srl::engine::NativeInstance::step_time_delta)
+           &srl::engine::RolloutInstance::step_time_delta)
       .def("peek_hit_tokens",
-           &srl::engine::NativeInstance::peek_hit_tokens,
+           &srl::engine::RolloutInstance::peek_hit_tokens,
            py::arg("req"))
-      .def("add_request", &srl::engine::NativeInstance::add_request,
+      .def("add_request", &srl::engine::RolloutInstance::add_request,
            py::arg("req"), py::arg("t"))
       .def(
           "advance_one_event",
-          [](srl::engine::NativeInstance& self,
+          [](srl::engine::RolloutInstance& self,
              int version) -> py::object {
             auto ev = self.advance_one_event(version);
             if (!ev.has_value()) return py::none();
@@ -612,7 +612,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
           py::arg("version"))
       .def(
           "advance_iterations",
-          [](srl::engine::NativeInstance& self, int version,
+          [](srl::engine::RolloutInstance& self, int version,
              bool first_speculative, bool iter_speculative, py::object top,
              double deadline) -> py::tuple {
             bool has_top = !top.is_none();
@@ -637,7 +637,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
           py::arg("iter_speculative"), py::arg("top"), py::arg("deadline"))
       .def(
           "advance_one_event_committed",
-          [](srl::engine::NativeInstance& self,
+          [](srl::engine::RolloutInstance& self,
              int version) -> py::object {
             auto ev = self.advance_one_event_committed(version);
             if (!ev.has_value()) return py::none();
@@ -645,17 +645,17 @@ PYBIND11_MODULE(_engine_cpp, m) {
           },
           py::arg("version"))
       .def("commit_last_event",
-           &srl::engine::NativeInstance::commit_last_event)
+           &srl::engine::RolloutInstance::commit_last_event)
       .def("undo_last_event",
-           &srl::engine::NativeInstance::undo_last_event)
-      .def("abort_all", &srl::engine::NativeInstance::abort_all,
+           &srl::engine::RolloutInstance::undo_last_event)
+      .def("abort_all", &srl::engine::RolloutInstance::abort_all,
            py::arg("requeue") = true)
-      .def("cancel", &srl::engine::NativeInstance::cancel,
+      .def("cancel", &srl::engine::RolloutInstance::cancel,
            py::arg("reqs"), py::arg("keep_tokens") = true,
            py::arg("requeue") = true)
       .def(
           "advance_to",
-          [](srl::engine::NativeInstance& self, double t_limit, int version,
+          [](srl::engine::RolloutInstance& self, double t_limit, int version,
              int max_steps) {
             return self.advance_to(t_limit, version, max_steps);
           },

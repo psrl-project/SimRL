@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.component.rollout.engine.eviction import (
     EVICTION_REGISTRY,
     build_eviction,
@@ -66,7 +66,7 @@ class TestShortestCtx:
 class TestEngineUsesTheStrategy:
     def _instance(self, eviction):
         cost = UnifiedRoofline(F=0.01, W=1e-4, G=1e-6, A_p=1e-9, A_d=1e-9, b=1.0)
-        return NativeInstance(
+        return PythonRolloutInstance(
             cost,
             token_budget=8192,
             kv_blocks=64,

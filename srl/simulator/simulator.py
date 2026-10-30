@@ -15,7 +15,7 @@ from typing import get_args
 from tqdm import tqdm
 
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
-from ..component.rollout.engine import EngineEvent, NativeInstance, ReqStatus, Request
+from ..component.rollout.engine import EngineEvent, PythonRolloutInstance, ReqStatus, Request
 from ..component.rollout.engine.eviction import build_eviction
 from ..component.rollout.engine.eviction.strategy import EVICTION_REGISTRY
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
@@ -136,7 +136,7 @@ class Simulator:
             )
         if self._backend == "auto":
             try:
-                from srl._engine_cpp import CppInstance  # noqa: F401
+                from srl._engine_cpp import CppRolloutInstance  # noqa: F401
 
                 self._backend = "native" if python_only else "cpp"
             except ImportError:
@@ -145,7 +145,7 @@ class Simulator:
         if self._backend == "cpp":
             self._Request = _cpp_request_class()
             cpp_cost = _make_cpp_cost(rollout_cost)
-            self.instances: list[NativeInstance] = []
+            self.instances: list[PythonRolloutInstance] = []
             for i in range(cfg.n_instances):
                 self.instances.append(
                     _make_cpp_instance(
@@ -154,11 +154,11 @@ class Simulator:
                 )
         else:
             self._Request = Request
-            self.instances: list[NativeInstance] = []
+            self.instances: list[PythonRolloutInstance] = []
             if cfg.dynamic_parallel is None:
                 for i in range(cfg.n_instances):
                     self.instances.append(
-                        NativeInstance(
+                        PythonRolloutInstance(
                             rollout_cost,
                             token_budget=cfg.token_budget,
                             kv_blocks=cfg.kv_blocks,
@@ -1436,7 +1436,7 @@ def _python_engine_only_components(cfg: SimConfig) -> list[str]:
         if getattr(registry.get(name), "python_engine_only", False)
     ]
     if cfg.dynamic_parallel is not None:
-        # SlotFleet builds plain NativeInstance objects and reshapes them with Python-side
+        # SlotFleet builds plain PythonRolloutInstance objects and reshapes them with Python-side
         # abort/requeue bookkeeping; the C++ engine has no equivalent.
         names.append("dynamic_parallel")
     return names
@@ -1463,10 +1463,10 @@ def _make_cpp_cost(py_cost: RolloutCostModel):
 
 
 def _make_cpp_instance(cpp_cost, cfg: SimConfig, instance_id: int):
-    """Build a CppInstance with the same parameters as the Python path."""
-    from srl._engine_cpp import CppInstance
+    """Build a CppRolloutInstance with the same parameters as the Python path."""
+    from srl._engine_cpp import CppRolloutInstance
 
-    inst = CppInstance(
+    inst = CppRolloutInstance(
         cost=cpp_cost,
         token_budget=cfg.token_budget,
         kv_blocks=cfg.kv_blocks,

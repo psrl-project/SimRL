@@ -1,6 +1,6 @@
 """Per-instance KV cache manager: the engine's view of the block pool.
 
-Mirrors vLLM v1's `KVCacheManager`. `NativeInstance` talks to this and never to
+Mirrors vLLM v1's `KVCacheManager`. `PythonRolloutInstance` talks to this and never to
 `BlockPool` directly, so occupancy accounting and hit lookup stay in one place.
 
 Every mutator takes a `recorder`, defaulting to `NULL_RECORDER` so that tests

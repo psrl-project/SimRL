@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 from srl.policy.base import StalenessPolicy
 from srl.policy.psrl import PSRLPolicy
@@ -14,9 +14,9 @@ from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
 
 
-def _make_instance(kv_blocks: int = 1000) -> NativeInstance:
+def _make_instance(kv_blocks: int = 1000) -> PythonRolloutInstance:
     cost = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
-    return NativeInstance(cost, token_budget=8192, kv_blocks=kv_blocks, block_size=16, instance_id=0)
+    return PythonRolloutInstance(cost, token_budget=8192, kv_blocks=kv_blocks, block_size=16, instance_id=0)
 
 
 def _make_request(rid: int = 0) -> Request:

@@ -40,9 +40,9 @@ srl/
 ├── buffer/queue.py              CompletionBuffer, RecomputeQueue
 ├── component/                   One subpackage per stage of the RL loop
 │   ├── rollout/
-│   │   ├── engine/              Request, NativeInstance, events, KV pool, eviction, undo
+│   │   ├── engine/              Request, PythonRolloutInstance, events, KV pool, eviction, undo
 │   │   │   ├── request.py       Request, Segment, ReqStatus (the shared vocabulary)
-│   │   │   ├── instance.py      NativeInstance: continuous batching, KV, preemption
+│   │   │   ├── instance.py      PythonRolloutInstance: continuous batching, KV, preemption
 │   │   │   ├── event.py         EventKind, EngineEvent
 │   │   │   ├── state.py         StepStat, InstanceLoad, InstanceView, TrajView
 │   │   │   ├── snapshot.py      ReqSnapshot, InstanceSnapshot (rollback)
@@ -218,15 +218,15 @@ completions decide batch order.
 ## The C++ engine
 
 `srl/component/rollout/engine_cpp/` is a pybind11 module built to `srl/_engine_cpp*.so`. It
-reimplements `NativeInstance`, its KV pool, the free list, the request model, the undo log and the
+reimplements `PythonRolloutInstance`, its KV pool, the free list, the request model, the undo log and the
 closed-form helpers in C++, and mirrors CPython's semantics for the arithmetic its keys depend on:
 `float // float` and half-to-even `round` are reimplemented in `bindings.cc` rather than taken from
 `std`.
 
 The two engines are selected per run:
 
-- `SIMRL_BACKEND=cpp`, the default, uses `CppInstance` and `CppRequest`.
-- `native` uses `NativeInstance` and `Request`.
+- `SIMRL_BACKEND=cpp`, the default, uses `CppRolloutInstance` and `CppRequest`.
+- `native` uses `PythonRolloutInstance` and `Request`.
 - `auto` uses C++ when the module imports and no configured component is `python_engine_only`,
   otherwise Python.
 
@@ -254,7 +254,7 @@ simulation has mapped.
 `srl/forecast/` answers what a scheduling decision can know before it is made:
 
 - `drain.py` replays one instance's engine without running it and predicts when every resident
-  finishes, matching `NativeInstance`'s segment and prefill-chunk order.
+  finishes, matching `PythonRolloutInstance`'s segment and prefill-chunk order.
 - `length.py` provides the length predictors: `oracle` reads the trace's target length, and
   `noisy_oracle` perturbs it deterministically to test how much prediction error a policy survives.
 - `snapshot.py` holds the read-only instance view the forecast replays.

@@ -12,8 +12,8 @@ Usage:
 import random
 import sys
 
-from srl._engine_cpp import CppInstance, CppRequest, UnifiedRooflineCostModel
-from srl.component.rollout.engine.instance import NativeInstance
+from srl._engine_cpp import CppRolloutInstance, CppRequest, UnifiedRooflineCostModel
+from srl.component.rollout.engine.instance import PythonRolloutInstance
 from srl.component.rollout.engine.request import Request
 from srl.cost.rollout import UnifiedRoofline
 
@@ -33,14 +33,14 @@ print(f"token_budget={token_budget} max_concurrency={max_concurrency} caching={c
 
 def build(kind):
     if kind == "py":
-        inst = NativeInstance(
+        inst = PythonRolloutInstance(
             cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=1e-6, A_d=1e-7),
             token_budget=token_budget, kv_blocks=kv_blocks, block_size=16,
             max_concurrency=max_concurrency, enable_prefix_caching=caching,
         )
         make = Request
     else:
-        inst = CppInstance(
+        inst = CppRolloutInstance(
             cost=UnifiedRooflineCostModel(F=0.005, W=0.001, G=0.0001, A_p=1e-6, A_d=1e-7),
             token_budget=token_budget, kv_blocks=kv_blocks, block_size=16,
             max_concurrency=max_concurrency, enable_prefix_caching=caching,

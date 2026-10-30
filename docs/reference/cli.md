@@ -80,7 +80,7 @@ key, so it takes the `+` form shown above.
   `python_engine_only`, otherwise the Python engine. Never raises on its own account.
 
 `native`
-: Use the Python engine (`NativeInstance`).
+: Use the Python engine (`PythonRolloutInstance`).
 
 Any other value raises `ValueError`. The C++ module ships as
 `srl/_engine_cpp.cpython-312-x86_64-linux-gnu.so`, so `auto` falls back to Python on any other

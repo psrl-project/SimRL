@@ -19,7 +19,7 @@ from .request import Request
 from .undo import AttrSnapshot, Recorder, TruncateList, UndoLog
 
 if TYPE_CHECKING:
-    from .instance import NativeInstance
+    from .instance import PythonRolloutInstance
 
 _REQUEST_FIELDS = (
     "prefilled",
@@ -64,7 +64,7 @@ class InstanceSnapshot:
     log: UndoLog
 
     @classmethod
-    def capture(cls, inst: "NativeInstance") -> "InstanceSnapshot":
+    def capture(cls, inst: "PythonRolloutInstance") -> "InstanceSnapshot":
         """Open a log and register what the instance itself owns.
 
         `completed` is deliberately captured by length rather than per request.
@@ -97,7 +97,7 @@ class InstanceSnapshot:
             record_request(req, log)
         return cls(log=log)
 
-    def restore(self, inst: "NativeInstance") -> None:
+    def restore(self, inst: "PythonRolloutInstance") -> None:
         """Roll every captured value back, newest first."""
         del inst  # Every entry holds its own target.
         self.log.rollback()

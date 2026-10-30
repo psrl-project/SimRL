@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import PSRLFitted
 
 
@@ -46,8 +46,8 @@ class _RecordingCost(PSRLFitted):
         return super().decode_saturated_steps(n_d, ctxsum, k)
 
 
-def _instance(cost) -> NativeInstance:
-    inst = NativeInstance(cost, token_budget=8192, kv_blocks=4000, block_size=16, instance_id=0)
+def _instance(cost) -> PythonRolloutInstance:
+    inst = PythonRolloutInstance(cost, token_budget=8192, kv_blocks=4000, block_size=16, instance_id=0)
     for rid in range(4):
         inst.add_request(Request(rid=rid, prompt_len=256, target_len=60, v_traj=0, admit_time=0.0), 0.0)
     return inst

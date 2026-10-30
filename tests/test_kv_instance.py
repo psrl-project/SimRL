@@ -6,11 +6,11 @@ import random
 
 import pytest
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 
 
-def _inst(**kwargs) -> NativeInstance:
+def _inst(**kwargs) -> PythonRolloutInstance:
     defaults = dict(
         cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
         token_budget=8192,
@@ -18,7 +18,7 @@ def _inst(**kwargs) -> NativeInstance:
         block_size=16,
     )
     defaults.update(kwargs)
-    return NativeInstance(**defaults)
+    return PythonRolloutInstance(**defaults)
 
 
 def _req(rid: int, prompt_len: int, source_group_id: int, target_len: int = 64) -> Request:

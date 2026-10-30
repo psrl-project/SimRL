@@ -115,7 +115,7 @@ A request whose `prompt_len + target_len` could never fit the pool even when emp
 ## The closed-form exhaustion check
 
 During pure decode the engine advances whole segments in closed form, so it must know how
-many steps remain until the pool would be exhausted. `NativeInstance._kv_exhaustion_steps`
+many steps remain until the pool would be exhausted. `PythonRolloutInstance._kv_exhaustion_steps`
 answers in O(`block_size`) rather than by searching. The running batch's block growth over
 `k` steps is periodic-linear: every `block_size` steps each running request takes one more
 block, and within a period the increments are a fixed permutation determined by each

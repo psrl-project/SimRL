@@ -14,7 +14,7 @@ namespace srl::engine {
 
 // --- Constructor ---
 
-NativeInstance::NativeInstance(
+RolloutInstance::RolloutInstance(
     std::shared_ptr<RolloutCostModel> cost, int token_budget, int kv_blocks,
     int block_size, int max_running, int max_concurrency, int chunk_cap,
     int instance_id, int tp, bool reject_if_kv_full, bool reject_if_waiting,
@@ -36,7 +36,7 @@ NativeInstance::NativeInstance(
 
 // --- Public accessors ---
 
-InstanceLoad NativeInstance::get_load() const {
+InstanceLoad RolloutInstance::get_load() const {
   int total_ctx = 0;
   for (const auto& r : running_) {
     total_ctx += r->ctx();
@@ -51,14 +51,14 @@ InstanceLoad NativeInstance::get_load() const {
   };
 }
 
-int NativeInstance::committed_blocks() const {
+int RolloutInstance::committed_blocks() const {
   int committed = 0;
   for (const auto& r : waiting_) committed += r->ctx();
   for (const auto& r : running_) committed += r->ctx();
   return blocks_for(committed, block_size_);
 }
 
-double NativeInstance::step_time_delta(const RequestPtr& req) const {
+double RolloutInstance::step_time_delta(const RequestPtr& req) const {
   auto [n_d, ctxsum] = decode_batch();
   double before =
       (n_d > 0) ? cost_->step_time(n_d, 0, ctxsum, n_d) : 0.0;
@@ -68,7 +68,7 @@ double NativeInstance::step_time_delta(const RequestPtr& req) const {
 
 // --- Snapshot / undo ---
 
-void NativeInstance::save_snapshot() {
+void RolloutInstance::save_snapshot() {
   if (spare_log_) {
     log_ = std::move(spare_log_);
   } else {
@@ -105,11 +105,11 @@ void NativeInstance::save_snapshot() {
   }
 }
 
-void NativeInstance::commit_last_event() {
+void RolloutInstance::commit_last_event() {
   recycle_log();
 }
 
-void NativeInstance::undo_last_event() {
+void RolloutInstance::undo_last_event() {
   if (!log_) {
     throw std::runtime_error("No snapshot to undo.");
   }
@@ -119,7 +119,7 @@ void NativeInstance::undo_last_event() {
 
 // --- Internal helpers ---
 
-int NativeInstance::n_in_batch() const {
+int RolloutInstance::n_in_batch() const {
   int count = static_cast<int>(running_.size());
   for (const auto& r : waiting_) {
     if (r->prefilled > 0) ++count;
@@ -127,16 +127,16 @@ int NativeInstance::n_in_batch() const {
   return count;
 }
 
-bool NativeInstance::can_run_more() const {
+bool RolloutInstance::can_run_more() const {
   return max_concurrency_ < 0 ||
          static_cast<int>(running_.size()) < max_concurrency_;
 }
 
-bool NativeInstance::can_schedule_new() const {
+bool RolloutInstance::can_schedule_new() const {
   return max_concurrency_ < 0 || n_in_batch() < max_concurrency_;
 }
 
-void NativeInstance::promote_ready() {
+void RolloutInstance::promote_ready() {
   auto it = waiting_.begin();
   while (it != waiting_.end()) {
     if (!can_run_more()) break;
@@ -151,7 +151,7 @@ void NativeInstance::promote_ready() {
   }
 }
 
-int NativeInstance::apply_prefix_hit(const RequestPtr& req) {
+int RolloutInstance::apply_prefix_hit(const RequestPtr& req) {
   if (!enable_prefix_caching_ || req->prefilled > 0) return 0;
 
   auto [hit_blocks, hit_tokens] =
@@ -171,7 +171,7 @@ int NativeInstance::apply_prefix_hit(const RequestPtr& req) {
   return hit_tokens;
 }
 
-std::pair<std::vector<RequestPtr>, bool> NativeInstance::decode_running_once(
+std::pair<std::vector<RequestPtr>, bool> RolloutInstance::decode_running_once(
     int version) {
   int n_decode = std::min(static_cast<int>(running_.size()), M_);
   std::vector<RequestPtr> stepped;
@@ -212,7 +212,7 @@ std::pair<std::vector<RequestPtr>, bool> NativeInstance::decode_running_once(
   return {std::move(stepped), blocked};
 }
 
-int NativeInstance::prefill_chunk(const Request& req, int prefilled, int budget,
+int RolloutInstance::prefill_chunk(const Request& req, int prefilled, int budget,
                                  int free) const {
   int chunk = std::min(req.prompt_len + req.generated - prefilled, budget);
   if (chunk_cap_ > 0) {
@@ -228,7 +228,7 @@ int NativeInstance::prefill_chunk(const Request& req, int prefilled, int budget,
   return std::max(0, chunk);
 }
 
-std::pair<double, std::vector<RequestPtr>> NativeInstance::engine_step(
+std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
     int version) {
   int n_d = static_cast<int>(running_.size());
   int n_decode = std::min(n_d, M_);
@@ -330,14 +330,14 @@ std::pair<double, std::vector<RequestPtr>> NativeInstance::engine_step(
   return {dt, std::move(newly_done)};
 }
 
-std::pair<int, double> NativeInstance::decode_batch() const {
+std::pair<int, double> RolloutInstance::decode_batch() const {
   int n_d = static_cast<int>(running_.size());
   double ctxsum = 0;
   for (const auto& r : running_) ctxsum += r->ctx();
   return {n_d, ctxsum};
 }
 
-std::optional<int> NativeInstance::kv_exhaustion_steps() const {
+std::optional<int> RolloutInstance::kv_exhaustion_steps() const {
   int B = block_size_;
   std::vector<int> residues(B, 0);
   for (const auto& r : running_) {
@@ -371,7 +371,7 @@ std::optional<int> NativeInstance::kv_exhaustion_steps() const {
   return (best <= cap) ? std::optional<int>(best) : std::nullopt;
 }
 
-double NativeInstance::step_time_estimate() const {
+double RolloutInstance::step_time_estimate() const {
   int n_d = static_cast<int>(running_.size());
   int n_decode = std::min(n_d, M_);
   int budget = M_ - n_decode;
@@ -445,7 +445,7 @@ double NativeInstance::step_time_estimate() const {
                           prefill_ctx_sum);
 }
 
-EngineEvent NativeInstance::iteration_event(int version) {
+EngineEvent RolloutInstance::iteration_event(int version) {
   auto [dt, newly] = engine_step(version);
   t_local_ += dt;
   if (!newly.empty()) {
@@ -464,7 +464,7 @@ EngineEvent NativeInstance::iteration_event(int version) {
   return {EventKind::kIterationDone, instance_id_, t_local_, {}, {}};
 }
 
-void NativeInstance::decode_segment(int version, int k) {
+void RolloutInstance::decode_segment(int version, int k) {
   std::vector<KvBlock*> empty_hits;
   for (const auto& r : running_) {
     auto granted = log_ ? kv_.allocate(*r, k, empty_hits, *log_)
@@ -479,7 +479,7 @@ void NativeInstance::decode_segment(int version, int k) {
   }
 }
 
-EngineEvent NativeInstance::decode_segment_event(int version) {
+EngineEvent RolloutInstance::decode_segment_event(int version) {
   auto [n_d, ctxsum] = decode_batch();
   std::vector<int> remaining_vec;
   remaining_vec.reserve(running_.size());
@@ -517,7 +517,7 @@ EngineEvent NativeInstance::decode_segment_event(int version) {
 
 // --- Public interface ---
 
-std::optional<EngineEvent> NativeInstance::advance_one_event(int version) {
+std::optional<EngineEvent> RolloutInstance::advance_one_event(int version) {
   promote_ready();
   if (running_.empty() && waiting_.empty()) {
     recycle_log();
@@ -530,7 +530,7 @@ std::optional<EngineEvent> NativeInstance::advance_one_event(int version) {
   return decode_segment_event(version);
 }
 
-std::optional<EngineEvent> NativeInstance::advance_one_event_committed(
+std::optional<EngineEvent> RolloutInstance::advance_one_event_committed(
     int version) {
   recycle_log();
   promote_ready();
@@ -543,7 +543,7 @@ std::optional<EngineEvent> NativeInstance::advance_one_event_committed(
   return decode_segment_event(version);
 }
 
-NativeInstance::IterationBatch NativeInstance::advance_iterations(
+RolloutInstance::IterationBatch RolloutInstance::advance_iterations(
     int version, bool first_speculative, bool iter_speculative, bool has_top,
     double t_top, int iid_top, double deadline) {
   IterationBatch out;
@@ -568,7 +568,7 @@ NativeInstance::IterationBatch NativeInstance::advance_iterations(
   }
 }
 
-bool NativeInstance::add_request(const RequestPtr& req, double t) {
+bool RolloutInstance::add_request(const RequestPtr& req, double t) {
   int need = blocks_for(req->prompt_len + req->target_len, block_size_);
   if (need > kv_blocks_) {
     throw std::invalid_argument(
@@ -595,7 +595,7 @@ bool NativeInstance::add_request(const RequestPtr& req, double t) {
   return true;
 }
 
-std::vector<RequestPtr> NativeInstance::run_until(double t_limit, int version) {
+std::vector<RequestPtr> RolloutInstance::run_until(double t_limit, int version) {
   std::vector<RequestPtr> done;
   while (t_local_ < t_limit) {
     auto [got, reached] = advance_to(t_limit, version);
@@ -606,7 +606,7 @@ std::vector<RequestPtr> NativeInstance::run_until(double t_limit, int version) {
   return done;
 }
 
-std::tuple<std::vector<RequestPtr>, bool> NativeInstance::advance_to(
+std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
     double t_limit, int version, int max_steps) {
   std::vector<RequestPtr> done;
   int steps = 0;
@@ -695,7 +695,7 @@ std::tuple<std::vector<RequestPtr>, bool> NativeInstance::advance_to(
 
 // --- Deadlock and preemption ---
 
-bool NativeInstance::deadlocked() const {
+bool RolloutInstance::deadlocked() const {
   if (running_.empty() || free_blocks() > 0) return false;
   bool prefill_blocked = false;
   for (const auto& r : waiting_) {
@@ -708,11 +708,11 @@ bool NativeInstance::deadlocked() const {
          (prefill_blocked || static_cast<int>(running_.size()) > 1);
 }
 
-std::vector<RequestPtr> NativeInstance::preempt_for_progress() {
+std::vector<RequestPtr> RolloutInstance::preempt_for_progress() {
   return preempt_until_decodable();
 }
 
-std::vector<RequestPtr> NativeInstance::retire(
+std::vector<RequestPtr> RolloutInstance::retire(
     const std::vector<RequestPtr>& reqs) {
   std::vector<RequestPtr> out;
   for (const auto& r : reqs) {
@@ -733,7 +733,7 @@ std::vector<RequestPtr> NativeInstance::retire(
   return out;
 }
 
-RequestPtr NativeInstance::preempt_one(RequestPtr victim) {
+RequestPtr RolloutInstance::preempt_one(RequestPtr victim) {
   if (running_.empty()) return nullptr;
   if (!victim) {
     victim = running_.back();
@@ -756,7 +756,7 @@ RequestPtr NativeInstance::preempt_one(RequestPtr victim) {
   return victim;
 }
 
-std::vector<RequestPtr> NativeInstance::preempt_until_decodable() {
+std::vector<RequestPtr> RolloutInstance::preempt_until_decodable() {
   std::vector<RequestPtr> evicted;
   while (!running_.empty()) {
     int needed = 0;
@@ -795,7 +795,7 @@ std::vector<RequestPtr> NativeInstance::preempt_until_decodable() {
   return evicted;
 }
 
-RequestPtr NativeInstance::pick_victim(
+RequestPtr RolloutInstance::pick_victim(
     const std::vector<RequestPtr>& victims) const {
   if (eviction_) {
     RequestPtr chosen = eviction_(victims, t_local_);
@@ -810,7 +810,7 @@ RequestPtr NativeInstance::pick_victim(
       });
 }
 
-void NativeInstance::release(const RequestPtr& req, bool keep_tokens) {
+void RolloutInstance::release(const RequestPtr& req, bool keep_tokens) {
   req->num_aborts += 1;
   if (keep_tokens) {
     req->reprefill_tokens += req->ctx();
@@ -823,7 +823,7 @@ void NativeInstance::release(const RequestPtr& req, bool keep_tokens) {
   req->prefilled = 0;
 }
 
-std::vector<RequestPtr> NativeInstance::abort_all(bool requeue) {
+std::vector<RequestPtr> RolloutInstance::abort_all(bool requeue) {
   std::vector<RequestPtr> aborted;
   aborted.reserve(running_.size() + waiting_.size());
   for (const auto& r : running_) aborted.push_back(r);
@@ -846,7 +846,7 @@ std::vector<RequestPtr> NativeInstance::abort_all(bool requeue) {
   return aborted;
 }
 
-std::vector<RequestPtr> NativeInstance::cancel(
+std::vector<RequestPtr> RolloutInstance::cancel(
     const std::vector<RequestPtr>& reqs, bool keep_tokens, bool requeue) {
   std::vector<RequestPtr> canceled;
   for (const auto& r : reqs) {

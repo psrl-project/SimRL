@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import pytest
 from psrl.workers.ps.staleness import BufferView, InventorySnapshot
 
-from srl.component.rollout.engine import NativeInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 from srl.forecast import (
     Arrival,
@@ -41,12 +41,12 @@ def cost() -> UnifiedRoofline:
 
 
 class Engine:
-    """One `NativeInstance` with the driving helpers this module shares."""
+    """One `PythonRolloutInstance` with the driving helpers this module shares."""
 
     def __init__(self, cost_model, *, kv_blocks: int = BIG_POOL) -> None:
         self.cost = cost_model
         self.requests: list[Request] = []
-        self.inst = NativeInstance(
+        self.inst = PythonRolloutInstance(
             cost_model, token_budget=BUDGET, kv_blocks=kv_blocks, block_size=BLOCK, instance_id=0
         )
 
