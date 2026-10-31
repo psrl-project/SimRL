@@ -1894,29 +1894,49 @@ Append to the figure script:
 ```python
 VERL_REAL = SIMRL / 'outputs/simulate/verl_aligned_drop_real'
 VERL_SIM = SIMRL / 'outputs/simulate/verl_aligned'
+# Both runs carry an `instance` stream per rollout instance, and only these
+# keys are common to the real and the simulated side: t, instance_id,
+# num_running_reqs, num_waiting_reqs, kv_cache_usage. The real run has no
+# `gateway` or `request` stream at all -- its telemetry was converted from
+# verl's own sink -- so the instance stream is the only shared basis for this
+# comparison, and it is what the original figures plotted.
+VERL_INSTANCES = (0, 1)
+
+
+def instance_series(root, instance_id):
+    """`(t, running, kv_util)` for one rollout instance."""
+    ts, running, kv = [], [], []
+    for row in JsonlStore(Path(root) / 'logs').iter(f'instance/{instance_id}'):
+        ts.append(row['t'])
+        running.append(row.get('num_running_reqs') or 0)
+        kv.append(row.get('kv_cache_usage') or 0.0)
+    return ts, running, kv
 
 
 @figure('verl_alignment')
 def verl_alignment():
     """Real verl separate_async against SimRL, same run, same 5 steps."""
-    c = canvas('verl_alignment', 1280, 980, '实验 00 / 模拟器对齐',
+    c = canvas('verl_alignment', 1280, 1060, '实验 00 / 模拟器对齐',
                '真实 verl 运行与 SimRL 模拟的 instance 负载',
                'Qwen3-8B · H20 · 训练 TP2/PP3/DP1 · rollout 2×TP1 · batch 32 组 · 5 个训练步')
     fig = fig_for(c)
-    for idx, (root, title) in enumerate(((VERL_REAL, '真实 verl'), (VERL_SIM, 'SimRL 模拟'))):
-        ax = axes_at(fig, c, 110, 250 + idx * 340, 1060, 290)
-        ts, running = [], []
-        for row in JsonlStore(root / 'logs').iter('gateway'):
-            ts.append(row['t'])
-            running.append(row.get('running_request_num') or 0)
-        ax.plot(ts, running, color=TEAL if idx else BLUE, linewidth=1.4)
+    for row_idx, (root, title, color) in enumerate((
+            (VERL_REAL, '真实 verl', BLUE),
+            (VERL_SIM, 'SimRL 模拟', TEAL))):
+        ax = axes_at(fig, c, 120, 250 + row_idx * 370, 1040, 320)
+        for inst in VERL_INSTANCES:
+            ts, running, _ = instance_series(root, inst)
+            ax.plot(ts, running, color=color, linewidth=1.2,
+                    alpha=1.0 if inst == 0 else .55,
+                    label=f'instance {inst}')
         ax.set_ylabel('在途请求数', fontsize=21)
         ax.set_title(title, fontsize=24, loc='left', color=INK)
-        if idx:
+        ax.legend(fontsize=17, frameon=False, loc='upper right')
+        if row_idx == 1:
             ax.set_xlabel('wall-clock 时间 (s)', fontsize=22)
     embed_plot(c, fig)
     foot(c, ['此图使用真实 verl run 自身的配置：batch 32 组、response 上限 10240，与后文实验的 regime 不同',
-             'srl-compare 一致性见正文；rollout 与 staleness 的数值才是本文的论断'])
+             '两侧均取自各自的 instance 流；真实 run 没有 gateway/request 流，因此只比较二者共有的在途请求数'])
     return c
 ```
 
