@@ -2082,7 +2082,7 @@ def make_sweep_figure(name, preset, number, title, knob_caption):
         assert panels, f'No usable points for {preset}.'
         width = 1280 if len(panels) == 1 else min(2600, 620 * len(panels))
         c = canvas(f'sweep_{name}', width, 900, number, title,
-                   f'横轴：{knob_caption} · 柱高为全量生成吞吐，蓝色为有效吞吐')
+                   f'横轴：{knob_caption} · 柱高为全量生成吞吐，实色分层为有效吞吐')
         fig = fig_for(c)
         span = (c.logical_w - 230) / len(panels)
         for idx, (panel, points) in enumerate(sorted(panels.items())):
@@ -2091,7 +2091,7 @@ def make_sweep_figure(name, preset, number, title, knob_caption):
             if panel:
                 ax.set_title(panel, fontsize=22, loc='left', color=MUTED)
         embed_plot(c, fig)
-        foot(c, ['柱高 = 全量生成吞吐；蓝色分层 = 按实际 staleness 的有效吞吐；阴影 = 生成后被丢弃',
+        foot(c, ['柱高 = 全量生成吞吐；实色分层 = 按实际 staleness 的有效吞吐；阴影 = 生成后被丢弃',
                  '橙线 = 该次运行实际达到的最大 staleness（右轴）；红叉 = 实际 staleness 超过该旋钮自身设计的上限'])
         return c
     FIGURES[name] = draw
