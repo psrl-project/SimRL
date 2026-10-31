@@ -1019,13 +1019,37 @@ class TestTRLAdmissionFreesOnCompletion:
 
 
 
+def _advance_ship_index(policy: PrimeRLPolicy, batch_size: int, windows: int) -> None:
+    """Admit and complete filler groups until `_ship_index` advances by `windows`.
+
+    Drives the counter through the public `on_admit`/`on_group_complete` hooks
+    rather than poking it directly, the same way a real cohort of fast
+    completions would advance real prime-rl's `progress.step`.
+    """
+    st = SimState(batch_size=batch_size, group_size=1, train_version=0)
+    for offset in range(windows * batch_size):
+        group = _req_group(90000 + offset)
+        policy.on_admit(group, st)
+        policy.on_group_complete(group, st)
+
+
 class TestPrimeRLAdmission:
-    def test_dispatch_lag_gate_closes_once_the_lookahead_is_exhausted(self) -> None:
-        policy = PrimeRLPolicy(target_lag=1, max_inflight=100)
+    def test_ship_lag_gate_closes_once_the_lookahead_is_exhausted(self) -> None:
+        """The gate now keys on `_ship_index`, prime-rl's `progress.step - 1`
+        analog, which only advances once a full window of groups has
+        *completed*, not merely been admitted. A full cohort admitted but
+        still generating must not close the gate on its own."""
+        policy = PrimeRLPolicy(target_lag=1, max_inflight=100, min_inflight=100)
         st = SimState(batch_size=2, group_size=1, train_version=0)
         for group_id in range(2):
             policy.on_admit(_req_group(group_id), st)
-        # One full cohort admitted. dispatch_index is now 1, equal to train_version(0) + target_lag(1).
+        assert policy.admit_quota(st) > 0, "admission alone must not advance the ship index"
+
+        _advance_ship_index(policy, batch_size=2, windows=1)
+        assert policy.admit_quota(st) > 0, "lead(1) is not yet past target_lag(1)"
+
+        _advance_ship_index(policy, batch_size=2, windows=1)
+        # ship_index is now 2, lead over train_version(0) is 2, past target_lag(1).
         assert policy.admit_quota(st) == 0
 
     def test_inflight_cap_closes_independent_of_dispatch_lag(self) -> None:
@@ -1040,6 +1064,63 @@ class TestPrimeRLAdmission:
     def test_unknown_action_raises_a_readable_error(self) -> None:
         with pytest.raises(ValueError, match="Unknown action 'bogus'"):
             PrimeRLPolicy(action="bogus")
+
+
+class TestPrimeRLConcurrencyRamp:
+    """`max_inflight` is a ceiling on an adaptive cap, not a size granted at
+    t=0 -- real prime-rl's `ConcurrencyConfig` defaults `min_inflight=1` and
+    `max_inflight=1024`, so a fresh orchestrator starts near the floor and
+    grows the cap by at most `TURNOVER_GROWTH_MAX` per pool turnover, never
+    admitting anywhere near the ceiling immediately."""
+
+    def test_default_min_inflight_starts_the_ramp_at_the_real_floor(self) -> None:
+        policy = PrimeRLPolicy(max_inflight=1024)
+        st = SimState(batch_size=1, group_size=1, train_version=0)
+        assert policy.admit_quota(st) == 1, (
+            "min_inflight defaults to 1, matching ConcurrencyConfig's own default -- "
+            "the ceiling (1024) must not be granted in full at t=0."
+        )
+
+    def test_the_cap_grows_after_completions_but_stays_below_the_ceiling_early_on(self) -> None:
+        policy = PrimeRLPolicy(max_off_policy_steps=8, max_inflight=1024, target_lag=100)
+        st = SimState(batch_size=64, group_size=1, train_version=0)
+        for group_id in range(20):
+            group = _req_group(group_id)
+            policy.on_admit(group, st)
+            policy.on_group_complete(group, st)
+        assert 1 < policy._ramp_cap < 1024, (
+            "twenty clean completions should have grown the cap off the floor, "
+            "but nowhere close to the 1024 ceiling."
+        )
+
+    def test_min_inflight_equal_to_max_inflight_recovers_the_old_flat_cap(self) -> None:
+        policy = PrimeRLPolicy(max_inflight=50, min_inflight=50)
+        st = SimState(batch_size=1, group_size=1, train_version=0)
+        assert policy.admit_quota(st) == 50, (
+            "the documented escape hatch (min_inflight = max_inflight) must still "
+            "grant the full ceiling immediately, for configs that want fixed concurrency."
+        )
+
+    def test_real_default_config_does_not_livelock(self) -> None:
+        """The config the user pointed at: `max_off_policy_steps=8`,
+        `max_inflight=1024`, `target_lag=1` are all real prime-rl defaults,
+        unmodified. If this livelocks, the policy -- not the user's choice of
+        `max_inflight` -- is wrong."""
+        workload = GroupedWorkload.from_lengths([150], [3000] + [50] * 15)
+        cfg = SimConfig(
+            batch_size=2, n_versions=6, workload=workload, ingress_window_groups=4, staleness_horizon=8
+        )
+        policy = PrimeRLPolicy()
+        sim = Simulator(
+            rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
+            training_cost=TrainingCostModel(FixedTrainingLatency(0.1), FixedTrainingMemory(0)),
+            policy=policy,
+            cfg=cfg,
+        )
+        result = sim.run()
+
+        assert not result.livelocked
+        assert result.versions_done == 6
 
 
 class TestPrimeRLAdmissionFreesOnCompletion:
@@ -1068,14 +1149,16 @@ class TestPrimeRLAdmissionFreesOnCompletion:
 class TestPrimeRLBatchAttempt:
     """The ready-pool sweep (`VersionWindow`) now runs live, immediately
     before every batch-assembly attempt, via `on_batch_attempt` -- not a
-    periodic publish-triggered sweep. Matches real prime-rl's
-    `TrainSink.take_batch()`, which calls `self._drop_stale()` right before
-    assembling the batch, every single attempt."""
+    periodic publish-triggered sweep, and it keys on the live `_ship_index`,
+    not `train_version`. Matches real prime-rl's `TrainSink.take_batch()`,
+    which calls `self._drop_stale()` right before assembling the batch using
+    `min_fresh_version(progress.step, max_off_policy_steps)`."""
 
     def test_a_group_that_completes_already_stale_is_evicted(self) -> None:
         policy = PrimeRLPolicy(max_off_policy_steps=2, max_inflight=100, target_lag=100)
+        _advance_ship_index(policy, batch_size=2, windows=3)
         stale = _group_view(group_id=1, admit_version=0, status="done")
-        st = SimState(train_version=3, groups=(stale,))  # 3-0=3 > 2
+        st = SimState(groups=(stale,))  # ship_index(3) - 0 = 3 > 2
 
         cancels = policy.on_batch_attempt(st)
 
@@ -1084,16 +1167,18 @@ class TestPrimeRLBatchAttempt:
 
     def test_a_group_within_budget_is_not_evicted(self) -> None:
         policy = PrimeRLPolicy(max_off_policy_steps=2, max_inflight=100, target_lag=100)
+        _advance_ship_index(policy, batch_size=2, windows=2)
         fresh = _group_view(group_id=1, admit_version=0, status="done")
-        st = SimState(train_version=2, groups=(fresh,))  # 2-0=2, not > 2
+        st = SimState(groups=(fresh,))  # ship_index(2) - 0 = 2, not > 2
 
         assert policy.on_batch_attempt(st) == []
         assert policy.gc_dropped == 0
 
     def test_running_groups_are_not_touched_here_thats_l2s_job_in_on_publish(self) -> None:
         policy = PrimeRLPolicy(max_off_policy_steps=0, max_inflight=100, target_lag=100)
+        _advance_ship_index(policy, batch_size=2, windows=5)
         running = _group_view(group_id=1, admit_version=0, status="running")
-        st = SimState(train_version=10, groups=(running,))
+        st = SimState(groups=(running,))
 
         assert policy.on_batch_attempt(st) == [], (
             "on_batch_attempt only sweeps the ready pool (VersionWindow filters "
@@ -1110,20 +1195,23 @@ class TestPrimeRLPublishDoesNotDoubleFreeACompletedSlot:
     gets this right by checking each cancelled group's actual status."""
 
     def test_a_done_groups_slot_is_not_freed_twice(self) -> None:
-        policy = PrimeRLPolicy(max_off_policy_steps=1, max_inflight=10, target_lag=100)
+        policy = PrimeRLPolicy(max_off_policy_steps=1, max_inflight=10, min_inflight=10, target_lag=100)
         st0 = SimState(batch_size=2, group_size=1, train_version=0)
         group = _req_group(1)  # v_traj=0
         policy.on_admit(group, st0)
         assert policy.admit_quota(st0) == 9
 
-        # Completes within budget at train_version=0: kept, slot freed here.
-        action = policy.on_group_complete(group, SimState(batch_size=2, group_size=1, train_version=0))
+        # Completes immediately: kept, slot freed here, folded into the window currently collecting.
+        action = policy.on_group_complete(group, st0)
         assert action == CompleteAction.KEEP
 
-        # Publish v=2: the group is status=="done" and 2-0=2 > threshold(1),
-        # so VersionWindow's sweep cancels it -- its slot was already freed.
+        # Two more windows ship behind it: ship_index(2) - admit_version(0) = 2 > threshold(1).
+        _advance_ship_index(policy, batch_size=2, windows=2)
+
+        # The group is status=="done" and past the ship-lag threshold, so
+        # VersionWindow's sweep cancels it -- its slot was already freed.
         done_view = _group_view(1, admit_version=0, status="done")
-        cancels = policy.on_publish(2, SimState(train_version=2, groups=(done_view,)))
+        cancels = policy.on_publish(2, SimState(groups=(done_view,)))
         assert {c.group_id for c in cancels} == {1}
 
         # _inflight_groups must not have gone negative from a double free.
@@ -1159,8 +1247,11 @@ class TestPrimeRLPublish:
         st = SimState(batch_size=1, group_size=1, train_version=0)
         policy.on_admit(_req_group(0), st)
 
+        # One window ships behind it: ship_index(1) - admit_version(0) = 1 > threshold(0).
+        _advance_ship_index(policy, batch_size=1, windows=1)
+
         stale_running = _group_view(group_id=0, admit_version=0, status="running")
-        cancels = policy.on_publish(1, SimState(groups=(stale_running,), train_version=1))
+        cancels = policy.on_publish(1, SimState(groups=(stale_running,)))
 
         assert cancels == [Cancel(0, CancelAction.REPLACE)], (
             "pause_mode=in_place leaves this as the only interrupt path; real prime-rl "
@@ -1183,12 +1274,20 @@ class _FirstCancelObservingPolicy(PrimeRLPolicy):
 
 
 class TestPrimeRLIntegration:
-    def test_a_straggler_is_cancelled_at_v1_and_nothing_stale_is_ever_trained(self) -> None:
+    def test_a_straggler_is_eventually_cancelled_and_training_never_exceeds_the_horizon(self) -> None:
+        """`max_off_policy_steps=0` is no longer a usable configuration under
+        the ship-index model: `min_fresh_version(step, 0) = step - 1` makes
+        the very first ever shipped window already one step stale by the
+        time it is checked, the same conclusion real prime-rl's own formula
+        reaches, so this run uses the smallest horizon that can actually
+        bootstrap (2) instead of the old 0."""
         workload = GroupedWorkload.from_lengths([150], [3000] + [50] * 15)
         cfg = SimConfig(
-            batch_size=2, n_versions=20, workload=workload, ingress_window_groups=20, staleness_horizon=0
+            batch_size=2, n_versions=6, workload=workload, ingress_window_groups=4, staleness_horizon=2
         )
-        policy = _FirstCancelObservingPolicy(max_off_policy_steps=0, max_inflight=20, target_lag=100)
+        policy = _FirstCancelObservingPolicy(
+            max_off_policy_steps=2, max_inflight=4, min_inflight=4, target_lag=100
+        )
         sim = Simulator(
             rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
             training_cost=TrainingCostModel(FixedTrainingLatency(0.1), FixedTrainingMemory(0)),
@@ -1197,15 +1296,50 @@ class TestPrimeRLIntegration:
         )
         result = sim.run()
 
-        # The runtime cancel now defaults to action="replace" (matching the
+        # The runtime cancel defaults to action="replace" (matching the
         # ready-pool sweep's own refill=True), so repeatedly cancelling this
-        # straggler backfills the pool instead of draining it: the run
-        # reaches all 20 steps rather than exhausting admission early.
+        # straggler backfills the pool instead of draining it.
         assert not result.livelocked
-        assert result.versions_done == 20
-        assert policy.first_cancel_version == 1, "a straggler admitted at v0 is stale the moment v1 publishes."
+        assert result.versions_done == 6
+        assert policy.first_cancel_version is not None, "the straggler is eventually caught by the ship-lag floor."
         assert policy.gc_dropped > 0
-        assert all(req.staleness_true() <= 0 for req in result.consumed), (
-            "S=0 tolerates zero lag: every trained request's earliest token is at the version it was trained under."
+        assert all(req.staleness_true() <= 2 for req in result.consumed), (
+            "max_off_policy_steps(2) bounds every trained request's own staleness."
         )
         assert result.staleness_report().strict is True
+
+    def test_a_straggler_is_cancelled_by_max_off_policy_steps_even_at_target_lag_one(self) -> None:
+        """Before the ship-index fix, `admit_quota` gated on `_dispatch_index`
+        vs `train_version`, which at `target_lag=1` forced strict single-cohort
+        serialization: a cohort's own staleness relative to `train_version`
+        could never exceed `target_lag`, so `max_off_policy_steps` had nothing
+        left to ever catch. Here a fast cohort (target_len=50) and a slow
+        straggler (target_len=3000) are dispatched close together, and the
+        fast cohort keeps shipping windows while the straggler is still
+        generating, so the straggler can now fall more than
+        `max_off_policy_steps` ship-windows behind and get cancelled, even
+        though `target_lag` is the real default of 1."""
+        workload = GroupedWorkload.from_lengths([150], [3000] + [50] * 15)
+        cfg = SimConfig(
+            batch_size=2,
+            n_versions=6,
+            workload=workload,
+            ingress_window_groups=4,
+            staleness_horizon=2,
+        )
+        policy = PrimeRLPolicy(max_off_policy_steps=2, max_inflight=4, min_inflight=4, target_lag=1)
+        sim = Simulator(
+            rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
+            training_cost=TrainingCostModel(FixedTrainingLatency(0.1), FixedTrainingMemory(0)),
+            policy=policy,
+            cfg=cfg,
+        )
+        result = sim.run()
+
+        assert not result.livelocked
+        assert result.versions_done == 6
+        assert policy.gc_dropped > 0, (
+            "target_lag=1 must still let the straggler's own staleness exceed "
+            "max_off_policy_steps now that admission no longer serializes to one "
+            "dispatched cohort in flight at a time."
+        )

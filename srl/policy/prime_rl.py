@@ -6,23 +6,58 @@ from ..component.rollout.engine import Request
 from .base import Cancel, CancelAction, CompleteAction, PauseMode, PolicyContext, SimState, StalenessPolicy
 from .rules import FIFO, CancelBelowVersion, VersionWindow
 
+TURNOVER_GROWTH_MAX = 1.2
+"""Cap growth per full pool turnover, matching real prime-rl's
+`ConcurrencyController.TURNOVER_GROWTH_MAX`. Real growth also tapers with
+observed GPU-KV usage down to this ceiling at zero pressure; `SimState`
+carries no KV/queue/preemption signal for any policy in this simulator, so
+this is the one point on that curve reproducible here, applied unconditionally."""
+
 
 class PrimeRLPolicy(StalenessPolicy):
     """
-    prime-rl's continuous rollout loop: a flat inflight cap and a
-    dispatch-lag gate bound admission, independent of the staleness window
-    itself. Generation is never interrupted by a weight publish except for
-    groups the staleness window actually cancels, matching prime-rl's design
-    goal of decoupling generation from training syncs.
+    prime-rl's continuous rollout loop: an inflight cap and a ship-lag gate
+    bound admission, independent of the staleness window itself. Generation
+    is never interrupted by a weight publish except for groups the staleness
+    window actually cancels, matching prime-rl's design goal of decoupling
+    generation from training syncs.
+
+    The inflight cap itself ramps rather than snapping to `max_inflight`
+    immediately, matching real prime-rl's `ConcurrencyController`: real
+    `max_inflight` (default 1024) is a ceiling on an adaptive cap that starts
+    at `initial_inflight` (a pessimistic KV-derived bound when unset, never
+    the ceiling itself) and grows multiplicatively, at most `TURNOVER_GROWTH_MAX`
+    per full pool turnover. A policy that instead grants the full ceiling at
+    t=0 admits a synchronized wave of same-version groups that has no analog
+    in the real system, which never reaches that scale before its own
+    staleness or dispatch-lag gate would have already throttled it. Set
+    `min_inflight = max_inflight` to recover the old flat-cap behavior, the
+    same escape hatch `ConcurrencyConfig` itself documents.
+
+    `_ship_index` is this policy's own analog of real prime-rl's
+    `progress.step - 1`: the count of batch windows that have finished
+    collecting `batch_size` completed groups and shipped, advanced in
+    `on_group_complete` the instant a group lands in whichever window is
+    currently collecting, independent of whether training has consumed any
+    earlier shipped window. `admit_quota` gates on this counter's lead over
+    `train_version`, not on whether the single most recent cohort finished
+    training, so multiple cohorts generate concurrently: one admitted
+    window can still be generating while an earlier one has already shipped
+    and is waiting in `ready_groups`, exactly the overlap real prime-rl's
+    `update_dispatch_gate` (`lead = (progress.step - 1) - policy.version`)
+    allows.
 
     `max_inflight` bounds concurrent generation, not buffer residency: a
     slot frees the moment a task finishes generating, whatever its eventual
     staleness verdict ("有空位才继续准入，生成完成后再释放"), so new work is
     admitted without waiting on training to consume this one.
 
-    prime-rl has two genuinely separate staleness mechanisms, not one:
-    `on_version_pending` cancels still-generating groups too far behind a
-    newly published version (L2, kept here in `on_publish`). `_drop_stale`
+    prime-rl has two genuinely separate staleness mechanisms, not one, and
+    both key on `_ship_index` rather than `train_version`, matching real
+    `on_version_pending` and `TrainSink._drop_stale`, which both compute
+    `min_fresh_version(progress.step, max_off_policy_steps)`.
+    `on_version_pending` cancels still-generating groups too far behind the
+    live ship index (L2, kept here in `on_publish`). `_drop_stale`
     re-checks the ready pool immediately before it assembles a training
     batch (L3, `TrainSink.take_batch()` calls it right before selecting) --
     not on a publish timer decoupled from consumption. `on_batch_attempt`
@@ -41,14 +76,18 @@ class PrimeRLPolicy(StalenessPolicy):
         self,
         max_off_policy_steps: int = 8,
         max_inflight: int = 1024,
+        min_inflight: int = 1,
         target_lag: int = 1,
         action: str = "replace",
     ):
         assert max_off_policy_steps >= 0, "max_off_policy_steps must be >= 0."
         assert max_inflight > 0, "max_inflight must be > 0."
+        assert min_inflight > 0, "min_inflight must be > 0."
+        assert min_inflight <= max_inflight, "min_inflight must not exceed max_inflight."
         assert target_lag >= 0, "target_lag must be >= 0."
         self.max_off_policy_steps = max_off_policy_steps
         self.max_inflight = max_inflight
+        self.min_inflight = min_inflight
         self.target_lag = target_lag
         try:
             cancel_action = CancelAction[action.upper()]
@@ -59,25 +98,23 @@ class PrimeRLPolicy(StalenessPolicy):
         self._runtime_cancel = CancelBelowVersion(horizon=max_off_policy_steps, action=cancel_action)
         self._window = VersionWindow(threshold=max_off_policy_steps, refill=True)
 
-        self._dispatch_index = 0
-        self._admitted_in_cohort = 0
+        self._ship_index = 0
+        self._window_fill = 0
         self._inflight_groups = 0
+        self._ramp_cap = float(min_inflight)
         self.gc_dropped = 0
 
     def admit_quota(self, st: SimState) -> int:
-        if self._inflight_groups >= self.max_inflight:
+        cap = int(self._ramp_cap)
+        if self._inflight_groups >= cap:
             return 0
-        if self._dispatch_index >= st.train_version + self.target_lag:
+        if self._ship_index - st.train_version > self.target_lag:
             return 0
-        room = self.max_inflight - self._inflight_groups
+        room = cap - self._inflight_groups
         return max(0, room) * st.group_size
 
     def on_admit(self, group: list[Request], st: SimState) -> None:
         self._inflight_groups += 1
-        self._admitted_in_cohort += 1
-        if self._admitted_in_cohort >= st.batch_size:
-            self._dispatch_index += 1
-            self._admitted_in_cohort = 0
 
     def on_group_complete(self, group: list[Request], st: SimState) -> CompleteAction:
         # Generation concurrency frees the instant a task finishes, whatever
@@ -85,6 +122,22 @@ class PrimeRLPolicy(StalenessPolicy):
         # verl_v1's admission bookkeeping. Staleness itself is checked later,
         # live, by `on_batch_attempt`.
         self._inflight_groups -= 1
+        if self._ramp_cap < self.max_inflight:
+            # Real `record_episode`: the dispatcher already released this
+            # permit before the hook fires, so add it back -- the binding
+            # check (there, `inflight >= 0.9 * cap`; here, the ramp simply
+            # keeps climbing until it hits `max_inflight`) needs the
+            # completing unit counted.
+            fraction = 1 / (self._inflight_groups + 1)
+            self._ramp_cap = min(self.max_inflight, self._ramp_cap * TURNOVER_GROWTH_MAX**fraction)
+        # The completing group joins whichever window is currently
+        # collecting, not a window fixed at its own dispatch time. A full
+        # window ships immediately, advancing the counter `admit_quota` and
+        # the L2/L3 staleness floor both read.
+        self._window_fill += 1
+        if self._window_fill >= st.batch_size:
+            self._ship_index += 1
+            self._window_fill = 0
         return CompleteAction.KEEP
 
     def peek_batch(self, st: SimState) -> list[Request] | None:
@@ -97,11 +150,11 @@ class PrimeRLPolicy(StalenessPolicy):
         return self.peek_batch(st)
 
     def on_publish(self, new_version: int, st: SimState) -> list[Cancel]:
-        # L2 only: cancel still-generating groups too far behind the newly
-        # published version. L3 (the ready-pool sweep) now runs live, in
+        # L2 only: cancel still-generating groups too far behind the live
+        # ship index. L3 (the ready-pool sweep) now runs live, in
         # `on_batch_attempt`, not here.
         ctx = PolicyContext(state=st)
-        cancels = self._runtime_cancel.on_publish(ctx, new_version)
+        cancels = self._runtime_cancel.on_publish(ctx, self._ship_index)
         # A done group already freed its slot at its own `on_group_complete`;
         # only a still-generating group cancelled here needs it freed now.
         # `CancelBelowVersion` has no status filter of its own, so this guard
@@ -114,7 +167,7 @@ class PrimeRLPolicy(StalenessPolicy):
         return cancels
 
     def on_batch_attempt(self, st: SimState) -> list[Cancel]:
-        cancels = self._window.on_publish(PolicyContext(state=st), st.train_version)
+        cancels = self._window.on_publish(PolicyContext(state=st), self._ship_index)
         self.gc_dropped += len(cancels)
         return cancels
 

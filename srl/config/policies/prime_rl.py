@@ -14,6 +14,7 @@ class PrimeRLPolicyConfig:
     name: str = "prime_rl"
     max_off_policy_steps: int = 8
     max_inflight: int = 1024
+    min_inflight: int = 1
     target_lag: int = 1
     action: str = "replace"
 
@@ -21,6 +22,7 @@ class PrimeRLPolicyConfig:
         policy = PrimeRLPolicy(
             max_off_policy_steps=self.max_off_policy_steps,
             max_inflight=self.max_inflight,
+            min_inflight=self.min_inflight,
             target_lag=self.target_lag,
             action=self.action,
         )
