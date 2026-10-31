@@ -21,7 +21,8 @@
 - **Test assertions carry the observed value:** `assert x == y, f"Got {x!r}."` — the convention in `tests/test_diagnosis_staleness.py`.
 - **PSRL appears nowhere** in Part II or Part III. It is not introduced until post 3.
 - **`JsonlStore` takes the directory that holds the `.jsonl` files, so a finished run is `JsonlStore(run_dir / "logs")`, never `JsonlStore(run_dir)`.** Passing the run root instead silently `mkdir`s an empty directory and then raises a misleading "no consumed trajectories". This matches `srl/cli/staleness_plot.py` and `examples/simulate/staleness_post3/plot_comparison_throughput.py`.
-- **Every simulation runs from a pinned worktree, not the working tree.** A concurrent session commits to this branch, including to `srl/cli/main.py`, which every run goes through. A commit landing mid-sweep does not reliably break the sweep -- it can silently mix two code versions across points inside one comparison, and the harness's own gate watches only the engine `.so` md5, so it would not see a Python-side change at all. Task 5 builds `examples/simulate/staleness_throughput/pin_worktree.sh` for this; Tasks 5, 7, 8 and 11 run from its output.
+- **Every simulation runs from a pinned worktree, not the working tree.** A concurrent session commits to this branch, including to `srl/cli/main.py`, which every run goes through. A commit landing mid-sweep does not reliably break the sweep -- it can silently mix two code versions across points inside one comparison, and the harness's own gate watches only the engine `.so` md5, so it would not see a Python-side change at all. `examples/simulate/staleness_throughput/pin_worktree.sh` creates it; Tasks 5, 7, 8 and 11 run from its output.
+- **Pinning forces a commit-then-run order, and figures come back by hand.** A worktree at `HEAD` contains only committed work, so any grid, cap rule or driver a sweep depends on must be committed *before* the sweep runs, not after it. And `sweep.sh` writes its figure to `<its own checkout>/examples/simulate/staleness_throughput/<preset>/figures/`, which inside the worktree is not the path under review. So each sweep task's shape is: commit the code, pin, run the sweep, copy the figures back into the main checkout, commit the figures as a second commit. Run *data* needs no copying -- `RUN_BASE` resolves under the symlinked `outputs/`, so it lands in the main tree already.
 - **Figure output triple:** every blog figure writes `<name>-blog.png`, `<name>-blog.svg` (text as paths), `<name>-blog.editable.svg`, into `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/`.
 
 ### Canonical simulation env
@@ -826,6 +827,13 @@ source examples/simulate/staleness_throughput/blog_part2.env
 
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_weight_fifo 2>&1 | tail -15
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_ready_first 2>&1 | tail -15
+
+# The figures were written inside the pinned checkout. Bring them back.
+MAIN=/apdcephfs_zwfy/share_303760348/lhy/SimRL
+for preset in nemo_rl_weight_fifo nemo_rl_ready_first; do
+    cp examples/simulate/staleness_throughput/${preset}/figures/staleness_throughput.{png,svg} \
+       "${MAIN}/examples/simulate/staleness_throughput/${preset}/figures/"
+done
 ```
 
 Expected: both print five `[run]` lines, then a per-point table with `span`, `tok/s`, `waste%` and a staleness spread, and write `figures/staleness_throughput.png` plus `.svg`. Neither may report `FAILED` or a consumption-gate error. Every point must consume `BATCH_SIZE * GROUP_SIZE * N_VERSIONS = 16*8*10 = 1280` trajectories.
@@ -949,6 +957,13 @@ cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness
 source examples/simulate/staleness_throughput/blog_part2.env
 
 bash examples/simulate/staleness_throughput/run_all.sh 2>&1 | tee /tmp/task7_run_all.log | tail -30
+
+# Figures were written inside the pinned checkout. Bring every preset's back.
+MAIN=/apdcephfs_zwfy/share_303760348/lhy/SimRL
+for d in examples/simulate/staleness_throughput/*/figures; do
+    [[ -f "${d}/staleness_throughput.png" ]] || continue
+    cp "${d}"/staleness_throughput.{png,svg} "${MAIN}/${d}/"
+done
 ```
 
 Expected: a `================ summary ================` block listing every preset as `ok`. At ~10s per point and `MAX_PARALLEL=16` this is minutes, not hours.
