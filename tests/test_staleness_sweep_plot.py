@@ -160,7 +160,6 @@ def test_a_mixed_empty_and_nonempty_panel_set_is_refused(tmp_path):
         plot_staleness_throughput(panels, primary_label="k", out_path=tmp_path / "x.png")
 
 
-
 def test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules():
     """A label absent from _CAP_RULES silently disables the exceedance marker."""
     # weight_fifo filters by version at sampling, so its knob is a real ceiling.

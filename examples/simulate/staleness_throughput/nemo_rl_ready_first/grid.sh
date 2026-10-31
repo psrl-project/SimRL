@@ -6,6 +6,8 @@
 # the achieved staleness so the figure marks the overshoot, as it does for the
 # other L1-only axes.
 #
+# 0 is excluded on the same gate-never-opens floor as the rest of the ladder.
+#
 # This is the rung that shows what an L1-only bound does, inside a system
 # whose other samplers add L3 and L2 on top of exactly this admission code.
 PRESET=nemo_rl

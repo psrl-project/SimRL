@@ -4,9 +4,10 @@ One bar per knob setting. The bar's height is end-to-end throughput: generated
 tokens, consumed or discarded, divided by the wall-clock span through the last
 training step. Lower segments are tokens that reached training, keyed by the
 staleness they carried; a blue colorbar (0 to 6) is that key. Hatched upper
-segments are tokens that were generated and discarded. Achieved max staleness is the line on the right axis. A point past the
-cap that knob is designed to enforce is a red cross; a few knobs enforce
-`value - 1` rather than the value itself.
+segments are tokens that were generated and discarded. Achieved max staleness
+is the line on the right axis. A point past the cap that knob is designed to
+enforce is a red cross; a few knobs enforce `value - 1` rather than the value
+itself.
 
 Importing `plots` applies the shared rcParams and supplies the figure DPI, so
 these figures and the per-run ones agree without a second copy of the styling.
@@ -61,7 +62,8 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     "NeMo-RL (in_order) max_lookahead_versions": ("x", -1),
     "NeMo-RL (weight_fifo) max_staleness_versions": ("x", 0),
     # ready_first never filters by version, so its knob is checked against the
-    # achieved staleness: an overshoot is the result worth marking, as on every L1-only axis.
+    # achieved staleness: an overshoot is the result worth marking, as on the
+    # other L1-only version-count axes.
     "NeMo-RL (ready_first) max_staleness_versions": ("x", 0),
     "SkyRL max_staleness_steps": ("x", 0),
     "AReaL max_head_offpolicyness": ("x", 0),
