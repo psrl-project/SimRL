@@ -17,13 +17,18 @@ exact arithmetic over consecutive turns, with no tokenizer involved:
                                   + turn[i].response.usage.completion_tokens)
     tool_latency(before i+1) = turn[i+1].tool_latency_s
 
-Three real-world gaps in that arithmetic are tolerated rather than raised,
+Four real-world gaps in that arithmetic are tolerated rather than raised,
 each counted and logged once at the end (never silent), mirroring
 `srl.telemetry.psrl_log.extract_agentic_workload_trace`'s handling of the
 same underlying effects in the non-agentic case:
 
   - A context-truncated session near the model's length limit can make the
     subtraction above go negative. Both fields are floored at 0.
+  - A turn can be a failed attempt (an HTTP error response, or an
+    undecoded raw-text body) that psrl records under the same index as
+    the retry that succeeds, or as a terminal failure with no retry at
+    all. Only successful turns are used; a trajectory ending on a
+    terminal failure keeps every turn completed before it.
   - A session's turn file can be missing, empty, or missing a key a turn
     needs (an incomplete or still-resuming collection). That one trajectory
     is skipped.
@@ -56,33 +61,64 @@ def _read_jsonl(path: str | Path) -> list[dict[str, Any]]:
     return records
 
 
+def _is_successful_turn(turn: dict[str, Any]) -> bool:
+    """Whether this turn record reflects a response the agent actually used.
+
+    psrl's TurnOutputWriter records a failed attempt (an HTTP error
+    response, or an undecoded raw-text body) under the same `turn` index
+    as the retry that eventually succeeds, or, for a terminal failure
+    (e.g. a context-overflow 400), with no retry at all. Neither case
+    carries a usable `response.usage`.
+    """
+    status = turn.get("status")
+    if status is not None and int(status) >= 400:
+        return False
+    response = turn.get("response")
+    return isinstance(response, dict) and "usage" in response
+
+
 def _trajectory_from_turns(turns: list[dict[str, Any]]) -> tuple[AgenticTrajectory, int]:
     """
     Build one trajectory from a session's turn records.
 
     Args:
         turns (list[dict[str, Any]]): This session's turn records, as read
-            from its `{session_id}.jsonl` file. Must be non-empty.
+            from its `{session_id}.jsonl` file. Must contain at least one
+            successful turn (see `_is_successful_turn`).
 
     Returns:
-        tuple[AgenticTrajectory, int]: The trajectory, and how many of its
-        tool turns had a negative `tool_tokens` or `tool_latency` before
-        flooring at 0 (see the module docstring).
+        tuple[AgenticTrajectory, int]: The trajectory, built only from
+        successful turns (a trajectory that ends on a terminal failure,
+        e.g. a context-overflow, keeps every turn completed before it,
+        matching psrl's own "completed turns remain valid training data"
+        semantics), and how many of its tool turns had a negative
+        `tool_tokens` or `tool_latency` before flooring at 0 (see the
+        module docstring).
 
     Raises:
-        IndexError: `turns` is empty.
-        KeyError: A turn record is missing `response`, `response.usage`, or
-            (for any turn after the first) `tool_latency_s`.
+        IndexError: No turn in `turns` was successful.
+        KeyError: A turn record is missing the `turn` key.
     """
     turns = sorted(turns, key=lambda t: t["turn"])
-    first_usage = turns[0]["response"]["usage"]
+    # A retried turn's own tool_latency_s only measures the gap since the
+    # prior, failed attempt's error response -- the first attempt under
+    # each turn index is the one that measures the real tool-call
+    # duration since the previous successful turn.
+    first_latency_by_turn: dict[int, float | None] = {}
+    successful: list[dict[str, Any]] = []
+    for turn in turns:
+        first_latency_by_turn.setdefault(turn["turn"], turn.get("tool_latency_s"))
+        if _is_successful_turn(turn):
+            successful.append(turn)
+
+    first_usage = successful[0]["response"]["usage"]
     tool_turns = []
     floored = 0
-    for i in range(len(turns) - 1):
-        usage_i = turns[i]["response"]["usage"]
-        usage_next = turns[i + 1]["response"]["usage"]
+    for i in range(len(successful) - 1):
+        usage_i = successful[i]["response"]["usage"]
+        usage_next = successful[i + 1]["response"]["usage"]
         tool_tokens = usage_next["prompt_tokens"] - (usage_i["prompt_tokens"] + usage_i["completion_tokens"])
-        tool_latency = turns[i + 1]["tool_latency_s"]
+        tool_latency = first_latency_by_turn[successful[i + 1]["turn"]] or 0.0
         if tool_tokens < 0 or tool_latency < 0:
             floored += 1
         tool_turns.append(
@@ -131,7 +167,7 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
         try:
             turns = _read_jsonl(session_turns_dir / f"{session_id}.jsonl")
             trajectory, floored = _trajectory_from_turns(turns)
-        except (FileNotFoundError, KeyError, IndexError) as exc:
+        except (FileNotFoundError, KeyError, IndexError, json.JSONDecodeError) as exc:
             srl_logger.warning(
                 "Skipping uid=%s (session=%s): malformed or incomplete turn data (%s: %s).",
                 record.get("uid"),

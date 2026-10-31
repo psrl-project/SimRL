@@ -280,3 +280,94 @@ def test_every_record_failing_to_parse_raises(tmp_path):
 
     with pytest.raises(ValueError, match="No trajectory could be parsed"):
         parse_batch_rollout(rollout_path, session_turns_dir)
+
+
+def test_a_context_overflow_turn_keeps_prior_completed_turns(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "prompt_len": 100, "extra_fields": {"tito_session_id": "sess-0"}}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    overflow_turn = {
+        "turn": 1,
+        "session_id": "sess-0",
+        "status": 400,
+        "request": {"model": "m", "messages": []},
+        "response": {"error": "context length exceeded"},
+        "tool_latency_s": 3.0,
+    }
+    _write_session_turns(
+        session_turns_dir / "sess-0.jsonl",
+        [
+            _turn_record(0, prompt_tokens=100, completion_tokens=20, tool_latency_s=None),
+            overflow_turn,
+        ],
+    )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    trajectory = groups[0].trajectories[0]
+    assert trajectory.first_gen_len == 20
+    assert trajectory.turns == ()
+
+
+def test_a_transient_failure_followed_by_a_retry_uses_the_first_attempts_latency(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "prompt_len": 100, "extra_fields": {"tito_session_id": "sess-0"}}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    failed_attempt = {
+        "turn": 1,
+        "session_id": "sess-0",
+        "status": 503,
+        "request": {"model": "m", "messages": []},
+        "response": {"error": "upstream unavailable"},
+        "tool_latency_s": 5.0,
+    }
+    retry = _turn_record(1, prompt_tokens=135, completion_tokens=10, tool_latency_s=0.1)
+    _write_session_turns(
+        session_turns_dir / "sess-0.jsonl",
+        [
+            _turn_record(0, prompt_tokens=100, completion_tokens=20, tool_latency_s=None),
+            failed_attempt,
+            retry,
+        ],
+    )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    turn = groups[0].trajectories[0].turns[0]
+    assert turn.tool_tokens == 15
+    assert turn.tool_latency == 5.0
+
+
+def test_a_raw_text_error_body_is_treated_like_a_failed_attempt(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "prompt_len": 100, "extra_fields": {"tito_session_id": "sess-0"}}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    raw_text_failure = {
+        "turn": 1,
+        "session_id": "sess-0",
+        "status": 500,
+        "request": {"model": "m", "messages": []},
+        "response": "Internal Server Error",
+        "tool_latency_s": 2.0,
+    }
+    _write_session_turns(
+        session_turns_dir / "sess-0.jsonl",
+        [
+            _turn_record(0, prompt_tokens=100, completion_tokens=20, tool_latency_s=None),
+            raw_text_failure,
+        ],
+    )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    trajectory = groups[0].trajectories[0]
+    assert trajectory.turns == ()
