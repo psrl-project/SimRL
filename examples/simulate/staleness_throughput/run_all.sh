@@ -23,6 +23,8 @@ PRESETS=(
     dressage
     nemo_rl
     nemo_rl_in_order
+    nemo_rl_ready_first
+    nemo_rl_weight_fifo
     trl
     prime_rl
     prime_rl_lag
