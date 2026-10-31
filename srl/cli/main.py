@@ -188,6 +188,14 @@ def build_distribution(cfg: DictConfig) -> list[int]:
     raise ValueError(f"Unknown workload distribution: {name!r}.")
 
 
+def _trace_path(cfg: DictConfig, source: str) -> str:
+    """Read `cfg.trace.path`, raising if it is unset."""
+    path = cfg.trace.get("path", "")
+    if not path:
+        raise ValueError(f"workload.trace.path is required when workload.source is {source}.")
+    return path
+
+
 def build_workload(cfg: DictConfig) -> GroupedWorkload | AgenticWorkload:
     """Build the simulator's workload source from config."""
     source = cfg.get("source", "distributions")
@@ -197,17 +205,11 @@ def build_workload(cfg: DictConfig) -> GroupedWorkload | AgenticWorkload:
             build_distribution(cfg.output),
         )
     if source == "trace":
-        trace = cfg.trace
-        path = trace.get("path", "")
-        if not path:
-            raise ValueError("workload.trace.path is required when workload.source is trace.")
-        return GroupedWorkload.from_trace(path, n_groups=trace.get("n_groups", 0))
+        path = _trace_path(cfg, source)
+        return GroupedWorkload.from_trace(path, n_groups=cfg.trace.get("n_groups", 0))
     if source == "agentic":
-        trace = cfg.trace
-        path = trace.get("path", "")
-        if not path:
-            raise ValueError("workload.trace.path is required when workload.source is trace.")
-        return AgenticWorkload.from_trace(path, n_groups=trace.get("n_groups", 0))
+        path = _trace_path(cfg, source)
+        return AgenticWorkload.from_trace(path, n_groups=cfg.trace.get("n_groups", 0))
     raise ValueError(f"Unknown workload source: {source!r}.")
 
 

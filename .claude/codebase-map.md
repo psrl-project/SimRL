@@ -130,7 +130,7 @@ srl/
 │       ├── policy/          # 12 YAML files, one per preset
 │       ├── rollout_cost/    # roofline, psrl, distserve, composed
 │       ├── training_cost/   # fixed, analytical, linear, hydraulis, fsdp
-│       └── workload/        # uniform, normal, bimodal, lognormal, powerlaw, dapo_trace
+│       └── workload/        # uniform, normal, bimodal, lognormal, powerlaw, dapo_trace, agentic_trace
 ├── cost/
 │   ├── artifact.py          # CostArtifact, ArtifactEntry, FitMetrics
 │   ├── kernel/              # Kernel cost path, torch-free
@@ -250,6 +250,7 @@ srl/
     ├── distributions.py     # uniform, fixed, bimodal, lognormal, normal, powerlaw
     ├── grouped.py           # GroupedWorkload, the simulator's single-turn request source
     ├── agentic.py           # (new) AgenticTrajectory, AgenticWorkload, ToolTurn: multi-turn request source
+    ├── agentic_trace.py     # (new) Parses psrl batch-rollout output into agentic.py's dataclasses
     ├── trace.py             # RequestGroup trace read/write
     ├── fitting.py           # Dataset prompt deduplication and rendering
     ├── inference.py         # Joint group collection against a served engine

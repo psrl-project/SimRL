@@ -194,3 +194,89 @@ def test_parsed_groups_round_trip_through_the_existing_trace_writer(tmp_path):
     back = read_agentic_trace(trace_path)
 
     assert back == groups
+
+
+def test_negative_tool_tokens_and_latency_are_floored_at_zero(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "prompt_len": 100, "extra_fields": {"tito_session_id": "sess-0"}}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    _write_session_turns(
+        session_turns_dir / "sess-0.jsonl",
+        [
+            _turn_record(0, prompt_tokens=100, completion_tokens=20, tool_latency_s=None),
+            # Context truncation near the model's length limit: the next
+            # request's prompt (90) is shorter than this response's own
+            # context (100 + 20 = 120), which would make the naive
+            # subtraction negative without flooring.
+            _turn_record(1, prompt_tokens=90, completion_tokens=10, tool_latency_s=-1.0),
+        ],
+    )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    turn = groups[0].trajectories[0].turns[0]
+    assert turn.tool_tokens == 0
+    assert turn.tool_latency == 0.0
+
+
+def test_a_malformed_session_is_skipped_not_raised(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [
+            {"uid": 0, "parent_id": 0, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-missing"}},
+            {"uid": 1, "parent_id": 1, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-1"}},
+        ],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    # sess-missing.jsonl is deliberately never written: the session file does not exist.
+    _write_session_turns(
+        session_turns_dir / "sess-1.jsonl",
+        [_turn_record(0, prompt_tokens=50, completion_tokens=8, tool_latency_s=None)],
+    )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    assert len(groups) == 1
+    assert groups[0].group_id == 1
+
+
+def test_a_ragged_group_is_dropped_not_raised(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [
+            # Two well-formed, size-2 groups.
+            {"uid": 0, "parent_id": 0, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-0"}},
+            {"uid": 1, "parent_id": 0, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-1"}},
+            {"uid": 2, "parent_id": 1, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-2"}},
+            {"uid": 3, "parent_id": 1, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-3"}},
+            # One ragged, size-1 group (its sibling's session never completed).
+            {"uid": 4, "parent_id": 2, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-4"}},
+        ],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    for uid in range(5):
+        _write_session_turns(
+            session_turns_dir / f"sess-{uid}.jsonl",
+            [_turn_record(0, prompt_tokens=50, completion_tokens=8, tool_latency_s=None)],
+        )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    assert {g.group_id for g in groups} == {0, 1}
+
+
+def test_every_record_failing_to_parse_raises(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "terminate_reason": "rollout_error", "successful": False}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+
+    with pytest.raises(ValueError, match="No trajectory could be parsed"):
+        parse_batch_rollout(rollout_path, session_turns_dir)

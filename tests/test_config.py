@@ -424,6 +424,11 @@ class TestWorkloadSource:
         with pytest.raises(ValueError, match="workload.trace.path is required"):
             build_workload(cfg)
 
+    def test_agentic_source_error_names_the_actual_source(self):
+        cfg = OmegaConf.create({"source": "agentic", "trace": {"path": "", "n_groups": 0}})
+        with pytest.raises(ValueError, match="workload.source is agentic"):
+            build_workload(cfg)
+
 
 class TestWorkloadConfigGroups:
     def test_dapo_trace_group_selects_the_trace_source(self):
