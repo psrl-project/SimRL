@@ -159,3 +159,12 @@ def test_a_mixed_empty_and_nonempty_panel_set_is_refused(tmp_path):
     with pytest.raises(ValueError, match="panel 'a' has no points"):
         plot_staleness_throughput(panels, primary_label="k", out_path=tmp_path / "x.png")
 
+
+
+def test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules():
+    """A label absent from _CAP_RULES silently disables the exceedance marker."""
+    # weight_fifo filters by version at sampling, so its knob is a real ceiling.
+    assert staleness_cap("NeMo-RL (weight_fifo) max_staleness_versions", "", "3") == 3
+    # ready_first takes whatever finished first and never filters, so the knob
+    # is an admission quota only. No ceiling exists to exceed.
+    assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") is None
