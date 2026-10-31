@@ -27,7 +27,8 @@ One stacked bar per knob setting. The stack is:
 Bar height is therefore `(all generated tokens) / span` — the full generation
 throughput of the fleet. The boundary between the consumed segments and the waste
 segments is the *effective training throughput*, and the top of the stack is what the
-hardware actually produced. A knob that tightens staleness moves tokens downward
+hardware actually produced. The figure's own line is on a separate right axis and
+carries the run's achieved maximum staleness, not either of those rates. A knob that tightens staleness moves tokens downward
 across that boundary instead of making them disappear, which is the trade-off the post
 is about.
 

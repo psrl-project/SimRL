@@ -13,9 +13,13 @@ Design: `/apdcephfs_zwfy/share_303760348/lhy/SimRL/docs/superpowers/specs/2026-1
 
 A bar's height is the fleet's full generation throughput, in tokens per second.
 Its blue segments are tokens that reached a training batch, keyed by the
-staleness they carried. Its hatched segments are tokens that were generated and
-then thrown away, keyed by why. The line across the blue is the effective
-training throughput.
+staleness they carried; their total is the effective training throughput. Its
+hatched segments are tokens that were generated and then thrown away, keyed by
+why. The line on the right axis is the highest staleness any consumed
+trajectory in that run actually reached -- not a throughput, and not the knob
+setting, which is already on the x axis. A red cross on that line marks a point
+whose achieved staleness exceeded the ceiling its own knob is designed to
+impose.
 
 For a knob that bounds staleness by discarding (`roll`, `trl`, `verl_v1`'s
 `max_off_policy_threshold`), the bar keeps its height while rollout stays
@@ -34,14 +38,10 @@ knob gates how much rollout runs ahead in the first place, and span moves
 with it. Read a figure's bar heights from its own policy's mechanism, not
 from which category this paragraph puts it in.
 
-The number above each bar is the highest staleness any consumed trajectory in
-that run actually reached, not the knob setting itself (already on the x
-axis): a knob that overshoots its own ceiling, or a discard-based bound that
-holds it exactly, both show up here. Span is not drawn on the figure; every
-bar in a figure finished the same number of training steps on the same number
-of trajectories (the gate below enforces this), so span differences are a
-secondary story told in `RESULTS.md`'s per-point table, not the figure's own
-claim.
+Span is not drawn on the figure; every bar in a figure finished the same number
+of training steps on the same number of trajectories (the gate below enforces
+this), so span differences are a secondary story told in `RESULTS.md`'s
+per-point table, not the figure's own claim.
 
 ## The trap
 
