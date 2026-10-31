@@ -1,8 +1,9 @@
 # Staleness-throughput sweep results
 
 150 points across 18 presets, one figure per preset (two for `slime`) under
-`<preset>/figures/staleness_throughput.png`. 143 points finished; 7 livelocked
-(all in `prime_rl` and `prime_rl_lag`, see "Sweep execution").
+`<preset>/figures/staleness_throughput.png`, except `prime_rl_lag`, for which
+no figure is published. 143 points finished; 7 livelocked (all in `prime_rl`
+and `prime_rl_lag`, see "Sweep execution").
 Design: `/apdcephfs_zwfy/share_303760348/lhy/SimRL/docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md`.
 
 Every batch-dependent grid pin is expressed as a formula of `BATCH_SIZE`,
@@ -57,11 +58,14 @@ as a failure:
   so no figure was drawn and the committed `prime_rl` figure predates this
   regime.
 - `prime_rl_lag` (sweeps `target_lag`, pins `max_off_policy_steps=1`): all five
-  points livelocked after 2 versions / 256 trajectories. `run_all.sh` called it
-  `ok` and the consumption gate passed only because every point is equally
-  short. Its figure was drawn from unfinished runs and its numbers must not be
-  read as throughputs. Point 1 is the same configuration as `prime_rl` point 1
-  and is byte-identical to it.
+  points livelocked at 2 of 10 versions and 256 of 1280 trajectories.
+  `run_all.sh` called it `ok`: the preset's own consumption gate compares points
+  against each other, and these five are uniformly short, so it did not catch
+  the livelock. No figure is published for this axis; the figure committed in
+  `aacf003` charted rates over runs that stopped early and has been removed.
+  Producing a sound one needs a working configuration, which is a separate
+  investigation. Point 1 is the same configuration as `prime_rl` point 1 and is
+  byte-identical to it.
 
 Every other point finished. Every point in those presets consumed exactly 1280
 trajectories (`BATCH_SIZE * GROUP_SIZE * N_VERSIONS = 16*8*10`), except
@@ -314,19 +318,23 @@ falls (non-increasing) from 22.6% to 14.4%, with span 6695s at knob 1 and 7010-7
 
 **prime_rl.** Not flat in this regime. `max_off_policy_steps` 1 and 2 livelock
 (256 and 896 trajectories consumed; 360 and 488 requests dropped as stale), so
-there is no valid measurement there. Knob 3-5 finish: knob 3 gives span 7588s,
-`maxS=2`, 10.1% waste (S0:2.3M S1:6.1M S2:3.9M); knob 4 and 5 are byte-identical
-(span 7348s, `maxS=3`, 0.0% waste). So at this batch size and cap the swept
+there is no valid measurement there. Knob 3-5 each complete 1280 trajectories
+over 10 versions and reach achieved staleness 2, 3 and 3: knob 3 gives span
+7588s, `maxS=2`, 10.1% waste (S0:2.3M S1:6.1M S2:3.9M); knob 4 and 5 are
+byte-identical (span 7348s, `maxS=3`, 0.0% waste). So at this batch size and cap the swept
 bound does bind and discard: staleness develops at the default `target_lag`.
 The tight end of the knob does not run slowly, it does not terminate. Because
 the gate refused the preset, no figure was drawn.
 
 **prime_rl_lag.** All five `target_lag` values (1-5, with `max_off_policy_steps`
-pinned at 1) livelock after 2 versions and 256 consumed trajectories, with
-360, 512, 664, 816 and 968 requests dropped. The table rows are therefore
-partial runs: `maxS=0` and waste of 58.5%-80.2% describe the stalled prefix,
-not a steady state, and the span column is the time to stall. Nothing about
-`target_lag` as a staleness knob can be concluded from this sweep.
+pinned at 1) livelock at 2 of 10 versions and 256 of 1280 consumed
+trajectories, with 360, 512, 664, 816 and 968 requests dropped. No figure is
+published for this axis. The preset's own consumption gate did not catch it,
+because the gate compares points against each other and these five are
+uniformly short, which is the one case that comparison cannot detect. The table
+rows are partial runs: `maxS=0` and waste of 58.5%-80.2% describe the stalled
+prefix, not a steady state, and the span column is the time to stall. Nothing
+about `target_lag` as a staleness knob can be concluded from this sweep.
 
 ## The cap marker, checked against this run
 
