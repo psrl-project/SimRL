@@ -15,7 +15,8 @@ exact arithmetic over consecutive turns, with no tokenizer involved:
     tool_tokens(before i+1) = turn[i+1].response.usage.prompt_tokens
                                - (turn[i].response.usage.prompt_tokens
                                   + turn[i].response.usage.completion_tokens)
-    tool_latency(before i+1) = turn[i+1].tool_latency_s
+    tool_latency(before i+1) = the first tool_latency_s seen (in file
+                                 order) since the previous successful turn
 
 Four real-world gaps in that arithmetic are tolerated rather than raised,
 each counted and logged once at the end (never silent), mirroring
@@ -77,48 +78,65 @@ def _is_successful_turn(turn: dict[str, Any]) -> bool:
     return isinstance(response, dict) and "usage" in response
 
 
-def _trajectory_from_turns(turns: list[dict[str, Any]]) -> tuple[AgenticTrajectory, int]:
+def _trajectory_from_turns(turns: list[dict[str, Any]]) -> tuple[AgenticTrajectory, int, int]:
     """
     Build one trajectory from a session's turn records.
 
     Args:
         turns (list[dict[str, Any]]): This session's turn records, as read
             from its `{session_id}.jsonl` file. Must contain at least one
-            successful turn (see `_is_successful_turn`).
+            successful turn (see `_is_successful_turn`), and at most one
+            distinct `trajectory_id` (a session hosting more than one
+            trajectory is not supported).
 
     Returns:
-        tuple[AgenticTrajectory, int]: The trajectory, built only from
-        successful turns (a trajectory that ends on a terminal failure,
-        e.g. a context-overflow, keeps every turn completed before it,
-        matching psrl's own "completed turns remain valid training data"
-        semantics), and how many of its tool turns had a negative
-        `tool_tokens` or `tool_latency` before flooring at 0 (see the
-        module docstring).
+        tuple[AgenticTrajectory, int, int]: The trajectory, built only
+        from successful turns (a trajectory ending on a terminal failure
+        keeps every turn completed before it); how many of its tool turns
+        had a negative `tool_tokens` or `tool_latency` before flooring at
+        0; and how many turn records were dropped as a failed attempt or
+        a terminal failure (see the module docstring).
 
     Raises:
         IndexError: No turn in `turns` was successful.
-        KeyError: A turn record is missing the `turn` key.
+        KeyError: A turn record is missing an expected key.
+        ValueError: `turns` spans more than one `trajectory_id`.
     """
     turns = sorted(turns, key=lambda t: t["turn"])
-    # A retried turn's own tool_latency_s only measures the gap since the
-    # prior, failed attempt's error response -- the first attempt under
-    # each turn index is the one that measures the real tool-call
-    # duration since the previous successful turn.
-    first_latency_by_turn: dict[int, float | None] = {}
-    successful: list[dict[str, Any]] = []
-    for turn in turns:
-        first_latency_by_turn.setdefault(turn["turn"], turn.get("tool_latency_s"))
-        if _is_successful_turn(turn):
-            successful.append(turn)
+    trajectory_ids = {t["trajectory_id"] for t in turns if t.get("trajectory_id") is not None}
+    if len(trajectory_ids) > 1:
+        raise ValueError(f"turns span {len(trajectory_ids)} distinct trajectory_ids {sorted(trajectory_ids)}.")
 
-    first_usage = successful[0]["response"]["usage"]
+    # File order is chronological (TurnOutputWriter appends one line per
+    # turn as it completes, under a lock), so the real tool-call duration
+    # for a successful turn is the first attempt's own tool_latency_s
+    # seen since the previous successful turn -- tracked by walking turns
+    # in file order, never by the `turn` field's own value. psrl's `auto`
+    # trajectory_id strategy (this project's default collection config)
+    # never advances that field, so every record in a session can carry
+    # the same turn index.
+    successful: list[tuple[dict[str, Any], float | None]] = []
+    pending_latency: float | None = None
+    dropped = 0
+    for turn in turns:
+        if pending_latency is None:
+            pending_latency = turn.get("tool_latency_s")
+        if _is_successful_turn(turn):
+            successful.append((turn, pending_latency))
+            pending_latency = None
+        else:
+            dropped += 1
+
+    first_turn, _ = successful[0]
+    first_usage = first_turn["response"]["usage"]
     tool_turns = []
     floored = 0
     for i in range(len(successful) - 1):
-        usage_i = successful[i]["response"]["usage"]
-        usage_next = successful[i + 1]["response"]["usage"]
+        usage_i = successful[i][0]["response"]["usage"]
+        next_turn, tool_latency = successful[i + 1]
+        usage_next = next_turn["response"]["usage"]
         tool_tokens = usage_next["prompt_tokens"] - (usage_i["prompt_tokens"] + usage_i["completion_tokens"])
-        tool_latency = first_latency_by_turn[successful[i + 1]["turn"]] or 0.0
+        tool_latency = tool_latency if tool_latency is not None else 0.0
         if tool_tokens < 0 or tool_latency < 0:
             floored += 1
         tool_turns.append(
@@ -128,7 +146,7 @@ def _trajectory_from_turns(turns: list[dict[str, Any]]) -> tuple[AgenticTrajecto
                 next_gen_len=usage_next["completion_tokens"],
             )
         )
-    return AgenticTrajectory(first_gen_len=first_usage["completion_tokens"], turns=tuple(tool_turns)), floored
+    return AgenticTrajectory(first_gen_len=first_usage["completion_tokens"], turns=tuple(tool_turns)), floored, dropped
 
 
 def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str | Path) -> list[AgenticGroup]:
@@ -156,6 +174,7 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
     skipped_no_session = 0
     skipped_malformed = 0
     floored_turns = 0
+    dropped_failed_turns = 0
 
     for record in _read_jsonl(rollout_jsonl_path):
         session_id = record.get("extra_fields", {}).get("tito_session_id")
@@ -166,8 +185,8 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
             continue
         try:
             turns = _read_jsonl(session_turns_dir / f"{session_id}.jsonl")
-            trajectory, floored = _trajectory_from_turns(turns)
-        except (FileNotFoundError, KeyError, IndexError, json.JSONDecodeError) as exc:
+            trajectory, floored, dropped = _trajectory_from_turns(turns)
+        except (FileNotFoundError, KeyError, IndexError, ValueError) as exc:
             srl_logger.warning(
                 "Skipping uid=%s (session=%s): malformed or incomplete turn data (%s: %s).",
                 record.get("uid"),
@@ -178,6 +197,7 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
             skipped_malformed += 1
             continue
         floored_turns += floored
+        dropped_failed_turns += dropped
 
         parent_id = record["parent_id"]
         by_parent.setdefault(parent_id, []).append((record["uid"], trajectory))
@@ -209,7 +229,8 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
         "Parsed %d agentic trajectories into %d groups of %d from %s "
         "(%d record(s) skipped: no session id; %d skipped: malformed/incomplete turn data; "
         "%d group(s) dropped: ragged trajectory count; %d turn boundaries floored to 0 by context "
-        "truncation near the model's length limit).",
+        "truncation near the model's length limit; %d turn record(s) dropped as a failed attempt or "
+        "terminal failure).",
         sum(len(g.trajectories) for g in groups),
         len(groups),
         expected_size,
@@ -218,6 +239,7 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
         skipped_malformed,
         len(ragged),
         floored_turns,
+        dropped_failed_turns,
     )
     return groups
 

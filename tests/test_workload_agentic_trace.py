@@ -371,3 +371,47 @@ def test_a_raw_text_error_body_is_treated_like_a_failed_attempt(tmp_path):
 
     trajectory = groups[0].trajectories[0]
     assert trajectory.turns == ()
+
+
+def test_all_zero_turn_indices_still_preserve_each_turns_own_latency(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "prompt_len": 100, "extra_fields": {"tito_session_id": "sess-0"}}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    # psrl's trajectory_id_strategy=auto (this project's default
+    # collection config) never advances the `turn` field, so every
+    # record in a real collection can carry the same index.
+    _write_session_turns(
+        session_turns_dir / "sess-0.jsonl",
+        [
+            _turn_record(0, prompt_tokens=100, completion_tokens=20, tool_latency_s=None),
+            _turn_record(0, prompt_tokens=135, completion_tokens=10, tool_latency_s=2.5),
+            _turn_record(0, prompt_tokens=170, completion_tokens=5, tool_latency_s=7.25),
+        ],
+    )
+
+    groups = parse_batch_rollout(rollout_path, session_turns_dir)
+
+    turns = groups[0].trajectories[0].turns
+    assert len(turns) == 2
+    assert turns[0].tool_latency == 2.5
+    assert turns[1].tool_latency == 7.25
+
+
+def test_a_session_with_multiple_trajectory_ids_is_skipped_not_merged(tmp_path):
+    rollout_path = tmp_path / "rollout.jsonl"
+    _write_rollout(
+        rollout_path,
+        [{"uid": 0, "parent_id": 0, "prompt_len": 50, "extra_fields": {"tito_session_id": "sess-multi"}}],
+    )
+    session_turns_dir = tmp_path / "session_turns"
+    turn_a = _turn_record(0, prompt_tokens=50, completion_tokens=8, tool_latency_s=None)
+    turn_a["trajectory_id"] = 0
+    turn_b = _turn_record(0, prompt_tokens=50, completion_tokens=9, tool_latency_s=None)
+    turn_b["trajectory_id"] = 1
+    _write_session_turns(session_turns_dir / "sess-multi.jsonl", [turn_a, turn_b])
+
+    with pytest.raises(ValueError, match="No trajectory could be parsed"):
+        parse_batch_rollout(rollout_path, session_turns_dir)
