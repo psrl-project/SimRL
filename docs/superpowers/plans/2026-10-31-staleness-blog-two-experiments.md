@@ -24,6 +24,7 @@
 - **Every simulation runs from a pinned worktree, not the working tree.** A concurrent session commits to this branch, including to `srl/cli/main.py`, which every run goes through. A commit landing mid-sweep does not reliably break the sweep -- it can silently mix two code versions across points inside one comparison, and the harness's own gate watches only the engine `.so` md5, so it would not see a Python-side change at all. `examples/simulate/staleness_throughput/pin_worktree.sh` creates it; Tasks 5, 7, 8 and 11 run from its output.
 - **Capture the pinned path, then test it, then `cd`.** Never `cd "$(pin_worktree.sh)"`: `cd ""` is a *successful no-op* in bash, so a helper that fails and prints nothing leaves the shell in the unpinned main tree and the sweep runs there with no error. Always `WT="$(... pin_worktree.sh)" || exit 1` then `cd "${WT}"`. The helper also refuses unless `REUSE=false`, since reusing points across pins is itself a way to mix code versions; `blog_part2.env` sets that, which is why it is sourced before the helper runs.
 - **Pinning forces a commit-then-run order, and figures come back by hand.** A worktree at `HEAD` contains only committed work, so any grid, cap rule or driver a sweep depends on must be committed *before* the sweep runs, not after it. And `sweep.sh` writes its figure to `<its own checkout>/examples/simulate/staleness_throughput/<preset>/figures/`, which inside the worktree is not the path under review. So each sweep task's shape is: commit the code, pin, run the sweep, copy the figures back into the main checkout, commit the figures as a second commit. Run *data* needs no copying -- `RUN_BASE` resolves under the symlinked `outputs/`, so it lands in the main tree already.
+- **The blog tree has no version control.** `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog` is not a git repository, and the two published posts in the series live there unversioned, so Tasks 12-15 write files and do not commit. Two consequences: nothing there can be recovered with git, and a peer session reported losing unversioned files from this same shared disk earlier today. Treat the figure script and the post as the only copies and do not delete or overwrite an existing one without reading it first.
 - **Figure output triple:** every blog figure writes `<name>-blog.png`, `<name>-blog.svg` (text as paths), `<name>-blog.editable.svg`, into `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/`.
 
 ### Canonical simulation env
@@ -1930,10 +1931,10 @@ Expected: `verl_alignment 2560 1960` and three files on disk. If either run dire
 
 - [ ] **Step 8: Commit**
 
+The blog tree is not under version control, so there is nothing to commit here. Confirm the files landed instead:
+
 ```bash
-cd /apdcephfs_zwfy/share_303760348/lhy/ft_local/blog
-git add scripts/draw_simrl_experiments.py assets/simrl-staleness/
-git commit -m "feat(blog): add post 2's figure script and its Part I figures"
+ls -la /apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/
 ```
 
 ---
@@ -2117,10 +2118,10 @@ Expected: these `genTP` values equal the bar heights in the corresponding restyl
 
 - [ ] **Step 5: Commit**
 
+The blog tree is not under version control, so there is nothing to commit here. Confirm the files landed instead:
+
 ```bash
-cd /apdcephfs_zwfy/share_303760348/lhy/ft_local/blog
-git add scripts/draw_simrl_experiments.py assets/simrl-staleness/
-git commit -m "feat(blog): add post 2's thirteen restyled per-framework sweep figures"
+ls -la /apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/
 ```
 
 ---
@@ -2317,9 +2318,10 @@ Expected: no `MISSING` lines, and 19 PNGs (13 sweep + 6 analysis).
 
 - [ ] **Step 6: Commit**
 
+The blog tree is not under version control, so there is nothing to commit here. Confirm the files landed instead:
+
 ```bash
-git add scripts/draw_simrl_experiments.py assets/simrl-staleness/
-git commit -m "feat(blog): add post 2's Part III analysis figures"
+ls -la /apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/
 ```
 
 ---
@@ -2397,10 +2399,7 @@ Expected: PSRL mentions confined to the closing section; the cap caveat present 
 
 - [ ] **Step 6: Commit**
 
-```bash
-git add simrl-staleness-blog.zh-CN.md
-git commit -m "feat(blog): add post 2, measuring the staleness mechanisms in SimRL"
-```
+The blog tree is not under version control, so there is nothing to commit here.
 
 - [ ] **Step 7: Record what changed about the series' claims**
 
