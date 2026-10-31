@@ -20,6 +20,7 @@
 - **Comments carry no measurements and no history.** Numbers and "this used to be X" belong in commit messages and `RESULTS.md`, not in source comments (`.claude/coding-style.md`).
 - **Test assertions carry the observed value:** `assert x == y, f"Got {x!r}."` — the convention in `tests/test_diagnosis_staleness.py`.
 - **PSRL appears nowhere** in Part II or Part III. It is not introduced until post 3.
+- **`JsonlStore` takes the directory that holds the `.jsonl` files, so a finished run is `JsonlStore(run_dir / "logs")`, never `JsonlStore(run_dir)`.** Passing the run root instead silently `mkdir`s an empty directory and then raises a misleading "no consumed trajectories". This matches `srl/cli/staleness_plot.py` and `examples/simulate/blog_part3/plot_comparison_throughput.py`.
 - **Figure output triple:** every blog figure writes `<name>-blog.png`, `<name>-blog.svg` (text as paths), `<name>-blog.editable.svg`, into `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/`.
 
 ### Canonical simulation env
@@ -462,7 +463,7 @@ from srl.telemetry.store import JsonlStore  # noqa: E402
 In `main()`, replace the two lines that read the logs directory:
 
 ```python
-        per_step = consumed_by_step(JsonlStore(args.root / f"eta_{eta}"))
+        per_step = consumed_by_step(JsonlStore(args.root / f"eta_{eta}" / "logs"))
 ```
 
 `plot_panel` already treats its `per_step` values as mappings with `.get`, `.values()` and iteration, so it needs no change when `Counter` becomes `dict`.
@@ -1037,7 +1038,7 @@ from srl.telemetry.store import JsonlStore
 ROOT = Path("outputs/simulate/blog_part2/l1_violations")
 KNOB = 1
 for name in ("areal", "skyrl", "nemo_rl_ready_first"):
-    per_step = consumed_by_step(JsonlStore(ROOT / name))
+    per_step = consumed_by_step(JsonlStore(ROOT / name / "logs"))
     heights = {sum(c.values()) for c in per_step.values()}
     over = {v: {s: n for s, n in c.items() if s > KNOB} for v, c in per_step.items()}
     over = {v: c for v, c in over.items() if c}
@@ -1094,7 +1095,7 @@ def table(presets, knobs):
             run = ROOT / preset / f"p{knob}"
             if not (run / "logs" / "request.jsonl").exists():
                 continue
-            bd = staleness_breakdown(JsonlStore(run))
+            bd = staleness_breakdown(JsonlStore(run / "logs"))
             eff = bd.total_consumed_tokens / bd.span
             waste = 100 * bd.total_wasted_tokens / max(1, bd.total_consumed_tokens + bd.total_wasted_tokens)
             print(f"{preset:24} {knob:>5} {bd.max_staleness:>5} {eff:>8.0f} "
@@ -1121,7 +1122,7 @@ from srl.telemetry.store import JsonlStore
 ROOT = Path("outputs/simulate/staleness_throughput")
 
 def eff(preset, knob):
-    bd = staleness_breakdown(JsonlStore(ROOT / preset / f"p{knob}"))
+    bd = staleness_breakdown(JsonlStore(ROOT / preset / f"p{knob}" / "logs"))
     return bd.total_consumed_tokens / bd.span, bd.max_staleness
 
 print(f"{'knob':>4} {'L3 effect':>12} {'L2 effect':>12}  (ratio of effective throughput)")
@@ -1216,7 +1217,7 @@ ROOT = Path("outputs/simulate/staleness_throughput")
 
 def detail(preset, knob):
     run = ROOT / preset / f"p{knob}"
-    bd = staleness_breakdown(JsonlStore(run))
+    bd = staleness_breakdown(JsonlStore(run / "logs"))
     preempt = aborts = reroutes = reprefill = consumed = 0
     with (run / "logs" / "request.jsonl").open() as f:
         for line in f:
@@ -1288,7 +1289,7 @@ def points(preset, pattern):
     for run in sorted((ROOT / preset).glob(pattern)):
         if not (run / "logs" / "request.jsonl").exists():
             continue
-        bd = staleness_breakdown(JsonlStore(run))
+        bd = staleness_breakdown(JsonlStore(run / "logs"))
         if bd.n_versions != 10:
             print(f"  skip {preset}/{run.name}: finished {bd.n_versions} versions")
             continue
@@ -1430,7 +1431,7 @@ from pathlib import Path
 from srl.diagnosis.staleness import staleness_breakdown
 from srl.telemetry.store import JsonlStore
 try:
-    bd = staleness_breakdown(JsonlStore(Path(sys.argv[1])))
+    bd = staleness_breakdown(JsonlStore(Path(sys.argv[1]) / "logs"))
     print(bd.max_staleness, bd.n_versions)
 except Exception:
     print(-1, -1)
@@ -1489,7 +1490,7 @@ def ranking(tag, bound, n_versions=10):
         label, achieved, knob, versions, run = line.split("\t")
         if int(achieved) != bound or int(versions) != n_versions:
             continue
-        bd = staleness_breakdown(JsonlStore(Path(run)))
+        bd = staleness_breakdown(JsonlStore(Path(run) / "logs"))
         eff = bd.total_consumed_tokens / bd.span
         if label not in best or eff > best[label][0]:
             best[label] = (eff, bd)
@@ -1677,7 +1678,7 @@ def foot(c, lines):
 
 def breakdown(run_dir):
     """One run's staleness composition, straight from its telemetry."""
-    return staleness_breakdown(JsonlStore(Path(run_dir)))
+    return staleness_breakdown(JsonlStore(Path(run_dir) / "logs"))
 
 
 def effective(bd):
@@ -1817,7 +1818,7 @@ def verl_alignment():
     for idx, (root, title) in enumerate(((VERL_REAL, '真实 verl'), (VERL_SIM, 'SimRL 模拟'))):
         ax = axes_at(fig, c, 110, 250 + idx * 340, 1060, 290)
         ts, running = [], []
-        for row in JsonlStore(root).iter('gateway'):
+        for row in JsonlStore(root / 'logs').iter('gateway'):
             ts.append(row['t'])
             running.append(row.get('running_request_num') or 0)
         ax.plot(ts, running, color=TEAL if idx else BLUE, linewidth=1.4)
@@ -2019,7 +2020,7 @@ for preset in ('areal', 'trl', 'roll'):
         if not line.strip():
             continue
         _, knob, run = line.split('\t')
-        bd = staleness_breakdown(JsonlStore(Path(run)))
+        bd = staleness_breakdown(JsonlStore(Path(run) / "logs"))
         print(f'  knob={knob} genTP={bd.throughput:.0f} '
               f'effTP={bd.total_consumed_tokens/bd.span:.0f} maxS={bd.max_staleness}')
 PY
@@ -2065,7 +2066,7 @@ def l1_violations():
     fig = fig_for(c)
     summary = []
     for idx, (label, preset, knob) in enumerate(L1_ONLY):
-        per_step = consumed_by_step(JsonlStore(PART2 / 'l1_violations' / preset))
+        per_step = consumed_by_step(JsonlStore(PART2 / 'l1_violations' / preset / 'logs'))
         steps = sorted(per_step)
         levels = sorted({s for counts in per_step.values() for s in counts})
         ax = axes_at(fig, c, 130, 250 + idx * 300, 1040, 240)
