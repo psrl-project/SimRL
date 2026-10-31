@@ -165,6 +165,6 @@ def test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules():
     """A label absent from _CAP_RULES silently disables the exceedance marker."""
     # weight_fifo filters by version at sampling, so its knob is a real ceiling.
     assert staleness_cap("NeMo-RL (weight_fifo) max_staleness_versions", "", "3") == 3
-    # ready_first takes whatever finished first and never filters, so the knob
-    # is an admission quota only. No ceiling exists to exceed.
-    assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") is None
+    # ready_first is L1-only and never filters, but its knob is still checked
+    # against the achieved staleness so that an overshoot is marked.
+    assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") == 3

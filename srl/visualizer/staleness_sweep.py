@@ -60,9 +60,9 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     "NeMo-RL (windowed) max_staleness_versions": ("x", 0),
     "NeMo-RL (in_order) max_lookahead_versions": ("x", -1),
     "NeMo-RL (weight_fifo) max_staleness_versions": ("x", 0),
-    # ready_first takes the first finished group and never filters by version,
-    # so its knob is an admission quota with no ceiling to exceed.
-    "NeMo-RL (ready_first) max_staleness_versions": None,
+    # ready_first never filters by version, so its knob is checked against the
+    # achieved staleness: an overshoot is the result worth marking, as on every L1-only axis.
+    "NeMo-RL (ready_first) max_staleness_versions": ("x", 0),
     "SkyRL max_staleness_steps": ("x", 0),
     "AReaL max_head_offpolicyness": ("x", 0),
     "OpenRLHF async_queue_size": ("x", 0),

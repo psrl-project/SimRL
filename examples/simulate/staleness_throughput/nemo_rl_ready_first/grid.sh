@@ -2,9 +2,9 @@
 # Same L1 as nemo_rl/ and nemo_rl_weight_fifo/ (see those grids), but
 # peek_batch is a plain FIFO over whatever finished: no version filter at
 # sampling, no cancel at publish. max_staleness_versions therefore acts
-# purely as an admission quota here, which is why this label carries no cap
-# rule in staleness_sweep.py -- there is no ceiling for the figure to mark
-# an exceedance against.
+# purely as an admission quota here, and staleness_sweep.py checks it against
+# the achieved staleness so the figure marks the overshoot, as it does for the
+# other L1-only axes.
 #
 # This is the rung that shows what an L1-only bound does, inside a system
 # whose other samplers add L3 and L2 on top of exactly this admission code.
