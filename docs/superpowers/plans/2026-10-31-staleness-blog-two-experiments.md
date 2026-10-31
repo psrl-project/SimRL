@@ -20,7 +20,8 @@
 - **Comments carry no measurements and no history.** Numbers and "this used to be X" belong in commit messages and `RESULTS.md`, not in source comments (`.claude/coding-style.md`).
 - **Test assertions carry the observed value:** `assert x == y, f"Got {x!r}."` — the convention in `tests/test_diagnosis_staleness.py`.
 - **PSRL appears nowhere** in Part II or Part III. It is not introduced until post 3.
-- **`JsonlStore` takes the directory that holds the `.jsonl` files, so a finished run is `JsonlStore(run_dir / "logs")`, never `JsonlStore(run_dir)`.** Passing the run root instead silently `mkdir`s an empty directory and then raises a misleading "no consumed trajectories". This matches `srl/cli/staleness_plot.py` and `examples/simulate/blog_part3/plot_comparison_throughput.py`.
+- **`JsonlStore` takes the directory that holds the `.jsonl` files, so a finished run is `JsonlStore(run_dir / "logs")`, never `JsonlStore(run_dir)`.** Passing the run root instead silently `mkdir`s an empty directory and then raises a misleading "no consumed trajectories". This matches `srl/cli/staleness_plot.py` and `examples/simulate/staleness_post3/plot_comparison_throughput.py`.
+- **Every simulation runs from a pinned worktree, not the working tree.** A concurrent session commits to this branch, including to `srl/cli/main.py`, which every run goes through. A commit landing mid-sweep does not reliably break the sweep -- it can silently mix two code versions across points inside one comparison, and the harness's own gate watches only the engine `.so` md5, so it would not see a Python-side change at all. Task 5 builds `examples/simulate/staleness_throughput/pin_worktree.sh` for this; Tasks 5, 7, 8 and 11 run from its output.
 - **Figure output triple:** every blog figure writes `<name>-blog.png`, `<name>-blog.svg` (text as paths), `<name>-blog.editable.svg`, into `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/`.
 
 ### Canonical simulation env
@@ -36,7 +37,7 @@ regime. Thereafter, every simulation command block begins with exactly:
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
-cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness_throughput/pin_worktree.sh)"
 source examples/simulate/staleness_throughput/blog_part2.env
 ```
 
@@ -62,7 +63,7 @@ run that needs an override is a regression worth noticing rather than papering o
 - `srl/diagnosis/staleness.py` — add `consumed_by_step()`, add `n_versions` to `StalenessBreakdown`, extend `check_same_consumption`.
 - `srl/diagnosis/__init__.py` — export `consumed_by_step`.
 - `srl/visualizer/staleness_sweep.py:53-71` — two `_CAP_RULES` entries.
-- `examples/simulate/blog_part3/plot_correctness_grid.py` — drop its private `load_consumed`, call the promoted reducer.
+- `examples/simulate/staleness_post3/plot_correctness_grid.py` — drop its private `load_consumed`, call the promoted reducer.
 - `examples/simulate/staleness_throughput/README.md` — the orange-line claim.
 - `docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md` — same claim.
 - `examples/simulate/staleness_throughput/RESULTS.md` — regenerated.
@@ -72,8 +73,8 @@ run that needs an override is a regression worth noticing rather than papering o
 **SimRL — created:**
 - `examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh`
 - `examples/simulate/staleness_throughput/nemo_rl_weight_fifo/grid.sh`
-- `examples/simulate/blog_part2/run_matched_staleness.sh` — drives the matched-achieved-staleness points for III-4.
-- `examples/simulate/blog_part2/README.md`
+- `examples/simulate/staleness_post2/run_matched_staleness.sh` — drives the matched-achieved-staleness points for III-4.
+- `examples/simulate/staleness_post2/README.md`
 
 **Blog repo — created** (under `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/`):
 - `scripts/draw_simrl_experiments.py` — all figures, sharing post 3's style layer.
@@ -313,12 +314,12 @@ git commit -m "feat(simulate): move the staleness sweep regime to BATCH_SIZE=16"
 
 ### Task 3: Promote the per-training-batch staleness reducer
 
-Part III-1 needs the staleness composition of each training batch. That reduction exists only inside a `blog_part3` plotting script. Both posts' figures should read one implementation.
+Part III-1 needs the staleness composition of each training batch. That reduction exists only inside a post-3 plotting script under `examples/`. Both posts' figures should read one implementation.
 
 **Files:**
 - Modify: `srl/diagnosis/staleness.py`
 - Modify: `srl/diagnosis/__init__.py`
-- Modify: `examples/simulate/blog_part3/plot_correctness_grid.py`
+- Modify: `examples/simulate/staleness_post3/plot_correctness_grid.py`
 - Test: `tests/test_diagnosis_staleness.py`
 
 **Interfaces:**
@@ -453,7 +454,7 @@ Expected: PASS, all tests including the four new ones.
 
 - [ ] **Step 6: Rewire the post-3 plotter onto the promoted reducer**
 
-In `examples/simulate/blog_part3/plot_correctness_grid.py`, delete the `load_consumed` function and the now-unused `json` / `Counter` / `defaultdict` imports, and add:
+In `examples/simulate/staleness_post3/plot_correctness_grid.py`, delete the `load_consumed` function and the now-unused `json` / `Counter` / `defaultdict` imports, and add:
 
 ```python
 from srl.diagnosis.staleness import consumed_by_step  # noqa: E402
@@ -471,7 +472,7 @@ In `main()`, replace the two lines that read the logs directory:
 - [ ] **Step 7: Verify the rewired plotter still reproduces post 3's figure**
 
 ```bash
-python examples/simulate/blog_part3/plot_correctness_grid.py \
+python examples/simulate/staleness_post3/plot_correctness_grid.py \
   --root outputs/simulate/blog_part3/correctness_between \
   --out /tmp/task3_grid.svg --batch-size 16 --n-versions 100 2>&1 | tail -10
 ```
@@ -483,7 +484,7 @@ Expected: six `eta=N: ... (OK)` lines and `All eta points verified (height const
 ```bash
 git add srl/diagnosis/staleness.py srl/diagnosis/__init__.py \
         tests/test_diagnosis_staleness.py \
-        examples/simulate/blog_part3/plot_correctness_grid.py
+        examples/simulate/staleness_post3/plot_correctness_grid.py
 git commit -m "feat(diagnosis): promote the per-training-batch staleness reducer out of examples"
 ```
 
@@ -657,6 +658,7 @@ git commit -m "feat(diagnosis): refuse a comparison whose points finished unequa
 Part III-3's primary ablation. One policy class, one knob, and `_gate_window()` returns the same value for all three samplers, so L1 is byte-identical across the ladder: `weight_fifo − ready_first` isolates L3, `windowed − weight_fifo` isolates L2.
 
 **Files:**
+- Create: `examples/simulate/staleness_throughput/pin_worktree.sh`
 - Create: `examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh`
 - Create: `examples/simulate/staleness_throughput/nemo_rl_weight_fifo/grid.sh`
 - Modify: `srl/visualizer/staleness_sweep.py:53-71`
@@ -706,6 +708,68 @@ pytest tests/test_staleness_sweep_plot.py::test_the_nemo_rl_ladder_labels_carry_
 ```
 
 Expected: PASS.
+
+- [ ] **Step 4b: Build the pinned-worktree helper**
+
+Four tasks' simulations run from this, for the reason in Global Constraints. Validated by me before this task was written: a run from such a worktree imports `srl` from the worktree rather than the working tree, and reproduces the regime's reference point exactly.
+
+`examples/simulate/staleness_throughput/pin_worktree.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Print the path of a worktree pinned at HEAD, creating it if needed.
+#
+# Simulations run from here rather than the working tree, so that a commit
+# landing while a sweep is in flight cannot change the code underneath it.
+# The risk is not a crash: a sweep whose points come from two code versions
+# still finishes and still prints throughputs, and `sweep.sh`'s own gate
+# checks the engine `.so` md5 only, so a Python-side change passes it.
+#
+# `outputs/` is symlinked rather than copied: it is gitignored, so a fresh
+# worktree has neither the workload traces nor the fitted cost artifacts a
+# run needs, and run data belongs in one place regardless of which checkout
+# produced it.
+set -euo pipefail
+
+MAIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+HEAD_SHA="$(git -C "${MAIN_DIR}" rev-parse --short HEAD)"
+WORKTREE="${PIN_BASE:-/tmp/simrl-pinned}-${HEAD_SHA}"
+
+if [[ ! -d "${WORKTREE}/srl" ]]; then
+    rm -rf "${WORKTREE}"
+    git -C "${MAIN_DIR}" worktree add --detach "${WORKTREE}" HEAD >&2
+fi
+ln -sfn "${MAIN_DIR}/outputs" "${WORKTREE}/outputs"
+
+# The engine is a tracked binary, so the worktree carries its own copy. A
+# mismatch means the checkout is not the build the main tree is running.
+main_so="$(md5sum "${MAIN_DIR}"/srl/_engine_cpp*.so | cut -d" " -f1)"
+pinned_so="$(md5sum "${WORKTREE}"/srl/_engine_cpp*.so | cut -d" " -f1)"
+if [[ "${main_so}" != "${pinned_so}" ]]; then
+    echo "Engine .so differs between ${MAIN_DIR} and ${WORKTREE}." >&2
+    exit 1
+fi
+
+echo "${WORKTREE}"
+```
+
+Verify it, and that a run from it reproduces the regime's reference point:
+
+```bash
+source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+chmod +x examples/simulate/staleness_throughput/pin_worktree.sh
+WT="$(bash examples/simulate/staleness_throughput/pin_worktree.sh)"
+echo "pinned at: ${WT}"
+cd "${WT}"
+python -c "import srl, pathlib; print('srl from:', pathlib.Path(srl.__file__).parent)"
+source examples/simulate/staleness_throughput/blog_part2.env
+OUTPUT_DIR=/tmp/pin_ref POLICY=areal \
+  EXTRA_OVERRIDES="policy.max_head_offpolicyness=1 +log_exclude='instance,rollout_step'" \
+  bash examples/simulate/psrl_aligned.sh 2>&1 | grep -E "Simulation complete|Throughput"
+```
+
+Expected: `srl from:` names a path under the worktree, **not** `/apdcephfs_zwfy/share_303760348/lhy/SimRL/srl`; and the run prints exactly `Simulation complete: 10 versions in 6810.36s` and `Throughput: 1915.7 tokens/s`. A different span means the pinned checkout is not equivalent to the working tree — stop and report rather than proceeding.
 
 - [ ] **Step 5: Create the `weight_fifo` grid**
 
@@ -757,7 +821,7 @@ PINS=(policy.sampler=ready_first "policy.max_inflight_prompts=$((BATCH_SIZE * 6)
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
-cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness_throughput/pin_worktree.sh)"
 source examples/simulate/staleness_throughput/blog_part2.env
 
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_weight_fifo 2>&1 | tail -15
@@ -773,7 +837,8 @@ Append the two presets' per-point tables to `/tmp/task5_ladder.txt`. Task 9 inte
 - [ ] **Step 9: Commit**
 
 ```bash
-git add examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh \
+git add examples/simulate/staleness_throughput/pin_worktree.sh \
+        examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh \
         examples/simulate/staleness_throughput/nemo_rl_weight_fifo/grid.sh \
         srl/visualizer/staleness_sweep.py tests/test_staleness_sweep_plot.py \
         examples/simulate/staleness_throughput/nemo_rl_ready_first/figures \
@@ -880,7 +945,7 @@ In `examples/simulate/staleness_throughput/run_all.sh`, insert into the `PRESETS
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
-cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness_throughput/pin_worktree.sh)"
 source examples/simulate/staleness_throughput/blog_part2.env
 
 bash examples/simulate/staleness_throughput/run_all.sh 2>&1 | tee /tmp/task7_run_all.log | tail -30
@@ -948,8 +1013,8 @@ git commit -m "feat(simulate): re-run every staleness sweep at BATCH_SIZE=16, re
 Part III-1's evidence that a count-based L1 does not bound an individual trajectory's staleness. Needs a run long enough for the tail to bite, which `N_VERSIONS=10` is not.
 
 **Files:**
-- Create: `examples/simulate/blog_part2/run_l1_violations.sh`
-- Output: `outputs/simulate/blog_part2/l1_violations/<preset>/`
+- Create: `examples/simulate/staleness_post2/run_l1_violations.sh`
+- Output: `outputs/simulate/staleness_post2/l1_violations/<preset>/`
 
 **Interfaces:**
 - Consumes: Tasks 1, 3.
@@ -957,7 +1022,7 @@ Part III-1's evidence that a count-based L1 does not bound an individual traject
 
 - [ ] **Step 1: Write the driver**
 
-`examples/simulate/blog_part2/run_l1_violations.sh`:
+`examples/simulate/staleness_post2/run_l1_violations.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -975,7 +1040,7 @@ Part III-1's evidence that a count-based L1 does not bound an individual traject
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
-RUNS="${RUNS:-${ROOT_DIR}/outputs/simulate/blog_part2/l1_violations}"
+RUNS="${RUNS:-${ROOT_DIR}/outputs/simulate/staleness_post2/l1_violations}"
 
 export SIMRL_BACKEND="${SIMRL_BACKEND:-cpp}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
@@ -1022,7 +1087,7 @@ done
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
 cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
-bash examples/simulate/blog_part2/run_l1_violations.sh 2>&1 | tail -12
+bash examples/simulate/staleness_post2/run_l1_violations.sh 2>&1 | tail -12
 ```
 
 Expected: three `Simulation complete: 50 versions in ...s` lines, no livelock warning.
@@ -1035,7 +1100,7 @@ from pathlib import Path
 from srl.diagnosis.staleness import consumed_by_step
 from srl.telemetry.store import JsonlStore
 
-ROOT = Path("outputs/simulate/blog_part2/l1_violations")
+ROOT = Path("outputs/simulate/staleness_post2/l1_violations")
 KNOB = 1
 for name in ("areal", "skyrl", "nemo_rl_ready_first"):
     per_step = consumed_by_step(JsonlStore(ROOT / name / "logs"))
@@ -1055,7 +1120,7 @@ If `batches_over_knob` is 0 for all three, the claim does not hold in this regim
 - [ ] **Step 4: Commit**
 
 ```bash
-git add examples/simulate/blog_part2/run_l1_violations.sh
+git add examples/simulate/staleness_post2/run_l1_violations.sh
 git commit -m "feat(simulate): add the Part III-1 L1-only per-batch violation runs"
 ```
 
@@ -1066,7 +1131,7 @@ git commit -m "feat(simulate): add the Part III-1 L1-only per-batch violation ru
 The runs already exist from Tasks 5 and 7. This task is the attribution: which rung buys what, and does the cross-framework check agree.
 
 **Files:**
-- Create: `examples/simulate/blog_part2/README.md`
+- Create: `examples/simulate/staleness_post2/README.md`
 - Output: `/tmp/task9_ladder.txt`
 
 **Interfaces:**
@@ -1138,7 +1203,7 @@ Expected: `L3 effect = weight_fifo / ready_first` and `L2 effect = windowed / we
 
 - [ ] **Step 3: Write up what the ladder found**
 
-Create `examples/simulate/blog_part2/README.md`:
+Create `examples/simulate/staleness_post2/README.md`:
 
 ```markdown
 # Blog post 2 experiment drivers
@@ -1185,7 +1250,7 @@ Record the measured marginal effects in the commit message, not in this file.
 - [ ] **Step 4: Commit**
 
 ```bash
-git add examples/simulate/blog_part2/README.md
+git add examples/simulate/staleness_post2/README.md
 git commit -m "docs(simulate): record the NeMo-RL ladder's L2/L3 marginal effects"
 ```
 
@@ -1320,7 +1385,7 @@ Expected: for each achieved bound reached by both, the best point of each and th
 No source changed in this task. Append the three findings to the Task 9 README under a new section so they are version-controlled rather than living in `/tmp`:
 
 ```bash
-cat >> examples/simulate/blog_part2/README.md <<'EOF'
+cat >> examples/simulate/staleness_post2/README.md <<'EOF'
 
 ## What the admission arm measured
 
@@ -1332,7 +1397,7 @@ runs -- the per-trajectory preemption, abort and re-prefill counters in each
 run's `request` stream carry the attribution, and the verl grid's two axes
 already span the admission-versus-bound trade-off.
 EOF
-git add examples/simulate/blog_part2/README.md
+git add examples/simulate/staleness_post2/README.md
 git commit -m "docs(simulate): record how the Part III-2 admission arm is measured"
 ```
 
@@ -1343,8 +1408,8 @@ git commit -m "docs(simulate): record how the Part III-2 admission arm is measur
 Part III-4's figure, plus the cap-10240 robustness arm that answers the training-fit extrapolation.
 
 **Files:**
-- Create: `examples/simulate/blog_part2/run_matched_staleness.sh`
-- Output: `outputs/simulate/blog_part2/matched_38912/`, `outputs/simulate/blog_part2/matched_10240/`
+- Create: `examples/simulate/staleness_post2/run_matched_staleness.sh`
+- Output: `outputs/simulate/staleness_post2/matched_38912/`, `outputs/simulate/staleness_post2/matched_10240/`
 
 **Interfaces:**
 - Consumes: Tasks 1, 2, 4.
@@ -1354,7 +1419,7 @@ Part III-4's figure, plus the cap-10240 robustness arm that answers the training
 
 A framework's knob and its achieved staleness do not agree 1:1 — verl's span formula is `v_train - admit_version + 1`, NeMo-RL `in_order` stamps a target step so it lands one under its knob, and several frameworks overshoot. Rather than hardcode per-framework offsets, the driver searches: it runs each candidate knob, reads the achieved staleness back, and keeps the point that matches the target.
 
-`examples/simulate/blog_part2/run_matched_staleness.sh`:
+`examples/simulate/staleness_post2/run_matched_staleness.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -1373,7 +1438,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TAG="${TAG:-38912}"
-RUNS="${RUNS:-${ROOT_DIR}/outputs/simulate/blog_part2/matched_${TAG}}"
+RUNS="${RUNS:-${ROOT_DIR}/outputs/simulate/staleness_post2/matched_${TAG}}"
 BOUNDS=(${BOUNDS:-1 2 3})
 CANDIDATES=(${CANDIDATES:-1 2 3 4 5 6})
 
@@ -1456,7 +1521,7 @@ done
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
 cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
-bash examples/simulate/blog_part2/run_matched_staleness.sh 2>&1 | tee /tmp/task11_38912.log | tail -45
+bash examples/simulate/staleness_post2/run_matched_staleness.sh 2>&1 | tee /tmp/task11_38912.log | tail -45
 ```
 
 Expected: a line per candidate showing its achieved staleness, then a matched-points block per target bound. A framework listed under a bound with `versions` equal to 10 is usable; any other row is excluded by the driver's own `awk` filter.
@@ -1469,10 +1534,10 @@ Record which frameworks reached which bounds. A framework absent from a bound is
 TAG=10240 \
 MAX_OUTPUT_LENGTH=10240 \
 TRACE=/apdcephfs_zwfy/share_303760348/lhy/SimRL/outputs/workload/qwen3_8b_dapo_tp1/joint.jsonl \
-bash examples/simulate/blog_part2/run_matched_staleness.sh 2>&1 | tee /tmp/task11_10240.log | tail -45
+bash examples/simulate/staleness_post2/run_matched_staleness.sh 2>&1 | tee /tmp/task11_10240.log | tail -45
 ```
 
-Expected: the same shape of output under `outputs/simulate/blog_part2/matched_10240/`. If that trace path does not exist, build it first with `srl-workload` at `max_output_tokens=10240` against the same dataset and model, and record the command used.
+Expected: the same shape of output under `outputs/simulate/staleness_post2/matched_10240/`. If that trace path does not exist, build it first with `srl-workload` at `max_output_tokens=10240` against the same dataset and model, and record the command used.
 
 - [ ] **Step 4: Check the ordering agrees between the two caps**
 
@@ -1482,7 +1547,7 @@ from pathlib import Path
 from srl.diagnosis.staleness import check_same_consumption, staleness_breakdown
 from srl.telemetry.store import JsonlStore
 
-ROOT = Path("outputs/simulate/blog_part2")
+ROOT = Path("outputs/simulate/staleness_post2")
 
 def ranking(tag, bound, n_versions=10):
     best = {}
@@ -1524,7 +1589,7 @@ If they agree, the post reports the cap-38912 figure as its claim and cites this
 - [ ] **Step 5: Commit**
 
 ```bash
-git add examples/simulate/blog_part2/run_matched_staleness.sh
+git add examples/simulate/staleness_post2/run_matched_staleness.sh
 git commit -m "feat(simulate): add the matched-achieved-staleness driver and its cap-10240 arm"
 ```
 
@@ -1601,7 +1666,7 @@ from srl.telemetry.store import JsonlStore
 
 OUT = ROOT / 'assets/simrl-staleness'
 SWEEPS = SIMRL / 'outputs/simulate/staleness_throughput'
-PART2 = SIMRL / 'outputs/simulate/blog_part2'
+PART2 = SIMRL / 'outputs/simulate/staleness_post2'
 
 # Post 3's two scales, so a staleness level and a system keep one colour
 # across both posts.
@@ -2317,11 +2382,11 @@ git commit -m "feat(blog): add post 2, measuring the staleness mechanisms in Sim
 
 - [ ] **Step 7: Record what changed about the series' claims**
 
-In the SimRL repo, append to `examples/simulate/blog_part2/README.md` a short section naming any post-1 claim this post's measurements complicated, and commit:
+In the SimRL repo, append to `examples/simulate/staleness_post2/README.md` a short section naming any post-1 claim this post's measurements complicated, and commit:
 
 ```bash
 cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
-git add examples/simulate/blog_part2/README.md
+git add examples/simulate/staleness_post2/README.md
 git commit -m "docs(simulate): record which post-1 claims the measurements complicated"
 ```
 
