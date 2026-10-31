@@ -9,7 +9,7 @@
 PRESET=dressage
 PRIMARY_KNOB=policy.keep_versions
 PRIMARY_VALUES=(1 2 3 4 5)
-PRIMARY_LABEL="dressage keep_versions"
+PRIMARY_LABEL="Dressage keep_versions"
 PINS=()
 
 # SECONDARY_KNOB=policy.max_partial_rollout_preempts

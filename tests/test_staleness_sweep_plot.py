@@ -53,9 +53,9 @@ def test_split_panel_name_separates_the_shared_knob_from_the_value():
 
 
 def test_system_xlabel_bolds_the_name_and_adds_a_colon():
-    assert format_system_xlabel("areal max_head_offpolicyness") == r"$\mathbf{areal:}$ max_head_offpolicyness"
-    assert format_system_xlabel("verl_v1 num_warmup_batches  (panels: max_off_policy_threshold)") == (
-        r"$\mathbf{verl\_v1:}$ num_warmup_batches  (panels: max_off_policy_threshold)"
+    assert format_system_xlabel("AReaL max_head_offpolicyness") == r"$\mathbf{AReaL:}$ max_head_offpolicyness"
+    assert format_system_xlabel("foo_bar knob_name  (panels: other_knob)") == (
+        r"$\mathbf{foo\_bar:}$ knob_name  (panels: other_knob)"
     )
 
 
@@ -69,10 +69,10 @@ def test_split_panel_name_passes_through_a_name_with_no_separator():
 
 
 def test_cap_is_the_knob_unless_the_comparison_is_off_by_one():
-    assert staleness_cap("areal max_head_offpolicyness", "", "2") == 2
-    assert staleness_cap("nemo_rl max_lookahead_versions", "", "3") == 2
-    assert staleness_cap("verl_v1 num_warmup_batches", "num_warmup_batches=5", "2") == 1
-    assert staleness_cap("verl_v1 num_warmup_batches (wait)", "num_warmup_batches=5", "1") == 0
+    assert staleness_cap("AReaL max_head_offpolicyness", "", "2") == 2
+    assert staleness_cap("NeMo-RL (in_order) max_lookahead_versions", "", "3") == 2
+    assert staleness_cap("verl num_warmup_batches (drop)", "num_warmup_batches=5", "2") == 1
+    assert staleness_cap("verl num_warmup_batches (wait)", "num_warmup_batches=5", "1") == 0
 
 
 def test_two_knob_panels_put_the_staleness_knob_on_x():
@@ -80,22 +80,32 @@ def test_two_knob_panels_put_the_staleness_knob_on_x():
         ("max_off_policy_threshold = 1", [("1", TIGHT), ("2", LOOSE)]),
         ("max_off_policy_threshold = 2", [("1", LOOSE), ("2", TIGHT)]),
     ]
-    oriented, label = orient_panels(panels, "verl_v1 num_warmup_batches")
-    assert label == "verl_v1 max_off_policy_threshold"
+    oriented, label = orient_panels(panels, "verl num_warmup_batches")
+    assert label == "verl max_off_policy_threshold"
     assert [name for name, _ in oriented] == ["num_warmup_batches=1", "num_warmup_batches=2"]
     assert [point for point, _ in oriented[0][1]] == ["1", "2"]
     assert oriented[0][1][1][1] is LOOSE
 
 
+def test_two_knob_panels_keep_a_trailing_mode_suffix():
+    panels = [
+        ("max_off_policy_threshold = 1", [("1", TIGHT), ("2", LOOSE)]),
+        ("max_off_policy_threshold = 2", [("1", LOOSE), ("2", TIGHT)]),
+    ]
+    oriented, label = orient_panels(panels, "verl num_warmup_batches (drop)")
+    assert label == "verl max_off_policy_threshold (drop)"
+    assert [name for name, _ in oriented] == ["num_warmup_batches=1", "num_warmup_batches=2"]
+
+
 def test_a_one_knob_figure_is_not_reoriented():
     panels = [("", [("1", LOOSE)])]
-    oriented, label = orient_panels(panels, "areal max_head_offpolicyness")
-    assert label == "areal max_head_offpolicyness"
+    oriented, label = orient_panels(panels, "AReaL max_head_offpolicyness")
+    assert label == "AReaL max_head_offpolicyness"
     assert oriented == panels
 
 
 def test_a_ratio_axis_has_no_version_cap():
-    assert staleness_cap("verl staleness_threshold", "", "2") is None
+    assert staleness_cap("verl (legacy) staleness_threshold", "", "2") is None
 
 
 def test_staleness_series_is_each_point_s_own_achieved_staleness():

@@ -52,22 +52,22 @@ _EXCEED = "#d21f3c"
 _CapRule = tuple[str, int]
 _CAP_RULES: dict[str, _CapRule | None] = {
     "psrl staleness": ("x", 0),
-    "roll async_generation_ratio": ("x", 0),
-    "trl max_staleness": ("x", 0),
+    "ROLL async_generation_ratio": ("x", 0),
+    "TRL max_staleness": ("x", 0),
     # slime's axes bound work and KV lifetime, not a trajectory's age.
     "slime group_prefetch_factor": None,
     "slime flush_cache_interval (0 = never abort)": None,
-    "nemo_rl max_staleness_versions": ("x", 0),
-    "nemo_rl max_lookahead_versions": ("x", -1),
-    "skyrl max_staleness_steps": ("x", 0),
-    "areal max_head_offpolicyness": ("x", 0),
-    "openrlhf async_queue_size": ("x", 0),
-    "dressage keep_versions": ("x", 0),
-    "prime_rl max_off_policy_steps": ("x", 0),
-    "prime_rl target_lag": ("x", 0),
-    "verl_v1 num_warmup_batches": ("x", -1),
-    "verl_v1 num_warmup_batches (wait)": ("x", -1),
-    "verl staleness_threshold": None,
+    "NeMo-RL (windowed) max_staleness_versions": ("x", 0),
+    "NeMo-RL (in_order) max_lookahead_versions": ("x", -1),
+    "SkyRL max_staleness_steps": ("x", 0),
+    "AReaL max_head_offpolicyness": ("x", 0),
+    "OpenRLHF async_queue_size": ("x", 0),
+    "Dressage keep_versions": ("x", 0),
+    "prime-rl max_off_policy_steps": ("x", 0),
+    "prime-rl target_lag": ("x", 0),
+    "verl num_warmup_batches (drop)": ("x", -1),
+    "verl num_warmup_batches (wait)": ("x", -1),
+    "verl (legacy) staleness_threshold": None,
 }
 
 
@@ -227,7 +227,7 @@ _BLUES_CEIL = 0.95
 def format_system_xlabel(label: str) -> str:
     """Bold the leading system name and put a colon after it.
 
-    ``"areal max_head_offpolicyness"`` becomes mathtext whose first word,
+    ``"AReaL max_head_offpolicyness"`` becomes mathtext whose first word,
     plus the colon, is bold, and the knob name stays in the text font.
     A label with no space is returned unchanged.
     """

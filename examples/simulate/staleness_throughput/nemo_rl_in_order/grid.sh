@@ -26,5 +26,5 @@
 PRESET=nemo_rl
 PRIMARY_KNOB=policy.max_lookahead_versions
 PRIMARY_VALUES=(1 2 3 4 5)
-PRIMARY_LABEL="nemo_rl max_lookahead_versions"
+PRIMARY_LABEL="NeMo-RL (in_order) max_lookahead_versions"
 PINS=(policy.sampler=in_order "policy.max_buffered_rollouts=$((BATCH_SIZE * 6))" "policy.max_inflight_prompts=$((BATCH_SIZE * 6))")

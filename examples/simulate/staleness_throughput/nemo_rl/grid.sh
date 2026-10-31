@@ -18,7 +18,7 @@
 PRESET=nemo_rl
 PRIMARY_KNOB=policy.max_staleness_versions
 PRIMARY_VALUES=(1 2 3 4 5)
-PRIMARY_LABEL="nemo_rl max_staleness_versions"
+PRIMARY_LABEL="NeMo-RL (windowed) max_staleness_versions"
 PINS=(policy.sampler=windowed "policy.max_inflight_prompts=$((BATCH_SIZE * 6))" "policy.max_buffered_rollouts=$((BATCH_SIZE * 6))")
 
 # SECONDARY_KNOB=policy.sample_freshest_first
