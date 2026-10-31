@@ -206,11 +206,18 @@ if source == "agentic":
     return AgenticWorkload.from_trace(path, n_groups=trace.get("n_groups", 0))
 ```
 
-This changes `build_workload`'s return type to `GroupedWorkload | AgenticWorkload`; the one
-caller (wherever `SimConfig` is constructed from `cfg.workload` in `main.py`) must route the
-result to `SimConfig.agentic_workload` instead of `SimConfig.workload` when it's an
-`AgenticWorkload`, matching `SimConfig.__post_init__`'s already-existing expectation
-(`srl/simulator/config.py:304-312`) that exactly one of the two is the active source.
+This changes `build_workload`'s return type to `GroupedWorkload | AgenticWorkload`. Its one
+caller (`srl/cli/main.py:520` `workload = build_workload(cfg.workload)`, feeding
+`SimConfig(..., workload=workload, ...)` at line 576) must branch on
+`isinstance(workload, AgenticWorkload)` and pass the result through `agentic_workload=`
+instead, leaving `workload=` at its own default (`SimConfig.workload`'s `default_factory`,
+`srl/simulator/config.py:259-260`, builds a harmless single-request placeholder — the field's
+own docstring already states `agentic_workload` is "used instead of `workload` when set",
+confirming this is the intended shape, not a new convention). This also matches
+`SimConfig.__post_init__`'s existing expectation (`srl/simulator/config.py:304-312`) that
+exactly one of the two is the active source. Line 523's
+`job.group_size if job.group_size is not None else workload.group_size` needs no change:
+`AgenticWorkload` already exposes the same `.group_size` property name `GroupedWorkload` does.
 
 **New Hydra config group file:** `srl/config/defaults/workload/agentic_trace.yaml`, following
 `dapo_trace.yaml`'s exact existing pattern (a `source: agentic` key plus a `trace: {path,
