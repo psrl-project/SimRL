@@ -292,7 +292,8 @@ operates on a bare `Request`, one turn's worth of live state at a time.
 The single agent-layer participant in `Simulator._run_engine`'s shared event queue, shaped like a
 `RolloutInstance` on purpose: it contributes at most one speculative event (the earliest pending
 tool-call return) at a time, with the same `advance_one_event`/`commit_last_event`/
-`undo_last_event`/`advance_to` shape.
+`undo_last_event` shape. It has no `advance_to`: every pending call holds an absolute `fire_time`,
+so there is no clock to fast-forward and alignment is a rollout-instance operation.
 - `add_call(traj, now) -> bool`: parks `traj` for its next turn, registers it, returns whether a
   park happened
 - `advance_one_event() -> AgentEvent | None`, `commit_last_event() -> Request` (the resumed
@@ -301,7 +302,8 @@ tool-call return) at a time, with the same `advance_one_event`/`commit_last_even
 ### TrainingSystem (`srl/component/training/system.py`)
 The single training-layer participant in the same shared queue, representing the training step
 currently in progress if any. Unlike the other two kinds, its one event is never revised once
-`start(deadline)` sets it, so `undo_last_event`/`advance_to` assert rather than no-op.
+`start(deadline)` sets it, so `undo_last_event` asserts rather than no-ops. It has no `advance_to`,
+for the same reason `AgentProxy` has none.
 
 ### RolloutCostModel (`srl/cost/rollout/base.py`)
 - `predict(workload) -> float` (abstract)

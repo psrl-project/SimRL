@@ -215,11 +215,10 @@ ready batch can land between two events. Rather than recompute from a snapshot, 
 executed against the instance, and its mutations are recorded in an undo log. If the loop stops,
 `undo_last_event` reverses it. If the loop continues, `commit_last_event` drops the log.
 
-`SIMRL_UNDOABLE_EVENTS` chooses which event kinds are speculative. The default makes
-completions, preemptions and iteration ends reversible, which is exact. Narrowing it to
-`request_complete` executes the other two permanently and costs accuracy at a deadline, so it is a
-performance knob and not a semantics knob. `request_complete` must always be present, because
-completions decide batch order.
+Every event is produced with an open undo log. There is no configuration that turns this off,
+which is what makes two properties guarantees rather than defaults: an instance the loop wants to
+invalidate always has a log to roll back, and no instance's clock can run past the alignment
+target.
 
 ---
 
@@ -243,9 +242,15 @@ A component's id in `_run_engine`'s shared priority queue says which kind it is:
   `AgentProxy` plus `AgentEvent`). It owns `self.pending: dict[int, Trajectory]`, every trajectory
   currently parked for a simulated tool call.
 
-All three expose the same `advance_one_event`/`commit_last_event`/`undo_last_event`/`advance_to`
-shape, so the loop always commits whichever component has the earliest pending event and asks it,
-or every instance in the broadcast cases below, for its next one.
+All three expose the same `advance_one_event`/`commit_last_event`/`undo_last_event` shape, so the
+loop always commits whichever component has the earliest pending event and asks it, or every
+instance in the broadcast cases below, for its next one.
+
+Only a rollout instance has `advance_to`. Its state is indexed by time, so a speculative event
+leaves its clock ahead and a rollback puts it behind, and alignment has to fast-forward it to the
+committed instant. The other two have no clock at all: the agent proxy holds an absolute fire time
+per pending tool call, and the training system's deadline is priced once when the batch is taken.
+Alignment is therefore a fleet operation.
 
 Undo scope is not uniform across the three kinds:
 
@@ -481,8 +486,8 @@ result = sim.run()
 print(result.versions_done, result.n_consumed, result.throughput)
 ```
 
-`SimConfig` validates its own consistency. `group_size` must equal the workload's arity, and
-`undoable_events` must contain `request_complete`. `SimResult` exposes `consumed`, `dropped`,
+`SimConfig` validates its own consistency: `group_size` must equal the workload's arity.
+`SimResult` exposes `consumed`, `dropped`,
 `dropped_reasons`, `sim_time`, `versions_done`, `livelocked`, `train_timestamps`,
 `train_peak_memory_bytes`, and the properties `n_consumed`, `staleness_true_values`,
 `staleness_reported_values`, `max_staleness_true`, `max_staleness_reported` and `throughput`,

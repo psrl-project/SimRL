@@ -67,7 +67,6 @@ key, so it takes the `+` form shown above.
 | Variable | Read by | Meaning |
 |---|---|---|
 | `SIMRL_BACKEND` | `srl` | Rollout engine backend: `cpp` (default), `auto`, or `native` |
-| `SIMRL_UNDOABLE_EVENTS` | `srl` | Comma-separated engine event kinds that are executed speculatively and can be undone. Default `request_complete,preempt,iteration_done`. `request_complete` must be present |
 | `SIMRL_LOG_LEVEL` | `setup_logging` | Log level used when a caller passes none. `srl` itself passes `log_level` from the config, so this matters for the other scripts |
 | `SIMRL_KV_CACHE` | `srl`, `srl-profile kv-probe` | Path of the on-disk KV capacity cache. Default `~/.cache/srl/kv_capacity.json` |
 

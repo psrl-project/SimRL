@@ -592,12 +592,6 @@ def run_simulate(cfg: DictConfig) -> None:
         max_prompt_length=_length_cap(job.get("max_prompt_length", None)),
         max_output_length=_length_cap(job.get("max_output_length", None)),
         livelock_rounds=rollout.get("livelock_rounds", 50),
-        undoable_events=frozenset(
-            os.environ.get(
-                "SIMRL_UNDOABLE_EVENTS",
-                "request_complete,preempt,iteration_done",
-            ).split(",")
-        ),
         log_telemetry=log_telemetry,
     )
 

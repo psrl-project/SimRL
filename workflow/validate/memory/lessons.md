@@ -40,6 +40,13 @@ Never record result numbers. Remove a bullet when it stops being true.
   own 2-minute default foreground timeout (exit 143), independent of whether the background job
   it's waiting on is still healthy. Poll a long-running background sweep with repeated short
   (<120s) `sleep` calls, not one long one.
+- 2026-11-01: `SimConfig.undoable_events` and `SIMRL_UNDOABLE_EVENTS` are gone. Every event now
+  carries an undo log unconditionally, so the two 2026-10-21 entries below that reach for the
+  fast-undo knob no longer describe anything you can do. They are kept as the record of what those
+  runs were measured under. The speedup they cite is not available any other way for a
+  `dynamic_parallel` arm, which is forced onto the native backend, so an experiment that was only
+  tractable with fast-undo may now be intractable again. Reach for a smaller workload or the C++
+  backend instead, and say which in the report.
 - 2026-10-21: `examples/analysis/long_tail_isolation.py::build()` hardcodes its own `SimConfig`
   call and does not expose `undoable_events`. To apply the fast-undo knob
   (`undoable_events=frozenset({"request_complete"})`) uniformly across arms, construct `SimConfig`

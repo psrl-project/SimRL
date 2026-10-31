@@ -862,7 +862,7 @@ class PythonRolloutInstance:
             )
             if event is None:
                 return None, n_committed, last_committed_t, n_stats
-            earliest = top is None or (event.t, ComponentKind.INSTANCE, self.instance_id) < top
+            earliest = top is None or (event.t, ComponentKind.ROLLOUT_INSTANCE, self.instance_id) < top
             if event.kind is not EventKind.ITERATION_DONE or not earliest:
                 return event, n_committed, last_committed_t, n_stats
             self.commit_last_event()

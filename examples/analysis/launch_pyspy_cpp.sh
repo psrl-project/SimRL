@@ -25,9 +25,9 @@ rollout.router.reject_preempted_on_waiting=true \
 +log_exclude='instance'"
 
 profile_one() {
-    local name="$1" undo="$2" out="/tmp/diag_cpp_$1" pid=""
+    local name="$1" out="/tmp/diag_cpp_$1" pid=""
     rm -rf "${out}"
-    env SIMRL_BACKEND=cpp SIMRL_UNDOABLE_EVENTS="${undo}" \
+    env SIMRL_BACKEND=cpp \
         EXTRA_OVERRIDES="${OV}" OUTPUT_DIR="${out}" \
         bash examples/simulate/psrl_aligned.sh >"${RES}/stdout_cpp_${name}.log" 2>&1 &
     local job=$!
@@ -56,8 +56,7 @@ profile_one() {
 
 (
     echo "=== py-spy $(date +%T) load=$(cut -d' ' -f1-3 /proc/loadavg) ==="
-    profile_one exact "request_complete,preempt,iteration_done" &
-    profile_one fast "request_complete" &
+    profile_one default &
     wait
     echo "=== all done $(date +%T) ==="
 ) >"${RES}/pyspy.log" 2>&1 </dev/null &

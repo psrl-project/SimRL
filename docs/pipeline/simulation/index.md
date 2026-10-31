@@ -149,7 +149,6 @@ Two small cost models are added to every training step.
 | Variable | Read in | Meaning |
 |---|---|---|
 | `SIMRL_BACKEND` | `srl/cli/main.py` | `cpp` (default), `auto`, `native`. See {doc}`/pipeline/simulation/backends` |
-| `SIMRL_UNDOABLE_EVENTS` | `srl/cli/main.py` | comma list of engine events that get speculative undo, default `request_complete,preempt,iteration_done`. See {doc}`/pipeline/simulation/backends` |
 
 Hydra's `+log_exclude='instance,rollout_step'` drops telemetry streams at the source, see
 {doc}`/pipeline/simulation/outputs`.

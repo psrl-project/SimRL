@@ -236,8 +236,6 @@ def main() -> int:
                         help="Multiply output lengths, to reach realistic depths.")
     parser.add_argument("--keep", type=Path, default=None)
     parser.add_argument("--mode", choices=["backends", "batching"], default="backends")
-    parser.add_argument("--undoable", nargs="*", default=None,
-                        help="Override undoable_events, e.g. request_complete.")
     args = parser.parse_args()
 
     failures = 0
@@ -246,8 +244,6 @@ def main() -> int:
     ):
         cfg_kwargs = dict(batch_size=4, group_size=1, staleness_horizon=1, n_versions=6)
         cfg_kwargs.update(CASES[case])
-        if args.undoable is not None:
-            cfg_kwargs["undoable_events"] = frozenset(args.undoable)
         n = args.n
         lengths = (bimodal(n, 40, 700, 0.3, seed=seed)
                    if seed % 2 else uniform(n, 30, 500, seed=seed))

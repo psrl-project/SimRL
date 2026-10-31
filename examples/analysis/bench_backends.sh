@@ -2,8 +2,8 @@
 # Time the native and C++ engine backends on one fixed configuration, and check
 # that they agree before reporting any speed.
 #
-# Arms differ only in backend and undoable event types. An arm whose request
-# telemetry is not byte-identical to native exact undo is reported as DIVERGED.
+# Arms differ only in backend. An arm whose request telemetry is not
+# byte-identical to the native engine's is reported as DIVERGED.
 # Arms are interleaved across REPEATS so background load falls on all of them,
 # and the median wall time is printed beside CPU time, which exposes contention.
 #
@@ -25,14 +25,10 @@ export MAX_OUTPUT_LENGTH="${MAX_OUTPUT_LENGTH:-65536}"
 OUT="${OUT:-/tmp/bench_backends_$(hostname)_cap${CAP}}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-4}"
 
-EXACT="request_complete,preempt,iteration_done"
-FAST="request_complete"
-# name:backend:undoable_events
+# name:backend
 ARMS=(
-    "native_exact:native:${EXACT}"
-    "cpp_exact:cpp:${EXACT}"
-    "native_fast:native:${FAST}"
-    "cpp_fast:cpp:${FAST}"
+    "native:native"
+    "cpp:cpp"
 )
 
 mkdir -p "${OUT}"
@@ -57,11 +53,11 @@ KEEP_TELEMETRY="${KEEP_TELEMETRY:-0}"
 run_repeat() {
     local rep="$1" arm name backend undo dir wall usr sys done_ok
     for arm in "${ARMS[@]}"; do
-        IFS=: read -r name backend undo <<<"${arm}"
+        IFS=: read -r name backend <<<"${arm}"
         dir="${OUT}/${name}/rep${rep}"
         mkdir -p "${dir}"
         /usr/bin/time -f "%e %U %S" -o "${dir}/time.txt" \
-            env SIMRL_BACKEND="${backend}" SIMRL_UNDOABLE_EVENTS="${undo}" \
+            env SIMRL_BACKEND="${backend}" \
             POLICY=psrl ACTIVE_CAP="${CAP}" N_VERSIONS="${N_VERSIONS}" \
             EXTRA_OVERRIDES="${OV}" OUTPUT_DIR="${dir}" \
             bash "${ROOT_DIR}/examples/simulate/psrl_aligned.sh" >"${dir}/stdout.log" 2>&1 || true
@@ -92,7 +88,7 @@ import hashlib, json, statistics, sys
 from pathlib import Path
 
 out, repeats = Path(sys.argv[1]), int(sys.argv[2])
-arms = ["native_exact", "cpp_exact", "native_fast", "cpp_fast"]
+arms = ["native", "cpp"]
 
 def digest(p):
     return hashlib.md5(p.read_bytes()).hexdigest()[:12] if p.is_file() else None
@@ -103,9 +99,9 @@ def summary(p):
     span = max(float(r["t"]) for r in rows) if rows else 0.0
     return len(con), span
 
-ref = digest(out / "native_exact" / "rep1" / "logs" / "request.jsonl")
+ref = digest(out / "native" / "rep1" / "logs" / "request.jsonl")
 print()
-print(f"{'arm':14s} {'wall_med':>9s} {'cpu_med':>9s} {'speedup':>8s}  consumed  span(s)    md5          vs native_exact")
+print(f"{'arm':14s} {'wall_med':>9s} {'cpu_med':>9s} {'speedup':>8s}  consumed  span(s)    md5          vs native")
 base = None
 for arm in arms:
     walls, cpus, md5s = [], [], set()
@@ -126,7 +122,7 @@ for arm in arms:
         print(f"{arm:14s}  (no completed repeat)")
         continue
     wm, cm = statistics.median(walls), statistics.median(cpus)
-    if arm == "native_exact":
+    if arm == "native":
         base = wm
     sp = f"{base / wm:.2f}x" if base else "-"
     md5 = ",".join(sorted(m for m in md5s if m))

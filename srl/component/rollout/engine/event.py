@@ -38,17 +38,22 @@ class EventKind(Enum):
 class ComponentKind(IntEnum):
     """Which kind of participant produced a shared-queue entry.
 
+    Each member is named for the class that implements it.
+
     Ordering matters, not just identity: queue entries sort by
     `(t, kind, id)`, so on an exact-time tie this is the tie-break
-    precedence. An instance's own event is committed before training's,
-    which is committed before the agent proxy's, matching the historical
-    behavior when these were encoded as numeric ranges
-    (`cid < n_instances < n_instances + 1`).
+    precedence. A rollout instance's own event is committed before the
+    training system's, which is committed before the agent proxy's.
+
+    The integer values cross into the C++ engine, which mirrors this enum
+    internally (`engine_cpp/include/engine/instance.h`) and never hands a
+    member back. Only the integer travels, so the two sides have to agree on
+    the values and not the spellings.
     """
 
-    INSTANCE = 0
-    TRAINING = 1
-    AGENT = 2
+    ROLLOUT_INSTANCE = 0
+    TRAINING_SYSTEM = 1
+    AGENT_PROXY = 2
 
 
 @dataclass

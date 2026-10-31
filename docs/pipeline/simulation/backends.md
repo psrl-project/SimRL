@@ -154,15 +154,10 @@ test `test_engine_cpp_undo_invisible.py` runs two instances in lockstep, one wit
 undo-and-replay before every commit, and compares full block-level state at every step on
 pools tight enough to force preemption.
 
-**Which events are speculative.** `SimConfig.undoable_events`, set from
-`SIMRL_UNDOABLE_EVENTS` (comma separated, default `request_complete,preempt,iteration_done`),
-chooses the event kinds whose *successor* is produced with an open undo log. `request_complete`
-must be present, because completions decide the order batches are collected in.
-
-| Setting | Behaviour |
-|---|---|
-| default, all three | every event can be undone. Results are exact |
-| `request_complete` only | the successor of a `preempt` or `iteration_done` event is produced with `advance_one_event_committed`, with no snapshot. The dominant bookkeeping cost disappears, but a committed advance cannot be rolled back, so an instance can end up ahead of the global clock. `_align_instances` then leaves it where it is and widens the clock, so results can differ from the exact mode |
+**Every event is speculative.** There is no setting that produces an event without an open
+undo log, on either backend. Two properties depend on that being unconditional: an instance the
+loop wants to invalidate always has a log to roll back, and no instance's clock can run past the
+alignment target, so alignment never has to tolerate one that did.
 
 **Iteration batching.** When the `instance/<id>` telemetry stream is suppressed
 (`+log_exclude='instance'`), the simulator lets the engine commit consecutive

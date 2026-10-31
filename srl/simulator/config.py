@@ -277,17 +277,6 @@ class SimConfig:
     `backend="native"` and a `rollout_costs` map on `Simulator.__init__` covering every degree in
     `tp_degrees`."""
     livelock_rounds: int = 50
-    undoable_events: frozenset[str] = frozenset(
-        {"request_complete", "preempt", "iteration_done"}
-    )
-    """Event types that get speculative undo in the engine loop.
-
-    Default: all three → full speculation (current behavior, exact).
-    Fast mode: ``{"request_complete"}`` → only completions are speculative.
-    PREEMPT and ITERATION_DONE are committed without snapshots, eliminating
-    the dominant undo bookkeeping cost. ``request_complete`` must always be
-    present.
-    """
     log_telemetry: bool = True
     """Whether to log rollout/train/request telemetry via `SimTelemetry`.
 
@@ -311,11 +300,6 @@ class SimConfig:
             raise ValueError(
                 f"group_size {self.group_size} does not match the workload's "
                 f"{active_group_size}."
-            )
-        if "request_complete" not in self.undoable_events:
-            raise ValueError(
-                "undoable_events must contain 'request_complete': completions "
-                "determine batch collection order and must be speculative."
             )
 
     @property

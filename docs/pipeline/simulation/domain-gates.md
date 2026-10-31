@@ -142,7 +142,6 @@ startup or early.
 |---|---|
 | `job.batch_size < 1`, `group_size < 1` | must be at least 1 |
 | `job.group_size` differs from the workload's | group size does not match the workload |
-| `SIMRL_UNDOABLE_EVENTS` lacks `request_complete` | completions must be speculative |
 | a request needs more KV blocks than an instance owns | it can never be admitted. The pool is too small for `prompt_len + target_len` |
 | `rollout_cost=composed` without `kernel_table_root`, `gpu`, `model_path` | each is required |
 | `rollout_cost=psrl` without `artifact_path` | required |

@@ -187,7 +187,6 @@ def child_env(root: Path, backend: str, psrl_pin: Path | None) -> dict[str, str]
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["PYTHONHASHSEED"] = "0"
     env["SIMRL_BACKEND"] = backend
-    env.pop("SIMRL_UNDOABLE_EVENTS", None)
     return env
 
 

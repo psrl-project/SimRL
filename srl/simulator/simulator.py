@@ -96,9 +96,6 @@ class Simulator:
         self.workload = cfg.workload
         self.agentic_workload = cfg.agentic_workload
         self.cfg = cfg
-        # Upper-cased to match `EventKind.name`, so the per-event test is one set lookup.
-        self._undoable_kinds = frozenset(name.upper() for name in cfg.undoable_events)
-        self._iteration_speculative = "ITERATION_DONE" in self._undoable_kinds
         # instance id -> whether `_batches_iterations` allows batching
         self._iteration_batching: dict[int, bool] = {}
         self._backend = backend
@@ -781,7 +778,7 @@ class Simulator:
         self.agent_proxy.undo_last_event()
         event = self.agent_proxy.advance_one_event()
         if event is not None:
-            heapq.heappush(queue, (event.t, ComponentKind.AGENT, 0))
+            heapq.heappush(queue, (event.t, ComponentKind.AGENT_PROXY, 0))
 
     def _drop_reason_for_complete(self, group: list[Request]) -> str:
         """Why a policy's `on_group_complete` refused this finished group.
@@ -1067,14 +1064,14 @@ class Simulator:
             event = inst.advance_one_event(self.rollout_version)
             if event is not None:
                 events[inst.instance_id] = event
-                heapq.heappush(queue, (event.t, ComponentKind.INSTANCE, inst.instance_id))
+                heapq.heappush(queue, (event.t, ComponentKind.ROLLOUT_INSTANCE, inst.instance_id))
         if deadline is not None:
             train_event = self.training_system.advance_one_event()
             if train_event is not None:
-                heapq.heappush(queue, (train_event.t, ComponentKind.TRAINING, 0))
+                heapq.heappush(queue, (train_event.t, ComponentKind.TRAINING_SYSTEM, 0))
         agent_event = self.agent_proxy.advance_one_event()
         if agent_event is not None:
-            heapq.heappush(queue, (agent_event.t, ComponentKind.AGENT, 0))
+            heapq.heappush(queue, (agent_event.t, ComponentKind.AGENT_PROXY, 0))
 
     def _run_engine(
         self,
@@ -1086,13 +1083,13 @@ class Simulator:
 
         Three kinds of component share the queue, each contributing at most one
         speculative event at a time: a `RolloutInstance` per fleet member
-        (`ComponentKind.INSTANCE`, tagged with that instance's own id), the
-        single `self.training_system` (`ComponentKind.TRAINING`), and the
-        single `self.agent_proxy` (`ComponentKind.AGENT`). Only `INSTANCE`
-        entries carry a meaningful id: `TRAINING` and `AGENT` are singletons,
-        so their entries use a fixed placeholder id of 0. All three share the
-        same advance_one_event/
-        commit_last_event/undo_last_event/advance_to shape, so the loop always
+        (`ComponentKind.ROLLOUT_INSTANCE`, tagged with that instance's own id),
+        the single `self.training_system` (`ComponentKind.TRAINING_SYSTEM`), and
+        the single `self.agent_proxy` (`ComponentKind.AGENT_PROXY`). Only a
+        rollout instance's entry carries a meaningful id: the other two are
+        singletons, so their entries use a fixed placeholder id of 0. All three
+        share the same advance_one_event/commit_last_event/undo_last_event
+        shape, so the loop always
         commits whichever has the earliest pending event and asks it (or, in the
         broadcast cases below, every instance) to produce its next one.
 
@@ -1152,7 +1149,7 @@ class Simulator:
             t_event, kind, extra = heapq.heappop(queue)
 
             # --- Training deadline reached: broadcast undo, commit, exit ---
-            if kind is ComponentKind.TRAINING:
+            if kind is ComponentKind.TRAINING_SYSTEM:
                 self._undo_and_align(events, queue, deadline, force_align_t_local=True)
                 self.agent_proxy.undo_last_event()
                 self.training_system.commit_last_event()
@@ -1160,7 +1157,7 @@ class Simulator:
                 break
 
             # --- Agent proxy entry: a tool call may have fired ---
-            if kind is ComponentKind.AGENT:
+            if kind is ComponentKind.AGENT_PROXY:
                 # May be a stale duplicate left behind by an earlier targeted
                 # refresh (`_refresh_agent_proxy_event`): heapq cannot remove an
                 # arbitrary element, so a superseded entry is just discarded
@@ -1179,7 +1176,7 @@ class Simulator:
                 self._seed_events(events, queue, deadline)
                 continue
 
-            # kind is ComponentKind.INSTANCE
+            # kind is ComponentKind.ROLLOUT_INSTANCE
             iid = extra
             event = events.pop(iid)
             inst = self.instances[iid]
@@ -1262,29 +1259,25 @@ class Simulator:
 
             # --- Produce next event from this instance ---
             if inst.n_active > 0:
-                # A non-undoable event's successor is produced without a snapshot.
-                speculative = event.kind.name in self._undoable_kinds
                 if self._batches_iterations(inst.instance_id):
                     # NOTE(claude): This loop only commits an ITERATION_DONE and asks for the
                     # next event, so the engine does that itself for every one that would be
                     # popped next anyway. The steps and their order are unchanged.
                     next_event, n_done, t_done, n_stats = inst.advance_iterations(
                         self.rollout_version,
-                        speculative,
-                        self._iteration_speculative,
-                        _queue_top(queue),
+                        first_speculative=True,
+                        iter_speculative=True,
+                        top=_queue_top(queue),
                     )
                     if n_done:
                         self.t = max(self.t, t_done)
                         # Leave out the trailing row, which belongs to the pending event.
                         self.telemetry.sync(inst, stats_upto=n_stats)
-                elif speculative:
-                    next_event = inst.advance_one_event(self.rollout_version)
                 else:
-                    next_event = inst.advance_one_event_committed(self.rollout_version)
+                    next_event = inst.advance_one_event(self.rollout_version)
                 if next_event is not None:
                     events[inst.instance_id] = next_event
-                    heapq.heappush(queue, (next_event.t, ComponentKind.INSTANCE, inst.instance_id))
+                    heapq.heappush(queue, (next_event.t, ComponentKind.ROLLOUT_INSTANCE, inst.instance_id))
 
         # --- Finalize: advance all instances to stop_time ---
         # For deadline, align all the instances to the exact deadline time.
