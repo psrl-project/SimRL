@@ -22,19 +22,34 @@
 - **PSRL appears nowhere** in Part II or Part III. It is not introduced until post 3.
 - **Figure output triple:** every blog figure writes `<name>-blog.png`, `<name>-blog.svg` (text as paths), `<name>-blog.editable.svg`, into `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/`.
 
-### Canonical simulation env preamble
+### Canonical simulation env
 
-Every experiment task's commands assume this has been run in the shell:
+**Each shell command you run starts a fresh shell. Exports do not survive between
+steps.** Every command block that runs a simulation must therefore source the
+environment itself; a step that relies on a previous step's exports will silently
+run against Hydra's defaults instead of this regime, and produce a valid-looking
+run of the wrong experiment.
+
+Task 2 creates `examples/simulate/staleness_throughput/blog_part2.env` holding the
+regime. Thereafter, every simulation command block begins with exactly:
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
 cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+source examples/simulate/staleness_throughput/blog_part2.env
+```
+
+Its contents, as Task 2 writes them:
+
+```bash
 export SIMRL_BACKEND=cpp CUDA_VISIBLE_DEVICES=0
-export MODEL_PATH=/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B
 export BATCH_SIZE=16 GROUP_SIZE=8 N_VERSIONS=10 MAX_OUTPUT_LENGTH=38912
 export TRACE=/apdcephfs_zwfy/share_303760348/lhy/SimRL/outputs/workload/qwen3_8b_dapo_38912_tp1/joint.jsonl
 export REUSE=false MAX_PARALLEL=16
 ```
+
+`MODEL_PATH` is deliberately absent: Task 1 fixed the runners' own defaults, so a
+run that needs an override is a regression worth noticing rather than papering over.
 
 ## File Structure
 
@@ -141,12 +156,13 @@ Post 3 measures at 16 prompt groups per training step. Aligning post 2 to it is 
 
 **Files:**
 - Modify: `examples/simulate/staleness_throughput/common.sh:30`
+- Create: `examples/simulate/staleness_throughput/blog_part2.env`
 - Modify: `examples/simulate/staleness_throughput/nemo_rl/grid.sh`
 - Modify: `examples/simulate/staleness_throughput/nemo_rl_in_order/grid.sh`
 
 **Interfaces:**
 - Consumes: Task 1's working runners.
-- Produces: `BATCH_SIZE=16` as the default regime for every grid under `staleness_throughput/`.
+- Produces: `BATCH_SIZE=16` as the default regime for every grid under `staleness_throughput/`, and a sourceable `blog_part2.env` every later task's command blocks begin with.
 
 - [ ] **Step 1: Write the failing check**
 
@@ -237,6 +253,43 @@ In `nemo_rl_in_order/grid.sh`, replace the whole comment block above `PRESET=nem
 # actually start.
 ```
 
+- [ ] **Step 4b: Create the sourceable regime file**
+
+Every later task's simulation command blocks source this, because each shell command runs in a fresh shell and a step that inherits nothing silently runs Hydra's defaults instead of this regime.
+
+`examples/simulate/staleness_throughput/blog_part2.env`:
+
+```bash
+# The regime blog post 2's experiments are measured in, as one sourceable file.
+#
+# `common.sh` already carries these as overridable defaults for the sweep
+# harness, but the post's own ad-hoc runs and its one-off drivers do not go
+# through `sweep.sh`, and a shell that inherits nothing runs Hydra's defaults
+# instead -- a valid-looking run of a different experiment. Sourcing this is
+# how a command block states which regime it meant.
+#
+# MODEL_PATH is deliberately absent: the runner scripts' own defaults are
+# correct, so a run that needs an override is a regression worth noticing.
+export SIMRL_BACKEND=cpp CUDA_VISIBLE_DEVICES=0
+export BATCH_SIZE=16 GROUP_SIZE=8 N_VERSIONS=10 MAX_OUTPUT_LENGTH=38912
+export TRACE=/apdcephfs_zwfy/share_303760348/lhy/SimRL/outputs/workload/qwen3_8b_dapo_38912_tp1/joint.jsonl
+export REUSE=false MAX_PARALLEL=16
+```
+
+Verify it agrees with `common.sh` rather than drifting from it:
+
+```bash
+source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+( source examples/simulate/staleness_throughput/blog_part2.env
+  source examples/simulate/staleness_throughput/common.sh
+  echo "BATCH_SIZE=$BATCH_SIZE GROUP_SIZE=$GROUP_SIZE N_VERSIONS=$N_VERSIONS"
+  echo "MAX_OUTPUT_LENGTH=$MAX_OUTPUT_LENGTH"
+  echo "TRACE=$TRACE" )
+```
+
+Expected: `BATCH_SIZE=16 GROUP_SIZE=8 N_VERSIONS=10`, `MAX_OUTPUT_LENGTH=38912`, and the `qwen3_8b_dapo_38912_tp1` trace. `common.sh` uses `${VAR:-default}` throughout, so sourcing it after the env file must not change any value — a changed value means the two have drifted.
+
 - [ ] **Step 5: Run the check to verify it passes**
 
 ```bash
@@ -249,6 +302,7 @@ Expected: PASS, printing `BATCH_SIZE=16`, `nemo pin=96`, `slime server_concurren
 
 ```bash
 git add examples/simulate/staleness_throughput/common.sh \
+        examples/simulate/staleness_throughput/blog_part2.env \
         examples/simulate/staleness_throughput/nemo_rl/grid.sh \
         examples/simulate/staleness_throughput/nemo_rl_in_order/grid.sh
 git commit -m "feat(simulate): move the staleness sweep regime to BATCH_SIZE=16"
@@ -700,9 +754,11 @@ PINS=(policy.sampler=ready_first "policy.max_inflight_prompts=$((BATCH_SIZE * 6)
 
 - [ ] **Step 7: Verify both grids run end to end**
 
-Run the canonical env preamble from Global Constraints, then:
-
 ```bash
+source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+source examples/simulate/staleness_throughput/blog_part2.env
+
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_weight_fifo 2>&1 | tail -15
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_ready_first 2>&1 | tail -15
 ```
@@ -821,9 +877,11 @@ In `examples/simulate/staleness_throughput/run_all.sh`, insert into the `PRESETS
 
 - [ ] **Step 2: Run every preset**
 
-Run the canonical env preamble, then:
-
 ```bash
+source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
+source examples/simulate/staleness_throughput/blog_part2.env
+
 bash examples/simulate/staleness_throughput/run_all.sh 2>&1 | tee /tmp/task7_run_all.log | tail -30
 ```
 
