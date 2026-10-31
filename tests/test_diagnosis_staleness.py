@@ -136,11 +136,36 @@ def test_consumed_by_step_counts_trajectories_per_version_and_level(tmp_path):
     assert per_step == {0: {0: 2}, 1: {0: 1, 2: 2}}, f"Got {per_step!r}."
 
 
+# Staleness 3 appears nowhere among the consume rows, so it can only reach the
+# composition through the drop row.
+DISCARD_ROWS = [
+    dict(event="consume", t=10.0, consume_version=0, staleness_true=0, generated=100),
+    dict(event="consume", t=11.0, consume_version=0, staleness_true=1, generated=100),
+    dict(
+        event="drop",
+        t=12.0,
+        consume_version=0,
+        staleness_true=3,
+        drop_reason="l3_stale",
+        generated=50,
+    ),
+]
+
+
 def test_consumed_by_step_excludes_discards(tmp_path):
-    per_step = consumed_by_step(_store(tmp_path, STEP_ROWS))
-    assert sum(sum(c.values()) for c in per_step.values()) == 5, (
-        "A dropped trajectory never entered a training batch and must not be counted."
-    )
+    """A discard is excluded by its event type, whatever other fields it carries.
+
+    The fixture's drop row is deliberately synthetic: it carries both a
+    `consume_version` and a `staleness_true`, which the current writer does not
+    emit on a discard. The event guard exists so this reducer does not depend on
+    that remaining true; with both fields present it is the only thing that can
+    exclude the row.
+    """
+    per_step = consumed_by_step(_store(tmp_path, DISCARD_ROWS))
+    total = sum(sum(c.values()) for c in per_step.values())
+    levels = {level for c in per_step.values() for level in c}
+    assert total == 2, f"Got {total!r}: a dropped trajectory never entered a training batch."
+    assert 3 not in levels, f"Got {levels!r}: the discard's staleness leaked into the composition."
 
 
 def test_consumed_by_step_skips_a_consume_row_with_no_staleness(tmp_path):

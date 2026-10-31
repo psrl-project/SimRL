@@ -160,8 +160,8 @@ def consumed_by_step(store: JsonlStore) -> dict[int, dict[int, int]]:
     but is violated by individual batches is visible.
 
     A `consume` row with no recorded `staleness_true` is skipped rather than
-    counted at zero, matching `staleness_breakdown`. Discards are excluded
-    entirely: they never entered a training batch.
+    counted at zero, matching `staleness_breakdown`. Discards are excluded by
+    event type: they never entered a training batch.
 
     Args:
         store (JsonlStore): A finished run's log store.
