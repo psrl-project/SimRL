@@ -31,8 +31,15 @@ class AgentProxy:
 
     `advance_one_event` is pure computation (scan `pending`, return the
     earliest) with no side effects, so unlike a `RolloutInstance` there is no
-    undo log: `undo_last_event` just forgets the speculative pointer, and
-    `advance_to` has nothing to fast-forward, only an invariant to check.
+    undo log: `undo_last_event` just forgets the speculative pointer.
+
+    There is deliberately no `advance_to`. Every pending call stores an absolute
+    `fire_time`, computed from the global clock when the turn parked, so nothing
+    here accumulates with time and there is no clock to fast-forward. Aligning
+    the fleet to a common instant is a rollout-instance operation, and this
+    component takes no part in it. The invariant a fast-forward would have
+    checked (never skip past a pending call) is already guaranteed by the shared
+    queue's ordering, which pops this component's entry first.
     """
 
     def __init__(self) -> None:
@@ -74,8 +81,3 @@ class AgentProxy:
     def undo_last_event(self) -> None:
         """`advance_one_event` has no side effects to roll back."""
         self._last_advanced = None
-
-    def advance_to(self, t: float) -> None:
-        assert all(
-            traj.tool_wait.fire_time > t for traj in self.pending.values()
-        ), "advance_to must not skip past a pending tool call"

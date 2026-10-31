@@ -105,17 +105,10 @@ class TestCommitLastEvent:
             AgentProxy().commit_last_event()
 
 
-class TestAdvanceTo:
-    def test_passes_when_nothing_pending_fires_before_t(self):
-        proxy = AgentProxy()
-        proxy.add_call(_traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1), now=0.0)
-        proxy.advance_to(0.05)  # must not raise
-
-    def test_asserts_when_it_would_skip_a_pending_call(self):
-        proxy = AgentProxy()
-        proxy.add_call(_traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1), now=0.0)
-        with pytest.raises(AssertionError):
-            proxy.advance_to(0.20)
-
-    def test_passes_trivially_when_nothing_is_pending(self):
-        AgentProxy().advance_to(100.0)  # must not raise
+class TestHasNoAdvanceTo:
+    def test_the_method_does_not_exist(self):
+        """Every pending call stores an absolute `fire_time`, so nothing here
+        accumulates with time and there is no clock to fast-forward. Aligning the
+        fleet is a rollout-instance operation. The invariant a fast-forward would
+        have checked is already guaranteed by the shared queue's ordering."""
+        assert not hasattr(AgentProxy(), "advance_to")

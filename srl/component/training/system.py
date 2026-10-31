@@ -7,9 +7,14 @@ the batch it was handed, priced once (by `Simulator._train_cycle`, unchanged)
 the moment a batch is actually taken. Nothing else in the simulation can
 change that number afterward, so once `start()` sets a deadline,
 `advance_one_event` always returns that same, never-revised answer until it
-fires. `undo_last_event`/`advance_to` are therefore never legitimately
-called on this component -- they assert rather than silently no-op, so a
-future bug that does call them fails loudly instead of masking one.
+fires. `undo_last_event` is therefore never legitimately called on this
+component -- it asserts rather than silently no-ops, so a future bug that does
+call it fails loudly instead of masking one.
+
+There is deliberately no `advance_to`. Nothing here is indexed by time: the
+deadline is an absolute instant, so there is no clock to fast-forward. Aligning
+the fleet to a common instant is a rollout-instance operation, and this
+component takes no part in it.
 """
 
 from __future__ import annotations
@@ -47,6 +52,3 @@ class TrainingSystem:
 
     def undo_last_event(self) -> None:
         raise AssertionError("TrainingSystem's speculation is never invalidated by anything else")
-
-    def advance_to(self, t: float) -> None:
-        raise AssertionError("TrainingSystem should never be asked to skip past its own deadline")

@@ -1,9 +1,10 @@
 """Unit tests for `TrainingSystem` in isolation.
 
 The central property under test: once `start()` fixes a deadline,
-`advance_one_event()` always returns that same answer, and `undo_last_event`/
-`advance_to` -- which would only ever be called if something else could
-invalidate that fixed answer -- assert instead of silently no-op.
+`advance_one_event()` always returns that same answer, and `undo_last_event` --
+which would only ever be called if something else could invalidate that fixed
+answer -- asserts instead of silently no-opping. `advance_to` does not exist at
+all, for the reason the class docstring gives.
 """
 
 from __future__ import annotations
@@ -63,12 +64,8 @@ class TestNeverUndoneOrSkipped:
         with pytest.raises(AssertionError):
             TrainingSystem().undo_last_event()
 
-    def test_advance_to_asserts(self):
-        ts = TrainingSystem()
-        ts.start(deadline=5.0)
-        with pytest.raises(AssertionError):
-            ts.advance_to(1.0)
-
-    def test_advance_to_asserts_even_when_idle(self):
-        with pytest.raises(AssertionError):
-            TrainingSystem().advance_to(1.0)
+    def test_has_no_advance_to(self):
+        """Alignment is a rollout-instance operation. This component has no clock
+        to fast-forward, so the method does not exist rather than existing to
+        refuse."""
+        assert not hasattr(TrainingSystem(), "advance_to")
