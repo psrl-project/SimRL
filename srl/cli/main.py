@@ -47,6 +47,7 @@ from ..profiler.schema import Parallelism, mib_to_bytes
 from ..simulator import SimConfig, Simulator
 from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
+from ..workload.agentic import AgenticWorkload
 from ..workload.distributions import bimodal, fixed, lognormal, normal, powerlaw, uniform
 from ..workload.grouped import GroupedWorkload
 
@@ -187,7 +188,7 @@ def build_distribution(cfg: DictConfig) -> list[int]:
     raise ValueError(f"Unknown workload distribution: {name!r}.")
 
 
-def build_workload(cfg: DictConfig) -> GroupedWorkload:
+def build_workload(cfg: DictConfig) -> GroupedWorkload | AgenticWorkload:
     """Build the simulator's workload source from config."""
     source = cfg.get("source", "distributions")
     if source == "distributions":
@@ -201,6 +202,12 @@ def build_workload(cfg: DictConfig) -> GroupedWorkload:
         if not path:
             raise ValueError("workload.trace.path is required when workload.source is trace.")
         return GroupedWorkload.from_trace(path, n_groups=trace.get("n_groups", 0))
+    if source == "agentic":
+        trace = cfg.trace
+        path = trace.get("path", "")
+        if not path:
+            raise ValueError("workload.trace.path is required when workload.source is trace.")
+        return AgenticWorkload.from_trace(path, n_groups=trace.get("n_groups", 0))
     raise ValueError(f"Unknown workload source: {source!r}.")
 
 
@@ -518,6 +525,12 @@ def run_simulate(cfg: DictConfig) -> None:
 
     memory_mib = training.get("gpu_memory_mib", None)
     workload = build_workload(cfg.workload)
+    # An AgenticWorkload is passed through agentic_workload instead, leaving
+    # `workload` at SimConfig's own default. SimConfig.__post_init__ already
+    # expects exactly one of the two to be the active source.
+    workload_kwargs = (
+        {"agentic_workload": workload} if isinstance(workload, AgenticWorkload) else {"workload": workload}
+    )
     # None adopts the workload's own arity. An explicit value is checked against
     # it by SimConfig, so a run against the wrong trace fails loudly.
     group_size = job.group_size if job.group_size is not None else workload.group_size
@@ -573,7 +586,7 @@ def run_simulate(cfg: DictConfig) -> None:
         enable_trajectory_sticky=router.get("enable_trajectory_sticky", True),
         max_waiting_after_preempt=router.get("max_waiting_after_preempt", None),
         n_instances=rollout.n_instances,
-        workload=workload,
+        **workload_kwargs,
         max_prompt_length=_length_cap(job.get("max_prompt_length", None)),
         max_output_length=_length_cap(job.get("max_output_length", None)),
         livelock_rounds=rollout.get("livelock_rounds", 50),

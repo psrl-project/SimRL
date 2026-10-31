@@ -387,6 +387,43 @@ class TestWorkloadSource:
         with pytest.raises(ValueError, match="Unknown workload source"):
             build_workload(cfg)
 
+    def test_agentic_source_reads_groups(self, tmp_path):
+        from srl.workload.agentic import (
+            AgenticGroup,
+            AgenticTrajectory,
+            AgenticWorkload,
+            ToolTurn,
+            write_agentic_trace,
+        )
+
+        path = write_agentic_trace(
+            [
+                AgenticGroup(
+                    group_id=0,
+                    prompt_len=100,
+                    trajectories=(
+                        AgenticTrajectory(first_gen_len=11),
+                        AgenticTrajectory(
+                            first_gen_len=12,
+                            turns=(ToolTurn(tool_tokens=3, tool_latency=1.5, next_gen_len=9),),
+                        ),
+                    ),
+                ),
+            ],
+            tmp_path / "agentic.jsonl",
+            metadata={},
+        )
+        cfg = OmegaConf.create({"source": "agentic", "trace": {"path": str(path), "n_groups": 0}})
+        workload = build_workload(cfg)
+        assert isinstance(workload, AgenticWorkload)
+        assert workload.group_size == 2
+        assert workload.n_requests == 2
+
+    def test_agentic_source_requires_a_path(self):
+        cfg = OmegaConf.create({"source": "agentic", "trace": {"path": "", "n_groups": 0}})
+        with pytest.raises(ValueError, match="workload.trace.path is required"):
+            build_workload(cfg)
+
 
 class TestWorkloadConfigGroups:
     def test_dapo_trace_group_selects_the_trace_source(self):
@@ -399,3 +436,14 @@ class TestWorkloadConfigGroups:
         with initialize_config_dir(config_dir=config_dir, version_base=None):
             cfg = compose(config_name="simulate", overrides=["workload=dapo_trace"])
         assert cfg.workload.source == "trace"
+
+    def test_agentic_trace_group_selects_the_agentic_source(self):
+        from hydra import compose, initialize_config_dir
+
+        from srl.config import register_configs
+
+        register_configs()
+        config_dir = str(Path(srl.config.__file__).parent / "defaults")
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            cfg = compose(config_name="simulate", overrides=["workload=agentic_trace"])
+        assert cfg.workload.source == "agentic"

@@ -1,0 +1,11 @@
+# Multi-turn agentic workload read from a collected agentic trace.
+# Collect one by running psrl's SWE-gym batch_rollout, then parsing it with
+# srl.workload.agentic_trace.parse_batch_rollout.
+source: agentic
+
+trace:
+  # Path to an agentic trace artifact (written by write_agentic_trace).
+  path: ""
+
+  # Cap on groups read from the trace. 0 = all groups.
+  n_groups: 0
