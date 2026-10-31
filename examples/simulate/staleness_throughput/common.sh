@@ -7,7 +7,7 @@
 #
 # The GPU split and mesh are the ones examples/simulate/psrl_aligned.sh
 # transcribes from the real PSRL run, so the cost models are asked for
-# predictions in the configuration they were matched against. BATCH_SIZE and
+# predictions in the configuration they were matched against.
 # BATCH_SIZE and N_VERSIONS are not transcribed from the real run: that run's
 # batch_size=32 was chosen there to keep the KV cache under pressure, which is
 # not this study's question. 16 and 10 match the Reserve-Occupy post's own
