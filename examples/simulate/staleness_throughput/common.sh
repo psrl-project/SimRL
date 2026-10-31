@@ -8,12 +8,10 @@
 # The GPU split and mesh are the ones examples/simulate/psrl_aligned.sh
 # transcribes from the real PSRL run, so the cost models are asked for
 # predictions in the configuration they were matched against. BATCH_SIZE and
-# N_VERSIONS are not: the real run's batch_size=32 was chosen there
-# specifically to keep the KV cache under pressure, which is irrelevant to
-# this study's own question (which policy schedules staleness better), and
-# at 32 the scheduling differences this study exists to show were mostly
-# hidden inside sampling noise. 8 and 10 are this study's own choice, settled
-# on after comparing psrl/nemo_rl/verl_v1 at both.
+# BATCH_SIZE and N_VERSIONS are not transcribed from the real run: that run's
+# batch_size=32 was chosen there to keep the KV cache under pressure, which is
+# not this study's question. 16 and 10 match the Reserve-Occupy post's own
+# regime, so results carry between the two posts.
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 export ROOT_DIR
@@ -27,7 +25,7 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export TRACE="${TRACE:-${ROOT_DIR}/outputs/workload/qwen3_8b_dapo_38912_tp1/joint.jsonl}"
 export MAX_OUTPUT_LENGTH="${MAX_OUTPUT_LENGTH:-38912}"
 
-export BATCH_SIZE="${BATCH_SIZE:-8}"
+export BATCH_SIZE="${BATCH_SIZE:-16}"
 export GROUP_SIZE="${GROUP_SIZE:-8}"
 # Staleness cannot exceed the number of versions a run contains, so a short run
 # reports its own length rather than the mechanism.
