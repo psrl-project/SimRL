@@ -968,7 +968,7 @@ class Simulator:
         if not event.preempted:
             return False
         return (
-            len(self.instances[event.instance_id].waiting)
+            self.instances[event.instance_id].n_waiting
             > self.router.max_waiting_after_preempt
         )
 

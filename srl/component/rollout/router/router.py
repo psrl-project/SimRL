@@ -417,7 +417,7 @@ class Router:
             return []
         reclaimed: list[Request] = []
         for inst in self.instances:
-            overflow = len(inst.waiting) - self.max_waiting_after_preempt
+            overflow = inst.n_waiting - self.max_waiting_after_preempt
             if overflow <= 0:
                 continue
             victims = [

@@ -186,14 +186,8 @@ class SimTelemetry:
         cursor = self._stats_cursor.get(inst.instance_id, 0)
         # Fetch only the new rows. Reading all of `step_stats` on every sync is O(steps^2)
         # on the C++ backend, which converts the whole vector per read.
-        since = getattr(inst, "step_stats_since", None)
-        if since is not None:
-            new_stats = since(cursor)
-            total = inst.n_step_stats
-        else:
-            stats = inst.step_stats
-            new_stats = stats[cursor:]
-            total = len(stats)
+        new_stats = inst.step_stats_since(cursor)
+        total = inst.n_step_stats
         if upto is not None and upto < total:
             new_stats = new_stats[: max(0, upto - cursor)]
             total = max(cursor, upto)

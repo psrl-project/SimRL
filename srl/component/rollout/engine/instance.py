@@ -97,6 +97,28 @@ class PythonRolloutInstance:
     def n_active(self) -> int:
         return len(self.waiting) + len(self.running)
 
+    # The scalar face of `waiting` / `running` / `step_stats`. Reading those three
+    # lists on the C++ backend builds a new Python list every time, whatever the
+    # return-value policy, so a caller that only needs a count or a tail must go
+    # through these instead. Named to match `CppRolloutInstance`, so both backends
+    # satisfy one protocol and no caller has to feature-detect.
+
+    @property
+    def n_running(self) -> int:
+        return len(self.running)
+
+    @property
+    def n_waiting(self) -> int:
+        return len(self.waiting)
+
+    @property
+    def n_step_stats(self) -> int:
+        return len(self.step_stats)
+
+    def step_stats_since(self, start: int) -> list[StepStat]:
+        """Rows appended at or after index `start`."""
+        return self.step_stats[start:]
+
     def get_load(self) -> InstanceLoad:
         return InstanceLoad(
             instance_id=self.instance_id,
