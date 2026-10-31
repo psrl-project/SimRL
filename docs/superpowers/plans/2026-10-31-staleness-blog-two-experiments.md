@@ -51,6 +51,7 @@ export REUSE=false MAX_PARALLEL=16
 - `docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md` — same claim.
 - `examples/simulate/staleness_throughput/RESULTS.md` — regenerated.
 - `tests/test_diagnosis_staleness.py` — new tests.
+- `tests/test_staleness_sweep_plot.py` — new cap-rule test, and its two `StalenessBreakdown` fixtures gain `n_versions`.
 
 **SimRL — created:**
 - `examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh`
@@ -440,6 +441,7 @@ git commit -m "feat(diagnosis): promote the per-training-batch staleness reducer
 **Files:**
 - Modify: `srl/diagnosis/staleness.py`
 - Test: `tests/test_diagnosis_staleness.py`
+- Test: `tests/test_staleness_sweep_plot.py:24,31` — its `LOOSE` and `TIGHT` fixtures construct `StalenessBreakdown` directly and must gain the new field. These two plus `tests/test_diagnosis_staleness.py`'s `_bd` are the only construction sites outside `staleness_breakdown` itself; verify with `grep -rn "StalenessBreakdown(" --include="*.py" .` before finishing.
 
 **Interfaces:**
 - Consumes: Task 3's module.
@@ -563,28 +565,33 @@ and extend its docstring's `Raises` block to:
             earns its rate over a shorter span.
 ```
 
+- [ ] **Step 5b: Give the sweep-plot fixtures the new field**
+
+`tests/test_staleness_sweep_plot.py` constructs `StalenessBreakdown` directly at lines 24 and 31, so it fails to import otherwise. Add `n_versions=10,` as the last argument to both the `LOOSE` and `TIGHT` literals. Both stand for complete runs, so 10 keeps them comparable under the new gate.
+
 - [ ] **Step 6: Run the tests to verify they pass**
 
 ```bash
-pytest tests/test_diagnosis_staleness.py -v 2>&1 | tail -25
+pytest tests/test_diagnosis_staleness.py tests/test_staleness_sweep_plot.py -v 2>&1 | tail -25
 ```
 
-Expected: PASS, all tests.
+Expected: PASS, all tests in both files.
 
 - [ ] **Step 7: Verify nothing downstream broke**
 
 ```bash
-pytest tests/test_diagnosis_staleness.py tests/test_diagnosis_plots.py -q 2>&1 | tail -5
+pytest tests/test_diagnosis_staleness.py tests/test_staleness_sweep_plot.py tests/test_diagnosis_plots.py -q 2>&1 | tail -5
+grep -rn "StalenessBreakdown(" --include="*.py" . | grep -v srl/diagnosis/staleness.py
 srl-staleness-plot outputs/simulate/staleness_throughput/areal/points.tsv \
   --primary-label "AReaL max_head_offpolicyness" --out /tmp/task4_areal.png 2>&1 | tail -12
 ```
 
-Expected: tests PASS; `srl-staleness-plot` prints its six-point table and writes the figure. The old batch-8 runs all finished 10 versions, so the new gate must not fire. If it does fire here, a point in that directory livelocked and the plan's Task 7 re-run supersedes it — record which point and continue.
+Expected: tests PASS; the `grep` lists only the three test-fixture sites already updated (`tests/test_diagnosis_staleness.py`'s `_bd`, and `tests/test_staleness_sweep_plot.py`'s `LOOSE` and `TIGHT`) — a fourth site means a construction call was missed; `srl-staleness-plot` prints its six-point table and writes the figure. The old batch-8 runs all finished 10 versions, so the new gate must not fire. If it does fire here, a point in that directory livelocked and the plan's Task 7 re-run supersedes it — record which point and continue.
 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add srl/diagnosis/staleness.py tests/test_diagnosis_staleness.py
+git add srl/diagnosis/staleness.py tests/test_diagnosis_staleness.py tests/test_staleness_sweep_plot.py
 git commit -m "feat(diagnosis): refuse a comparison whose points finished unequal version counts"
 ```
 
@@ -598,7 +605,7 @@ Part III-3's primary ablation. One policy class, one knob, and `_gate_window()` 
 - Create: `examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh`
 - Create: `examples/simulate/staleness_throughput/nemo_rl_weight_fifo/grid.sh`
 - Modify: `srl/visualizer/staleness_sweep.py:53-71`
-- Test: `tests/test_diagnosis_plots.py`
+- Test: `tests/test_staleness_sweep_plot.py` — the file that already covers `staleness_cap` and `_CAP_RULES`. It uses bare asserts, not the `f"Got {x!r}."` style of `tests/test_diagnosis_staleness.py`; match the file you are editing.
 
 **Interfaces:**
 - Consumes: Task 2's regime.
@@ -606,28 +613,22 @@ Part III-3's primary ablation. One policy class, one knob, and `_gate_window()` 
 
 - [ ] **Step 1: Write the failing test**
 
-Append to `tests/test_diagnosis_plots.py`:
+Append to `tests/test_staleness_sweep_plot.py`, which already imports `staleness_cap` at its top:
 
 ```python
 def test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules():
     """A label absent from _CAP_RULES silently disables the exceedance marker."""
-    from srl.visualizer.staleness_sweep import staleness_cap
-
     # weight_fifo filters by version at sampling, so its knob is a real ceiling.
-    assert staleness_cap("NeMo-RL (weight_fifo) max_staleness_versions", "", "3") == 3, (
-        "weight_fifo's knob bounds staleness and must be checked against the x tick."
-    )
+    assert staleness_cap("NeMo-RL (weight_fifo) max_staleness_versions", "", "3") == 3
     # ready_first takes whatever finished first and never filters, so the knob
     # is an admission quota only. No ceiling exists to exceed.
-    assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") is None, (
-        "ready_first has no L3, so its knob is not a staleness ceiling."
-    )
+    assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") is None
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
 
 ```bash
-pytest tests/test_diagnosis_plots.py::test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules -v 2>&1 | tail -12
+pytest tests/test_staleness_sweep_plot.py::test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules -v 2>&1 | tail -12
 ```
 
 Expected: FAIL — `staleness_cap` returns `None` for the `weight_fifo` label, because an absent key yields no cap.
@@ -646,7 +647,7 @@ In `srl/visualizer/staleness_sweep.py`, inside `_CAP_RULES`, immediately after t
 - [ ] **Step 4: Run the test to verify it passes**
 
 ```bash
-pytest tests/test_diagnosis_plots.py::test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules -v 2>&1 | tail -8
+pytest tests/test_staleness_sweep_plot.py::test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules -v 2>&1 | tail -8
 ```
 
 Expected: PASS.
@@ -717,7 +718,7 @@ Append the two presets' per-point tables to `/tmp/task5_ladder.txt`. Task 9 inte
 ```bash
 git add examples/simulate/staleness_throughput/nemo_rl_ready_first/grid.sh \
         examples/simulate/staleness_throughput/nemo_rl_weight_fifo/grid.sh \
-        srl/visualizer/staleness_sweep.py tests/test_diagnosis_plots.py \
+        srl/visualizer/staleness_sweep.py tests/test_staleness_sweep_plot.py \
         examples/simulate/staleness_throughput/nemo_rl_ready_first/figures \
         examples/simulate/staleness_throughput/nemo_rl_weight_fifo/figures
 git commit -m "feat(simulate): add the NeMo-RL sampler-ladder grids isolating L2 from L3"
