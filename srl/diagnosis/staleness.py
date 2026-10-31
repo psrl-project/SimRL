@@ -40,6 +40,11 @@ class StalenessBreakdown:
             over the consumed trajectories. Reported rather than stacked,
             because this is recomputation of tokens already counted once in
             `consumed_tokens` and adding it to the stack would double count.
+        n_versions (int): Training steps the run finished, counted as distinct
+            `version` values in its `train` stream. Zero for a run that
+            finished none. Compared across a comparison's points, because a
+            rate computed over a run that stopped early is not commensurable
+            with one that ran to completion.
     """
 
     span: float
@@ -47,6 +52,7 @@ class StalenessBreakdown:
     consumed_tokens: dict[int, int]
     wasted_tokens: dict[str, int]
     reprefill_tokens: int
+    n_versions: int
 
     @property
     def max_staleness(self) -> int:
@@ -114,8 +120,12 @@ def staleness_breakdown(store: JsonlStore) -> StalenessBreakdown:
     # The last training step force-advances the clock to its own end even when
     # rollout has already drained and writes no further request row, so the
     # request stream alone can understate the run's true span.
+    versions: set[int] = set()
     for row in store.iter("train"):
         span = max(span, float(row.get("end", 0.0) or 0.0))
+        version = row.get("version")
+        if version is not None:
+            versions.add(int(version))
 
     if not n_consumed:
         raise ValueError(f"Run at {store.root!s} has no consumed trajectories with a recorded staleness.")
@@ -128,6 +138,7 @@ def staleness_breakdown(store: JsonlStore) -> StalenessBreakdown:
         consumed_tokens=consumed,
         wasted_tokens=wasted,
         reprefill_tokens=reprefill,
+        n_versions=len(versions),
     )
 
 
@@ -137,18 +148,25 @@ def check_same_consumption(points: Sequence[tuple[str, StalenessBreakdown]]) -> 
     Throughput is a rate, so a point that ended early scores arbitrarily well.
     Consumed *tokens* may still differ between points, because a tighter bound
     resamples a different set of trajectories. That difference is real and is
-    reported on the figure, so only the trajectory count is gated here.
+    reported on the figure, so only the trajectory count and the training-version count are gated here.
 
     Args:
         points (Sequence[tuple[str, StalenessBreakdown]]): Labelled points.
 
     Raises:
-        ValueError: If the consumed trajectory counts disagree.
+        ValueError: If the consumed trajectory counts disagree, or if the
+            points finished different numbers of training versions. The
+            second catches a livelocked point, which stops early and so
+            earns its rate over a shorter span.
     """
     counts = {bd.n_consumed for _, bd in points}
     if len(counts) > 1:
         detail = ", ".join(f"{label}: {bd.n_consumed}" for label, bd in points)
         raise ValueError(f"Points consumed different trajectory counts: {detail}.")
+    version_counts = {bd.n_versions for _, bd in points}
+    if len(version_counts) > 1:
+        detail = ", ".join(f"{label}: {bd.n_versions}" for label, bd in points)
+        raise ValueError(f"Points finished different training version counts: {detail}.")
 
 
 def consumed_by_step(store: JsonlStore) -> dict[int, dict[int, int]]:

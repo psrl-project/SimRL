@@ -100,13 +100,14 @@ def test_a_training_tail_past_the_last_request_row_extends_the_span(tmp_path):
     assert bd.span == 50.0, f"Got {bd.span!r}."
 
 
-def _bd(n_consumed):
+def _bd(n_consumed, n_versions=10):
     return StalenessBreakdown(
         span=10.0,
         n_consumed=n_consumed,
         consumed_tokens={0: 10},
         wasted_tokens={},
         reprefill_tokens=0,
+        n_versions=n_versions,
     )
 
 
@@ -177,3 +178,33 @@ def test_consumed_by_step_skips_a_consume_row_with_no_staleness(tmp_path):
 def test_consumed_by_step_on_a_run_with_no_consume_rows_is_empty(tmp_path):
     rows = [dict(event="drop", t=5.0, drop_reason="l3_stale", generated=10)]
     assert consumed_by_step(_store(tmp_path, rows)) == {}, "An empty run has no composition."
+
+
+def test_n_versions_counts_distinct_training_versions(tmp_path):
+    root = tmp_path / "versions_logs"
+    store = JsonlStore(root, overwrite=True)
+    store.write("request", event="consume", t=10.0, staleness_true=0, generated=100)
+    store.write("train", t=10.0, start=0.0, end=10.0, version=0)
+    store.write("train", t=20.0, start=10.0, end=20.0, version=1)
+    store.close()
+    bd = staleness_breakdown(JsonlStore(root))
+    assert bd.n_versions == 2, f"Got {bd.n_versions!r}."
+
+
+def test_n_versions_is_zero_when_no_training_step_finished(tmp_path):
+    bd = staleness_breakdown(_store(tmp_path, ROWS))
+    assert bd.n_versions == 0, f"Got {bd.n_versions!r}."
+
+
+def test_the_gate_refuses_a_point_that_finished_fewer_versions():
+    """A livelocked point ends early, so its rate is computed over a shorter span."""
+    full = StalenessBreakdown(
+        span=10.0, n_consumed=64, consumed_tokens={0: 10},
+        wasted_tokens={}, reprefill_tokens=0, n_versions=10,
+    )
+    short = StalenessBreakdown(
+        span=2.0, n_consumed=64, consumed_tokens={0: 10},
+        wasted_tokens={}, reprefill_tokens=0, n_versions=2,
+    )
+    with pytest.raises(ValueError, match="finished different training version counts"):
+        check_same_consumption([("full", full), ("short", short)])

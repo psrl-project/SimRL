@@ -27,6 +27,7 @@ LOOSE = StalenessBreakdown(
     consumed_tokens={0: 1000, 1: 2000, 3: 3000},
     wasted_tokens={},
     reprefill_tokens=0,
+    n_versions=10,
 )
 TIGHT = StalenessBreakdown(
     span=200.0,
@@ -34,6 +35,7 @@ TIGHT = StalenessBreakdown(
     consumed_tokens={0: 1000, 1: 1000},
     wasted_tokens={"l3_stale": 4000},
     reprefill_tokens=0,
+    n_versions=10,
 )
 PANELS = [("thr = 5", [("1", LOOSE), ("2", TIGHT)])]
 
