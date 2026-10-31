@@ -102,7 +102,6 @@ def _trajectory_from_turns(turns: list[dict[str, Any]]) -> tuple[AgenticTrajecto
         KeyError: A turn record is missing an expected key.
         ValueError: `turns` spans more than one `trajectory_id`.
     """
-    turns = sorted(turns, key=lambda t: t["turn"])
     trajectory_ids = {t["trajectory_id"] for t in turns if t.get("trajectory_id") is not None}
     if len(trajectory_ids) > 1:
         raise ValueError(f"turns span {len(trajectory_ids)} distinct trajectory_ids {sorted(trajectory_ids)}.")
