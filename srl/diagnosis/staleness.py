@@ -149,3 +149,34 @@ def check_same_consumption(points: Sequence[tuple[str, StalenessBreakdown]]) -> 
     if len(counts) > 1:
         detail = ", ".join(f"{label}: {bd.n_consumed}" for label, bd in points)
         raise ValueError(f"Points consumed different trajectory counts: {detail}.")
+
+
+def consumed_by_step(store: JsonlStore) -> dict[int, dict[int, int]]:
+    """Each training batch's staleness composition, in trajectory counts.
+
+    The per-batch counterpart of `staleness_breakdown`: where that reduces a
+    whole run to one stacked bar of token rates, this keeps one bar per
+    training step and counts trajectories, so a bound that holds on average
+    but is violated by individual batches is visible.
+
+    A `consume` row with no recorded `staleness_true` is skipped rather than
+    counted at zero, matching `staleness_breakdown`. Discards are excluded
+    entirely: they never entered a training batch.
+
+    Args:
+        store (JsonlStore): A finished run's log store.
+
+    Returns:
+        dict[int, dict[int, int]]: `consume_version` to `staleness_true` to
+            the number of trajectories consumed at that level in that batch.
+    """
+    per_step: dict[int, dict[int, int]] = {}
+    for row in store.iter("request"):
+        if row.get("event") != "consume":
+            continue
+        staleness = row.get("staleness_true")
+        if staleness is None:
+            continue
+        level = per_step.setdefault(int(row["consume_version"]), {})
+        level[int(staleness)] = level.get(int(staleness), 0) + 1
+    return per_step

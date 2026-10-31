@@ -7,6 +7,7 @@ import pytest
 from srl.diagnosis.staleness import (
     StalenessBreakdown,
     check_same_consumption,
+    consumed_by_step,
     staleness_breakdown,
 )
 from srl.telemetry.store import JsonlStore
@@ -116,3 +117,38 @@ def test_the_gate_accepts_an_equal_consumption_set():
 def test_the_gate_refuses_an_unequal_consumption_set():
     with pytest.raises(ValueError, match="consumed different trajectory counts"):
         check_same_consumption([("a", _bd(64)), ("b", _bd(32))])
+
+
+# Two training steps. Step 0 consumed two trajectories at staleness 0; step 1
+# consumed one at 0 and two at 2. A drop row must not reach the composition.
+STEP_ROWS = [
+    dict(event="consume", t=10.0, consume_version=0, staleness_true=0, generated=100),
+    dict(event="consume", t=11.0, consume_version=0, staleness_true=0, generated=100),
+    dict(event="consume", t=20.0, consume_version=1, staleness_true=0, generated=100),
+    dict(event="consume", t=21.0, consume_version=1, staleness_true=2, generated=100),
+    dict(event="consume", t=22.0, consume_version=1, staleness_true=2, generated=100),
+    dict(event="drop", t=23.0, consume_version=1, drop_reason="l3_stale", generated=50),
+]
+
+
+def test_consumed_by_step_counts_trajectories_per_version_and_level(tmp_path):
+    per_step = consumed_by_step(_store(tmp_path, STEP_ROWS))
+    assert per_step == {0: {0: 2}, 1: {0: 1, 2: 2}}, f"Got {per_step!r}."
+
+
+def test_consumed_by_step_excludes_discards(tmp_path):
+    per_step = consumed_by_step(_store(tmp_path, STEP_ROWS))
+    assert sum(sum(c.values()) for c in per_step.values()) == 5, (
+        "A dropped trajectory never entered a training batch and must not be counted."
+    )
+
+
+def test_consumed_by_step_skips_a_consume_row_with_no_staleness(tmp_path):
+    rows = [*STEP_ROWS, dict(event="consume", t=30.0, consume_version=2, generated=100)]
+    per_step = consumed_by_step(_store(tmp_path, rows))
+    assert 2 not in per_step, f"Got {per_step!r}."
+
+
+def test_consumed_by_step_on_a_run_with_no_consume_rows_is_empty(tmp_path):
+    rows = [dict(event="drop", t=5.0, drop_reason="l3_stale", generated=10)]
+    assert consumed_by_step(_store(tmp_path, rows)) == {}, "An empty run has no composition."
