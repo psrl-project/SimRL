@@ -148,7 +148,8 @@ def check_same_consumption(points: Sequence[tuple[str, StalenessBreakdown]]) -> 
     Throughput is a rate, so a point that ended early scores arbitrarily well.
     Consumed *tokens* may still differ between points, because a tighter bound
     resamples a different set of trajectories. That difference is real and is
-    reported on the figure, so only the trajectory count and the training-version count are gated here.
+    reported on the figure, so only the trajectory count and the training-version
+    count are gated here.
 
     Args:
         points (Sequence[tuple[str, StalenessBreakdown]]): Labelled points.
@@ -166,7 +167,10 @@ def check_same_consumption(points: Sequence[tuple[str, StalenessBreakdown]]) -> 
     version_counts = {bd.n_versions for _, bd in points}
     if len(version_counts) > 1:
         detail = ", ".join(f"{label}: {bd.n_versions}" for label, bd in points)
-        raise ValueError(f"Points finished different training version counts: {detail}.")
+        raise ValueError(
+            f"Points finished different training version counts: {detail}. "
+            "A point that finished fewer versions stopped early, so it earned its rate over a shorter span."
+        )
 
 
 def consumed_by_step(store: JsonlStore) -> dict[int, dict[int, int]]:

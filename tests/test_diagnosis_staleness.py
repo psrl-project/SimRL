@@ -191,6 +191,19 @@ def test_n_versions_counts_distinct_training_versions(tmp_path):
     assert bd.n_versions == 2, f"Got {bd.n_versions!r}."
 
 
+def test_n_versions_counts_a_repeated_version_once(tmp_path):
+    """The field counts training steps completed, so a repeated row must not inflate it."""
+    root = tmp_path / "repeated_versions_logs"
+    store = JsonlStore(root, overwrite=True)
+    store.write("request", event="consume", t=10.0, staleness_true=0, generated=100)
+    store.write("train", t=10.0, start=0.0, end=10.0, version=0)
+    store.write("train", t=20.0, start=10.0, end=20.0, version=1)
+    store.write("train", t=21.0, start=10.0, end=21.0, version=1)
+    store.close()
+    bd = staleness_breakdown(JsonlStore(root))
+    assert bd.n_versions == 2, f"Got {bd.n_versions!r}."
+
+
 def test_n_versions_is_zero_when_no_training_step_finished(tmp_path):
     bd = staleness_breakdown(_store(tmp_path, ROWS))
     assert bd.n_versions == 0, f"Got {bd.n_versions!r}."
