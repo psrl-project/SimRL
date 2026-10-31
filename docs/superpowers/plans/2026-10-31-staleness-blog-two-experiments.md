@@ -22,6 +22,7 @@
 - **PSRL appears nowhere** in Part II or Part III. It is not introduced until post 3.
 - **`JsonlStore` takes the directory that holds the `.jsonl` files, so a finished run is `JsonlStore(run_dir / "logs")`, never `JsonlStore(run_dir)`.** Passing the run root instead silently `mkdir`s an empty directory and then raises a misleading "no consumed trajectories". This matches `srl/cli/staleness_plot.py` and `examples/simulate/staleness_post3/plot_comparison_throughput.py`.
 - **Every simulation runs from a pinned worktree, not the working tree.** A concurrent session commits to this branch, including to `srl/cli/main.py`, which every run goes through. A commit landing mid-sweep does not reliably break the sweep -- it can silently mix two code versions across points inside one comparison, and the harness's own gate watches only the engine `.so` md5, so it would not see a Python-side change at all. `examples/simulate/staleness_throughput/pin_worktree.sh` creates it; Tasks 5, 7, 8 and 11 run from its output.
+- **Capture the pinned path, then test it, then `cd`.** Never `cd "$(pin_worktree.sh)"`: `cd ""` is a *successful no-op* in bash, so a helper that fails and prints nothing leaves the shell in the unpinned main tree and the sweep runs there with no error. Always `WT="$(... pin_worktree.sh)" || exit 1` then `cd "${WT}"`. The helper also refuses unless `REUSE=false`, since reusing points across pins is itself a way to mix code versions; `blog_part2.env` sets that, which is why it is sourced before the helper runs.
 - **Pinning forces a commit-then-run order, and figures come back by hand.** A worktree at `HEAD` contains only committed work, so any grid, cap rule or driver a sweep depends on must be committed *before* the sweep runs, not after it. And `sweep.sh` writes its figure to `<its own checkout>/examples/simulate/staleness_throughput/<preset>/figures/`, which inside the worktree is not the path under review. So each sweep task's shape is: commit the code, pin, run the sweep, copy the figures back into the main checkout, commit the figures as a second commit. Run *data* needs no copying -- `RUN_BASE` resolves under the symlinked `outputs/`, so it lands in the main tree already.
 - **Figure output triple:** every blog figure writes `<name>-blog.png`, `<name>-blog.svg` (text as paths), `<name>-blog.editable.svg`, into `/apdcephfs_zwfy/share_303760348/lhy/ft_local/blog/assets/simrl-staleness/`.
 
@@ -38,8 +39,10 @@ regime. Thereafter, every simulation command block begins with exactly:
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
-cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness_throughput/pin_worktree.sh)"
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
 source examples/simulate/staleness_throughput/blog_part2.env
+WT="$(bash examples/simulate/staleness_throughput/pin_worktree.sh)" || exit 1
+cd "${WT}"
 ```
 
 Its contents, as Task 2 writes them:
@@ -822,8 +825,10 @@ PINS=(policy.sampler=ready_first "policy.max_inflight_prompts=$((BATCH_SIZE * 6)
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
-cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness_throughput/pin_worktree.sh)"
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
 source examples/simulate/staleness_throughput/blog_part2.env
+WT="$(bash examples/simulate/staleness_throughput/pin_worktree.sh)" || exit 1
+cd "${WT}"
 
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_weight_fifo 2>&1 | tail -15
 bash examples/simulate/staleness_throughput/sweep.sh nemo_rl_ready_first 2>&1 | tail -15
@@ -953,8 +958,10 @@ In `examples/simulate/staleness_throughput/run_all.sh`, insert into the `PRESETS
 
 ```bash
 source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
-cd "$(bash /apdcephfs_zwfy/share_303760348/lhy/SimRL/examples/simulate/staleness_throughput/pin_worktree.sh)"
+cd /apdcephfs_zwfy/share_303760348/lhy/SimRL
 source examples/simulate/staleness_throughput/blog_part2.env
+WT="$(bash examples/simulate/staleness_throughput/pin_worktree.sh)" || exit 1
+cd "${WT}"
 
 bash examples/simulate/staleness_throughput/run_all.sh 2>&1 | tee /tmp/task7_run_all.log | tail -30
 
