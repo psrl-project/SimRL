@@ -83,7 +83,7 @@ class AgentProxy(Component):
         absolute instant: re-asking returns the same call. A caller that has
         just changed `pending` must `rollback` first, so that the answer it gets
         is the new one rather than a reaffirmation of the old
-        (`Simulator._refresh_agent_proxy_event`).
+        (`Simulator._invalidate_agent_proxy`).
         """
         if not self.pending:
             self._last_advanced = None

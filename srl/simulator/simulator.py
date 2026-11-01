@@ -45,6 +45,22 @@ from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_le
 from .runtime import SchedulingRuntime
 
 
+def _drop_entries(queue: list[QueueEntry], kind: ComponentKind) -> None:
+    """Remove every entry belonging to `kind`, restoring the heap.
+
+    The shared queue holds at most one entry per participant, which is what
+    lets the loop treat a popped entry as live rather than re-checking it
+    against the component. Keeping that true means a push which supersedes an
+    existing entry has to remove it, and `heapq` cannot remove an arbitrary
+    element. Rebuilding is cheap at this size: the queue never exceeds
+    `n_instances + 2` entries.
+    """
+    kept = [entry for entry in queue if entry[1] is not kind]
+    if len(kept) != len(queue):
+        queue[:] = kept
+        heapq.heapify(queue)
+
+
 class Simulator:
     """
     Single or multi-instance simulation driver.
@@ -725,26 +741,26 @@ class Simulator:
         resumed = self.agent_proxy.commit()
         self.router.enqueue([resumed], self.t)
 
-    def _refresh_agent_proxy_event(self, queue: list[QueueEntry]) -> None:
-        """Re-derive `agent_proxy`'s queued entry after `_collect` may have
-        parked a trajectory via `_park_for_tool_call`.
+    def _invalidate_agent_proxy(self, queue: list[QueueEntry]) -> None:
+        """Take back `agent_proxy`'s speculation and re-derive it, after
+        `_collect` may have parked a trajectory via `_park_for_tool_call`.
 
-        Targeted, not broadcast: parking never puts anything in front of the
-        router, so it cannot invalidate any `RolloutInstance`'s or
-        `TrainingSystem`'s speculation -- only `agent_proxy`'s own "nearest
-        pending call" answer can have changed. Cheap even when nothing did:
-        `speculate` is pure computation over however many calls are currently
-        pending, no undo log to roll back, so calling this unconditionally
-        after every `REQUEST_COMPLETE` costs one dict scan, not a fleet-wide
-        undo.
+        The agent proxy, and only it. Parking never puts anything in front of
+        the router, so it cannot invalidate any instance's speculation -- only
+        the proxy's own "nearest pending call" answer can have changed, and a
+        later-parking, sooner-firing call changes it. No alignment: nothing was
+        mutated to produce the old answer and the proxy has no clock, so this
+        is a pointer clear and a dict scan, not a fleet-wide undo. That is what
+        makes it affordable after every `REQUEST_COMPLETE` whether or not
+        anything actually parked.
 
-        The queue entry this may be superseding (if any) is left in `queue`
-        rather than removed -- `heapq` cannot remove an arbitrary element
-        cheaply. It becomes a stale duplicate, silently discarded when
-        popped (see `_run_engine`'s agent-proxy branch): its time no longer
-        matches what `speculate` currently reports.
+        The superseded entry is removed rather than left to be noticed later.
+        That costs a rebuild of a queue that never exceeds `n_instances + 2`
+        entries, and it buys the invariant the loop relies on: an entry in the
+        queue is live, so a pop needs no second opinion.
         """
         self.agent_proxy.rollback()
+        _drop_entries(queue, self.agent_proxy.kind)
         event = self.agent_proxy.speculate(self.rollout_version)
         if event is not None:
             heapq.heappush(queue, (event.t, self.agent_proxy.kind, self.agent_proxy.cid))
@@ -938,7 +954,7 @@ class Simulator:
             > self.router.max_waiting_after_preempt
         )
 
-    def _undo_events(self) -> None:
+    def _rollback_fleet(self) -> None:
         """Discard every rollout instance's outstanding speculation.
 
         Every undecided event has an open undo log, so there is nothing here to
@@ -979,14 +995,32 @@ class Simulator:
             if force_align_t_local:
                 inst.t_local = t
 
-    def _undo_and_align(
+    def _invalidate_fleet(
         self,
         queue: list[QueueEntry],
         t: float,
         force_align_t_local: bool = False,
     ) -> None:
-        """Undo pending events, clear their heap entries, and align instance clocks."""
-        self._undo_events()
+        """Take back every rollout instance's speculation and align their clocks to `t`.
+
+        The fleet, and only the fleet. Something was placed, or is about to be,
+        and placement is what makes a rollout instance's answer wrong: it ran
+        ahead on a batch that is no longer the batch it will have. Neither
+        singleton is touched here -- see `_invalidate_agent_proxy` for the one
+        that can also go stale, and `TrainingSystem.has_speculation` for why
+        the other never does.
+
+        Alignment belongs to this scope for the same reason the rollback does:
+        producing a rollout event moves `t_local`, so after taking the events
+        back the fleet is scattered across different instants and the router is
+        about to read across it. The agent proxy stores absolute times and has
+        no clock to move, which is why its invalidation is a pointer clear.
+
+        Clearing the whole queue rather than filtering is safe because
+        `speculate` is idempotent: the reseed that follows re-derives the two
+        singletons' entries unchanged.
+        """
+        self._rollback_fleet()
         queue.clear()
         self._align_instances(t, force_align_t_local=force_align_t_local)
 
@@ -999,7 +1033,7 @@ class Simulator:
 
         Idempotent for a participant that was not invalidated -- `speculate`
         returns its outstanding event rather than producing another -- so a
-        reseed after `_undo_and_align` cleared the queue puts the survivors
+        reseed after `_invalidate_fleet` cleared the queue puts the survivors
         back unchanged.
         """
         assert not queue, "The queue must be empty before seeding."
@@ -1029,10 +1063,9 @@ class Simulator:
         - An ordinary instance completion with nothing dispatchable: nobody else
           is touched (cheap path).
         - An instance completion that parks a trajectory (`_park_for_tool_call`
-          inside `_collect`): only `agent_proxy` is refreshed
-          (`_refresh_agent_proxy_event`), targeted, not broadcast -- parking
-          never reaches the router, so no instance's speculation can be wrong
-          because of it.
+          inside `_collect`): only `agent_proxy` is invalidated
+          (`_invalidate_agent_proxy`) -- parking never reaches the router, so no
+          instance's speculation can be wrong because of it.
         - An instance completion that makes something dispatchable, or
           `agent_proxy`'s own event firing (a tool call actually returned,
           which does reach the router): every instance is undone and realigned
@@ -1081,9 +1114,16 @@ class Simulator:
         while queue:
             t_event, kind, extra = heapq.heappop(queue)
 
-            # --- Training deadline reached: broadcast undo, commit, exit ---
+            # --- Training deadline reached: invalidate the fleet, commit, exit ---
             if kind is ComponentKind.TRAINING_SYSTEM:
-                self._undo_and_align(queue, deadline, force_align_t_local=True)
+                self._invalidate_fleet(queue, deadline, force_align_t_local=True)
+                # Not an invalidation: a finished training step changes nothing
+                # about when a tool call returns. This is teardown. The loop is
+                # leaving with the proxy holding a speculation nobody will
+                # commit or roll back, and `_publish_weights` runs next, which
+                # can discard a parked trajectory out from under it (`_discard`
+                # pops `agent_proxy.pending`). Dropping the pointer here means
+                # the next `_run_engine` re-derives from whatever survived.
                 self.agent_proxy.rollback()
                 self.training_system.commit()
                 self.telemetry.sync_all(self.instances)
@@ -1091,17 +1131,18 @@ class Simulator:
 
             # --- Agent proxy entry: a tool call may have fired ---
             if kind is ComponentKind.AGENT_PROXY:
-                # May be a stale duplicate left behind by an earlier targeted
-                # refresh (`_refresh_agent_proxy_event`): heapq cannot remove an
-                # arbitrary element, so a superseded entry is just discarded
-                # once its time no longer matches the live answer.
                 current = self.agent_proxy.speculate(self.rollout_version)
-                if current is None or current.t != t_event:
-                    continue
-                # A tool call genuinely fired. Broadcast: the resumed request can
-                # land on any instance once routed, same as any other
-                # dispatchable completion -- not targeted, unlike parking.
-                self._undo_and_align(queue, t_event, force_align_t_local=True)
+                assert current is not None and current.t == t_event, (
+                    f"the agent proxy's queue entry at t={t_event} does not match its "
+                    f"outstanding call ({current and current.t}). "
+                    "`_invalidate_agent_proxy` removes the entry it supersedes, so an "
+                    "entry reaching here is live."
+                )
+                # A tool call fired. The fleet is invalidated, not just this
+                # component: the resumed request can land on any instance once
+                # routed, same as any other dispatchable completion. That is the
+                # difference from parking, which never reaches the router.
+                self._invalidate_fleet(queue, t_event, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 self._resume_from_tool_call()
                 if not self._stage():
@@ -1130,7 +1171,7 @@ class Simulator:
                 # `_align_instances` would assert against a stale global time.
                 self.t = max(self.t, t_event)
                 comp.commit()
-                self._undo_and_align(queue, t_event)
+                self._invalidate_fleet(queue, t_event)
                 self.telemetry.sync_all(self.instances)
                 # An instance whose queue has run past the threshold hands its
                 # preempted overflow back, and the router re-places it. This is
@@ -1152,12 +1193,12 @@ class Simulator:
                 self._collect(event.completed)
                 # Targeted refresh: cheap regardless of whether anything in
                 # `event.completed` actually parked.
-                self._refresh_agent_proxy_event(queue)
+                self._invalidate_agent_proxy(queue)
 
                 if stop_on_batch:
                     if self._next_batch(consume=False) is not None:
                         if not cross_instance:
-                            self._undo_and_align(queue, t_event)
+                            self._invalidate_fleet(queue, t_event)
                         # The batch that is about to be consumed already left every
                         # instance it ran on (it is sitting in `ready`/`pending`), so a
                         # reshape here can only touch unrelated, still-resident requests
@@ -1179,7 +1220,7 @@ class Simulator:
                 # completion just made room on an instance.
                 if self.router.has_dispatchable() or self._ingress_group_credits > 0:
                     if not cross_instance:
-                        self._undo_and_align(queue, t_event)
+                        self._invalidate_fleet(queue, t_event)
                     # A completion already aligned every instance and drained the undo
                     # log here, which is exactly the precondition `_maybe_reshape` needs
                     # (every awake instance's resident count is a committed value, not a

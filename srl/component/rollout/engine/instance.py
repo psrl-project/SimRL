@@ -849,7 +849,7 @@ class PythonRolloutInstance:
         was measured so: identical completions and preemptions, `t_local`
         within 0.016%, 28x fewer events, and the whole aligned run 10x faster.
 
-        It still moves the fleet. `REQUEST_COMPLETE` drives `_undo_and_align`,
+        It still moves the fleet. `REQUEST_COMPLETE` drives `_invalidate_fleet`,
         which advances every *other* instance to that moment, so a coarser
         event grid relocates those points and the instances interleave
         differently. Span went +2.3% to +5.2% against the matched run, both

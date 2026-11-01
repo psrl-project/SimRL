@@ -46,7 +46,7 @@ class TestParkDoesNotBroadcast:
     def test_a_park_with_nothing_dispatchable_triggers_zero_broadcast_undos(self):
         """Instance 0 parks (no other router work pending, cheap path).
         Instance 1 runs an unrelated plain completion concurrently.
-        `_undo_and_align` is always called with `t == self.t` at the moment of
+        `_invalidate_fleet` is always called with `t == self.t` at the moment of
         whatever triggered it, so no call sharing the park's exact simulated
         time means the park provably did not cause one.
         """
@@ -67,13 +67,13 @@ class TestParkDoesNotBroadcast:
         )
 
         broadcast_calls = []
-        orig_undo_and_align = sim._undo_and_align
+        orig_invalidate_fleet = sim._invalidate_fleet
 
-        def traced_undo_and_align(queue, t, force_align_t_local=False):
+        def traced_invalidate_fleet(queue, t, force_align_t_local=False):
             broadcast_calls.append(sim.t)
-            return orig_undo_and_align(queue, t, force_align_t_local=force_align_t_local)
+            return orig_invalidate_fleet(queue, t, force_align_t_local=force_align_t_local)
 
-        sim._undo_and_align = traced_undo_and_align
+        sim._invalidate_fleet = traced_invalidate_fleet
 
         park_events = []
         orig_park = sim._park_for_tool_call
@@ -102,7 +102,7 @@ class TestTargetedRefreshFixesStaleness:
         second -- after A's queue entry already exists -- with a short
         tool_latency (fires soon). B must resume before A despite parking
         second: this is the exact staleness class of bug the targeted
-        refresh (`_refresh_agent_proxy_event`) exists to fix.
+        invalidation (`_invalidate_agent_proxy`) exists to fix.
         """
         traj_a = AgenticTrajectory(
             first_gen_len=10,
