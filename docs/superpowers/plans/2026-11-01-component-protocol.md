@@ -28,7 +28,7 @@ worktree。
 
 ---
 
-## 第 1 步:`Component` 基类,让 training 和 agent 实现它(已完成)
+## 第 1 步:`Component` 基类,让 training 和 agent 实现它 —— 完成(`c28cb2e`)
 
 `srl/component/base.py`:`kind` / `cid` / `has_speculation` / `speculate()` / `commit()` /
 `rollback()`,加一个结构化的 `QueuedEvent`(队列只读 `.t`)。
@@ -52,7 +52,7 @@ instance 上这两件事等价(阶段 1 删掉 `undoable_events` 之后成了保
 
 ---
 
-## 第 2 步:`RolloutBackend` 协议与舰队构造搬家
+## 第 2 步:`RolloutBackend` 协议与舰队构造搬家 —— 完成(`130645f`)
 
 **纯搬家 + 把一处撒谎的类型注解改成真话。** 这一步不新增抽象层。
 
@@ -82,7 +82,7 @@ instance 上这两件事等价(阶段 1 删掉 `undoable_events` 之后成了保
 
 ---
 
-## 第 3 步:`RolloutComponent` 与组件注册表
+## 第 3 步:`RolloutComponent` 与组件注册表 —— 完成(`123bc1c`)
 
 抽象和用它的循环同一步落地。**行为不变**,`_run_engine` 的控制流结构保留。
 
@@ -131,7 +131,7 @@ instance 上这两件事等价(阶段 1 删掉 `undoable_events` 之后成了保
 
 ---
 
-## 第 4 步:四个函数收成两个,队列按类别过滤重建
+## 第 4 步:给每个作废命名范围,删掉 pop 时的陈旧判定 —— 完成(`10e76b8`)
 
 **这一阶段唯一会悄悄出错的一步,所以单独一个 commit。**
 
@@ -190,7 +190,53 @@ instance 上这两件事等价(阶段 1 删掉 `undoable_events` 之后成了保
 每步一个 commit。这一阶段不动 C++、不重编 `.so`,所以回滚就是 revert 对应那一个,没有阶段 1
 第 5 步那种二进制产物的顾虑。
 
+---
+
+## 执行改掉了 plan 的三处
+
+**一、没有 `kinds` 参数。** plan 写的是 `_invalidate(t, kinds, force)`。实际数了一遍:
+五个 `_undo_and_align` 调用点,**每一个作废的都恰好是 rollout 舰队**。只有一个取值的参数不是参数。
+改成把范围写进名字:`_invalidate_fleet` / `_invalidate_agent_proxy`。
+
+**二、队列不做按类别过滤重建,只在 agent 那一处删超期条目。** `speculate` 幂等,所以
+`queue.clear()` + 全量重新 seed 和过滤重建对那两个单例是等价的 —— 第 3 步让它等价了。真正需要
+删条目的只有 `_invalidate_agent_proxy`,因为它在 seed-from-empty 的周期之外 push。
+
+**三、"每个 `(kind, cid)` 至多一条"是测试,不是生产断言。** 它是 O(n) 的,而 pop 是热路径。
+`tests/test_engine_queue_invariant.py` 在三个真实 run 的每次 pop 前检查,并做了变异验证:
+把 `_drop_entries` 去掉,三个测试失败。
+
+## D6 的答案:实测,不是论证
+
+spec D6 问 training 提交要不要作废 agent proxy。那条路径真实存在 —— publish 砍 group、
+`_discard` pop `agent_proxy.pending`、被砍的 parked trajectory 确实改变 proxy 的答案。
+
+**但我在全量测试、两个对齐 run、两个 `diff_backends` mode 上探针了那个 pop:0 次。** 所以
+"由实际发生的事推导作废集"在任何可测配置下都是 no-op,逐字节相同的闸门**证明不了它**。
+
+而且它把问题问错了。训练步跑完不改变任何 tool call 什么时候返回。training 分支那句 `rollback`
+是**退出清理**:循环要离开了,proxy 手里那个投机没人会 commit 也没人会 rollback,而紧接着跑的
+`_publish_weights` 可能把它脚下的 trajectory 砍掉。现在它就叫这个,不再混在作废规则列表里。
+
+探针还顺带发现那条路径**一个测试都没有**。这和重构无关,是个真实的覆盖洞,现在补了两个。
+
+## 阶段 2 的账
+
+| | 之前(`33ed0fb`) | 之后(`10e76b8`) |
+|---|---|---|
+| `simulator.py` | 1552 行 / 40 个方法 | 1450 行 / 39 个方法 |
+| 新增 | | `component/base.py` 120 行、`rollout/backend.py` 349 行 |
+| 测试 | | +45 个节点,全部可归属 |
+
+四个闸门全项通过,12 个 telemetry 文件相对 `bb1cd77` 的基线始终逐字节相同。
+
+**闸门自己修了两个洞。** 一个是重命名漂移:`test_router_integration.py` 的容量包装器桩在
+`inst.advance_one_event` 上,搬家之后它**静默空过**(断言 `violations == []` 恒真)。另一个更严重:
+`diff_backends.py` 用 `sim._batches_iterations = ...` 关批量,那个属性消失后赋值变成创建死属性,
+于是 `--mode batching` 在**拿一个 run 和它自己比**。闸门的批量等价性那一臂已经空了一段时间。
+两处现在都断言自己的桩真的生效了。
+
 ## 做完之后
 
 阶段 3(单一全局循环、router 拆 admit/place、拆 ingress 与 inventory)的 plan 在这一阶段之后再写。
-那时 `Component` 和按类别限定的作废已经在位,循环要调用的东西才是确定的。
+那时 `Component` 和命名了范围的作废已经在位,循环要调用的东西才是确定的。
