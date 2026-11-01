@@ -12,12 +12,19 @@ Spec: `docs/superpowers/specs/2026-10-31-component-protocol-unification-design.m
 这一阶段不是:合并两个 `_run_engine` 模式会改变对齐、telemetry sync、以及 `_stage` 相对取批的
 **先后顺序**。那些顺序是今天行为的一部分。
 
-所以这一阶段的纪律和前两阶段不同:
+**你已经松了这个要求:"不用完全对齐,合理的改动就行"。** 但松的不是"随便改",松的是判据,
+所以换一条判据:
 
-- **每一步都要能单独论证等价**,不能靠"闸门过了所以没问题" —— 这一阶段闸门**有可能过不了**,
-  而那不一定是 bug,可能是一个需要你拍板的真实差异。
-- 真出现差异,按你定的"先保真,再逐条清理":**先做到一致,把差异单独列出来给你看**,不要顺手
-  当成改进收下。
+- **逐字节一致从来不是目的,它只是"我没弄坏东西"最便宜的一个证明。** 松掉之后需要一个替代品:
+  **闸门的每一处差异都要能说出原因,而且理由不能是"这样更好"** —— 要么是旧行为有 bug,要么
+  是新顺序有一个说得出的理由。说不出原因的差异,按没通过处理。
+- **两个对齐脚本是例外,它们要继续逐字节一致。** `psrl_aligned.sh` / `verl_aligned.sh` 不是普通
+  回归用例,是**标定证据** —— 它们逐行转写真实 run 的配置,并且和真实 telemetry 对过
+  (`verl_aligned.sh` 的头注释里记着"fraction simulated 0.261 vs real 0.015"这类诊断)。
+  那些输出一漂,标定结论就跟着松动,而那个代价和这次重构无关。
+  **所以:松下来的预算花在不碰这两个 run 的地方。**
+- **不要为了"更对"去改变模拟的语义。** 比如改变 router 的放置顺序会改 KV 命中率,继而改一切 ——
+  那不是重构,是换了一个模拟器,而且没有任何理由支持新的那个更对。
 - 第 4 步风险集中,所以它自己再拆三小步,每小步一个 commit 一个闸门。
 
 ## 不需要新基线
@@ -66,6 +73,18 @@ bash outputs/refactor-baseline/gate.sh <step-name>
    `tests/test_engine_queue_invariant.py::TestDiscardReachesTheAgentProxy` 覆盖这条路径
    (阶段 2 补的,之前一个测试都没有),这一步之后它必须继续过。
 
+4. **publish 的 abort 对 agent proxy 没有影响,这件事已经查清并钉住了。** 实测:
+   `abort_all` 是 per-instance 的,而 parked request 在那一拍结束时已经被 `_retire` 从实例上
+   摘走了,所以 abort **摸不到它** —— 探针里 `aborted rids: []`,publish 前后 `pending` 一模一样。
+   tool call 照自己的时刻触发,`_resume_from_tool_call` 把 request 交回 router。**不需要任何机制。**
+
+   唯一和这个模型矛盾的地方方向正好相反:`on_interrupt` 收到的是 `list(self.inflight)`,
+   里面**包括** parked trajectory 和还在 router 队列里排队的 request,两类都没有被中断。
+   探针里有一次 `abort_all` 返回空、而 parked request 是 `on_interrupt` 列表里**唯一**的东西。
+   已改成传真正被中断的那批(`aborted`),并补了三个测试
+   (`TestPublishDoesNotReachAParkedTrajectory`)。两个 policy 的 `on_interrupt` 都是空实现,
+   所以这是可观测地惰性的改动 —— 闸门会显示一致,而那是**真**的一致,不是空过。
+
 **闸门**:`gate.sh step3-1`。
 
 ---
@@ -77,8 +96,11 @@ bash outputs/refactor-baseline/gate.sh <step-name>
 
    但今天 router 的队列里**同时**装着"stage 过但从未落地"和三条回环路径(权重更新 abort、抢占
    溢出 reclaim、tool call 返回)的 request,按 `sort_key` 和版本层统一排序,**一趟 dispatch
-   走完**。拆成两个入口就得有两个队列或两趟,**那会改变谁先被放置** —— 下游全变。那是行为改动,
-   不是重构。
+   走完**。拆成两个入口就得有两个队列或两趟,**那会改变谁先被放置** —— 继而改 KV 命中率,继而
+   改一切。
+
+   即使逐字节的要求松了,这条也不该做:**没有任何理由认为新的放置顺序比现在这个更对。**
+   改了就是换了一个模拟器,而且换得没有依据。
 
 2. **可以做的是给记账的两半命名。** 今天这两半是传给 `router.dispatch` 的两个回调,
    `_can_place_from_router` / `_commit_router_placement`,而后者第一行就是

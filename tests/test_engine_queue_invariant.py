@@ -30,9 +30,8 @@ from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkloa
 def _sim(groups, **cfg_kwargs) -> Simulator:
     workload = AgenticWorkload.from_groups(groups)
     cfg = SimConfig(
-        n_versions=1,
         agentic_workload=workload,
-        **{"kv_blocks": 1000, "token_budget": 1024, **cfg_kwargs},
+        **{"n_versions": 1, "kv_blocks": 1000, "token_budget": 1024, **cfg_kwargs},
     )
     return Simulator(
         rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
@@ -264,3 +263,150 @@ class TestDiscardReachesTheAgentProxy:
 
         with pytest.raises(KeyError):
             sim.agent_proxy.commit()
+
+
+class TestPublishDoesNotReachAParkedTrajectory:
+    """A weight update interrupts what is resident on an instance. A trajectory
+    parked for a tool call is not: it left its instance when its turn ended
+    (`_retire`), so it lives on the agent proxy, its call keeps running across
+    the update, and `_resume_from_tool_call` puts its request back on the router
+    afterwards.
+
+    That is the whole model, and it needs no mechanism -- `abort_all` is
+    per-instance, so it cannot reach a parked request. These tests pin it,
+    because "nothing happens" is the kind of property that quietly stops being
+    true.
+
+    Not to be confused with a *drop*: `policy.on_publish` cancelling a group
+    does reach the proxy, and must (see `TestDiscardReachesTheAgentProxy`).
+    Abort and drop are different things.
+    """
+
+    def _sim_with_a_park_and_two_plain_groups(self, n_versions: int = 2) -> Simulator:
+        """Group 0 parks early and stays parked across a publish. Groups 1 and 2
+        are plain, so the first two versions do not need the parked one.
+
+        `n_versions=3` makes the run *require* it: the third batch can only come
+        from group 0, so the run cannot finish unless the call fires after the
+        update and its request comes back through the router.
+        """
+        parks = AgenticTrajectory(
+            first_gen_len=8,
+            turns=(ToolTurn(tool_tokens=4, tool_latency=500.0, next_gen_len=6),),
+        )
+        return _sim(
+            [
+                AgenticGroup(group_id=0, prompt_len=16, trajectories=(parks,)),
+                AgenticGroup(
+                    group_id=1, prompt_len=16,
+                    trajectories=(AgenticTrajectory(first_gen_len=10, turns=()),),
+                ),
+                AgenticGroup(
+                    group_id=2, prompt_len=16,
+                    trajectories=(AgenticTrajectory(first_gen_len=10, turns=()),),
+                ),
+            ],
+            n_versions=n_versions,
+            batch_size=1,
+            group_size=1,
+            ingress_window_groups=3,
+            n_instances=2,
+        )
+
+    def test_the_abort_does_not_touch_it_and_it_survives_the_publish(self):
+        sim = self._sim_with_a_park_and_two_plain_groups()
+        assert sim.policy.pause_mode(sim._state()) == "abort", "this test needs the abort path"
+
+        parked_across_publish: list[tuple[list[int], list[int]]] = []
+        real_publish = sim._publish_weights
+
+        def traced_publish():
+            before = sorted(sim.agent_proxy.pending)
+            real_publish()
+            parked_across_publish.append((before, sorted(sim.agent_proxy.pending)))
+
+        sim._publish_weights = traced_publish
+        sim.run()
+
+        assert parked_across_publish, "no publish happened, so this test proves nothing"
+        assert any(before for before, _ in parked_across_publish), (
+            "nothing was ever parked across a publish, so this test proves nothing"
+        )
+        for before, after in parked_across_publish:
+            assert before == after, (
+                f"a weight update changed what was parked: {before} -> {after}"
+            )
+
+    def test_the_policy_is_told_what_was_aborted_not_what_was_in_flight(self):
+        """`inflight` includes requests waiting in the router and trajectories
+        parked on the agent proxy. Neither was interrupted."""
+        sim = self._sim_with_a_park_and_two_plain_groups()
+
+        calls: list[tuple[list[int], list[int]]] = []
+        real_on_interrupt = sim.policy.on_interrupt
+
+        def traced(reqs, st):
+            calls.append((sorted(r.rid for r in reqs), sorted(sim.agent_proxy.pending)))
+            return real_on_interrupt(reqs, st)
+
+        sim.policy.on_interrupt = traced
+        sim.run()
+
+        assert calls, "the abort path never ran, so this test proves nothing"
+        assert any(parked for _, parked in calls), (
+            "no call happened while something was parked, so this test proves nothing"
+        )
+        for interrupted, parked in calls:
+            overlap = set(interrupted) & set(parked)
+            assert not overlap, (
+                f"a parked trajectory was reported as interrupted: {sorted(overlap)}"
+            )
+
+    def test_the_call_spans_the_update_and_its_request_returns_via_the_router(self):
+        """The whole claim, asserted directly rather than through run dynamics:
+        the parked request is on neither an instance nor the router while it
+        waits, a publish does not move it, and when the call fires it reappears
+        in the router queue.
+
+        Direct because the workload cycles -- a run that merely *could* need the
+        parked trajectory gets a freshly staged group instead, so waiting for
+        `run()` to resume it proves nothing.
+        """
+        sim = _parked_and_stopped()
+        traj = next(iter(sim.agent_proxy.pending.values()))
+        req = traj.request
+
+        def residency() -> tuple[bool, bool]:
+            """Whether the request is on an instance, and whether it is queued."""
+            return (
+                any(req in (*inst.waiting, *inst.running) for inst in sim.instances),
+                any(req is queued for queued in _queued(sim)),
+            )
+
+        assert residency() == (False, False), (
+            "while parked, the request is on neither an instance nor the router"
+        )
+
+        sim._publish_weights()
+
+        assert req.rid in sim.agent_proxy.pending, "the publish must not deregister it"
+        assert residency() == (False, False), "the publish must not place it anywhere"
+        assert sim.agent_proxy.speculate(sim.rollout_version) is not None
+
+        # The call fires on its own schedule and hands the request back.
+        sim._resume_from_tool_call()
+
+        on_instance, in_router = residency()
+        assert in_router and not on_instance, (
+            "a returning tool call puts its request back in the router queue, "
+            "to be placed like any other queued work"
+        )
+
+
+def _queued(sim: Simulator):
+    """Every request currently sitting in the router queue, across version layers."""
+    return [
+        req
+        for version in sim.router.queue.versions()
+        for req in sim.router.queue.candidates_version(version, 1 << 30)
+    ]

@@ -1294,7 +1294,16 @@ class Simulator:
             for inst in self.instances:
                 aborted.extend(inst.abort_all(requeue=False))
             self.router.enqueue(aborted, self.t)
-            self.policy.on_interrupt(list(self.inflight), self._state())
+            # What was actually interrupted, which is not `self.inflight`. A
+            # weight update reaches requests resident on an instance and nothing
+            # else: one waiting in the router was never generating, and one
+            # parked for a tool call left its instance when its turn ended
+            # (`_retire`), so it lives on the agent proxy and its call keeps
+            # running across the update. Passing the whole of `inflight` told
+            # the policy those two classes had been interrupted as well -- and
+            # when the only thing in flight is a parked trajectory, `abort_all`
+            # returns nothing while the hook still fired.
+            self.policy.on_interrupt(aborted, self._state())
             self.telemetry.emit_instance_all(self.instances)
             self.telemetry.emit_gateway(self.t, self.router, self.instances)
         if weights_changed and self.cfg.weight_load_time > 0:
