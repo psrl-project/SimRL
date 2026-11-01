@@ -145,7 +145,7 @@ class NeMoRLPolicy(StalenessPolicy):
         if self.sampler == "weight_fifo":
             cancels = [cancel for cancel in cancels if status_by_id[cancel.group_id] == "done"]
         for cancel in cancels:
-            if status_by_id.get(cancel.group_id) != "done":
+            if status_by_id[cancel.group_id] != "done":
                 self._inflight_prompts -= 1
             self._buffered -= 1
             self._target_step.pop(cancel.group_id, None)
