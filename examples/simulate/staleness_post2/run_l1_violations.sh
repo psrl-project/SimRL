@@ -35,10 +35,14 @@ export TRAINING_PP="${TRAINING_PP:-3}"
 export TRAINING_DP="${TRAINING_DP:-1}"
 
 # name|policy|overrides -- each framework's tightest setting that still admits ahead.
+# ready_first at knob 1 never admits ahead of the batch being trained, so it is
+# a synchronous run; knob 2 is its tightest setting that does, and is run as
+# its own point alongside rather than instead.
 POINTS=(
     "areal|areal|policy.max_head_offpolicyness=1"
     "skyrl|skyrl|policy.max_staleness_steps=1"
     "nemo_rl_ready_first|nemo_rl|policy.sampler=ready_first policy.max_staleness_versions=1 policy.max_inflight_prompts=$((BATCH_SIZE * 6)) policy.max_buffered_rollouts=$((BATCH_SIZE * 6))"
+    "nemo_rl_ready_first_k2|nemo_rl|policy.sampler=ready_first policy.max_staleness_versions=2 policy.max_inflight_prompts=$((BATCH_SIZE * 6)) policy.max_buffered_rollouts=$((BATCH_SIZE * 6))"
 )
 
 for point in "${POINTS[@]}"; do
