@@ -756,6 +756,22 @@ class TestNeMoRLWindowed:
 
         assert batch[0].group_id == 2, "version 4 (group 2) must be selected first when freshest-first."
 
+    def test_mixes_versions_where_weight_fifo_would_wait(self) -> None:
+        policy = NeMoRLPolicy(sampler="windowed", max_staleness_versions=2)
+        st, _ = _mixed_version_state()
+
+        batch = policy.peek_batch(st)
+
+        assert {req.group_id for req in batch} == {0, 1}, "windowed backfills version 4 behind version 2."
+
+    def test_freshest_first_mixes_versions_where_weight_fifo_would_wait(self) -> None:
+        policy = NeMoRLPolicy(sampler="windowed", max_staleness_versions=2, sample_freshest_first=True)
+        st, _ = _mixed_version_state()
+
+        batch = policy.peek_batch(st)
+
+        assert {req.group_id for req in batch} == {1, 2}
+
     def test_on_publish_cancels_both_running_and_ready_groups_below_the_window(self) -> None:
         policy = NeMoRLPolicy(sampler="windowed", max_staleness_versions=2)
         running = _group_view(5, admit_version=0, status="running")
@@ -801,16 +817,77 @@ class TestNeMoRLWindowed:
         assert result.staleness_report().strict is True
 
 
+def _mixed_version_state() -> tuple[SimState, list[list[Request]]]:
+    """One ready group at version 2 and two at version 4, so no single version fills a batch of 2."""
+    groups = [_req_group(gid) for gid in (0, 1, 2)]
+    views = (
+        _group_view(0, admit_version=2),
+        _group_view(1, admit_version=4),
+        _group_view(2, admit_version=4),
+    )
+    st = SimState(batch_size=2, train_version=4, ready_groups=groups, groups=views)
+    return st, groups
+
+
 class TestNeMoRLWeightFifo:
-    def test_filters_to_the_window_but_never_cancels(self) -> None:
+    def test_waits_when_the_oldest_version_cannot_fill_a_batch(self) -> None:
         policy = NeMoRLPolicy(sampler="weight_fifo", max_staleness_versions=2)
-        groups, views = _nemo_rl_groups()
+        st, _ = _mixed_version_state()
+
+        assert policy.peek_batch(st) is None, "version 4 must not backfill a short version 2."
+
+    def test_drains_one_version_once_it_can_fill_a_batch(self) -> None:
+        policy = NeMoRLPolicy(sampler="weight_fifo", max_staleness_versions=2)
+        groups = [_req_group(gid) for gid in (0, 1, 2)]
+        views = (
+            _group_view(0, admit_version=2),
+            _group_view(1, admit_version=2),
+            _group_view(2, admit_version=4),
+        )
         st = SimState(batch_size=2, train_version=4, ready_groups=groups, groups=views)
 
         batch = policy.peek_batch(st)
 
-        assert {req.group_id for req in batch} == {1, 2}
-        assert policy.on_publish(4, st) == [], "weight_fifo has no L2, it only filters at selection."
+        assert {req.group_id for req in batch} == {0, 1}, "the batch comes from version 2 alone."
+
+    def test_a_running_group_at_the_oldest_version_holds_the_batch_back(self) -> None:
+        policy = NeMoRLPolicy(sampler="weight_fifo", max_staleness_versions=2)
+        groups = [_req_group(gid) for gid in (1, 2)]
+        views = (
+            _group_view(0, admit_version=2, status="running"),
+            _group_view(1, admit_version=4),
+            _group_view(2, admit_version=4),
+        )
+        st = SimState(batch_size=2, train_version=4, ready_groups=groups, groups=views)
+
+        assert policy.peek_batch(st) is None, "the oldest in-window version is still generating, so wait."
+
+    def test_a_group_below_the_floor_does_not_set_the_target_version(self) -> None:
+        policy = NeMoRLPolicy(sampler="weight_fifo", max_staleness_versions=2)
+        groups = [_req_group(gid) for gid in (0, 1, 2)]
+        views = (
+            _group_view(0, admit_version=0),
+            _group_view(1, admit_version=4),
+            _group_view(2, admit_version=4),
+        )
+        st = SimState(batch_size=2, train_version=4, ready_groups=groups, groups=views)
+
+        batch = policy.peek_batch(st)
+
+        assert {req.group_id for req in batch} == {1, 2}, "version 0 is below the floor of 2."
+
+    def test_on_publish_cancels_ready_groups_below_the_floor_but_not_running_ones(self) -> None:
+        policy = NeMoRLPolicy(sampler="weight_fifo", max_staleness_versions=2)
+        running = _group_view(5, admit_version=0, status="running")
+        partial = _group_view(6, admit_version=0, status="partial")
+        done = _group_view(7, admit_version=0, status="done")
+        fresh = _group_view(8, admit_version=4, status="done")
+        st = SimState(train_version=4, groups=(running, partial, done, fresh))
+
+        cancels = policy.on_publish(4, st)
+
+        assert {c.group_id for c in cancels} == {7}, "only the ready group below the floor is evicted."
+        assert policy.gc_dropped == 1
 
     def test_runs_to_completion(self) -> None:
         result = _nemo_rl_sim("weight_fifo", max_staleness_versions=2, staleness_horizon=2).run()

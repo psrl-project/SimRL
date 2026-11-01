@@ -78,8 +78,8 @@
 
 ### `nemo_rl`（[`nemo_rl.py`](nemo_rl.py)）
 四种 `sampler` 共用一个准入闸门（`max_inflight_prompts` + `max_buffered_rollouts` + dispatch-lag 窗口），差异都在 L2/L3：
-- `windowed`：L2 在 `on_publish` 按 `max_staleness_versions` 取消运行中和已就绪但落后的 group；L3 再按同一窗口过滤。
-- `weight_fifo`：L3 做同样的窗口过滤，但没有 L2 取消——落在窗口外的 group 会一直不被消费。
+- `windowed`：L2 在 `on_publish` 按 `max_staleness_versions` 取消运行中和已就绪但落后的 group；L3 在同一窗口内混合多个版本取样。
+- `weight_fifo`：L3 每次只取窗口内最老的那一个生成版本，该版本凑不满一个 batch 就等，绝不用新版本补；`on_publish` 只驱逐已就绪且低于下界的 group，不取消运行中的。
 - `ready_first`：只看谁先完成，没有任何版本比较。
 - `in_order`：L1 就给每个准入 cohort 绑定一个 `target_step`，L3 只取目标版本等于当前训练版本的 group，不需要比较生成版本本身。
 

@@ -12,13 +12,14 @@ class NeMoRLPolicy(StalenessPolicy):
     NeMo-RL's `async_rl.sampler` family, selected by `sampler`.
 
     All four share one admission gate (two buffer semaphores plus a
-    dispatch-lag check) and differ only in how they select and, for
-    `windowed`, cancel. `windowed` keys on `admit_version` with a strict
-    window, cancelling both running and ready groups below the floor.
-    `weight_fifo` filters to the same window but never cancels, so a group
-    that falls below it sits unconsumed forever. `ready_first` has no
-    lower bound at all. `in_order` stamps each admitted cohort with the
-    training version it is reserved for and takes only an exact match.
+    dispatch-lag check) and differ only in how they select and cancel.
+    `windowed` keys on `admit_version` with a strict window, takes any
+    ready group inside it, and cancels both running and ready groups below
+    the floor. `weight_fifo` drains the oldest in-window version alone and
+    waits for that version to fill a batch, and at publish evicts only
+    ready groups below the floor. `ready_first` has no lower bound at all.
+    `in_order` stamps each admitted cohort with the training version it is
+    reserved for and takes only an exact match.
     """
 
     name = "nemo_rl"
@@ -95,6 +96,9 @@ class NeMoRLPolicy(StalenessPolicy):
         if self.sampler == "ready_first":
             return FIFO().select(st.ready_groups, st.batch_size)
 
+        if self.sampler == "weight_fifo":
+            return self._peek_weight_fifo(st)
+
         admit_version = {g.group_id: g.admit_version for g in st.groups}
         floor = max(0, st.train_version - self.staleness_window)
         eligible = [
@@ -102,11 +106,24 @@ class NeMoRLPolicy(StalenessPolicy):
         ]
         if len(eligible) < st.batch_size:
             return None
-        reverse = self.sampler == "windowed" and self.freshest_first
         ordered = sorted(
-            eligible, key=lambda group: admit_version.get(group[0].group_id, 0), reverse=reverse
+            eligible, key=lambda group: admit_version.get(group[0].group_id, 0), reverse=self.freshest_first
         )
         return [req for group in ordered[: st.batch_size] for req in group]
+
+    def _peek_weight_fifo(self, st: SimState) -> list[Request] | None:
+        # The target version is the oldest one still in the window, counting
+        # groups that are yet to finish, so a straggler holds the batch back.
+        floor = max(0, st.train_version - self.staleness_window)
+        in_window = [g.admit_version for g in st.groups if floor <= g.admit_version <= st.train_version]
+        if not in_window:
+            return None
+        target_version = min(in_window)
+        admit_version = {g.group_id: g.admit_version for g in st.groups}
+        eligible = [group for group in st.ready_groups if admit_version.get(group[0].group_id) == target_version]
+        if len(eligible) < st.batch_size:
+            return None
+        return [req for group in eligible[: st.batch_size] for req in group]
 
     def take_batch(self, st: SimState) -> list[Request] | None:
         batch = self.peek_batch(st)
@@ -119,12 +136,14 @@ class NeMoRLPolicy(StalenessPolicy):
         return batch
 
     def on_publish(self, new_version: int, st: SimState) -> list[Cancel]:
-        if self.sampler != "windowed":
+        if self.sampler not in ("windowed", "weight_fifo"):
             return []
         cancels = CancelBelowVersion(horizon=self.staleness_window, action=CancelAction.DROP).on_publish(
             PolicyContext(state=st), new_version
         )
         status_by_id = {g.group_id: g.status for g in st.groups}
+        if self.sampler == "weight_fifo":
+            cancels = [cancel for cancel in cancels if status_by_id[cancel.group_id] == "done"]
         for cancel in cancels:
             if status_by_id.get(cancel.group_id) != "done":
                 self._inflight_prompts -= 1

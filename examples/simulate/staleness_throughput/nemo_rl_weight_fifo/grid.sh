@@ -1,15 +1,14 @@
 # NeMo-RL: the weight_fifo sampler, the ladder's middle rung.
 # `_gate_window()` returns max_staleness_versions for every sampler except
 # in_order, so this preset's L1 is identical to nemo_rl/ (windowed) and to
-# nemo_rl_ready_first/. It filters by admit_version at sampling (L3) but runs
-# no cancel at publish (no L2), so the difference from ready_first isolates L3.
+# nemo_rl_ready_first/. It drains the oldest in-window version alone and waits
+# for that version to fill a batch (L3), and at publish evicts only ready
+# groups below the floor (L2). The difference from ready_first is therefore
+# L3 plus that eviction.
 #
-# weight_fifo and windowed run identical code in peek_batch unless
-# sample_freshest_first is set, and neither grid sets it. Both build the same
-# eligible list against the same floor, wait until batch_size groups are
-# eligible, and sort by admit_version. The only difference from windowed is
-# therefore on_publish's L2 cancel, which is windowed-only, so that difference
-# isolates L2.
+# windowed differs from weight_fifo in both layers: it takes any ready group
+# inside the window rather than one version, and it also cancels running
+# groups below the floor. Neither grid sets sample_freshest_first.
 #
 # Both pool pins scale with BATCH_SIZE for the reason nemo_rl/grid.sh gives.
 # 0 is excluded on the same gate-never-opens floor as the rest of the ladder.
