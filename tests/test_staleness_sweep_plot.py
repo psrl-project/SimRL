@@ -175,3 +175,20 @@ def test_work_limit_axes_are_exempt_from_the_exceedance_marker():
     # factor it must stay exempt, or a cross would mark a ceiling it never imposed.
     assert staleness_cap("OpenRLHF async_queue_size", "", "3") is None
     assert staleness_cap("slime group_prefetch_factor", "", "3") is None
+
+
+def test_a_two_knob_figure_marks_each_point_above_its_ceiling(tmp_path):
+    """The ceiling is read with the label before reorientation and the panel and point names after it."""
+    # Thresholds 1 to 3 are the panels and warmup 1 and 2 are the bars, as a manifest stores them.
+    # After reorientation the bar is the threshold, whose `wait` ceiling is the threshold minus one.
+    # LOOSE reaches staleness 3 and exceeds every ceiling. TIGHT reaches 1 and exceeds only the first.
+    panels = [(f"max_off_policy_threshold = {threshold}", [("1", LOOSE), ("2", TIGHT)]) for threshold in (1, 2, 3)]
+    out = plot_staleness_throughput(
+        panels,
+        primary_label="verl num_warmup_batches (wait)",
+        out_path=tmp_path / "two_knob.png",
+    )
+    svg = out.with_suffix(".svg").read_text()
+    # Each cross is one `<use>` of the exceedance marker, which the SVG defines once.
+    crosses = sum("<use" in line and "#d21f3c" in line for line in svg.splitlines())
+    assert crosses == 4, f"Got {crosses} exceedance crosses."

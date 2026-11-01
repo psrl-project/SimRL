@@ -310,6 +310,7 @@ def plot_staleness_throughput(
 
 
 def _draw(panels: Sequence[Panel], primary_label: str, out_path: Path) -> Path:
+    # `_CAP_RULES` is keyed by the manifest's label, not the reoriented axis label.
     cap_label = primary_label
     panels, axis_label = orient_panels(panels, primary_label)
     levels = staleness_levels(panels)
