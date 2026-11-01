@@ -15,7 +15,13 @@ from tqdm import tqdm
 
 from ..component.agent import AgentProxy, Trajectory
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
-from ..component.rollout.backend import RolloutBackend, build_rollout_fleet
+from ..component.base import Component, QueueEntry
+from ..component.rollout.backend import (
+    RolloutBackend,
+    RolloutComponent,
+    build_rollout_fleet,
+    queue_top,
+)
 from ..component.rollout.engine import ComponentKind, EngineEvent, ReqStatus, Request
 from ..component.rollout.engine.eviction import build_eviction
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
@@ -37,38 +43,6 @@ from ..telemetry.writer import SimTelemetry
 from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .runtime import SchedulingRuntime
-
-
-_NO_BATCH_BOUND = (math.inf, ComponentKind.ROLLOUT_INSTANCE, 0)
-"""The batching bound meaning "nobody else has a pending event, so batch freely".
-
-Deliberately not `None`: to `advance_iterations` that means "do not batch at
-all", and an empty queue is exactly the moment batching is free. Collapsing the
-two would silently give up the fast path when it costs nothing.
-"""
-
-
-def _queue_top(
-    queue: list[tuple[float, ComponentKind, int]],
-) -> tuple[float, ComponentKind, int]:
-    """Whatever is nearest-pending in the shared queue right now, of any kind.
-
-    Correct as `advance_iterations`' batching bound for whichever instance is
-    currently producing its next event: that instance's own entry was already
-    popped this loop iteration (see `_run_engine`), so everything left in
-    `queue` is legitimately "someone else" -- another instance, training, or
-    the agent proxy. `heapq`'s own invariant guarantees `queue[0]` is the
-    minimum, no scan needed. This single value replaces two previously
-    separate bounds: the old instance-only `_top_instance_event`, and
-    `advance_iterations`' old separate `deadline` argument -- whenever
-    training is active, its own queue entry already equals `deadline`
-    (`TrainingSystem.start(deadline)` is what puts it there), so passing
-    both was always redundant.
-
-    An empty queue yields `_NO_BATCH_BOUND` rather than `None`, for the reason
-    that constant documents.
-    """
-    return queue[0] if queue else _NO_BATCH_BOUND
 
 
 class Simulator:
@@ -107,8 +81,6 @@ class Simulator:
         self.workload = cfg.workload
         self.agentic_workload = cfg.agentic_workload
         self.cfg = cfg
-        # instance id -> whether `_batches_iterations` allows batching
-        self._iteration_batching: dict[int, bool] = {}
         self.training_cost = training_cost or TrainingCostModel(
             FixedTrainingLatency(1.0),
             FixedTrainingMemory(0),
@@ -206,6 +178,7 @@ class Simulator:
         """The agent-layer participant in `_run_engine`'s shared event queue.
         Owns every `Trajectory` currently parked for a simulated tool call --
         always a subset of `self.trajectories`, never the other way around."""
+
         self.n_admitted: int = 0
         self.n_consumed: int = 0
         self.train_timestamps: list[tuple[float, float]] = []
@@ -223,6 +196,34 @@ class Simulator:
         # commit-only bookkeeping (all the logging logic lives there, not
         # here, so this class only ever calls high-level telemetry methods).
         self.telemetry = SimTelemetry(store, enabled=cfg.log_telemetry)
+
+        # After `self.telemetry`: whether an instance batches its iterations is a
+        # property of which streams are written, which only the writer knows.
+        self._rollout_components = [
+            RolloutComponent(
+                inst,
+                batches_iterations=self.telemetry.instance_stream_suppressed(inst.instance_id),
+            )
+            for inst in self.instances
+        ]
+        """The fleet's seats in the shared queue, positionally aligned with
+        `self.instances`.
+
+        Two roles over one set of objects, deliberately not merged: `instances`
+        is the engine face that the router, the forecast and telemetry are
+        written against, and these are the queue face. `SlotFleet` builds each
+        slot's instance once for the whole run (a reshape changes only which are
+        awake), so this list never has to be rebuilt.
+        """
+        self.components: dict[tuple[ComponentKind, int], Component] = {
+            (c.kind, c.cid): c
+            for c in (*self._rollout_components, self.training_system, self.agent_proxy)
+        }
+        """Every queue participant, keyed the way a queue entry identifies one.
+
+        The three kinds differ in what they do when their event fires, and in
+        what firing invalidates. They do not differ in how the loop asks.
+        """
 
     def _build_dynamic_fleet(
         self, cfg: SimConfig, rollout_costs: dict[int, RolloutCostModel] | None
@@ -724,7 +725,7 @@ class Simulator:
         resumed = self.agent_proxy.commit()
         self.router.enqueue([resumed], self.t)
 
-    def _refresh_agent_proxy_event(self, queue: list[tuple[float, ComponentKind, int]]) -> None:
+    def _refresh_agent_proxy_event(self, queue: list[QueueEntry]) -> None:
         """Re-derive `agent_proxy`'s queued entry after `_collect` may have
         parked a trajectory via `_park_for_tool_call`.
 
@@ -744,7 +745,7 @@ class Simulator:
         matches what `speculate` currently reports.
         """
         self.agent_proxy.rollback()
-        event = self.agent_proxy.speculate()
+        event = self.agent_proxy.speculate(self.rollout_version)
         if event is not None:
             heapq.heappush(queue, (event.t, self.agent_proxy.kind, self.agent_proxy.cid))
 
@@ -937,36 +938,17 @@ class Simulator:
             > self.router.max_waiting_after_preempt
         )
 
-    def _batches_iterations(self, instance_id: int) -> bool:
-        """
-        Return whether this instance's ITERATION_DONE events are batched in the engine.
+    def _undo_events(self) -> None:
+        """Discard every rollout instance's outstanding speculation.
 
-        Batching reproduces every committed state and written row except the per-event
-        occupancy sample, so it is enabled only where the `instance/*` stream is not written.
+        Every undecided event has an open undo log, so there is nothing here to
+        salvage: that became a guarantee when `undoable_events` was deleted, and
+        `advance_to`, the one advance that commits without a log, never leaves a
+        speculation behind for this to find.
         """
-        allowed = self._iteration_batching.get(instance_id)
-        if allowed is None:
-            allowed = self.telemetry.instance_stream_suppressed(instance_id)
-            self._iteration_batching[instance_id] = allowed
-        return allowed
-
-    def _undo_events(self, events: dict[int, EngineEvent]) -> None:
-        """Undo all pending events (one per instance) and clear the events dict.
-
-        Instances whose last event was a committed advance (no snapshot) are
-        skipped, since their mutations are permanent by design. Any completions
-        they produced must be collected here, because the normal collection path
-        in `_run_engine` will never see them (the event is being discarded).
-        """
-        for iid in list(events):
-            inst = self.instances[iid]
-            if inst.has_speculation:
-                inst.undo_last_event()
-            else:
-                event = events[iid]
-                if event.completed:
-                    self._collect(event.completed)
-        events.clear()
+        for comp in self._rollout_components:
+            if comp.has_speculation:
+                comp.rollback()
 
     def _align_instances(self, t: float, force_align_t_local: bool = False) -> None:
         """Advance every lagging instance to a common global time.
@@ -982,8 +964,11 @@ class Simulator:
         clock is widened to include them.
         """
         self.t = max(self.t, t)
-        for inst in self.instances:
-            inst.commit_last_event()
+        for comp in self._rollout_components:
+            # Through the component, not the engine: closing a log behind a
+            # component's back would leave it holding an event it can no longer
+            # take back.
+            comp.commit()
         for inst in self.instances:
             if inst.t_local > t:
                 self.t = max(self.t, inst.t_local)
@@ -996,53 +981,32 @@ class Simulator:
 
     def _undo_and_align(
         self,
-        events: dict[int, EngineEvent],
-        queue: list[tuple[float, ComponentKind, int]],
+        queue: list[QueueEntry],
         t: float,
         force_align_t_local: bool = False,
     ) -> None:
         """Undo pending events, clear their heap entries, and align instance clocks."""
-        self._undo_events(events)
+        self._undo_events()
         queue.clear()
         self._align_instances(t, force_align_t_local=force_align_t_local)
 
-    def _seed_events(
-        self,
-        events: dict[int, EngineEvent],
-        queue: list[tuple[float, ComponentKind, int]],
-        deadline: float | None = None,
-    ) -> None:
-        """Produce one pending event for every active instance, plus the training
-        system and the agent proxy if either has something pending.
+    def _seed_events(self, queue: list[QueueEntry]) -> None:
+        """Ask every participant what fires next and put its answer in the queue.
 
-        `deadline` is only consulted to tell whether a training step is
-        meant to be running this call -- it does not (re-)start
-        `self.training_system`, which happens once, in `_run_engine`, before
-        the first seed. Every later reseed within that same `_run_engine`
-        call just re-asks it: `TrainingSystem.speculate` always returns the
-        same fixed answer once started, so this is idempotent.
-        `_undo_and_align` clears `queue` wholesale, so every reseed after
-        that has to put all of this back.
+        No bound is passed, so nobody runs on: seeding rebuilds the queue from
+        empty, and a bound read off a half-rebuilt queue would let whichever
+        instance was asked first race ahead of one not yet asked.
+
+        Idempotent for a participant that was not invalidated -- `speculate`
+        returns its outstanding event rather than producing another -- so a
+        reseed after `_undo_and_align` cleared the queue puts the survivors
+        back unchanged.
         """
-        assert not events and not queue, "Events must be empty before seeding."
-        for inst in self.instances:
-            # `n_active` because reading `running`/`waiting` converts a whole vector on C++.
-            if inst.n_active == 0:
-                continue
-            event = inst.advance_one_event(self.rollout_version)
+        assert not queue, "The queue must be empty before seeding."
+        for comp in self.components.values():
+            event = comp.speculate(self.rollout_version)
             if event is not None:
-                events[inst.instance_id] = event
-                heapq.heappush(queue, (event.t, ComponentKind.ROLLOUT_INSTANCE, inst.instance_id))
-        if deadline is not None:
-            train_event = self.training_system.speculate()
-            if train_event is not None:
-                heapq.heappush(
-                    queue,
-                    (train_event.t, self.training_system.kind, self.training_system.cid),
-                )
-        agent_event = self.agent_proxy.speculate()
-        if agent_event is not None:
-            heapq.heappush(queue, (agent_event.t, self.agent_proxy.kind, self.agent_proxy.cid))
+                heapq.heappush(queue, (event.t, comp.kind, comp.cid))
 
     def _run_engine(
         self,
@@ -1052,17 +1016,14 @@ class Simulator:
         """
         Unified engine loop driving every component in global time order.
 
-        Three kinds of component share the queue, each contributing at most one
-        speculative event at a time: a `RolloutInstance` per fleet member
-        (`ComponentKind.ROLLOUT_INSTANCE`, tagged with that instance's own id),
-        the single `self.training_system` (`ComponentKind.TRAINING_SYSTEM`), and
-        the single `self.agent_proxy` (`ComponentKind.AGENT_PROXY`). Only a
-        rollout instance's entry carries a meaningful id: the other two are
-        singletons, so their entries use a fixed placeholder id of 0. All three
-        implement `Component` (`component/base.py`): speculate, then commit or
-        roll back. So the loop always commits whichever has the earliest pending
-        event and asks it (or, in the broadcast cases below, every instance) to
-        produce its next one.
+        Every participant is in `self.components`, keyed by the `(kind, cid)` a
+        queue entry carries, and each contributes at most one speculative event
+        at a time: one `RolloutComponent` per fleet member, tagged with that
+        instance's own id, plus the two singletons, whose entries use a fixed
+        placeholder id of 0. All three implement `Component`
+        (`component/base.py`): speculate, then commit or roll back. So the loop
+        always commits whichever has the earliest pending event and asks it (or,
+        in the broadcast cases below, every instance) to produce its next one.
 
         Undo scope is deliberately not uniform across the three kinds:
         - An ordinary instance completion with nothing dispatchable: nobody else
@@ -1092,15 +1053,16 @@ class Simulator:
                 stop_on_batch instead).
             stop_on_batch (bool): Stop as soon as a training batch is ready.
         """
-        # events maps instance_id -> the pending (not yet committed) event.
-        # training_system/agent_proxy are not tracked here: each already knows
-        # internally what it last speculated, so a popped (t, kind, id) for
-        # either is handled without ever consulting this dict.
-        events: dict[int, EngineEvent] = {}
-        queue: list[tuple[float, ComponentKind, int]] = []  # (event_time, kind, id)
+        queue: list[QueueEntry] = []
 
         if deadline is not None:
             self.training_system.start(deadline)
+        else:
+            assert self.training_system.speculate(self.rollout_version) is None, (
+                "A training step is pending outside the call that started it. Only "
+                "`_train` starts one and its own loop commits it before returning, so "
+                "a third `_run_engine` call site must have appeared."
+            )
 
         # Place whatever is waiting before seeding. Entry to the engine loop is
         # a committed point, and without this an instance that went idle while
@@ -1109,19 +1071,19 @@ class Simulator:
         self._dispatch_router()
 
         # Telemetry reflects committed state only. Log it here, before any
-        # speculative advance_one_event call below has a chance to mutate
-        # step_stats / occupancy for an event that may still be undone.
+        # `speculate` call below has a chance to mutate step_stats / occupancy
+        # for an event that may still be undone.
         self.telemetry.sync_all(self.instances)
 
-        # Seed: each active instance produces its first event, plus training/agent.
-        self._seed_events(events, queue, deadline)
+        # Seed: every participant produces its first event.
+        self._seed_events(queue)
 
         while queue:
             t_event, kind, extra = heapq.heappop(queue)
 
             # --- Training deadline reached: broadcast undo, commit, exit ---
             if kind is ComponentKind.TRAINING_SYSTEM:
-                self._undo_and_align(events, queue, deadline, force_align_t_local=True)
+                self._undo_and_align(queue, deadline, force_align_t_local=True)
                 self.agent_proxy.rollback()
                 self.training_system.commit()
                 self.telemetry.sync_all(self.instances)
@@ -1133,24 +1095,32 @@ class Simulator:
                 # refresh (`_refresh_agent_proxy_event`): heapq cannot remove an
                 # arbitrary element, so a superseded entry is just discarded
                 # once its time no longer matches the live answer.
-                current = self.agent_proxy.speculate()
+                current = self.agent_proxy.speculate(self.rollout_version)
                 if current is None or current.t != t_event:
                     continue
                 # A tool call genuinely fired. Broadcast: the resumed request can
                 # land on any instance once routed, same as any other
                 # dispatchable completion -- not targeted, unlike parking.
-                self._undo_and_align(events, queue, t_event, force_align_t_local=True)
+                self._undo_and_align(queue, t_event, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 self._resume_from_tool_call()
                 if not self._stage():
                     self._dispatch_router()
-                self._seed_events(events, queue, deadline)
+                self._seed_events(queue)
                 continue
 
             # kind is ComponentKind.ROLLOUT_INSTANCE
             iid = extra
-            event = events.pop(iid)
-            inst = self.instances[iid]
+            comp = self._rollout_components[iid]
+            inst = comp.backend
+            # Idempotent, so this re-ask returns the event the popped entry was
+            # pushed for rather than producing another.
+            event = comp.speculate(self.rollout_version)
+            assert event is not None and event.t == t_event, (
+                f"instance {iid}'s queue entry at t={t_event} does not match its "
+                f"outstanding event ({event and event.t}). An entry outlived the "
+                "speculation it was pushed for."
+            )
 
             # --- Cross-instance event: commit on owning instance and align others ---
             cross_instance = self._is_cross_instance(event)
@@ -1159,8 +1129,8 @@ class Simulator:
                 # has to move before the others are aligned to it, otherwise
                 # `_align_instances` would assert against a stale global time.
                 self.t = max(self.t, t_event)
-                inst.commit_last_event()
-                self._undo_and_align(events, queue, t_event)
+                comp.commit()
+                self._undo_and_align(queue, t_event)
                 self.telemetry.sync_all(self.instances)
                 # An instance whose queue has run past the threshold hands its
                 # preempted overflow back, and the router re-places it. This is
@@ -1174,7 +1144,7 @@ class Simulator:
                 # log, so a later router dispatch can tell a live speculative
                 # event from a finished one.
                 self.t = max(self.t, t_event)
-                inst.commit_last_event()
+                comp.commit()
                 self.telemetry.sync(inst)
 
             # --- Process completions ---
@@ -1187,7 +1157,7 @@ class Simulator:
                 if stop_on_batch:
                     if self._next_batch(consume=False) is not None:
                         if not cross_instance:
-                            self._undo_and_align(events, queue, t_event)
+                            self._undo_and_align(queue, t_event)
                         # The batch that is about to be consumed already left every
                         # instance it ran on (it is sitting in `ready`/`pending`), so a
                         # reshape here can only touch unrelated, still-resident requests
@@ -1209,7 +1179,7 @@ class Simulator:
                 # completion just made room on an instance.
                 if self.router.has_dispatchable() or self._ingress_group_credits > 0:
                     if not cross_instance:
-                        self._undo_and_align(events, queue, t_event)
+                        self._undo_and_align(queue, t_event)
                     # A completion already aligned every instance and drained the undo
                     # log here, which is exactly the precondition `_maybe_reshape` needs
                     # (every awake instance's resident count is a committed value, not a
@@ -1221,32 +1191,25 @@ class Simulator:
                     self.telemetry.sync_all(self.instances)
                     if not self._stage():
                         self._dispatch_router()
-                    self._seed_events(events, queue, deadline)
+                    self._seed_events(queue)
                     continue
 
             if cross_instance:
-                self._seed_events(events, queue, deadline)
+                self._seed_events(queue)
                 continue
 
             # --- Produce next event from this instance ---
-            if inst.n_active > 0:
-                if self._batches_iterations(inst.instance_id):
-                    # NOTE(claude): This loop only commits an ITERATION_DONE and asks for the
-                    # next event, so the engine does that itself for every one that would be
-                    # popped next anyway. The steps and their order are unchanged.
-                    next_event, n_done, t_done, n_stats = inst.advance_iterations(
-                        self.rollout_version,
-                        batch_until=_queue_top(queue),
-                    )
-                    if n_done:
-                        self.t = max(self.t, t_done)
-                        # Leave out the trailing row, which belongs to the pending event.
-                        self.telemetry.sync(inst, stats_upto=n_stats)
-                else:
-                    next_event = inst.advance_one_event(self.rollout_version)
-                if next_event is not None:
-                    events[inst.instance_id] = next_event
-                    heapq.heappush(queue, (next_event.t, ComponentKind.ROLLOUT_INSTANCE, inst.instance_id))
+            # Bounded by whatever is nearest-pending elsewhere, which is what lets
+            # this component commit the run of iterations in between on its own:
+            # every one of them would have been popped next anyway, in the same
+            # order, so nothing but the per-event occupancy sample differs.
+            next_event = comp.speculate(self.rollout_version, queue_top(queue))
+            if comp.batched_through is not None:
+                self.t = max(self.t, comp.batched_through)
+                # Leave out the trailing row, which belongs to the pending event.
+                self.telemetry.sync(inst, stats_upto=comp.batched_stats)
+            if next_event is not None:
+                heapq.heappush(queue, (next_event.t, comp.kind, comp.cid))
 
         # --- Finalize: advance all instances to stop_time ---
         # For deadline, align all the instances to the exact deadline time.

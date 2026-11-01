@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..base import Component
+from ..base import Component, QueueEntry
 from ..rollout.engine import ComponentKind, Request
 
 
@@ -53,7 +53,9 @@ class TrainingSystem(Component):
         """
         return False
 
-    def speculate(self) -> TrainEvent | None:
+    def speculate(self, version: int, bound: QueueEntry | None = None) -> TrainEvent | None:
+        """Both arguments are ignored: a training step generates no tokens, and
+        its event is one instant rather than a run that could be cut short."""
         if self._deadline is None:
             return None
         return TrainEvent(t=self._deadline)

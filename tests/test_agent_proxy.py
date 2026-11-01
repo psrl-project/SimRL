@@ -15,6 +15,10 @@ from srl.component.base import Component
 from srl.component.rollout.engine import ComponentKind, Request
 from srl.workload.agentic import ToolTurn
 
+NO_VERSION = 0
+"""`speculate`'s `version` argument. Meaningless here: this component generates
+no tokens, so it has nothing to tag with a weight version."""
+
 
 def _traj(rid: int, tool_tokens: int, tool_latency: float, next_gen_len: int) -> Trajectory:
     req = Request(rid=rid, prompt_len=4, target_len=4, v_traj=0)
@@ -49,7 +53,7 @@ class TestAddCall:
 
 class TestSpeculate:
     def test_empty_pending_returns_none(self):
-        assert AgentProxy().speculate() is None
+        assert AgentProxy().speculate(NO_VERSION) is None
 
     def test_returns_the_earliest_of_several_pending_calls(self):
         proxy = AgentProxy()
@@ -57,7 +61,7 @@ class TestSpeculate:
         b = _traj(rid=2, tool_tokens=1, tool_latency=0.05, next_gen_len=1)
         proxy.add_call(a, now=0.0)
         proxy.add_call(b, now=0.0)
-        event = proxy.speculate()
+        event = proxy.speculate(NO_VERSION)
         assert event == AgentEvent(t=0.05, tid=2)
 
     def test_re_asking_an_unchanged_proxy_returns_the_same_call(self):
@@ -65,7 +69,7 @@ class TestSpeculate:
         this component may re-ask it and must get its outstanding answer back."""
         proxy = AgentProxy()
         proxy.add_call(_traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1), now=0.0)
-        assert proxy.speculate() == proxy.speculate()
+        assert proxy.speculate(NO_VERSION) == proxy.speculate(NO_VERSION)
 
 
 class TestHasSpeculation:
@@ -74,7 +78,7 @@ class TestHasSpeculation:
         assert not proxy.has_speculation
         proxy.add_call(_traj(rid=1, tool_tokens=2, tool_latency=0.1, next_gen_len=6), now=0.0)
         assert not proxy.has_speculation, "parking alone hands nothing to the queue"
-        proxy.speculate()
+        proxy.speculate(NO_VERSION)
         assert proxy.has_speculation
         proxy.commit()
         assert not proxy.has_speculation
@@ -82,7 +86,7 @@ class TestHasSpeculation:
     def test_false_again_after_rollback(self):
         proxy = AgentProxy()
         proxy.add_call(_traj(rid=1, tool_tokens=2, tool_latency=0.1, next_gen_len=6), now=0.0)
-        proxy.speculate()
+        proxy.speculate(NO_VERSION)
         proxy.rollback()
         assert not proxy.has_speculation
         assert proxy.pending, "rollback drops the pointer, never the parked call itself"
@@ -96,13 +100,13 @@ class TestTargetedUndo:
     def test_rollback_then_respeculate_picks_up_a_newly_added_sooner_call(self):
         proxy = AgentProxy()
         proxy.add_call(_traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1), now=0.0)
-        first = proxy.speculate()
+        first = proxy.speculate(NO_VERSION)
         assert first.tid == 1
 
         # A park happens elsewhere in the fleet, adding a sooner call.
         proxy.rollback()
         proxy.add_call(_traj(rid=2, tool_tokens=1, tool_latency=0.01, next_gen_len=1), now=0.0)
-        second = proxy.speculate()
+        second = proxy.speculate(NO_VERSION)
         assert second == AgentEvent(t=0.01, tid=2)
 
     def test_rollback_without_a_prior_speculate_is_a_harmless_noop(self):
@@ -114,7 +118,7 @@ class TestCommit:
         proxy = AgentProxy()
         traj = _traj(rid=1, tool_tokens=2, tool_latency=0.1, next_gen_len=6)
         proxy.add_call(traj, now=0.0)
-        proxy.speculate()
+        proxy.speculate(NO_VERSION)
 
         resumed = proxy.commit()
 
@@ -129,7 +133,7 @@ class TestCommit:
         b = _traj(rid=2, tool_tokens=1, tool_latency=0.05, next_gen_len=1)
         proxy.add_call(a, now=0.0)
         proxy.add_call(b, now=0.0)
-        proxy.speculate()  # picks b (earlier)
+        proxy.speculate(NO_VERSION)  # picks b (earlier)
 
         resumed = proxy.commit()
 

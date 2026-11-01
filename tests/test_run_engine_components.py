@@ -69,9 +69,9 @@ class TestParkDoesNotBroadcast:
         broadcast_calls = []
         orig_undo_and_align = sim._undo_and_align
 
-        def traced_undo_and_align(events, queue, t, force_align_t_local=False):
+        def traced_undo_and_align(queue, t, force_align_t_local=False):
             broadcast_calls.append(sim.t)
-            return orig_undo_and_align(events, queue, t, force_align_t_local=force_align_t_local)
+            return orig_undo_and_align(queue, t, force_align_t_local=force_align_t_local)
 
         sim._undo_and_align = traced_undo_and_align
 
@@ -186,9 +186,9 @@ class TestTrainingBroadcastsToAgentProxy:
 
 class TestBatchedPathBoundsAgainstAgentProxy:
     def test_batched_decode_stops_exactly_at_the_agent_fire_time(self):
-        """Without a telemetry store, every instance takes the batched
-        advance_iterations path (_batches_iterations is True whenever
-        self.store is None). Before this fix, that path had no bound
+        """Without a telemetry store, every instance batches its iterations
+        (`RolloutComponent.batches_iterations` is True whenever the
+        `instance/*` stream is not written). Before this fix, that path had no bound
         against AgentProxy's pending time at all -- only against other
         instances and training's separate deadline argument -- so a tool
         call could resolve later than its real fire_time. This is the
@@ -233,8 +233,7 @@ class TestBatchedPathBoundsAgainstAgentProxy:
             cfg=cfg,
             backend="native",
         )  # No store passed: every instance takes the batched path.
-        assert sim._batches_iterations(0)
-        assert sim._batches_iterations(1)
+        assert all(comp.batches_iterations for comp in sim._rollout_components)
 
         park_log = []
         orig_park = sim._park_for_tool_call

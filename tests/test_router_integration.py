@@ -290,17 +290,27 @@ class TestPreemptOverflowInAFullRun:
             completed=[completed],
             preempted=[victim],
         )
-        emitted = False
+        # Stubbed at the component, which is what the loop asks, rather than at
+        # the engine underneath it: the loop reaches the engine through exactly
+        # one entry and the component decides how to call it. The stub has to be
+        # idempotent, like the component it stands in for -- the loop re-asks on
+        # the pop, and a stub that fired once would look like a queue entry that
+        # outlived its speculation.
+        comp = sim._rollout_components[0]
+        real_commit = comp.commit
+        outstanding = [event]
 
-        def emit_once(_version):
-            nonlocal emitted
-            if emitted:
-                return None
-            emitted = True
-            return event
+        def speculate_stub(_version, _bound=None):
+            return outstanding[0]
 
-        inst.advance_one_event = emit_once
+        def commit_stub():
+            outstanding[0] = None
+            real_commit()
+
+        comp.speculate = speculate_stub
+        comp.commit = commit_stub
         sim._run_engine(stop_on_batch=True)
+        assert outstanding[0] is None, "the injected event was never committed"
 
         assert sim.router.queue.peek() is victim
         assert completed not in sim.inflight
@@ -365,17 +375,25 @@ class TestCapacityReleaseIsWatched:
         violations: list[tuple[str, int, int]] = []
         originals = {}
 
-        for inst in sim.instances:
-            def wrapped(version, _inst=inst):
-                before = _inst.free_blocks()
-                event = originals[_inst.instance_id](version)
-                after = _inst.free_blocks()
+        n_observed = 0
+
+        for comp in sim._rollout_components:
+            def wrapped(version, bound=None, _comp=comp):
+                nonlocal n_observed
+                before = _comp.backend.free_blocks()
+                event = originals[_comp.cid](version, bound)
+                after = _comp.backend.free_blocks()
+                n_observed += 1
                 if after > before and event is not None and event.kind not in releasing:
                     violations.append((event.kind.value, before, after))
                 return event
 
-            originals[inst.instance_id] = inst.advance_one_event
-            inst.advance_one_event = wrapped
+            originals[comp.cid] = comp.speculate
+            comp.speculate = wrapped
 
         sim.run()
         assert violations == [], f"Capacity was released by an unwatched event: {violations}"
+        # Without this the test passes vacuously if the wrapper stops being
+        # called, which is exactly what happened when advancement moved behind
+        # `RolloutComponent`.
+        assert n_observed > 0, "the wrapper never ran, so this test proved nothing"

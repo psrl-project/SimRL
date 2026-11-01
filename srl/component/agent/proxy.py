@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..base import Component
+from ..base import Component, QueueEntry
 from ..rollout.engine import ComponentKind, Request
 from .trajectory import Trajectory
 
@@ -73,8 +73,11 @@ class AgentProxy(Component):
         dropping the pointer."""
         return self._last_advanced is not None
 
-    def speculate(self) -> AgentEvent | None:
+    def speculate(self, version: int, bound: QueueEntry | None = None) -> AgentEvent | None:
         """The earliest-firing pending call, or None if nothing is parked.
+
+        Both arguments are ignored: a tool call generates no tokens, and its
+        event is one instant rather than a run that could be cut short.
 
         Idempotent while `pending` is unchanged, since every `fire_time` is an
         absolute instant: re-asking returns the same call. A caller that has

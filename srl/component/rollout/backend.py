@@ -15,8 +15,10 @@ side only -- in seconds, instead of thirteen minutes into a full test run.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+import math
+from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 
+from ..base import Component, QueueEntry
 from .engine import ComponentKind, EngineEvent, InstanceLoad, PythonRolloutInstance, Request, StepStat
 from .engine.eviction import build_eviction
 from .engine.eviction.strategy import EVICTION_REGISTRY
@@ -123,6 +125,108 @@ class RolloutBackend(Protocol):
     def n_step_stats(self) -> int: ...
 
     def step_stats_since(self, start: int) -> list[StepStat]: ...
+
+
+NO_BATCH_BOUND: QueueEntry = (math.inf, ComponentKind.ROLLOUT_INSTANCE, 0)
+"""The bound meaning "nobody else has a pending event, so run on freely".
+
+Deliberately not `None`: to `advance_iterations` that means "do not batch at
+all", and an empty queue is exactly the moment batching is free. Collapsing the
+two would silently give up the fast path when it costs nothing.
+"""
+
+
+def queue_top(queue: list[QueueEntry]) -> QueueEntry:
+    """Whatever is nearest-pending in the shared queue right now, of any kind.
+
+    Correct as the bound for whichever component is currently producing its next
+    event: that component's own entry was already popped this loop iteration, so
+    everything left in `queue` is legitimately "someone else". `heapq`'s own
+    invariant guarantees `queue[0]` is the minimum, so no scan is needed. This
+    single value is also what bounds a run of iterations against training's
+    deadline, since `TrainingSystem.start(deadline)` is what put that deadline
+    in the queue.
+
+    An empty queue yields `NO_BATCH_BOUND` rather than `None`, for the reason
+    that constant documents.
+    """
+    return queue[0] if queue else NO_BATCH_BOUND
+
+
+class RolloutComponent(Component):
+    """One rollout instance's seat in the shared event queue.
+
+    Separate from the engine rather than folded into it, because the two have
+    different audiences: the router, the forecast and telemetry all want the
+    29-member `RolloutBackend` face, while the queue wants four methods. A
+    single class would have to forward `add_request`, `get_load`, `free_blocks`
+    and the rest to satisfy callers that have nothing to do with the queue.
+
+    What this layer adds over the engine is idempotence. `advance_one_event`
+    advances every time it is called, which is right for the engine and wrong
+    for a queue participant: the loop re-asks components it did not invalidate.
+    So the produced event is remembered here, and only `commit` or `rollback`
+    clears it.
+    """
+
+    kind: ClassVar[ComponentKind] = ComponentKind.ROLLOUT_INSTANCE
+
+    def __init__(self, backend: RolloutBackend, *, batches_iterations: bool):
+        self.backend = backend
+        self.cid = backend.instance_id
+        self.batches_iterations = batches_iterations
+        """Whether `speculate` may commit a run of iterations rather than
+        stopping at the first.
+
+        Batching reproduces every committed state and written row except the
+        per-event occupancy sample, so it is enabled only where the
+        `instance/*` telemetry stream is not written. Fixed for the run: it is
+        a property of what is being logged, not of the current state.
+        """
+        self._event: EngineEvent | None = None
+        self.batched_through: float | None = None
+        """The time of the last iteration `speculate` committed on its own, or
+        None if it committed none.
+
+        Read right after the call. A batching `speculate` moves this instance
+        past events the driver never sees, so the global clock and telemetry
+        have to be told how far.
+        """
+        self.batched_stats = 0
+        """`step_stats` length excluding the undecided event's own trailing row,
+        valid when `batched_through` is set. Telemetry must not publish that
+        row: it belongs to an event nobody has accepted yet."""
+
+    @property
+    def has_speculation(self) -> bool:
+        return self.backend.has_speculation
+
+    def speculate(self, version: int, bound: QueueEntry | None = None) -> EngineEvent | None:
+        if self._event is not None:
+            return self._event
+        self.batched_through = None
+        if self.backend.n_active == 0:
+            # `n_active` rather than `waiting`/`running`, which build a whole
+            # Python list per read on the C++ backend.
+            return None
+        event, n_committed, t_committed, n_stats = self.backend.advance_iterations(
+            version,
+            batch_until=bound if self.batches_iterations else None,
+        )
+        if n_committed:
+            self.batched_through = t_committed
+            self.batched_stats = n_stats
+        self._event = event
+        return event
+
+    def commit(self) -> None:
+        self.backend.commit_last_event()
+        self._event = None
+        return None
+
+    def rollback(self) -> None:
+        self.backend.undo_last_event()
+        self._event = None
 
 
 def python_engine_only_components(cfg: SimConfig) -> list[str]:

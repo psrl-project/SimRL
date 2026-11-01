@@ -110,7 +110,13 @@ def run(
         backend=backend,
     )
     if not batching:
-        sim._batches_iterations = lambda instance_id: False
+        for comp in sim._rollout_components:
+            comp.batches_iterations = False
+        # `--mode batching` runs the same backend twice, batched and not, and
+        # compares. So this override has to actually reach the engine: if it
+        # stops doing so, that comparison compares a run to itself and passes
+        # silently rather than failing.
+        assert not any(comp.batches_iterations for comp in sim._rollout_components)
     result = sim.run()
     store.close()
     return result

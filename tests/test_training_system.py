@@ -15,6 +15,10 @@ from srl.component.base import Component
 from srl.component.rollout.engine import ComponentKind
 from srl.component.training import TrainEvent, TrainingSystem
 
+NO_VERSION = 0
+"""`speculate`'s `version` argument. Meaningless here: this component generates
+no tokens, so it has nothing to tag with a weight version."""
+
 
 class TestIsAComponent:
     def test_identifies_itself_for_a_queue_entry(self):
@@ -26,14 +30,14 @@ class TestIsAComponent:
 
 class TestIdle:
     def test_speculate_is_none_before_start(self):
-        assert TrainingSystem().speculate() is None
+        assert TrainingSystem().speculate(NO_VERSION) is None
 
 
 class TestStartAndFire:
     def test_speculate_returns_the_fixed_deadline(self):
         ts = TrainingSystem()
         ts.start(deadline=5.0)
-        assert ts.speculate() == TrainEvent(t=5.0)
+        assert ts.speculate(NO_VERSION) == TrainEvent(t=5.0)
 
     def test_repeated_speculate_calls_return_the_identical_answer(self):
         """Nothing in the simulation can change a training step's duration
@@ -41,13 +45,13 @@ class TestStartAndFire:
         recomputation."""
         ts = TrainingSystem()
         ts.start(deadline=5.0)
-        assert ts.speculate() == ts.speculate() == TrainEvent(t=5.0)
+        assert ts.speculate(NO_VERSION) == ts.speculate(NO_VERSION) == TrainEvent(t=5.0)
 
     def test_commit_returns_to_idle(self):
         ts = TrainingSystem()
         ts.start(deadline=5.0)
         ts.commit()
-        assert ts.speculate() is None
+        assert ts.speculate(NO_VERSION) is None
 
     def test_commit_hands_nothing_back_to_the_router(self):
         """Only the agent proxy returns a request from `commit`: a finished
@@ -61,7 +65,7 @@ class TestStartAndFire:
         ts.start(deadline=5.0)
         ts.commit()
         ts.start(deadline=12.0)
-        assert ts.speculate() == TrainEvent(t=12.0)
+        assert ts.speculate(NO_VERSION) == TrainEvent(t=12.0)
 
     def test_start_while_already_training_asserts(self):
         ts = TrainingSystem()

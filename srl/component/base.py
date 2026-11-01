@@ -39,6 +39,14 @@ class QueuedEvent(Protocol):
     t: float
 
 
+QueueEntry = tuple[float, ComponentKind, int]
+"""One entry in the shared queue: when, what kind, which member of that kind.
+
+Ordered by time first, so `heapq` yields the next event regardless of kind. The
+other two fields break ties deterministically and say who to go ask.
+"""
+
+
 class Component(ABC):
     """One participant in the engine's shared event queue.
 
@@ -71,13 +79,22 @@ class Component(ABC):
         """
 
     @abstractmethod
-    def speculate(self) -> QueuedEvent | None:
+    def speculate(self, version: int, bound: QueueEntry | None = None) -> QueuedEvent | None:
         """Produce the event this component expects to fire next, or None if it
         has nothing pending.
 
         Idempotent: while a speculation is outstanding, repeated calls return
         that same event rather than producing another. The loop relies on this
         to re-ask a component it has not invalidated.
+
+        Args:
+            version: The current weight version. A component that generates
+                tokens tags them with it. The other two ignore it.
+            bound: The earliest event any *other* component currently has
+                pending, which is how far this one may run uninterrupted. None
+                means "produce exactly one event, do not run on". A component
+                whose event is a single instant rather than a run of them
+                ignores it.
         """
 
     @abstractmethod
