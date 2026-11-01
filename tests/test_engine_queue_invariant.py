@@ -251,9 +251,16 @@ class TestDiscardReachesTheAgentProxy:
             "with nothing parked the proxy must report no pending call"
         )
 
-    def test_a_proxy_whose_speculation_was_dropped_does_not_commit_it(self):
-        """The failure the pop guards against: `commit` would `del
-        pending[tid]` for a trajectory `_discard` already removed."""
+    def test_discarding_the_speculated_trajectory_clears_the_speculation(self):
+        """Dropping the trajectory the proxy currently points at must take the
+        pointer with it, not leave a reference to an object the proxy no longer
+        owns.
+
+        Nothing would commit that dangling pointer today -- the next reseed
+        re-derives it -- so this is defence, and it is cheap: without it
+        `commit` reaches `del pending[tid]` for a trajectory that is already
+        gone and fails with a bare `KeyError` instead of saying what happened.
+        """
         sim = _parked_and_stopped()
         req = next(iter(sim.agent_proxy.pending.values())).request
 
@@ -261,8 +268,22 @@ class TestDiscardReachesTheAgentProxy:
         assert sim.agent_proxy.has_speculation
         sim._discard([req])
 
-        with pytest.raises(KeyError):
+        assert not sim.agent_proxy.has_speculation
+        with pytest.raises(AssertionError, match="nothing speculated"):
             sim.agent_proxy.commit()
+
+    def test_discarding_an_unrelated_trajectory_leaves_the_speculation_alone(self):
+        """Only the dropped one. A proxy waiting on A must keep waiting when B
+        is written off."""
+        sim = _parked_and_stopped()
+        parked_rid = next(iter(sim.agent_proxy.pending))
+        event = sim.agent_proxy.speculate(sim.rollout_version)
+        assert event is not None
+
+        sim.agent_proxy.discard(parked_rid + 10_000)  # never parked
+
+        assert sim.agent_proxy.has_speculation
+        assert sim.agent_proxy.speculate(sim.rollout_version) == event
 
 
 class TestPublishDoesNotReachAParkedTrajectory:

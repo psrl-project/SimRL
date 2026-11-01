@@ -34,31 +34,61 @@ class TestTid:
         assert traj.tid == 9
 
 
-class TestParkForNextTurn:
-    def test_no_pending_turns_returns_false_and_touches_nothing(self):
+class TestHasNextTurn:
+    """The query half. It must answer without changing anything, since the
+    caller uses it to tell a handoff from a real completion."""
+
+    def test_false_with_no_pending_turns(self):
         req = _req()
         req.generated = 4
         _finish(req)
         traj = Trajectory(request=req)
-        assert traj.park_for_next_turn(now=1.0) is False
+        assert traj.has_next_turn is False
         assert traj.tool_wait is None
         assert req.status is ReqStatus.DONE  # untouched
 
-    def test_one_pending_turn_parks_and_sets_wait_state(self):
+    def test_true_with_a_pending_turn_and_asking_twice_changes_nothing(self):
+        turn = ToolTurn(tool_tokens=2, tool_latency=0.04, next_gen_len=6)
+        traj = Trajectory(request=_req(), pending_turns=[turn])
+        assert traj.has_next_turn is True
+        assert traj.has_next_turn is True
+        assert traj.pending_turns == [turn]
+        assert traj.tool_wait is None
+
+
+class TestBeginToolCall:
+    def test_parks_and_sets_wait_state(self):
         req = _req()
         req.generated = 4
         _finish(req)
         turn = ToolTurn(tool_tokens=2, tool_latency=0.04, next_gen_len=6)
         traj = Trajectory(request=req, pending_turns=[turn])
 
-        parked = traj.park_for_next_turn(now=0.5)
+        traj.begin_tool_call(now=0.5)
 
-        assert parked is True
         assert req.status is ReqStatus.WAITING
         assert req.complete_time is None
         assert req.prefilled == 0
         assert traj.tool_wait == PendingToolCall(fire_time=0.54, tool_tokens=2, next_gen_len=6)
         assert traj.pending_turns == []
+
+    def test_resets_prefilled_even_when_the_turn_left_it_nonzero(self):
+        """`_retire`, unlike `_release`, leaves `prefilled` at its
+        pre-completion value, and a non-zero `prefilled` makes the next
+        `add_request` skip the prefix-hit lookup entirely. Pinned on its own
+        because it is a silent loss of cross-turn KV reuse, not a crash."""
+        req = _req()
+        req.generated = 4
+        _finish(req)
+        req.prefilled = 37
+        traj = Trajectory(
+            request=req,
+            pending_turns=[ToolTurn(tool_tokens=1, tool_latency=0.01, next_gen_len=1)],
+        )
+
+        traj.begin_tool_call(now=0.0)
+
+        assert req.prefilled == 0
 
     def test_pops_turns_in_order_and_runs_out_on_the_last_one(self):
         req = _req()
@@ -68,17 +98,26 @@ class TestParkForNextTurn:
         ]
         traj = Trajectory(request=req, pending_turns=list(turns))
 
-        assert traj.park_for_next_turn(now=0.0) is True
+        assert traj.has_next_turn is True
+        traj.begin_tool_call(now=0.0)
         assert traj.tool_wait.tool_tokens == 1
         assert traj.pending_turns == [turns[1]]
 
         traj.tool_wait = None  # as _run_engine would, once this turn's resume() ran
-        assert traj.park_for_next_turn(now=0.0) is True
+        assert traj.has_next_turn is True
+        traj.begin_tool_call(now=0.0)
         assert traj.tool_wait.tool_tokens == 2
         assert traj.pending_turns == []
 
         traj.tool_wait = None
-        assert traj.park_for_next_turn(now=0.0) is False
+        assert traj.has_next_turn is False
+
+    def test_beginning_a_call_with_no_turn_left_asserts(self):
+        """Splitting the query from the mutation means a caller can skip the
+        query. It should fail here and say so, not later and somewhere else."""
+        traj = Trajectory(request=_req())
+        with pytest.raises(AssertionError, match="has_next_turn"):
+            traj.begin_tool_call(now=0.0)
 
 
 class TestResume:

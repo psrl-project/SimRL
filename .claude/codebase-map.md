@@ -285,20 +285,22 @@ The full multi-turn container for one response, across every turn it takes, the 
 `Request`'s `rid` identifies end to end. The rollout engine never sees this type: it only ever
 operates on a bare `Request`, one turn's worth of live state at a time.
 - `request: Request`, `pending_turns: list[ToolTurn]`, `tool_wait: PendingToolCall | None`
-- `park_for_next_turn(now) -> bool`: parks for the next turn if any remain. A `False` return is a
-  real completion, not a park.
+- `has_next_turn -> bool`: whether a turn ending here is a handoff rather than a real completion.
+  A query, so the caller can tell those apart before changing anything.
+- `begin_tool_call(now) -> None`: pops the next turn and parks, resetting `prefilled`
 - `resume() -> None`: folds a returned tool call's output back into `request`
 
 ### AgentProxy (`srl/component/agent/proxy.py`)
 The single agent-layer participant in `Simulator._run_engine`'s shared event queue, shaped like a
 `RolloutInstance` on purpose: it contributes at most one speculative event (the earliest pending
-tool-call return) at a time, with the same `advance_one_event`/`commit_last_event`/
-`undo_last_event` shape. It has no `advance_to`: every pending call holds an absolute `fire_time`,
-so there is no clock to fast-forward and alignment is a rollout-instance operation.
-- `add_call(traj, now) -> bool`: parks `traj` for its next turn, registers it, returns whether a
-  park happened
-- `advance_one_event() -> AgentEvent | None`, `commit_last_event() -> Request` (the resumed
-  request, routing it onward is the caller's job)
+tool-call return) at a time, through the same `Component` surface (`srl/component/base.py`). It has
+no `advance_to`: every pending call holds an absolute `fire_time`, so there is no clock to
+fast-forward and alignment is a rollout-instance operation.
+- `accept(traj) -> None`: take over a trajectory whose call has already been started.
+  Unconditional -- whether to hand off is `Trajectory.has_next_turn`'s question.
+- `discard(rid) -> None`: this rid was written off, stop waiting for its call
+- `speculate(version, bound=None) -> AgentEvent | None`, `commit() -> Request` (the resumed
+  request, routing it onward is the caller's job), `rollback() -> None`
 
 ### TrainingSystem (`srl/component/training/system.py`)
 The single training-layer participant in the same shared queue, representing the training step

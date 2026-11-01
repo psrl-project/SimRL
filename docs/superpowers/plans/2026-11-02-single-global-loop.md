@@ -45,9 +45,33 @@ bash outputs/refactor-baseline/gate.sh <step-name>
 
 最小的一步,不动控制流。
 
-1. `traj.has_next_turn`(查询)+ `traj.begin_tool_call(now)`(变更),拆掉今天
-   `park_for_next_turn` 的"查+改+返回布尔"三合一。`AgentProxy.accept(traj)` 无条件接手 ——
-   该不该交接是 trajectory 的问题,今天方向是反的。
+1. 拆掉今天 `park_for_next_turn` 的"查 + 改 + 返回布尔"三合一,四个成员:
+
+   ```python
+   Trajectory.has_next_turn -> bool        # 查询,不改任何东西
+   Trajectory.begin_tool_call(now)         # 变更,前置条件 has_next_turn
+   AgentProxy.accept(traj)                 # 无条件接手,前置条件 traj.tool_wait is not None
+   AgentProxy.discard(rid)                 # 这个 rid 被写掉了,别再等它
+   ```
+
+   调用点变成三步,决定权在该在的地方:
+
+   ```python
+   def _park_for_tool_call(self, req) -> bool:
+       traj = self.trajectories.get(req.rid)
+       if traj is None or not traj.has_next_turn:
+           return False                    # 真完成,不是交接
+       traj.begin_tool_call(self.t)
+       self.agent_proxy.accept(traj)
+       return True
+   ```
+
+   `accept` 要断言 `tool_wait is not None`:两步拆开之后,少调一步会让
+   `speculate` 的 `min(key=...tool_wait.fire_time)` 炸在一个无关的地方。
+
+   **`discard(rid)` 顺手把悬空指针也清掉** —— 如果 `_last_advanced` 指的正是被移除的那个
+   trajectory,留着它就是个等着出事的悬空引用。今天不会出事只是因为下一次 `_run_engine` 重新
+   seed 时 `speculate` 会覆盖它。阶段 2 那个断言 `KeyError` 的测试要跟着改成断言这个更好的性质。
 
 2. `begin_tool_call` 必须重置 `req.prefilled = 0`。`_retire` 不像 `_release` 会清它,而非零
    `prefilled` 会让下次 `add_request` 的前缀命中查找直接早返回,跨拍 KV 复用从另一个口子失效。

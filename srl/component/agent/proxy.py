@@ -55,16 +55,34 @@ class AgentProxy(Component):
         self.pending: dict[int, Trajectory] = {}
         self._last_advanced: Trajectory | None = None
 
-    def add_call(self, traj: Trajectory, now: float) -> bool:
-        """A turn on `traj` just ended. Parks it for its next turn if any
-        remain, registering it here, and returns whether that happened --
-        the caller must treat a False return as a real completion, not a
-        park.
+    def accept(self, traj: Trajectory) -> None:
+        """Take over a trajectory whose tool call has already been started.
+
+        Unconditional: whether a turn ending is a handoff or a real completion
+        is `Trajectory.has_next_turn`'s question, and the caller has already
+        asked it. This component's job starts once the call exists.
         """
-        if not traj.park_for_next_turn(now):
-            return False
+        assert traj.tool_wait is not None, (
+            "accept() before begin_tool_call() -- there is no call to wait for, and "
+            "`speculate` would fail on the missing fire_time rather than here"
+        )
         self.pending[traj.tid] = traj
-        return True
+
+    def discard(self, rid: int) -> None:
+        """This rid was written off: stop waiting for its tool call.
+
+        Without this the call would still fire and `commit` would hand its
+        request back to the router, which would place it and generate tokens
+        for a response the rest of the simulator has already dropped.
+
+        Clears the outstanding speculation too when it was this trajectory's.
+        Nothing would commit that dangling pointer today -- the next reseed
+        re-derives it -- but it is a reference to an object this component no
+        longer owns.
+        """
+        removed = self.pending.pop(rid, None)
+        if removed is not None and self._last_advanced is removed:
+            self._last_advanced = None
 
     @property
     def has_speculation(self) -> bool:

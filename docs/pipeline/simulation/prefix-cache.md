@@ -82,7 +82,7 @@ Weight update in abort mode
   should hit.
 
 Agentic turn boundary
-: a parked trajectory (`Trajectory.park_for_next_turn`) retires through the normal completion
+: a parked trajectory (`Trajectory.begin_tool_call`) retires through the normal completion
   path, so its blocks free with hashes intact exactly like the within-a-group case above.
   Resuming after the tool call resets `prefilled` to 0 so the next `add_request` looks up the
   prefix hit again. This depends on `prompt_len` staying frozen across every turn: `lineage.py`'s

@@ -692,19 +692,20 @@ class Simulator:
     def _park_for_tool_call(self, req: Request) -> bool:
         """Pause a just-retired agentic turn for its tool call instead of finishing it.
 
+        Three steps, because three different things own them: the trajectory
+        says whether its turn ending is a handoff, it starts the call, and the
+        agent proxy takes over waiting for it. A park is a dispatch to that
+        component, exactly as placing a request on an instance is a dispatch to
+        that instance, which is what lets `_run_engine` seed and invalidate it
+        the same way.
+
         Called first in `_collect`'s per-request loop, which only ever sees an
-        already-committed completion, so the state transition this delegates to
-        (`Trajectory.park_for_next_turn`) needs no undo protection (same reasoning
-        as `instance_id`/`consume_version` in `_REQUEST_FIELDS`'s docstring). That
-        transition reuses `ReqStatus.WAITING` rather than a new status: nothing
-        reads that status as implying instance residency, and a new C++-side enum
-        member would need a rebuild of the committed `.so`. It also resets
-        `req.prefilled`, not just `status`/`complete_time`: `_retire` (unlike
-        `_release`) leaves it at its pre-completion value, and a nonzero
-        `prefilled` skips the prefix-hit lookup entirely on the next `add_request`
-        (`_apply_prefix_hit` returns early), which would silently defeat
-        cross-turn KV reuse through a different mechanism than the one freezing
-        `prompt_len` fixes.
+        already-committed completion, so `begin_tool_call`'s mutations need no
+        undo protection (same reasoning as `instance_id`/`consume_version` in
+        `_REQUEST_FIELDS`'s docstring). That transition reuses
+        `ReqStatus.WAITING` rather than a new status: nothing reads that status
+        as implying instance residency, and a new C++-side enum member would
+        need a rebuild of the committed `.so`.
 
         Looks up `req.rid` with `.get`, not `[]`: a request that reached
         `_collect` without ever being staged (as in white-box tests that
@@ -712,17 +713,16 @@ class Simulator:
         indistinguishable from one with no pending turns -- same tolerant
         reasoning as `_discard`'s `self.trajectories.pop(req.rid, None)`.
 
-        Delegates the actual parking decision to `self.agent_proxy.add_call`:
-        a successful park is a dispatch to that component, exactly as placing
-        a request on an instance is a dispatch to that instance, which is what
-        lets `_run_engine` seed/refresh it the same way.
-
         Returns:
             bool: Whether `req` was parked. `_collect` skips its normal
                 completion bookkeeping when this is True.
         """
         traj = self.trajectories.get(req.rid)
-        return traj is not None and self.agent_proxy.add_call(traj, self.t)
+        if traj is None or not traj.has_next_turn:
+            return False
+        traj.begin_tool_call(self.t)
+        self.agent_proxy.accept(traj)
+        return True
 
     def _resume_from_tool_call(self) -> None:
         """Fold the tool call `AgentProxy` just committed into its trajectory's
@@ -731,7 +731,7 @@ class Simulator:
         No argument: `AgentProxy.commit` already knows which pending call it
         last speculated on -- `_run_engine` only calls this right after
         confirming that component's queued event is the one that fired.
-        `prompt_len` stays frozen (see `Trajectory.park_for_next_turn`'s
+        `prompt_len` stays frozen (see `Trajectory.begin_tool_call`'s
         docstring): the tool tokens and the next turn's budget both go into
         `generated`/`target_len` instead, which is what keeps every block this
         rid has ever cached addressable under the same `("r", rid, j)` key. No
@@ -855,9 +855,9 @@ class Simulator:
             # later re-enqueue a request the rest of the simulator has written off.
             self.trajectories.pop(req.rid, None)
             # Same reasoning, one layer up: a still-parked trajectory is also
-            # registered in `agent_proxy.pending`, and `AgentProxy` has no other
-            # way to learn this rid was written off.
-            self.agent_proxy.pending.pop(req.rid, None)
+            # registered with the agent proxy, and it has no other way to learn
+            # this rid was written off.
+            self.agent_proxy.discard(req.rid)
             req.status = ReqStatus.DROPPED
             self.dropped.append(req)
             reason, retry = (group_reasons or {}).get(req.group_id, ("l2_cancel", False))

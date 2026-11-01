@@ -2,7 +2,7 @@
 
 Each trajectory is one `Request` object wrapped in a `Trajectory`
 (`srl.component.agent`), kept in `Simulator.trajectories`. A turn ending with
-more turns left pauses it (`Trajectory.park_for_next_turn`) instead of
+more turns left pauses it (`Trajectory.begin_tool_call`) instead of
 retiring it, and it resumes via the engine's unified event queue (see
 `_seed_events`/`_run_engine`'s `ComponentKind.AGENT_PROXY` branch). `tests/test_kv_scenarios.py
 ::TestAgenticTurnBoundary` covers the KV mechanism in isolation; these tests
@@ -80,7 +80,7 @@ def test_dropping_a_parked_trajectory_cleans_up_its_trajectory_entry():
     sim._stage()
     req = sim.inflight[0]
 
-    # Simulate having just parked req for a tool call, as Trajectory.park_for_next_turn
+    # Simulate having just parked req for a tool call, as Trajectory.begin_tool_call
     # would -- with one more turn still queued up after the one it is currently waiting on.
     parked = sim.trajectories[req.rid]
     parked.pending_turns = [ToolTurn(tool_tokens=2, tool_latency=1.0, next_gen_len=5)]

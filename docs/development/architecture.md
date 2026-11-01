@@ -268,9 +268,10 @@ Undo scope is not uniform across the three kinds:
 
 `srl/component/agent/trajectory.py` defines `Trajectory`, the full multi-turn container for one
 response: it wraps one `Request` plus `pending_turns: list[ToolTurn]` and
-`tool_wait: PendingToolCall | None`. `Trajectory.park_for_next_turn` pops the next `ToolTurn`, puts
-the wrapped request into `ReqStatus.WAITING` with `prefilled` reset to 0, and records a
-`PendingToolCall` with its fire time. `Trajectory.resume` folds the call's `tool_tokens` and
+`tool_wait: PendingToolCall | None`. `Trajectory.has_next_turn` answers whether a turn ending here
+is a handoff, and `Trajectory.begin_tool_call` then pops the next `ToolTurn`, puts the wrapped
+request into `ReqStatus.WAITING` with `prefilled` reset to 0, and records a `PendingToolCall` with
+its fire time. `Trajectory.resume` folds the call's `tool_tokens` and
 `next_gen_len` into `generated`/`target_len` and clears the wait. `Simulator.trajectories: dict[int,
 Trajectory]` holds one entry per response ever staged, agentic or not. `component.rollout.engine`
 never sees `Trajectory`, only the bare `Request` it wraps.

@@ -44,15 +44,32 @@ class Trajectory:
     def tid(self) -> int:
         return self.request.rid
 
-    def park_for_next_turn(self, now: float) -> bool:
-        """`request` just finished a turn.
+    @property
+    def has_next_turn(self) -> bool:
+        """Whether a turn ending here is a handoff rather than a real completion.
 
-        Parks for the next one and returns True if any remain -- the caller
-        must not treat this as a real completion. Returns False, leaving
-        everything untouched, if this was the last turn.
+        A query, so the caller can tell those two apart before changing
+        anything. Whether the trajectory continues is the trajectory's own
+        question to answer.
         """
-        if not self.pending_turns:
-            return False
+        return bool(self.pending_turns)
+
+    def begin_tool_call(self, now: float) -> None:
+        """`request` just finished a turn: take the next one off the list and
+        park waiting for its tool to return at an absolute `fire_time`.
+
+        `prompt_len` stays frozen. The tool tokens and the next turn's budget
+        both go into `generated`/`target_len` instead (in `resume`), which is
+        what keeps every block this rid has ever cached addressable under the
+        same `("r", rid, j)` key.
+
+        `prefilled = 0` is load-bearing and easy to lose. `_retire` ran at the
+        end of the turn and, unlike `_release`, does not clear it. A non-zero
+        `prefilled` makes the next `add_request`'s prefix-hit lookup return
+        early, so cross-turn KV reuse would quietly stop working through a
+        second route than the one the frozen `prompt_len` protects.
+        """
+        assert self.pending_turns, "begin_tool_call() with no turn left -- check has_next_turn"
         turn = self.pending_turns.pop(0)
         self.request.status = ReqStatus.WAITING
         self.request.complete_time = None
@@ -62,7 +79,6 @@ class Trajectory:
             tool_tokens=turn.tool_tokens,
             next_gen_len=turn.next_gen_len,
         )
-        return True
 
     def resume(self) -> None:
         """The parked tool call returned: fold its output into `request` and
