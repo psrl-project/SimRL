@@ -175,17 +175,23 @@ def check_same_consumption(points: Sequence[tuple[str, StalenessBreakdown]]) -> 
     Consumed *tokens* may still differ between points, because a tighter bound
     resamples a different set of trajectories. That difference is real and is
     reported on the figure, so only the trajectory count and the training-version
-    count are gated here.
+    count are gated here. Points are compared against each other, so a set whose
+    members all stopped equally early passes the comparison. Only a point that
+    finished no training version at all is refused outright.
 
     Args:
         points (Sequence[tuple[str, StalenessBreakdown]]): Labelled points.
 
     Raises:
-        ValueError: If the consumed trajectory counts disagree, or if the
-            points finished different numbers of training versions. The
-            second catches a livelocked point, which stops early and so
-            earns its rate over a shorter span.
+        ValueError: If any point finished no training version, if the consumed
+            trajectory counts disagree, or if the points finished different
+            numbers of training versions. The last catches a livelocked point
+            among finishers, which stops early and so earns its rate over a
+            shorter span.
     """
+    for label, bd in points:
+        if bd.n_versions == 0:
+            raise ValueError(f"Point {label!r} finished no training version.")
     counts = {bd.n_consumed for _, bd in points}
     if len(counts) > 1:
         detail = ", ".join(f"{label}: {bd.n_consumed}" for label, bd in points)
@@ -272,7 +278,7 @@ class LengthBias:
 
     @property
     def top_decile_cut(self) -> int:
-        """Shortest length that belongs to the longest decile of all trajectories.
+        """Shortest length that belongs to the longest decile of trajectories that reached an outcome.
 
         The decile holds the longest `n // 10` trajectories, so the cut is the
         element at 0-based rank `ceil(0.9 * n)` of the sorted lengths. A
@@ -293,12 +299,12 @@ class LengthBias:
 
     @property
     def overall_dropped_pct(self) -> float:
-        """Percent of all trajectories that were dropped."""
+        """Percent of trajectories that reached an outcome that were dropped."""
         return 100.0 * self.n_dropped / (self.n_dropped + self.n_consumed)
 
     @property
     def enrichment(self) -> float:
-        """How many times likelier a top-decile trajectory is to be dropped than an average one.
+        """How many times likelier a top-decile trajectory is to be dropped than an average resolved one.
 
         One means length plays no part in who is dropped. NaN for a run that
         dropped nothing, where the question has no answer.

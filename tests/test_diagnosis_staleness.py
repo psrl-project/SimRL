@@ -127,6 +127,11 @@ def test_the_gate_refuses_an_unequal_consumption_set():
         check_same_consumption([("a", _bd(64)), ("b", _bd(32))])
 
 
+def test_the_gate_refuses_points_that_all_finished_zero_versions():
+    with pytest.raises(ValueError, match="'a' finished no training version"):
+        check_same_consumption([("a", _bd(64, n_versions=0)), ("b", _bd(64, n_versions=0))])
+
+
 # Two training steps. Step 0 consumed two trajectories at staleness 0; step 1
 # consumed one at 0 and two at 2. A drop row must not reach the composition.
 STEP_ROWS = [

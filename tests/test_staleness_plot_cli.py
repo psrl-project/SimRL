@@ -18,10 +18,11 @@ ROWS = [
 
 
 def _run(tmp_path, name):
-    """Create a minimal finished run directory with a `logs/request.jsonl`."""
+    """Create a minimal finished run directory with `logs/request.jsonl` and one training step."""
     store = JsonlStore(tmp_path / name / "logs", overwrite=True)
     for row in ROWS:
         store.write("request", **row)
+    store.write("train", version=0, end=20.0)
     store.close()
     return tmp_path / name
 
@@ -72,6 +73,7 @@ def test_the_consumption_gate_exits_cleanly_rather_than_crashing(tmp_path, monke
     a = _run(tmp_path, "a")
     store = JsonlStore(tmp_path / "b" / "logs", overwrite=True)
     store.write("request", event="consume", t=5.0, staleness_true=0, generated=50)
+    store.write("train", version=0, end=5.0)
     store.close()
     manifest = tmp_path / "points.tsv"
     manifest.write_text(f"\t1\t{a}\n\t2\t{tmp_path / 'b'}\n", encoding="utf-8")
@@ -110,6 +112,7 @@ def test_allow_unequal_consumption_prints_the_differing_counts(tmp_path, monkeyp
     a = _run(tmp_path, "a")
     store = JsonlStore(tmp_path / "b" / "logs", overwrite=True)
     store.write("request", event="consume", t=5.0, staleness_true=0, generated=50)
+    store.write("train", version=0, end=5.0)
     store.close()
     manifest = tmp_path / "points.tsv"
     manifest.write_text(f"\t1\t{a}\n\t2\t{tmp_path / 'b'}\n", encoding="utf-8")
