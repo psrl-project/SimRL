@@ -3,9 +3,11 @@
 Spec: `docs/superpowers/specs/2026-10-31-component-protocol-unification-design.md`(D1 的其余部分、
 D6)。阶段 1 见 `2026-10-31-engine-single-entry.md`。
 
-这一阶段**不动控制流**。`run()` / `_train()` / `_run_engine(deadline, stop_on_batch)` 的结构、
-两个调用点、两个参数全部保留 —— 那些是阶段 3。这一阶段只做两件事:把"三者形状一样"变成代码,
-以及把作废范围从"写在循环函数体里的四条规则"变成"按类别限定、从实际发生的事推导"。
+这一阶段把"三者形状一样"变成代码,把作废范围从"写在循环函数体里的四条规则"变成"按类别限定、
+从实际发生的事推导"。
+
+**不引入没有调用者的东西。** 四步的切分就是为这条:协议和实现同一步落地,抽象和用它的循环同一步
+落地,最后把风险最大的那一条单独隔出来,这样闸门才说明问题。
 
 ## 不需要新基线
 
@@ -16,109 +18,132 @@ D6)。阶段 1 见 `2026-10-31-engine-single-entry.md`。
 bash outputs/refactor-baseline/gate.sh <step-name>
 ```
 
-它比对三样:`diff_backends` 两个 mode、pytest 的 FAILED/ERROR 节点集合与通过数、12 个 telemetry
-文件的 md5。通过数的任何变化都必须能被这一步删/增的测试数精确解释。
+**通过数不再是判据。** 同一分支上的另一个会话也在加测试,所以计数是个会一直漂的参照(`33ed0fb`
+就把它顶高了)。闸门改成比对 `pytest --collect-only` 的**节点名**:增了删了都带名字,别人的测试
+一眼能认出是别人的。参照是 `outputs/refactor-baseline/nodes-ref.txt`,取自 `33ed0fb` 的固定
+worktree。
 
 **阶段 1 学到的两条,这一阶段同样适用。** 共享文件系统意味着闸门跑着的时候不能改源文件。
 私有名字对测试不私有:改任何 `_` 前缀的名字都要全仓 grep,不能只扫 `srl/`。
 
 ---
 
-## 第 1 步:`Component` 基类,让 training 和 agent 实现它
+## 第 1 步:`Component` 基类,让 training 和 agent 实现它(已完成)
 
-最小的一步,没有行为变化。
+`srl/component/base.py`:`kind` / `cid` / `has_speculation` / `speculate()` / `commit()` /
+`rollback()`,加一个结构化的 `QueuedEvent`(队列只读 `.t`)。
 
-1. 新建 `srl/component/base.py`:
+**动词是 `speculate` 而不是 `peek`。** `peek` 听起来是纯查询,而 rollout instance 的"下一个事件"
+是真的执行出来的 —— 那是这个项目里代价最大的一次误读,不能用名字把它埋回去。
+`has_speculation` / `speculate` / `commit` / `rollback` 是一套自洽的词汇。
 
-   ```python
-   class Component(ABC):
-       kind: ClassVar[ComponentKind]
-       cid: int
+**`has_speculation` 的统一含义是"我交出去的事件还没被裁决"**,不是"开了 undo log"。在 rollout
+instance 上这两件事等价(阶段 1 删掉 `undoable_events` 之后成了保证);在 agent proxy 上不等价 ——
+它什么都没改,但答案照样会过期。training 永远返回 `False`:已排定的 deadline 是已知事实而不是猜
+测,所以 `if c.has_speculation: c.rollback()` 这样的循环**自动跳过 training**,不需要额外规则,
+而 `rollback()` 抛异常就纯粹是条绊线了。
 
-       @property
-       @abstractmethod
-       def has_speculation(self) -> bool: ...
-       @abstractmethod
-       def peek(self): ...        # 幂等:返回缓存的待定事件
-       @abstractmethod
-       def commit(self): ...
-       @abstractmethod
-       def rollback(self) -> None: ...
-   ```
+`commit()` 返回 `Request | None` —— "这次提交交还给 router 的 request"。只有 agent proxy 会返回
+一个(tool call 回来了,它的 request 重新入场);rollout instance 的完成走事件自己带的 `completed`。
+这是 `base.py` 需要从 engine import `Request` 的原因,也是 `ComponentKind` **不能**搬进 `base.py`
+的原因 —— 否则 engine 反向引用 base 就成环,engine 是最底层。
 
-   `ComponentKind` 从 `component/rollout/engine/event.py` import。**不要把它搬到 `base.py`**:
-   `base.py` 还要从 engine 引用 `Request`,engine 再反向引用 base 就成环。engine 是最底层。
-
-   **`advance_to` 不在基类里**,理由见 spec D1。
-
-2. 基类有三条实现约束,来自 `tests/test_run_engine_components.py` 的 monkeypatch 方式:
-   **不能用 `__slots__`、不能 `@final`、不能把方法存成未绑定引用**。先去读那四个测试再写基类。
-
-3. `TrainingSystem` 和 `AgentProxy` 实现它。现有方法名保留,基类的抽象方法用新名字时加薄转发,
-   或者直接改名加改调用点 —— 后者更干净,调用点只有 `simulator.py`,但要连 `tests/` 一起 grep。
-
-   `peek()` 必须**幂等**。`AgentProxy.advance_one_event` 今天已经是(纯 `min`),
-   `TrainingSystem.advance_one_event` 也是(固定返回 deadline)。所以这一步只是把这个已有性质
-   写进协议,不改实现。
-
-4. `rollback()` 的三个实现差别很大,这是对的:training 抛异常(它永远
-   `has_speculation == False`,循环不会碰它,抛异常是 tripwire),agent 把缓存指针设回 None。
-
-**闸门**:`gate.sh step2-1`。通过数应当不变。
+**`advance_to` 不在基类里**,理由见 spec D1。
 
 ---
 
-## 第 2 步:`RolloutComponent` 与后端选择搬家
+## 第 2 步:`RolloutBackend` 协议与舰队构造搬家
 
-1. 新建 `srl/component/rollout/backend.py`,装三样:
+**纯搬家 + 把一处撒谎的类型注解改成真话。** 这一步不新增抽象层。
 
-   - `RolloutBackend`:**结构化 `Protocol`**,声明两个引擎共有的面。必须是 Protocol 而不是
-     ABC —— `CppRolloutInstance` 是 pybind 类型,不能继承 Python 基类。
-   - `RolloutComponent(Component)`:包一个 backend。它是继承基类的那一层,裸引擎还是裸引擎。
-   - `build_rollout_fleet(cfg, rollout_cost, rollout_costs, backend)`:从 `simulator.py` 底部
-     搬过来的 `_BACKENDS` / `_make_cpp_instance` / `_cpp_request_class` / `_make_cpp_cost` /
-     `_python_engine_only_components`,外加构造函数里的 native/cpp 分叉。
+1. 新建 `srl/component/rollout/backend.py`,装两样:
 
-2. **`_iteration_batching` / `_batches_iterations` 搬进 `RolloutComponent`。** 它是 `peek()` 的
-   内部策略:per-instance telemetry 流被抑制时才批量。搬完 `simulator.py` 不再有这个概念。
+   - `RolloutBackend`:**结构化 `Protocol`**,`@runtime_checkable`。必须是 Protocol 而不是
+     ABC —— `CppRolloutInstance` 是 pybind 类型,不能继承 Python 基类。按用途分组声明两个引擎
+     共有的那约 28 个成员(队列推进 / 准入与放置 / 生命周期 / telemetry)。**这是"C++ 引擎必须
+     实现什么"第一次被写下来** —— 今天这份契约只存在于 `diff_backends` 的行为比对里。
+   - `build_rollout_fleet(cfg, rollout_cost, backend)`:从 `simulator.py` 搬过来的 `_BACKENDS` /
+     `_python_engine_only_components` / `_cpp_request_class` / `_make_cpp_cost` /
+     `_make_cpp_instance`,外加构造函数里 130-179 行那段 native/cpp 分叉。返回
+     `(instances, request_class, resolved_backend)` —— `self._Request` 和 `auto` 的解析结果都由
+     那段代码决定,所以三样一起出来。
 
-3. `peek()` 里那个 `batch_until` 的三态要照搬,**不能简化**:
+2. 新增一个测试,断言**两个后端都满足 `RolloutBackend`**。`@runtime_checkable` 只查成员在不在、
+   不查签名,但"某个方法只在一侧改了名"正是会咬人的那种失配 —— 阶段 1 的重命名漂移会被它**秒级**
+   抓住,而不是等 13 分钟的 pytest。
+
+3. `Router.instances` 的注解从 `list[PythonRolloutInstance]` 改成 `list[RolloutBackend]`。
+   今天那个注解在跑 C++ 后端时是假的。`forecast/snapshot.py`、`telemetry/writer.py`、
+   `strategies/slack_lane.py` 同样。零运行时变化。
+
+4. `SlotFleet`(dynamic_parallel)继续自己建引擎并 rebind router,不动。
+
+**闸门**:`gate.sh step2-2`。节点名只应多出第 2 点那一个测试。
+
+---
+
+## 第 3 步:`RolloutComponent` 与组件注册表
+
+抽象和用它的循环同一步落地。**行为不变**,`_run_engine` 的控制流结构保留。
+
+1. `RolloutComponent(Component)` 进 `srl/component/rollout/backend.py`,包一个 `RolloutBackend`。
+   裸引擎还是裸引擎,这一层只负责队列参与。
+
+   - `cid` = `backend.instance_id`,`kind` = `ROLLOUT_INSTANCE`
+   - `has_speculation` / `commit` / `rollback` 转发给引擎的同名三件事
+   - **`speculate()` 必须把事件缓存起来**,因为引擎的 `advance_one_event` 不幂等(再调一次就
+     再推进一次),而基类要求幂等。缓存一落地,`_run_engine` 里的 `events: dict[int, EngineEvent]`
+     就成了冗余 —— 组件自己就是那个存储。这个 dict 在这一步删掉。
+
+2. **`speculate()` 要带一个可选的边界参数**,基类一起加:
 
    ```python
-   batch_until = _queue_top(queue) if self._batches_iterations else None
+   def speculate(self, bound: tuple[float, ComponentKind, int] | None = None)
    ```
 
-   `_queue_top` 在队列空时返回 `_NO_BATCH_BOUND`(而不是 `None`),理由见阶段 1 的 commit。
-   `_queue_top` 也跟着搬进来 —— 它是 `advance` 的边界,不是驱动的事。
+   `bound` 是"别处最早会发生的事",它限制本组件可以不受打断地连续跑多远。事件是单个时刻的组件
+   (training、agent)忽略它。**这是批量推进唯一的正确去处**:它是 `advance` 的边界,不是驱动
+   该知道的事。
 
-4. **这一步最需要先定的设计问题:router 和 forecast 要的是引擎面,不是组件面。**
+   `_iteration_batching` / `_batches_iterations` 跟着搬进 `RolloutComponent`,它是 `speculate()`
+   的内部策略(per-instance telemetry 流被抑制时才批量)。搬完 `simulator.py` 不再有这个概念,
+   `tests/test_run_engine_components.py::TestBatchedPathBoundsAgainstAgentProxy` 里那两句
+   `assert sim._batches_iterations(i)` 要跟着改。
 
-   `Router._place` 调 `self.instances[iid].add_request(req, t)`,`Router._view` 读 `get_load` /
-   `free_blocks` / `committed_blocks` / `peek_hit_tokens` / `step_time_delta` / `kv_blocks` /
-   `block_size` / `tp`。`SchedulingRuntime.instances` 和 `InstanceState.from_instance` 同样要
-   引擎。**不要让 `RolloutComponent` 转发这一整片面** —— 那是把两个角色揉成一个类。
+   `batch_until` 的三态照搬,**不能简化**:`None` 是"完全不批量",`_NO_BATCH_BOUND`
+   (`(inf, ...)`)是"队列空、批量免费",中间值是真边界。`_queue_top` 一起搬进来。
+   `tests/test_instance_advance_contract.py` 已经把三态钉死在两个后端上。
+
+3. **router 和 forecast 要的是引擎面,不是组件面。** `Router._place` 调
+   `self.instances[iid].add_request`,`Router._view` 读 8 个引擎成员,
+   `SchedulingRuntime.instances` 和 `InstanceState.from_instance` 同样要引擎。
+   **不要让 `RolloutComponent` 转发这一整片面** —— 那是把两个角色揉成一个类。
 
    决定:`Simulator.instances` **继续是引擎列表**,交给 router、forecast、telemetry;新增
-   `Simulator.components` 作为队列参与者的注册表,其 rollout 条目包的就是 `instances` 里的同一个
-   对象。不变量:**同一批对象的两个角色,按下标对齐**,在 `Simulator` 的 docstring 里写明。
+   `Simulator.components` 作为队列参与者的注册表(fleet + training + agent)。不变量:
+   **rollout 条目包的就是 `instances` 里的同一个对象,按下标对齐**,在 `Simulator` 的 docstring
+   里写明。
 
-   `SlotFleet`(dynamic_parallel)继续建引擎并 rebind router,由 `Simulator` 在外面包一层组件。
+4. `has_speculation` 的两个读者(`_undo_events`、`router.dispatch` 开头那句断言)保持读引擎,
+   因为 router 持有的就是引擎。
 
-5. `has_speculation` 的两个读者(`simulator.py` 的 `_undo_events`、`router.py` 里 `dispatch`
-   开头那句断言)保持读引擎,因为 router 持有的就是引擎。
-
-**闸门**:`gate.sh step2-2`。这一步只是搬家,telemetry 必须字节一致。
+**闸门**:`gate.sh step2-3`。telemetry 必须字节一致。
 
 ---
 
-## 第 3 步:四个函数收成两个,队列按类别过滤重建
+## 第 4 步:四个函数收成两个,队列按类别过滤重建
+
+**这一阶段唯一会悄悄出错的一步,所以单独一个 commit。**
 
 1. `_align_instances` / `_undo_and_align` / `_seed_events` / `_refresh_agent_proxy_event` 收成:
 
    ```python
-   _undo_and_align(t, force)      # 作废 + 对齐 rollout 舰队。保留两趟(先全部 commit,再 advance_to)
-   _seed_events(kinds)            # 对给定类别重新问 peek(),推回队列
+   _invalidate(t, kinds, force)   # 作废给定类别 + (若含 rollout)对齐舰队
+   _seed(kinds)                   # 对给定类别重新问 speculate(),推回队列
    ```
+
+   `_invalidate` 保留两趟(先全部 commit,再 advance_to),理由见
+   `SimRL-demo/refactor-simulation.md` 的 2.4。
 
 2. **队列从整体清空改成按类别过滤重建**:
 
@@ -127,16 +152,14 @@ bash outputs/refactor-baseline/gate.sh <step-name>
    heapq.heapify(self.queue)
    ```
 
-   不变量:每个参与者在队列里最多一条,所以长度不超过 `n_instances + 2`。**要用断言把这个不变量
-   钉住**,因为后面两条都依赖它。
+   不变量:每个参与者在队列里最多一条,所以长度不超过 `n_instances + 2`。
 
 3. **删掉 pop 时的陈旧条目判定。** 今天 `_run_engine` 的 AGENT 分支有一段"重新问一次
-   `advance_one_event`,时间不匹配就 `continue`",因为 `_refresh_agent_proxy_event` 推新条目时
-   删不掉旧的。过滤重建之后队列里永远不会有陈旧重复条目,那段判定就没有意义了。
+   `speculate`,时间不匹配就 `continue`",因为 `_refresh_agent_proxy_event` 推新条目时删不掉旧的。
+   过滤重建之后队列里永远不会有陈旧重复条目,那段判定就没有意义了。
 
-   **这是这一步唯一会悄悄出错的地方**:如果过滤重建漏了某条路径,陈旧条目会被当成有效事件提交,
-   而那段判定正是今天兜住它的东西。所以要新增一个测试,断言"队列里每个 `(kind, cid)` 至多一条"
-   在每次 pop 之前都成立。
+   **如果过滤重建漏了某条路径,陈旧条目会被当成有效事件提交,而那段判定正是今天兜住它的东西。**
+   所以要新增一个测试,断言"队列里每个 `(kind, cid)` 至多一条"在每次 pop 之前都成立。
 
 4. **作废范围从实际发生的事推导,不要按事件类型查表。** 只有两件事会让别人的投机失效:
 
@@ -154,11 +177,11 @@ bash outputs/refactor-baseline/gate.sh <step-name>
    training 提交时继续无条件作废 agent。**前者是 D6 的设计,后者是今天的行为。**
 
    `tests/test_run_engine_components.py::TestTrainingBroadcastsToAgentProxy` 现在断言
-   `agent_proxy.undo_last_event` **确实**被 training 的广播调用。改成推导之后,如果那个测试的
-   publish 并没有砍掉任何 parked trajectory,它就会失败 —— 那是**预期的、正确的**失败。先读那个
-   测试,再决定是改断言(断言"仅当真的砍了 parked trajectory 时才作废")还是补一个砍掉的场景。
+   `agent_proxy.rollback` **确实**被 training 的广播调用。改成推导之后,如果那个测试的 publish
+   并没有砍掉任何 parked trajectory,它就会失败 —— 那是**预期的、正确的**失败。先读那个测试,
+   再决定是改断言(断言"仅当真的砍了 parked trajectory 时才作废")还是补一个砍掉的场景。
 
-**闸门**:`gate.sh step2-3`,外加那个"每个 `(kind, cid)` 至多一条"的新测试。
+**闸门**:`gate.sh step2-4`,外加那个"每个 `(kind, cid)` 至多一条"的新测试。
 
 ---
 
