@@ -480,21 +480,41 @@ class Simulator:
         return self.policy.admit_quota(self._state()) >= self.cfg.group_size
 
     def _commit_router_placement(self, req: Request, instance_id: int) -> None:
-        """Commit first-placement admission, then report this placement."""
+        """Admit `req`'s group if this is its first placement, then report the placement.
+
+        The two halves are not symmetric and the shape says so: admission
+        happens once per group, at whichever member lands first, while the
+        report happens on every placement. The three loopback paths -- a weight
+        update's abort, a preemption overflow reclaim, a returning tool call --
+        re-place a group that was admitted long ago, so for them this is a
+        placement report and nothing else.
+        """
         if req.group_id not in self._admitted_group_ids:
-            group = self._staged_groups.pop(req.group_id)
-            for member in group:
-                member.v_traj = self.rollout_version
-                member.admit_time = self.t
-            self.router.rekey(group)
-            self._admitted_group_ids.add(req.group_id)
-            self.inflight.extend(group)
-            self.n_admitted += len(group)
-            self.policy.on_admit(group, self._state())
-            self._ledger.begin(group, self.rollout_version, self.t)
-            for member in group:
-                self.telemetry.write_request("admit", self.t, member)
+            self._admit_group(req.group_id)
         self.policy.on_route(req, instance_id, self._state())
+
+    def _admit_group(self, group_id: int) -> None:
+        """A staged group lands on an instance for the first time.
+
+        Atomic with that first placement rather than with staging: `v_traj` is
+        fixed here, so a group the router held through a weight update is
+        admitted against the version that actually generates it. Admitting the
+        whole group at once, off one member's placement, is what keeps a group
+        the indivisible unit of consumption -- its siblings are already queued
+        and will follow.
+        """
+        group = self._staged_groups.pop(group_id)
+        for member in group:
+            member.v_traj = self.rollout_version
+            member.admit_time = self.t
+        self.router.rekey(group)
+        self._admitted_group_ids.add(group_id)
+        self.inflight.extend(group)
+        self.n_admitted += len(group)
+        self.policy.on_admit(group, self._state())
+        self._ledger.begin(group, self.rollout_version, self.t)
+        for member in group:
+            self.telemetry.write_request("admit", self.t, member)
 
     def _stage(self, dispatch: bool = True) -> int:
         """
@@ -1365,14 +1385,18 @@ class Simulator:
         )
         return training_estimate, training_workload, sync_time, recompute_time
 
-    def _train(self, batch: list[Request]) -> None:
-        """Consume `batch`, train while rollout keeps generating, then publish.
+    def _consume_batch(self, batch: list[Request]) -> None:
+        """Take `batch` out of inventory: it belongs to training now.
 
-        Rollout keeps the previous `rollout_version` until train+sync finish, and the
-        policy decides at publish which live groups the new version makes worthless.
+        Separate from pricing and from running the step, because this is the
+        part that has to happen at the moment a batch becomes takeable, while
+        the rest happens around the training step itself. Keeping it whole is
+        what lets that move.
+
+        Every list a consumed request could still be reachable through is
+        cleared here, which is the point: after this, nothing but `consumed`
+        refers to it, so no later dispatch or batch attempt can select it twice.
         """
-        train_start = self.t
-        dropped_before = len(self.dropped)
         consumed_ids = {req.group_id for req in batch}
         self.ready_groups = [
             group for group in self.ready_groups if group[0].group_id not in consumed_ids
@@ -1392,6 +1416,16 @@ class Simulator:
             self.n_consumed += 1
             self.telemetry.write_request("consume", self.t, req)
         self._emit_inventory()
+
+    def _train(self, batch: list[Request]) -> None:
+        """Consume `batch`, train while rollout keeps generating, then publish.
+
+        Rollout keeps the previous `rollout_version` until train+sync finish, and the
+        policy decides at publish which live groups the new version makes worthless.
+        """
+        train_start = self.t
+        dropped_before = len(self.dropped)
+        self._consume_batch(batch)
 
         sequence_lengths = tuple(self._training_sequence_length(req) for req in batch)
         total_tokens = sum(sequence_lengths)

@@ -126,53 +126,50 @@ bash outputs/refactor-baseline/gate.sh <step-name>
    即使逐字节的要求松了,这条也不该做:**没有任何理由认为新的放置顺序比现在这个更对。**
    改了就是换了一个模拟器,而且换得没有依据。
 
-2. **可以做的是给记账的两半命名。** 今天这两半是传给 `router.dispatch` 的两个回调,
-   `_can_place_from_router` / `_commit_router_placement`,而后者第一行就是
-   `if req.group_id not in self._admitted_group_ids:` —— 整段 group 记账藏在一个集合成员判断
-   后面。拆成:
+2. **可以做的是把"只在首次落地发生"的那一段提出来命名。** `_commit_router_placement` 第一行是
+   `if req.group_id not in self._admitted_group_ids:`,整段 group 记账(固定 `v_traj`、rekey、
+   `inflight`、`on_admit`、`ledger.begin`、admit 行)藏在那个集合成员判断后面。提成
+   `_admit_group(group_id)`。
 
-   ```python
-   _admit_group(req)      # 首次落地:固定 v_traj、inflight、on_admit、ledger.begin、admit 行
-   _record_placement(req, instance_id)   # 每次落地:on_route
-   ```
+   `dispatch` 仍然是一趟、一个队列、同一个排序。**被说出来的性质是"admission 每个 group 发生
+   一次、在它第一个成员落地的时候,而重新落地只是一次放置上报"** —— 这是 D8 真正的内容,
+   今天是对的但看不出来。
 
-   `dispatch` 仍然是一趟、一个队列、同一个排序。**被说出来的性质是"admission 是一个 group 首次
-   落地的属性,从来不是重新落地的属性"** —— 这是 D8 真正的内容,今天是对的但看不出来。
-
-3. router 侧唯一的实质变化:`dispatch` 的两个回调参数改名成说得出自己是什么的名字
-   (`can_admit` / `on_placed` 今天的名字其实已经可以,确认后可以不动)。
+3. **只提一个,不提两个。** plan 原来还要提一个 `_record_placement(req, instance_id)`,但那一半
+   只有一行 `policy.on_route(...)`,已经足够清楚;为了对称再包一层是噪音。
+   `dispatch` 的回调参数名(`can_admit` / `on_placed`)已经说得清自己是什么,不动。
 
 **闸门**:`gate.sh step3-2`。纯命名与搬位置,telemetry 必须字节一致。
 
 ---
 
-## 第 3 步:拆出 `ingress.py` 和 `inventory.py`(D10)
+## 第 3 步:提出 `_consume_batch`,**不**现在拆模块(D10 推迟)
 
-**纯搬家,零行为变化,diff 很大但风险最低。** 放在第 4 步之前,这样第 4 步的 diff 里剩下的
-全是控制流。
+### 为什么推迟拆模块
 
-1. `srl/simulator/ingress.py`:`_stage` / `_stage_one_group` / `_stage_one_agentic_group` /
-   `_grant_ingress_credits` / `_default_ingress_groups` / `_next_request_shape` /
-   `_next_agentic_request_shape` / `_grant_drop_replacements`,以及
-   `_ingress_group_credits` / `_ingress_granted` / `_ingress_cap`。
+量过了:11 个 inventory 字段在 `srl/` 里有 **106 个** `self.X` 引用,外加 5 个测试文件和
+`runtime.py` 里 **26 处** `sim.X`。`AGENTS.md` 禁止兼容转发,所以 132 处全都要改。
 
-2. `srl/simulator/inventory.py`:`inflight` / `pending` / `ready` / `ready_groups` /
-   `consumed` / `dropped` / `dropped_reasons` / `trajectories` / `_staged_groups` /
-   `_admitted_group_ids` / `_ledger`,行为是 `_collect` / `_retire` / `_discard` /
-   `_expand_to_groups` / `take_batch` 的记账半边。
+**最强的理由不是churn,是时机:别沿着第 4 步马上要挪动的接缝去切文件。** 第 4 步要把
+`run` / `_train` / `_run_engine` 的职责重新分配,现在定下的 `ingress` / `inventory` 边界很可能
+正好切错位置,然后第 4 步还得再搬一次。拆模块的价值在循环变简单**之后**才兑现。
 
-3. **两个硬约束。**
+所以 D10 推迟到阶段 3 做完,届时按真实的接缝重新判断。
 
-   - `_state()` 读遍 inventory 的每一个字段,而策略层拿到的 `SimState` 必须**和今天逐字段相同**。
-     所以拆分后 `_state()` 要么留在 `Simulator` 里读 `self.inventory.*`,要么由 inventory 自己
-     提供。前者改动小,先用前者。
-   - `dropped_reasons` 与 `dropped` **平行**,因为原因存不到 `Request` 上(C++ 后端的 request
-     不支持新属性)。`trajectories` 同理。拆的时候两个列表必须一起搬,不能只搬一个。
+### 现在做的是其中真正有价值的那一块
 
-4. `_emit_inventory` / telemetry 调用点保持在原来的相对位置。**这一步任何 telemetry 行序的变化
-   都是 bug,不是改进。**
+第 3 步里**唯一**第 4 步会用到的东西,是把 `_train` 前半截的"取批记账"提成一个有名字的方法:
 
-**闸门**:`gate.sh step3-3`。
+```python
+_consume_batch(batch)   # 从 ready_groups / ready 摘掉、ledger.drop、释放 sticky pin、
+                        # consume_version、consumed、n_consumed、consume 行、_emit_inventory
+```
+
+今天这约 20 行和定价、`_run_engine(deadline=)`、publish、train 行 telemetry 挤在同一个
+`_train` 里。第 4b/4c 步要做的事就是**把这一段移到"批次变得可取"的那一刻**,所以它必须先是一个
+可以整体搬动的单元。`_train` 剩下的部分变成定价 + 启动。
+
+**闸门**:`gate.sh step3-3`。纯提取,telemetry 必须字节一致。
 
 ---
 
@@ -180,24 +177,39 @@ bash outputs/refactor-baseline/gate.sh <step-name>
 
 风险集中在这里,所以再拆三小步。
 
-### 4a. 事件分叉搬进组件
+### 4a. ~~事件分叉搬进组件~~ —— **不做,已量过**
 
-`_run_engine` 的循环体今天是三个 `if kind is ...` 分支加一长串布尔。搬成组件上的两个方法:
+plan 原来要把循环体搬成组件上的 `handle(sim)` / `effect(sim)`(spec D7),并且写了一条自我否决
+条件:"先把每个分支真正读写的东西列出来;如果列表收不住,这一步就不该做"。
 
-```python
-Component.handle(sim)   # 我的事件提交了,接下来发生什么(第 5 节那张表的一行)
-Component.effect(sim)   # 必须在对齐之后才能做的后续,默认 no-op
-```
+**量了,收不住:**
 
-`effect` 只有两个实现:跨实例抢占的 `reclaim_preempted`、训练 deadline 的 `publish`。
-`_run_engine` 的结构、两个参数、两个调用点**全部保留**,循环体变成一次 dispatch。
+| 分支 | 代码行 | 用到的 `self.` 成员数 |
+|---|---|---|
+| TRAINING_SYSTEM | 7 | 5 |
+| AGENT_PROXY | 16 | 9 |
+| ROLLOUT_INSTANCE | 62 | **19** |
 
-**这一步要先解决一个问题:`handle` 需要 `sim` 的哪些东西?** 如果答案是"几乎全部",那这个方法
-只是把代码搬到另一个文件、参数叫 `sim` —— 那不是解耦,是换地方。做之前先把每个分支真正读写的
-东西列出来;如果列表收不住,**这一步就不该做**,循环体留在驱动里反而更诚实。
-这是头脑风暴阶段已经踩过一次的坑(7 个新动词换掉 7 个可读的直接调用)。
+rollout 那一支要的是:router、policy、ingress 配额、dynamic fleet、telemetry、全局钟、
+inventory(经 `_collect`)、以及**另一个组件**的作废。搬成 `RolloutComponent.handle(sim)`
+就是一个需要 `sim` 几乎全部的方法 —— 那不是解耦,是把驱动的函数体搬进组件、再把驱动叫 `sim`。
+这正是头脑风暴阶段被否掉的那个东西。
 
-**闸门**:`gate.sh step3-4a`。
+**而且 spec 自己是矛盾的。** D10 的那张表已经把这段逻辑判给了驱动:
+
+| 这段逻辑 | 在哪 |
+|---|---|
+| 丢掉自己的 log,交出 `event.completed` | `RolloutComponent.commit()` |
+| 逐个请求:交接还是退役,加 group 记账 | inventory |
+| **两个布尔加有序后续** | **`simulator.py` 的循环** |
+
+D7 的 `handle` / `effect` 和 D10 的这一行说的是反的。**D10 那行是对的**:循环体不是"我的事件
+触发后我做什么",而是"**模拟**接下来做什么" —— 一次完成会释放 KV(router 的事)、可能释放策略
+容量(policy 的事)、可能凑齐批次(inventory + policy)、可能解锁 ingress(配额)、可能触发
+reshape(dynamic fleet)。这些都不属于那个 rollout instance;它的职责在"这些请求生成完了"就结束了,
+而那一句已经在 `commit()` 里。
+
+所以第 4 步只剩 4b 和 4c:**删参数、提循环,不搬函数体。**
 
 ### 4b. 删掉 `stop_on_batch`
 
