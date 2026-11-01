@@ -55,9 +55,14 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     "psrl staleness": ("x", 0),
     "ROLL async_generation_ratio": ("x", 0),
     "TRL max_staleness": ("x", 0),
-    # slime's axes bound work and KV lifetime, not a trajectory's age.
+    # An axis is checked when its name and documented meaning invite reading it
+    # as a staleness bound, so a cross says the parameter does not bound what
+    # its name suggests. An axis that limits outstanding work or KV lifetime
+    # never claims to bound a trajectory's age, so a cross there would mark a
+    # ceiling it never imposed.
     "slime group_prefetch_factor": None,
     "slime flush_cache_interval (0 = never abort)": None,
+    "OpenRLHF async_queue_size": None,
     "NeMo-RL (windowed) max_staleness_versions": ("x", 0),
     "NeMo-RL (in_order) max_lookahead_versions": ("x", -1),
     "NeMo-RL (weight_fifo) max_staleness_versions": ("x", 0),
@@ -67,7 +72,6 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     "NeMo-RL (ready_first) max_staleness_versions": ("x", 0),
     "SkyRL max_staleness_steps": ("x", 0),
     "AReaL max_head_offpolicyness": ("x", 0),
-    "OpenRLHF async_queue_size": ("x", 0),
     "Dressage keep_versions": ("x", 0),
     "prime-rl max_off_policy_steps": ("x", 0),
     "prime-rl target_lag": ("x", 0),

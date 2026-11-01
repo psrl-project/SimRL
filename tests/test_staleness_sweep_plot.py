@@ -167,3 +167,11 @@ def test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules():
     # ready_first is L1-only and never filters, but its knob is still checked
     # against the achieved staleness so that an overshoot is marked.
     assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") == 3
+
+
+def test_work_limit_axes_are_exempt_from_the_exceedance_marker():
+    # async_queue_size is a count of generation permits, so it bounds outstanding
+    # work and never claims to bound a trajectory's age. Like slime's prefetch
+    # factor it must stay exempt, or a cross would mark a ceiling it never imposed.
+    assert staleness_cap("OpenRLHF async_queue_size", "", "3") is None
+    assert staleness_cap("slime group_prefetch_factor", "", "3") is None
