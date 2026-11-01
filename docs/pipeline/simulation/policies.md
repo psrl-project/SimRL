@@ -359,7 +359,7 @@ every `B` groups admitted. They differ in selection:
 |---|---|---|---|
 | `in_order` | stamped for exactly `train_version` at admission | completion order | none |
 | `ready_first` | all | FIFO by dispatch time | none |
-| `weight_fifo` | `admit_version >= train_version - max_staleness_versions` | oldest admit version | none. A group below the window is never selected |
+| `weight_fifo` | `admit_version == min(in_window)`, the oldest version still inside the window, counting groups yet to finish | waits while that version has not filled a batch | `CancelBelowVersion(window, DROP)` on finished groups only. Running groups are left alone |
 | `windowed` | same window | oldest, or newest with `sample_freshest_first` | `CancelBelowVersion(window, DROP)` on running and finished groups |
 
 `horizon` is the staleness window for `windowed` and `weight_fifo`, the lookahead for

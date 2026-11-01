@@ -1,9 +1,9 @@
 # Staleness-throughput sweep results
 
 150 points across 18 presets, one figure per preset (two for `slime`) under
-`<preset>/figures/staleness_throughput.png`, except `prime_rl_lag`, for which
-no figure is published. 143 points finished; 7 livelocked (all in `prime_rl`
-and `prime_rl_lag`, see "Sweep execution").
+`<preset>/figures/staleness_throughput.png`, except `prime_rl` and
+`prime_rl_lag`, for which no figure is published. 143 points finished. 7
+livelocked, all in `prime_rl` and `prime_rl_lag` (see "Sweep execution").
 Design: `/apdcephfs_zwfy/share_303760348/lhy/SimRL/docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md`.
 
 Every batch-dependent grid pin is expressed as a formula of `BATCH_SIZE`,
@@ -55,13 +55,12 @@ as a failure:
   after 2 versions / 256 trajectories and 7 versions / 896 trajectories. Points
   3-5 finished all 10 versions with 1280. The consumption-set gate refused the
   preset (`Points consumed different trajectory counts: 1: 256, 2: 896, 3: 1280, 4: 1280, 5: 1280`),
-  so no figure was drawn and the committed `prime_rl` figure predates this
-  regime.
+  so no figure was drawn and none is published for this preset.
 - `prime_rl_lag` (sweeps `target_lag`, pins `max_off_policy_steps=1`): all five
   points livelocked at 2 of 10 versions and 256 of 1280 trajectories.
   `run_all.sh` called it `ok`: the preset's own consumption gate compares points
   against each other, and these five are uniformly short, so it did not catch
-  the livelock. No figure is published for this axis; the figure committed in
+  the livelock. No figure is published for this axis. The figure committed in
   `aacf003` charted rates over runs that stopped early and has been removed.
   Producing a sound one needs a working configuration, which is a separate
   investigation. Point 1 is the same configuration as `prime_rl` point 1 and is
@@ -282,9 +281,10 @@ give 3, 4, 6, 6, 8) with 0.0% waste; the cap marker fires at all 5. Span falls
 from 9595s at 0 to 6320s at 1 and sits at 6386-6554s for 2-5.
 
 **openrlhf.** `async_queue_size` counts whole-batch lumps rather than
-per-sample age. Knob 1 is the synchronous floor (9595s, `maxS=0`); knob 2-5
-give `maxS` 3, 4, 6, 6, exceeding the knob at four of them (cap marker 4/5), with
-0.0% waste. Span is 6320s at knob 2 and 6386-6524s for 3-5.
+per-sample age. It limits outstanding work and never claims to bound a
+trajectory's age, so no ceiling is drawn for it and the cap marker cannot fire.
+Knob 1 is the synchronous floor (9595s, `maxS=0`). Knob 2-5 give `maxS` 3, 4,
+6, 6 with 0.0% waste. Span is 6320s at knob 2 and 6386-6524s for 3-5.
 
 **dressage.** `keep_versions=1` is its own point: span 8906s, `maxS=2`, 27.6%
 waste. Knob 2 through 5 are byte-identical (span 6117s, `maxS=3`, 0.0% waste),
@@ -307,10 +307,10 @@ them (cap marker 4/5), with 0.0% waste. Span is 6741s at knob 2 and 7083-7164s f
 
 **nemo_rl_weight_fifo.** The sampler selects a single generation version
 (`target_version = min(in_window)`, counting groups that are still running) and
-waits until that version fills a batch; it never backfills from a newer version.
+waits until that version fills a batch. It never backfills from a newer version.
 Ready groups that fall below the window floor are evicted, but running groups
 are never cancelled. `max_staleness_versions` 1 is the synchronous floor
-(9595s); knob 2-5 give `maxS` 1, 2, 3, 4, one below the knob at every point and
+(9595s). Knob 2-5 give `maxS` 1, 2, 3, 4, one below the knob at every point and
 inside it with no cap-marker fire. Waste is 0.0% at every point because the
 eviction path never fires in this regime: there are zero `drop` rows at every
 knob, so the zero is a property of this workload, not of the design. Span is
@@ -347,7 +347,7 @@ brackets is the `windowed` figure (the other two are 0.0% at every knob).
   selection discipline under each cancel scope), which this sweep does not run.
 - `weight_fifo`'s eviction is modelled but inert here: zero `drop` rows at every
   knob. Its 0.0% waste therefore says nothing about whether the design discards.
-- Exceedance counts are unchanged; `weight_fifo` is still 0 of 5 and now sits
+- Exceedance counts are unchanged. `weight_fifo` is still 0 of 5 and now sits
   below its own cap at every knob.
 
 **trl.** The most direct and the only strictly costly bound: `maxS` equals the
@@ -361,7 +361,7 @@ falls (non-increasing) from 22.6% to 14.4%, with span 6695s at knob 1 and 7010-7
 (256 and 896 trajectories consumed; 360 and 488 requests dropped as stale), so
 there is no valid measurement there. Knob 3-5 each complete 1280 trajectories
 over 10 versions and reach achieved staleness 2, 3 and 3: knob 3 gives span
-7588s, `maxS=2`, 10.1% waste (S0:2.3M S1:6.1M S2:3.9M); knob 4 and 5 are
+7588s, `maxS=2`, 10.1% waste (S0:2.3M S1:6.1M S2:3.9M). Knob 4 and 5 are
 byte-identical (span 7348s, `maxS=3`, 0.0% waste). So at this batch size and cap the swept
 bound does bind and discard: staleness develops at the default `target_lag`.
 The tight end of the knob does not run slowly, it does not terminate. Because
@@ -383,10 +383,12 @@ about `target_lag` as a staleness knob can be concluded from this sweep.
 its designed ceiling (per `_CAP_RULES`) as a red `x` on the staleness line,
 distinct from the orange circle used for in-bound points. Evaluated on this
 run's data it fires at: all 5 of `areal`'s and 5 of `skyrl`'s nonzero points
-(both non-bounds), 4 of `openrlhf`'s and 4 of `nemo_rl_ready_first`'s 5, 2 of
+(both non-bounds), 4 of `nemo_rl_ready_first`'s 5, 2 of
 `dressage`'s 5 (`keep_versions` 1 and 2), and 15 of `verl_v1_wait`'s 25 (every
 point with `threshold <= warmup`, by design of the wait strategy). It does not
 fire for `psrl`, `roll`, `trl`, `nemo_rl`, `nemo_rl_in_order`,
 `nemo_rl_weight_fifo`, `prime_rl` (completed points) or `verl_v1`'s drop grid,
-which holds its bound at all 25 points; `verl` and `slime` carry no cap rule.
+which holds its bound at all 25 points. It cannot fire for `verl`, `slime` or
+`openrlhf`, whose axes carry no ceiling because they limit outstanding work,
+KV lifetime or sample overage rather than a trajectory's age.
 `prime_rl_lag` shows no exceedance only because its runs stalled at `maxS=0`.

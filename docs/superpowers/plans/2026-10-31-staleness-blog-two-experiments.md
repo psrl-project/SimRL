@@ -482,7 +482,7 @@ python examples/simulate/staleness_post3/plot_correctness_grid.py \
   --out /tmp/task3_grid.svg --batch-size 16 --n-versions 100 2>&1 | tail -10
 ```
 
-Expected: six `eta=N: ... (OK)` lines and `All eta points verified (height constant + max staleness == eta): True`.
+Expected: six `eta=N: ... (OK)` lines and `All eta points verified (height constant + max staleness <= eta): True`.
 
 - [ ] **Step 8: Commit**
 

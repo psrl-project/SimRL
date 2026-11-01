@@ -303,7 +303,7 @@ In SimRL:
   the stale claim about what the orange line encodes.
 - `examples/simulate/staleness_throughput/RESULTS.md`: regenerated for the new regime.
 - A reusable reducer for per-training-batch staleness composition, promoted out of
-  `examples/simulate/blog_part3/plot_correctness_grid.py` into `srl/diagnosis/` so both
+  `examples/simulate/staleness_post3/plot_correctness_grid.py` into `srl/diagnosis/` so both
   posts' figures read one implementation.
 
 In the blog repo:

@@ -55,11 +55,8 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     "psrl staleness": ("x", 0),
     "ROLL async_generation_ratio": ("x", 0),
     "TRL max_staleness": ("x", 0),
-    # An axis is checked when its name and documented meaning invite reading it
-    # as a staleness bound, so a cross says the parameter does not bound what
-    # its name suggests. An axis that limits outstanding work or KV lifetime
-    # never claims to bound a trajectory's age, so a cross there would mark a
-    # ceiling it never imposed.
+    # These axes limit outstanding work or KV lifetime rather than a
+    # trajectory's version age, so a cross would mark a ceiling they never impose.
     "slime group_prefetch_factor": None,
     "slime flush_cache_interval (0 = never abort)": None,
     "OpenRLHF async_queue_size": None,

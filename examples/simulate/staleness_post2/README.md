@@ -45,9 +45,12 @@ confound, and it separates L3 cleanly. It does not separate L2, for the reason
 given under the table.
 
 `ready_first`, `weight_fifo` and `windowed` share `_gate_window()`, so their
-admission is the same. `ready_first` adds nothing (L1 alone); `weight_fifo`
-adds an L3 version filter at sampling; `windowed` adds an L2 cancel at publish.
-Each ran 1280 trajectories over 10 versions.
+admission is the same. `ready_first` adds nothing (L1 alone). `weight_fifo`
+adds an L3 version filter at sampling and evicts ready groups below the floor
+at publish. `windowed` adds L2 and L3: it cancels running and ready groups at
+publish and samples across the versions in its window. The rungs therefore
+differ in more than one layer, as the notes below spell out. Each ran 1280
+trajectories over 10 versions.
 
 | knob | ready_first S / eff | weight_fifo S / eff | windowed S / eff | L3 marginal (wf / rf) | L2 marginal (w / wf) |
 |---|---|---|---|---|---|
