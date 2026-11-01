@@ -1,6 +1,12 @@
-"""The staleness reduction must account for every generated token exactly once."""
+"""The staleness reduction must account for every generated token exactly once.
+
+The length-bias reduction must report each trajectory's target length, split by
+the same fate that the token accounting uses.
+"""
 
 from __future__ import annotations
+
+import math
 
 import pytest
 
@@ -8,6 +14,7 @@ from srl.diagnosis.staleness import (
     StalenessBreakdown,
     check_same_consumption,
     consumed_by_step,
+    length_bias,
     staleness_breakdown,
 )
 from srl.telemetry.store import JsonlStore
@@ -221,3 +228,89 @@ def test_the_gate_refuses_a_point_that_finished_fewer_versions():
     )
     with pytest.raises(ValueError, match="finished different training version counts"):
         check_same_consumption([("full", full), ("short", short)])
+
+
+def _consumed(length):
+    return dict(event="consume", t=1.0, staleness_true=0, generated=length, target_len=length)
+
+
+def _dropped(length, generated=None):
+    return dict(
+        event="drop",
+        t=1.0,
+        drop_reason="l3_stale",
+        generated=length if generated is None else generated,
+        target_len=length,
+    )
+
+
+def test_length_bias_reports_target_length_not_generated_length(tmp_path):
+    """A cancelled trajectory generated only a prefix, so its generated length understates it."""
+    rows = [_consumed(500), _dropped(9000, generated=120)]
+    bias = length_bias(_store(tmp_path, rows))
+    assert bias.dropped_target_len == (9000,), f"Got {bias.dropped_target_len!r}."
+    assert bias.consumed_target_len == (500,), f"Got {bias.consumed_target_len!r}."
+    assert bias.mean_dropped == 9000.0, f"Got {bias.mean_dropped!r}."
+
+
+def test_length_bias_splits_by_the_fate_staleness_breakdown_uses(tmp_path):
+    """Lifecycle rows are not outcomes, and a consume row with no staleness has no fate."""
+    rows = [
+        dict(event="enqueue", t=0.0, generated=0, target_len=7777),
+        dict(event="complete", t=0.5, generated=300, target_len=300),
+        _consumed(300),
+        dict(event="consume", t=2.0, generated=400, target_len=400),
+        _dropped(800),
+    ]
+    store = _store(tmp_path, rows)
+    bias = length_bias(store)
+    assert bias.consumed_target_len == (300,), f"Got {bias.consumed_target_len!r}."
+    assert bias.dropped_target_len == (800,), f"Got {bias.dropped_target_len!r}."
+    assert bias.n_consumed == staleness_breakdown(store).n_consumed, "The two reducers disagree on what was consumed."
+
+
+def _biased_rows():
+    """100 trajectories. Every one of the 10 longest is dropped, 10 of the 90 shorter ones are too."""
+    return [
+        *(_consumed(100) for _ in range(80)),
+        *(_dropped(100) for _ in range(10)),
+        *(_dropped(1000) for _ in range(10)),
+    ]
+
+
+def test_length_bias_summaries_on_a_deliberately_biased_run(tmp_path):
+    bias = length_bias(_store(tmp_path, _biased_rows()))
+    assert bias.mean_consumed == 100.0, f"Got {bias.mean_consumed!r}."
+    assert bias.mean_dropped == 550.0, f"Got {bias.mean_dropped!r}."
+    assert bias.ratio == pytest.approx(5.5), f"Got {bias.ratio!r}."
+    assert bias.top_decile_cut == 1000, f"Got {bias.top_decile_cut!r}."
+    assert bias.top_decile_dropped_pct == pytest.approx(100.0), f"Got {bias.top_decile_dropped_pct!r}."
+    assert bias.overall_dropped_pct == pytest.approx(20.0), f"Got {bias.overall_dropped_pct!r}."
+    assert bias.enrichment == pytest.approx(5.0), f"Got {bias.enrichment!r}."
+
+
+def test_length_bias_enrichment_is_one_when_length_plays_no_part(tmp_path):
+    rows = [*(_consumed(100) for _ in range(9)), _dropped(100)]
+    bias = length_bias(_store(tmp_path, rows))
+    assert bias.enrichment == pytest.approx(1.0), f"Got {bias.enrichment!r}."
+
+
+def test_length_bias_top_decile_is_the_longest_tenth_of_all_trajectories(tmp_path):
+    """With 20 distinct lengths the decile is exactly the two longest, and the cut is one of them."""
+    rows = [_consumed(length) if length % 2 else _dropped(length) for length in range(1, 21)]
+    bias = length_bias(_store(tmp_path, rows))
+    assert bias.top_decile_cut == 19, f"Got {bias.top_decile_cut!r}."
+    assert bias.top_decile_dropped_pct == pytest.approx(50.0), f"Got {bias.top_decile_dropped_pct!r}."
+
+
+def test_length_bias_of_a_run_that_dropped_nothing_has_no_enrichment(tmp_path):
+    bias = length_bias(_store(tmp_path, [_consumed(100), _consumed(200)]))
+    assert bias.overall_dropped_pct == 0.0, f"Got {bias.overall_dropped_pct!r}."
+    assert bias.top_decile_dropped_pct == 0.0, f"Got {bias.top_decile_dropped_pct!r}."
+    assert math.isnan(bias.enrichment), f"Got {bias.enrichment!r}."
+    assert math.isnan(bias.ratio), f"Got {bias.ratio!r}."
+
+
+def test_length_bias_of_a_run_with_no_consumed_trajectories_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="no consumed trajectories"):
+        length_bias(_store(tmp_path, [_dropped(100)]))

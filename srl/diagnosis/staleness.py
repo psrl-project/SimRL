@@ -11,18 +11,47 @@ rather than disappearing from the accounting.
 step's `end`, matching what `SimResult.sim_time` reaches once the clock is
 force-aligned to a training deadline after rollout has drained, so a rate
 computed here is comparable with `sim_time`-based rates.
+
+`length_bias` reduces the same stream to the target lengths of the consumed and
+the dropped trajectories, to show whether dropping favours long ones.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+
+import numpy as np
 
 from ..telemetry.store import JsonlStore
 
 # A discard row whose path supplies no reason still carries tokens that were
 # really spent.
 _UNKNOWN_REASON = "unknown"
+
+_CONSUMED = "consumed"
+_DROPPED = "dropped"
+
+
+def _fate(row: Mapping) -> str | None:
+    """Where a `request` row says its trajectory ended up.
+
+    A `consume` row with no recorded `staleness_true` has no fate here, so
+    every reducer in this module skips it the same way. Rows of any other event
+    are lifecycle steps rather than outcomes.
+
+    Args:
+        row (Mapping): One row of the `request` stream.
+
+    Returns:
+        str | None: `"consumed"`, `"dropped"`, or None for a row that is not an outcome.
+    """
+    event = row.get("event")
+    if event == "consume":
+        return _CONSUMED if row.get("staleness_true") is not None else None
+    if event == "drop":
+        return _DROPPED
+    return None
 
 
 @dataclass(frozen=True)
@@ -104,16 +133,13 @@ def staleness_breakdown(store: JsonlStore) -> StalenessBreakdown:
 
     for row in store.iter("request"):
         span = max(span, float(row.get("t", 0.0) or 0.0))
-        event = row.get("event")
-        if event == "consume":
-            staleness = row.get("staleness_true")
-            if staleness is None:
-                continue
+        fate = _fate(row)
+        if fate == _CONSUMED:
             n_consumed += 1
-            level = int(staleness)
+            level = int(row["staleness_true"])
             consumed[level] = consumed.get(level, 0) + int(row.get("generated", 0) or 0)
             reprefill += int(row.get("reprefill_tokens", 0) or 0)
-        elif event == "drop":
+        elif fate == _DROPPED:
             reason = row.get("drop_reason") or _UNKNOWN_REASON
             wasted[reason] = wasted.get(reason, 0) + int(row.get("generated", 0) or 0)
 
@@ -194,11 +220,119 @@ def consumed_by_step(store: JsonlStore) -> dict[int, dict[int, int]]:
     """
     per_step: dict[int, dict[int, int]] = {}
     for row in store.iter("request"):
-        if row.get("event") != "consume":
-            continue
-        staleness = row.get("staleness_true")
-        if staleness is None:
+        if _fate(row) != _CONSUMED:
             continue
         level = per_step.setdefault(int(row["consume_version"]), {})
-        level[int(staleness)] = level.get(int(staleness), 0) + 1
+        staleness = int(row["staleness_true"])
+        level[staleness] = level.get(staleness, 0) + 1
     return per_step
+
+
+@dataclass(frozen=True)
+class LengthBias:
+    """One finished run's trajectory lengths, split by whether training consumed them.
+
+    Lengths are the *target* length, the full length a trajectory was going to
+    generate. A cancelled trajectory only generated a prefix, so its generated
+    length would understate how long it was and hide exactly the bias this
+    reduction exists to show.
+
+    Args:
+        consumed_target_len (tuple[int, ...]): Target length of each trajectory
+            that reached a training batch.
+        dropped_target_len (tuple[int, ...]): Target length of each trajectory
+            that finished or was cancelled and never reached one.
+    """
+
+    consumed_target_len: tuple[int, ...]
+    dropped_target_len: tuple[int, ...]
+
+    @property
+    def n_consumed(self) -> int:
+        return len(self.consumed_target_len)
+
+    @property
+    def n_dropped(self) -> int:
+        return len(self.dropped_target_len)
+
+    @property
+    def mean_consumed(self) -> float:
+        """Mean target length of consumed trajectories."""
+        return float(np.mean(self.consumed_target_len))
+
+    @property
+    def mean_dropped(self) -> float:
+        """Mean target length of dropped trajectories, NaN when nothing was dropped."""
+        return float(np.mean(self.dropped_target_len)) if self.dropped_target_len else float("nan")
+
+    @property
+    def ratio(self) -> float:
+        """Mean dropped length over mean consumed length."""
+        return self.mean_dropped / self.mean_consumed
+
+    @property
+    def top_decile_cut(self) -> int:
+        """Shortest length that belongs to the longest decile of all trajectories.
+
+        The decile holds the longest `n // 10` trajectories, so the cut is the
+        element at 0-based rank `ceil(0.9 * n)` of the sorted lengths. A
+        rank-interpolating percentile would put the cut between two observed
+        lengths and change which trajectories sit at or above it.
+        """
+        lengths = sorted((*self.consumed_target_len, *self.dropped_target_len))
+        rank = (9 * len(lengths) + 9) // 10
+        return lengths[min(rank, len(lengths) - 1)]
+
+    @property
+    def top_decile_dropped_pct(self) -> float:
+        """Percent of the trajectories at or above `top_decile_cut` that were dropped."""
+        cut = self.top_decile_cut
+        dropped = sum(length >= cut for length in self.dropped_target_len)
+        consumed = sum(length >= cut for length in self.consumed_target_len)
+        return 100.0 * dropped / (dropped + consumed)
+
+    @property
+    def overall_dropped_pct(self) -> float:
+        """Percent of all trajectories that were dropped."""
+        return 100.0 * self.n_dropped / (self.n_dropped + self.n_consumed)
+
+    @property
+    def enrichment(self) -> float:
+        """How many times likelier a top-decile trajectory is to be dropped than an average one.
+
+        One means length plays no part in who is dropped. NaN for a run that
+        dropped nothing, where the question has no answer.
+        """
+        if not self.n_dropped:
+            return float("nan")
+        return self.top_decile_dropped_pct / self.overall_dropped_pct
+
+
+def length_bias(store: JsonlStore) -> LengthBias:
+    """Split one run's trajectories by fate and report each side's target lengths.
+
+    Fate is the one `staleness_breakdown` uses: a `consume` row reached a
+    training batch, a `drop` row never did.
+
+    Args:
+        store (JsonlStore): A finished run's log store.
+
+    Returns:
+        LengthBias: The run's target lengths, consumed and dropped.
+
+    Raises:
+        ValueError: If the stream holds no consumed trajectory, because the
+            dropped side then has nothing to be compared against.
+    """
+    consumed: list[int] = []
+    dropped: list[int] = []
+    for row in store.iter("request"):
+        fate = _fate(row)
+        if fate == _CONSUMED:
+            consumed.append(int(row["target_len"]))
+        elif fate == _DROPPED:
+            dropped.append(int(row["target_len"]))
+
+    if not consumed:
+        raise ValueError(f"Run at {store.root!s} has no consumed trajectories with a recorded staleness.")
+    return LengthBias(consumed_target_len=tuple(consumed), dropped_target_len=tuple(dropped))
