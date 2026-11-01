@@ -68,7 +68,7 @@ double RolloutInstance::step_time_delta(const RequestPtr& req) const {
 
 // --- Snapshot / undo ---
 
-void RolloutInstance::save_snapshot() {
+void RolloutInstance::open_log() {
   if (spare_log_) {
     log_ = std::move(spare_log_);
   } else {
@@ -518,54 +518,45 @@ EngineEvent RolloutInstance::decode_segment_event(int version) {
 // --- Public interface ---
 
 std::optional<EngineEvent> RolloutInstance::advance_one_event(int version) {
-  promote_ready();
-  if (running_.empty() && waiting_.empty()) {
-    recycle_log();
-    return std::nullopt;
-  }
-  save_snapshot();
-  if (!waiting_.empty()) {
-    return iteration_event(version);
-  }
-  return decode_segment_event(version);
-}
-
-std::optional<EngineEvent> RolloutInstance::advance_one_event_committed(
-    int version) {
-  recycle_log();
-  promote_ready();
-  if (running_.empty() && waiting_.empty()) {
-    return std::nullopt;
-  }
-  if (!waiting_.empty()) {
-    return iteration_event(version);
-  }
-  return decode_segment_event(version);
+  auto out = advance_iterations(version, /*has_batch_until=*/false, 0.0,
+                                ComponentKind::kRolloutInstance, 0);
+  return std::move(out.pending);
 }
 
 RolloutInstance::IterationBatch RolloutInstance::advance_iterations(
-    int version, bool first_speculative, bool iter_speculative, bool has_top,
-    double t_top, ComponentKind kind_top, int id_top) {
+    int version, bool has_batch_until, double t_top, ComponentKind kind_top,
+    int id_top) {
   IterationBatch out;
   out.last_committed_t = t_local_;
-  bool speculative = first_speculative;
   while (true) {
     out.n_stats_committed = step_stats_.size();
-    std::optional<EngineEvent> ev = speculative
-                                        ? advance_one_event(version)
-                                        : advance_one_event_committed(version);
-    if (!ev.has_value()) return out;
-    bool earliest = !has_top ||
-                    std::make_tuple(ev->t, ComponentKind::kInstance, instance_id_) <
-                        std::make_tuple(t_top, kind_top, id_top);
-    if (ev->kind != EventKind::kIterationDone || !earliest) {
+    // promote_ready() runs before the log opens, so its reclassification of
+    // fully-prefilled waiting requests is not recorded. Safe because it is
+    // idempotent: after an undo the request is no longer in waiting_.
+    promote_ready();
+    if (running_.empty() && waiting_.empty()) {
+      // Idle. Drop any log, so one exists exactly while an undecided event is
+      // in flight.
+      recycle_log();
+      return out;
+    }
+    open_log();
+    EngineEvent ev = waiting_.empty() ? decode_segment_event(version)
+                                      : iteration_event(version);
+    if (!has_batch_until) {
+      out.pending = std::move(ev);
+      return out;
+    }
+    bool earliest =
+        std::make_tuple(ev.t, ComponentKind::kRolloutInstance, instance_id_) <
+        std::make_tuple(t_top, kind_top, id_top);
+    if (ev.kind != EventKind::kIterationDone || !earliest) {
       out.pending = std::move(ev);
       return out;
     }
     commit_last_event();
     out.n_committed += 1;
-    out.last_committed_t = ev->t;
-    speculative = iter_speculative;
+    out.last_committed_t = ev.t;
   }
 }
 

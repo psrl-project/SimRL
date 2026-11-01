@@ -40,9 +40,18 @@ from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_le
 from .runtime import SchedulingRuntime
 
 
+_NO_BATCH_BOUND = (math.inf, ComponentKind.ROLLOUT_INSTANCE, 0)
+"""The batching bound meaning "nobody else has a pending event, so batch freely".
+
+Deliberately not `None`: to `advance_iterations` that means "do not batch at
+all", and an empty queue is exactly the moment batching is free. Collapsing the
+two would silently give up the fast path when it costs nothing.
+"""
+
+
 def _queue_top(
     queue: list[tuple[float, ComponentKind, int]],
-) -> tuple[float, ComponentKind, int] | None:
+) -> tuple[float, ComponentKind, int]:
     """Whatever is nearest-pending in the shared queue right now, of any kind.
 
     Correct as `advance_iterations`' batching bound for whichever instance is
@@ -56,8 +65,11 @@ def _queue_top(
     training is active, its own queue entry already equals `deadline`
     (`TrainingSystem.start(deadline)` is what puts it there), so passing
     both was always redundant.
+
+    An empty queue yields `_NO_BATCH_BOUND` rather than `None`, for the reason
+    that constant documents.
     """
-    return queue[0] if queue else None
+    return queue[0] if queue else _NO_BATCH_BOUND
 
 
 class Simulator:
@@ -992,7 +1004,7 @@ class Simulator:
         """
         for iid in list(events):
             inst = self.instances[iid]
-            if inst.has_pending_event:
+            if inst.has_speculation:
                 inst.undo_last_event()
             else:
                 event = events[iid]
@@ -1265,9 +1277,7 @@ class Simulator:
                     # popped next anyway. The steps and their order are unchanged.
                     next_event, n_done, t_done, n_stats = inst.advance_iterations(
                         self.rollout_version,
-                        first_speculative=True,
-                        iter_speculative=True,
-                        top=_queue_top(queue),
+                        batch_until=_queue_top(queue),
                     )
                     if n_done:
                         self.t = max(self.t, t_done)

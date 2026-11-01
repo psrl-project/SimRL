@@ -3,7 +3,7 @@
 from .event import ComponentKind, EngineEvent, EventKind
 from .instance import PythonRolloutInstance, blocks_for
 from .request import ReqStatus, Request, Segment
-from .snapshot import InstanceSnapshot, record_request
+from .snapshot import record_request
 from .state import InstanceLoad, InstanceView, StepStat, TrajView, traj_view
 
 __all__ = [
@@ -11,7 +11,6 @@ __all__ = [
     "EngineEvent",
     "EventKind",
     "InstanceLoad",
-    "InstanceSnapshot",
     "InstanceView",
     "PythonRolloutInstance",
     "ReqStatus",

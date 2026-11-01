@@ -10,9 +10,9 @@ from ....cost.rollout import RolloutCostModel, advance
 from .event import ComponentKind, EngineEvent, EventKind
 from .kv import KvCacheManager
 from .request import ReqStatus, Request
-from .snapshot import InstanceSnapshot
+from .snapshot import record_request
 from .state import InstanceLoad, StepStat
-from .undo import NULL_RECORDER
+from .undo import NULL_RECORDER, AttrSnapshot, TruncateList, UndoLog
 
 
 def blocks_for(n_tokens: int, block_size: int) -> int:
@@ -88,7 +88,7 @@ class PythonRolloutInstance:
         The authority on whether the batch is stuck. A full pool is not enough:
         a request mid-block decodes without asking for anything.
         """
-        self._snapshot: InstanceSnapshot | None = None
+        self._log: UndoLog | None = None
         # The recorder every mutating pool call receives. Swapped for a real
         # log only while a speculative event is in flight.
         self._recorder = NULL_RECORDER
@@ -148,9 +148,9 @@ class PythonRolloutInstance:
         return blocks_for(committed, self.block_size)
 
     @property
-    def has_pending_event(self) -> bool:
-        """Whether a speculative event is open."""
-        return self._snapshot is not None
+    def has_speculation(self) -> bool:
+        """Whether an event is open: executed, but not yet accepted or discarded."""
+        return self._log is not None
 
     def peek_hit_tokens(self, req: Request) -> int:
         """Tokens a prefix cache hit would cover, without recording a query."""
@@ -186,32 +186,72 @@ class PythonRolloutInstance:
         req.prefix_hit_tokens += hit_tokens
         return hit_tokens
 
-    def _save_snapshot(self) -> None:
-        """Open an undo log for the event about to run."""
-        self._snapshot = InstanceSnapshot.capture(self)
-        self._recorder = self._snapshot.log
+    def _open_log(self) -> None:
+        """Open an undo log for the event about to run, registering what this
+        instance itself owns. Subsystems register their own as the event runs,
+        through `self._recorder`.
+
+        `completed` is captured by length rather than per request. An event only
+        mutates requests in `waiting` / `running`, and a request retired *by*
+        this event was still in `running` when the log opened, so it is already
+        covered below. Capturing `completed` per request would make the cost
+        grow with the whole run instead of with the live batch.
+
+        `waiting` and `running` are captured as *copies* of the lists, because
+        the engine reorders them in place and a length is not enough to undo
+        that. The copy is shallow: it holds the same `Request` objects, whose
+        own fields are captured separately, so the cost stays proportional to
+        the live batch.
+        """
+        log = UndoLog()
+        log.record(
+            AttrSnapshot.capture(
+                self, "t_local", "n_preemptions", "_last_decode_blocked"
+            )
+        )
+        log.record(
+            AttrSnapshot(
+                target=self,
+                names=("waiting", "running"),
+                values=(list(self.waiting), list(self.running)),
+            )
+        )
+        log.record(TruncateList.capture(self.completed))
+        log.record(TruncateList.capture(self.step_stats))
+        for req in (*self.waiting, *self.running):
+            record_request(req, log)
+        self._log = log
+        self._recorder = log
 
     def commit_last_event(self) -> None:
         """Accept the last event, discarding the undo log it recorded into.
 
-        The counterpart to `undo_last_event`. Without it a snapshot outlives
-        the event that opened it, with two consequences: the log keeps growing
-        as later committed work records into it, and an `undo_last_event`
-        reaching that state would roll back work that was already committed.
-        Both were latent while the snapshot was only ever read right after an
-        event, but a router that asks whether an instance is mid-event needs
-        the answer to be true only when one really is.
+        Accepting is the absence of an action: the log is dropped, never
+        replayed. Both paths end with no log open, and that is the only thing
+        they share.
+
+        The counterpart to `undo_last_event`. Without it a log outlives the
+        event that opened it, with two consequences: it keeps growing as later
+        committed work records into it, and an `undo_last_event` reaching that
+        state would roll back work that was already committed. A router asking
+        whether an instance is mid-event needs the answer to be true only when
+        one really is.
 
         Idempotent, so a caller need not track whether an event is open.
         """
-        self._snapshot = None
+        self._log = None
         self._recorder = NULL_RECORDER
 
     def undo_last_event(self) -> None:
-        """Reverse the last event, restoring request, instance and pool state."""
-        assert self._snapshot is not None, "No snapshot to undo."
-        self._snapshot.restore(self)
-        self._snapshot = None
+        """Reverse the last event, restoring request, instance and pool state.
+
+        Writes every captured old value back newest-first, then empties the log.
+        The emptying is what makes a second call fail loudly rather than write
+        stale values over live state.
+        """
+        assert self._log is not None, "No open log to undo."
+        self._log.rollback()
+        self._log = None
         self._recorder = NULL_RECORDER
 
     def add_request(self, req: Request, t: float) -> bool:
@@ -764,15 +804,44 @@ class PythonRolloutInstance:
 
     def advance_one_event(self, version: int) -> EngineEvent | None:
         """
-        Advance this instance to its next discrete event.
+        Advance this instance to its next event and leave it undecided.
 
-        Saves a snapshot for undo before mutating state. Returns the event, or
-        None if the instance is idle (no waiting or running requests).
+        The degenerate case of `advance_iterations`: one step, no batching
+        bound, so nothing is committed along the way. Read that method for what
+        "undecided" means and for why the iteration path exists.
 
-        An idle instance drops any snapshot it was holding, so a snapshot exists
-        exactly while an uncommitted event is in flight. Without that, an undo
-        following an idle call would rewind to whichever event came before,
-        rather than being a no-op.
+        Returns:
+            The event, or None if the instance is idle (nothing waiting or
+            running).
+        """
+        event, _, _, _ = self.advance_iterations(version, batch_until=None)
+        return event
+
+    def advance_iterations(
+        self,
+        version: int,
+        batch_until: tuple[float, ComponentKind, int] | None = None,
+    ) -> tuple[EngineEvent | None, int, float, int]:
+        """
+        Advance to the next event, optionally committing a run of iterations.
+
+        **The event returned is already executed.** Tokens are generated, KV
+        blocks are allocated, `t_local` moves. It is "undecided" only in that
+        the caller has not yet chosen between `commit_last_event` (drop the log)
+        and `undo_last_event` (replay it). That is why an instance holding an
+        undecided event has its clock at that event's time, not before it.
+
+        Every event is produced with an undo log open, unconditionally. Two
+        properties the engine loop relies on follow from that being
+        unconditional: an instance the loop wants to invalidate always has a log
+        to roll back, and no instance's clock can run past an alignment target,
+        so alignment never has to tolerate one that did.
+
+        `_promote_ready` runs *before* the log opens, so its reclassification of
+        fully-prefilled waiting requests into `running` is not recorded and an
+        undo does not reverse it. That is safe because it is idempotent: after
+        an undo the request is no longer in `waiting`, so running it again does
+        nothing and the state matches either way.
 
         A non-empty queue takes the iteration path even when nothing in it can
         be admitted, which on an oversubscribed plateau is 99% of iterations.
@@ -787,88 +856,65 @@ class PythonRolloutInstance:
         before and after `_step_time_estimate` was corrected, so the estimate
         was not the cause. Event granularity is part of the multi-instance
         timing model here, not only a cost.
-        """
-        self._promote_ready()
-        if not self.running and not self.waiting:
-            self._snapshot = None
-            self._recorder = NULL_RECORDER
-            return None
-        self._save_snapshot()
-        if self.waiting:
-            return self._iteration_event(version)
-        return self._decode_segment_event(version)
 
-    def advance_one_event_committed(self, version: int) -> EngineEvent | None:
-        """Advance without recording undo state. The event cannot be rolled back.
-
-        Identical to `advance_one_event` in what it computes, but no snapshot is
-        taken and the recorder stays `NULL_RECORDER` throughout, so KV pool and
-        free-list mutations carry zero undo bookkeeping cost.
-
-        Use this when the caller knows it will commit this event unconditionally,
-        i.e., the event type is not in the undoable set. A later
-        `_undo_and_align` that encounters an instance in this state will skip it
-        (nothing to undo) and tolerate its clock being ahead of the alignment
-        target.
-        """
-        self._snapshot = None
-        self._recorder = NULL_RECORDER
-        self._promote_ready()
-        if not self.running and not self.waiting:
-            return None
-        if self.waiting:
-            return self._iteration_event(version)
-        return self._decode_segment_event(version)
-
-    def advance_iterations(
-        self,
-        version: int,
-        first_speculative: bool,
-        iter_speculative: bool,
-        top: tuple[float, ComponentKind, int] | None,
-    ) -> tuple[EngineEvent | None, int, float, int]:
-        """
-        Produce events, committing each ITERATION_DONE the simulator would pop next.
-
-        The simulator only commits an ITERATION_DONE and asks for the next event, so doing
-        that here takes the same steps in the same order. An event ends the batch,
-        uncommitted, when it is not ITERATION_DONE or does not sort below `top`. `top` is
-        "whatever's nearest-pending in the shared queue" (see `_queue_top` in
-        `srl/simulator/simulator.py`), which already covers what a separate `deadline`
-        argument used to: whenever training is active, its own queue entry's time already
-        equals the deadline. Mirrors the C++ engine's method of the same name.
+        Batching commits each `ITERATION_DONE` the simulator's loop would have
+        popped next anyway, taking the same steps in the same order. Mirrors the
+        C++ engine's method of the same name.
 
         Args:
             version (int): Rollout version the generated tokens belong to.
-            first_speculative (bool): Whether the first event is produced with a snapshot.
-            iter_speculative (bool): Whether each event after a committed one is.
-            top (tuple[float, ComponentKind, int] | None): `(t, kind, id)` of whatever is
-                nearest-pending elsewhere in the shared queue, or None if there is none.
+            batch_until (tuple[float, ComponentKind, int] | None): Three states,
+                not two.
+
+                - `None`: produce one event, commit nothing.
+                - `(t, kind, cid)`: commit every `ITERATION_DONE` that sorts
+                  before this entry, and stop at the first event that either is
+                  not an `ITERATION_DONE` or does not sort before it. The bound
+                  is whatever is nearest-pending elsewhere in the shared queue,
+                  of any kind, so batched decode cannot overshoot a tool-call
+                  return or a training deadline.
+                - `(inf, 0, 0)`: batch with no bound. The caller passes this
+                  when the queue is empty, which means nobody else has a pending
+                  event. It must not be collapsed into `None`, which would
+                  silently give up the batching fast path exactly when it is
+                  free.
 
         Returns:
-            tuple[EngineEvent | None, int, float, int]: The event left for the caller, how
-                many events were committed, the time of the last of them, and how many
-                `step_stats` rows are committed.
+            tuple[EngineEvent | None, int, float, int]: The event left undecided
+                for the caller, how many were committed on the way, the time of
+                the last of those, and how many `step_stats` rows are committed.
+                The trailing row belongs to the undecided event.
         """
         n_committed = 0
         last_committed_t = self.t_local
-        speculative = first_speculative
         while True:
             n_stats = len(self.step_stats)
-            event = (
-                self.advance_one_event(version)
-                if speculative
-                else self.advance_one_event_committed(version)
-            )
-            if event is None:
+            self._promote_ready()
+            if not self.running and not self.waiting:
+                # Idle. Drop any log, so one exists exactly while an undecided
+                # event is in flight: otherwise an undo after an idle call would
+                # rewind whichever event came before it instead of doing nothing.
+                self._log = None
+                self._recorder = NULL_RECORDER
                 return None, n_committed, last_committed_t, n_stats
-            earliest = top is None or (event.t, ComponentKind.ROLLOUT_INSTANCE, self.instance_id) < top
+            self._open_log()
+            event = (
+                self._iteration_event(version)
+                if self.waiting
+                else self._decode_segment_event(version)
+            )
+            if batch_until is None:
+                return event, n_committed, last_committed_t, n_stats
+            earliest = (
+                event.t,
+                ComponentKind.ROLLOUT_INSTANCE,
+                self.instance_id,
+            ) < batch_until
             if event.kind is not EventKind.ITERATION_DONE or not earliest:
                 return event, n_committed, last_committed_t, n_stats
             self.commit_last_event()
             n_committed += 1
             last_committed_t = event.t
-            speculative = iter_speculative
 
     def run_until(self, t_limit: float, version: int) -> list[Request]:
         done = []

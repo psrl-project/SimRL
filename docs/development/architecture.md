@@ -48,7 +48,7 @@ srl/
 │   │   │   ├── instance.py      PythonRolloutInstance: continuous batching, KV, preemption
 │   │   │   ├── event.py         EventKind, EngineEvent
 │   │   │   ├── state.py         StepStat, InstanceLoad, InstanceView, TrajView
-│   │   │   ├── snapshot.py      ReqSnapshot, InstanceSnapshot (rollback)
+│   │   │   ├── snapshot.py      record_request (what an event must register to reverse)
 │   │   │   ├── eviction/        vllm_lru, longest_ctx, latest_deadline
 │   │   │   ├── kv/              BlockPool, KVCacheManager, free list, provenance lineage
 │   │   │   └── undo/            Reversible mutations and the per-event undo log

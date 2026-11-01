@@ -37,12 +37,12 @@ inline int blocks_for(int n_tokens, int block_size) {
 // srl.component.rollout.engine.event.ComponentKind. Not exposed to Python
 // via pybind: this value only ever flows Python -> C++, as an opaque
 // tie-break tag this engine never hands back, so a plain int crossing the
-// boundary (same as t_top/id_top already do) is enough. See the design
-// doc for why a shared pybind-registered type isn't needed here.
+// boundary (same as t_top/id_top already do) is enough. Only the integers
+// have to agree across the boundary, not the spellings.
 enum class ComponentKind : int {
-  kInstance = 0,
-  kTraining = 1,
-  kAgent = 2,
+  kRolloutInstance = 0,
+  kTrainingSystem = 1,
+  kAgentProxy = 2,
 };
 
 struct StepStat {
@@ -131,7 +131,7 @@ class RolloutInstance {
   int n_preemptions() const { return n_preemptions_; }
   int kv_queries() const { return kv_.queries; }
   int kv_hits() const { return kv_.hits; }
-  bool has_pending_event() const { return log_ != nullptr; }
+  bool has_speculation() const { return log_ != nullptr; }
   int block_size() const { return block_size_; }
   // Read-only view of the KV manager, for state comparison in tests.
   const KvCacheManager& kv() const { return kv_; }
@@ -148,11 +148,10 @@ class RolloutInstance {
 
   bool add_request(const RequestPtr& req, double t);
 
-  // Returns the event, or nullopt if idle.
+  // One event, nothing committed: the degenerate case of
+  // `advance_iterations` with no batching bound. Returns the event, or nullopt
+  // if idle.
   std::optional<EngineEvent> advance_one_event(int version);
-
-  // Advance without recording undo state. Cannot be rolled back.
-  std::optional<EngineEvent> advance_one_event_committed(int version);
 
   // The result of `advance_iterations`.
   struct IterationBatch {
@@ -163,15 +162,16 @@ class RolloutInstance {
   };
 
   // Produce events the way the simulator's loop would, committing each
-  // ITERATION_DONE that the loop would pop next anyway.
+  // ITERATION_DONE that the loop would pop next anyway. Every event is
+  // produced with an undo log open, unconditionally.
   //
-  // NOTE(claude): An event ends the batch, uncommitted, when it is not
-  // ITERATION_DONE, or does not sort below (t_top, kind_top, id_top), the
-  // nearest other pending entry in the shared queue (any kind: another
-  // instance, training, or the agent proxy). The flags mirror the loop's
-  // `undoable_events` choice for the first event and the rest.
-  IterationBatch advance_iterations(int version, bool first_speculative,
-                                    bool iter_speculative, bool has_top,
+  // `has_batch_until` false produces exactly one event and commits nothing.
+  // When true, an event ends the batch undecided once it either is not
+  // ITERATION_DONE or does not sort below (t_top, kind_top, id_top), the
+  // nearest other pending entry in the shared queue, of any kind. The caller
+  // passes t_top = infinity for "batch freely", which is the queue being
+  // empty: that is not the same as has_batch_until false.
+  IterationBatch advance_iterations(int version, bool has_batch_until,
                                     double t_top, ComponentKind kind_top,
                                     int id_top);
 
@@ -218,7 +218,7 @@ class RolloutInstance {
   std::vector<RequestPtr> preempt_until_decodable();
   RequestPtr pick_victim(const std::vector<RequestPtr>& victims) const;
   void release(const RequestPtr& req, bool keep_tokens);
-  void save_snapshot();
+  void open_log();
 
   // --- Fields ---
 

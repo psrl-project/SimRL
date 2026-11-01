@@ -42,7 +42,7 @@ INCLUSIVE = [
     ("    _train (training step pricing)", r"_train \("),
     ("    _publish_weights", r"_publish_weights \("),
     ("  plot_all (end-of-run figures)", r"plot_all \("),
-    ("engine C++: advance_one_event*", r"PythonRolloutInstance::advance_one_event"),
+    ("engine C++: advance*", r"PythonRolloutInstance::advance"),
     ("  C++ save_snapshot (undo journal)", r"PythonRolloutInstance::save_snapshot"),
     ("  C++ recycle_log/clear (journal teardown)", r"recycle_log|UndoLog::clear"),
     ("  C++ engine_step", r"PythonRolloutInstance::engine_step"),

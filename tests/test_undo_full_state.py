@@ -138,7 +138,7 @@ def test_every_undo_restores_the_whole_pool(kv_blocks, caching):
             # A weight update: abort everything and reset the hash map, which
             # is the largest single-event mutation the pool sees.
             before_abort = full_state(inst)
-            inst._save_snapshot()
+            inst._open_log()
             inst.abort_all(requeue=True)
             inst.undo_last_event()
             assert full_state(inst) == before_abort, f"abort undo diverged at {step}"

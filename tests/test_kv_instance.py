@@ -177,7 +177,7 @@ class TestUndoRestoresThePool:
         assert inst.add_request(_req(rid=1, prompt_len=150, source_group_id=1), t=0.0)
         while inst.advance_one_event(version=0) is not None:
             pass
-        assert inst._snapshot is None
+        assert inst._log is None
 
     def test_committed_advancement_leaves_no_snapshot(self):
         """`advance_to` commits as it goes and passes NULL_RECORDER, so it pays
@@ -185,7 +185,7 @@ class TestUndoRestoresThePool:
         inst = _inst()
         assert inst.add_request(_req(rid=1, prompt_len=150, source_group_id=1), t=0.0)
         inst.advance_to(t_limit=1e9, version=0)
-        assert inst._snapshot is None
+        assert inst._log is None
 
 
 class TestWithinGroupPromptReuse:
@@ -678,7 +678,7 @@ class TestTheEstimateMatchesTheStep:
         inst.cost = Spy()
         try:
             inst._step_time_estimate()
-            inst._save_snapshot()
+            inst._open_log()
             inst._engine_step(0)
             inst.undo_last_event()
         finally:
@@ -774,7 +774,7 @@ class TestUndoJournalComposesOverManyMutations:
             inst.commit_last_event()
         before = _instance_state(inst)
 
-        inst._save_snapshot()
+        inst._open_log()
         inst.abort_all(requeue=True)
         inst.undo_last_event()
         assert _instance_state(inst) == before

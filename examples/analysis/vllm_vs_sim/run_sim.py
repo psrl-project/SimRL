@@ -140,7 +140,7 @@ def run(
             inst.t_local = max(inst.t_local, boundary)
         elif boundary < float("inf") and not inst.waiting:
             inst.advance_to(boundary, version)
-        elif inst.advance_one_event_committed(version) is None:
+        elif inst.advance_one_event(version) is None:
             break
         rows.append(_state(inst, pre))
         pre.clear()

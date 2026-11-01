@@ -79,7 +79,7 @@ srl/
 │   │   │   ├── instance.py      # PythonRolloutInstance: continuous batching, KV, preemption
 │   │   │   ├── event.py         # EventKind, EngineEvent
 │   │   │   ├── state.py         # StepStat, InstanceLoad, InstanceView, TrajView, traj_view
-│   │   │   ├── snapshot.py      # record_request, InstanceSnapshot (event rollback)
+│   │   │   ├── snapshot.py      # record_request: what an event must register to reverse
 │   │   │   ├── eviction/        # Which resident pays when a decode step cannot fund its token
 │   │   │   │   ├── strategy.py      # EvictionStrategy, EVICTION_REGISTRY, register_eviction,
 │   │   │   │   │                    #   build_eviction. Importing the package registers all

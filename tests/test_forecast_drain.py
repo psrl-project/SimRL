@@ -171,7 +171,7 @@ class Engine:
 
     def settle(self) -> None:
         while self.n_waiting:
-            self.inst.advance_one_event_committed(0)
+            self.inst.advance_one_event(0)
             self.sample()
 
     def drain(self, max_events: int = 300_000) -> str:
@@ -181,7 +181,7 @@ class Engine:
         for _ in range(max_events):
             if not self.inst.n_active:
                 return "done"
-            event = self.inst.advance_one_event_committed(0)
+            event = self.inst.advance_one_event(0)
             self.sample()
             if self.inst.n_preemptions > before:
                 return "preempted"
@@ -765,7 +765,7 @@ class TestSnapshot:
         engine = Engine(backend, cost, max_concurrency=4)
         for rid, (prompt, target) in enumerate([(500, 300)] * 6):
             engine.add(rid, prompt, target, 0.0)
-        engine.inst.advance_one_event_committed(0)
+        engine.inst.advance_one_event(0)
         state = engine.state()
         assert len(state.running) + len(state.waiting) == 6
         assert all(r.running for r in state.running) and not any(r.running for r in state.waiting)
@@ -893,7 +893,7 @@ class TestInterrupts:
             for rid, (prompt, target) in enumerate(random_specs(rng, n, prompt=(2000, 12000), target=(500, 4000))):
                 engine.add(rid, prompt, target, 0.0)
             for _ in range(rng.randint(1, 3)):
-                engine.inst.advance_one_event_committed(0)
+                engine.inst.advance_one_event(0)
             assert engine.n_waiting > 0, "Setup must still be mid-backlog."
             state = engine.state()
             ix = Interrupt(time=state.now, resume_delay=rng.choice([0.0, 2.0, 10.0]))

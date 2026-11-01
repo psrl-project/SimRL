@@ -320,7 +320,7 @@ class Router:
         Returns:
             `(request, instance_id)` for each placement, in dispatch order.
         """
-        assert all(not inst.has_pending_event for inst in self.instances), (
+        assert all(not inst.has_speculation for inst in self.instances), (
             "Router dispatch ran inside a speculative engine event. Dispatch must "
             "only happen after an event commits, or the placement could be rolled "
             "back while the router still believes it happened."

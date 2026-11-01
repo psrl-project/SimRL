@@ -1,6 +1,6 @@
 """The three shapes of captured old value this engine actually needs.
 
-Each mirrors a technique the original `InstanceSnapshot` arrived at by hand:
+Each is a technique for capturing one shape of old value cheaply:
 scalar fields stored and assigned back, append-only lists restored by length
 rather than by copy, and writes to a mapping restored to the value they
 displaced. Naming them makes the techniques reusable instead of re-derived per
@@ -68,7 +68,7 @@ class AttrSnapshot:
 class TruncateList:
     """An append-only list, restored by cutting it back to its old length.
 
-    This is the technique `InstanceSnapshot` already applies to `step_stats` and
+    This is the technique an instance's own log opening applies to `step_stats` and
     `completed`: given the append-only invariant, a length is enough, so capture
     is O(1) rather than O(len).
     """

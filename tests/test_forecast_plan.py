@@ -304,11 +304,11 @@ class _Engine:
 
     def settle(self) -> None:
         while self.inst.waiting:
-            self.inst.advance_one_event_committed(0)
+            self.inst.advance_one_event(0)
 
     def drain(self) -> None:
         while self.inst.n_active:
-            self.inst.advance_one_event_committed(0)
+            self.inst.advance_one_event(0)
 
     def cut(self, t: float) -> None:
         while self.inst.t_local < t:

@@ -548,8 +548,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
                              &srl::engine::RolloutInstance::kv_queries)
       .def_property_readonly("kv_hits",
                              &srl::engine::RolloutInstance::kv_hits)
-      .def_property_readonly("has_pending_event",
-                             &srl::engine::RolloutInstance::has_pending_event)
+      .def_property_readonly("has_speculation",
+                             &srl::engine::RolloutInstance::has_speculation)
       // NOTE(claude): pybind's `stl.h` converts a `std::vector` into a new list on
       // every read, whatever the return-value policy. Prefer the size queries and
       // `step_stats_since` below in any per-event path.
@@ -613,20 +613,20 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def(
           "advance_iterations",
           [](srl::engine::RolloutInstance& self, int version,
-             bool first_speculative, bool iter_speculative,
-             py::object top) -> py::tuple {
-            bool has_top = !top.is_none();
+             py::object batch_until) -> py::tuple {
+            // None means "produce one event, commit nothing". A tuple is a
+            // bound; the caller passes t = infinity for "batch freely".
+            bool has_batch_until = !batch_until.is_none();
             double t_top = 0.0;
-            auto kind_top = srl::engine::ComponentKind::kInstance;
+            auto kind_top = srl::engine::ComponentKind::kRolloutInstance;
             int id_top = 0;
-            if (has_top) {
-              auto tup = top.cast<py::tuple>();
+            if (has_batch_until) {
+              auto tup = batch_until.cast<py::tuple>();
               t_top = tup[0].cast<double>();
               kind_top = static_cast<srl::engine::ComponentKind>(tup[1].cast<int>());
               id_top = tup[2].cast<int>();
             }
-            auto batch = self.advance_iterations(version, first_speculative,
-                                                 iter_speculative, has_top,
+            auto batch = self.advance_iterations(version, has_batch_until,
                                                  t_top, kind_top, id_top);
             py::object pending = batch.pending.has_value()
                                      ? py::cast(*batch.pending)
@@ -635,17 +635,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
                                   batch.last_committed_t,
                                   batch.n_stats_committed);
           },
-          py::arg("version"), py::arg("first_speculative"),
-          py::arg("iter_speculative"), py::arg("top"))
-      .def(
-          "advance_one_event_committed",
-          [](srl::engine::RolloutInstance& self,
-             int version) -> py::object {
-            auto ev = self.advance_one_event_committed(version);
-            if (!ev.has_value()) return py::none();
-            return py::cast(*ev);
-          },
-          py::arg("version"))
+          py::arg("version"), py::arg("batch_until") = py::none())
       .def("commit_last_event",
            &srl::engine::RolloutInstance::commit_last_event)
       .def("undo_last_event",
