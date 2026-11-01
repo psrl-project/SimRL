@@ -9,7 +9,9 @@
 #
 # N_VERSIONS is deliberately far above the sweep's own: staleness cannot exceed
 # the number of versions a run contains, so a short run reports its own length
-# instead of the mechanism.
+# instead of the mechanism. It is therefore set here unconditionally, from
+# VERSIONS, because the regime file a caller sources first exports its own
+# N_VERSIONS and a `:-` default would quietly defer to it.
 #
 # The regime (batch, mesh, trace) is the one the staleness_throughput sweeps
 # run in, and the nemo_rl point carries that sweep's pins, so a point here is
@@ -23,7 +25,7 @@ export SIMRL_BACKEND="${SIMRL_BACKEND:-cpp}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export BATCH_SIZE="${BATCH_SIZE:-16}"
 export GROUP_SIZE="${GROUP_SIZE:-8}"
-export N_VERSIONS="${N_VERSIONS:-50}"
+export N_VERSIONS="${VERSIONS:-50}"
 export MAX_OUTPUT_LENGTH="${MAX_OUTPUT_LENGTH:-38912}"
 export TRACE="${TRACE:-${ROOT_DIR}/outputs/workload/qwen3_8b_dapo_38912_tp1/joint.jsonl}"
 export N_INSTANCES="${N_INSTANCES:-2}"
