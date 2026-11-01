@@ -9,12 +9,17 @@ turn parking is a dispatch to this component, exactly as placing a request
 onto an instance is a dispatch to that one -- which is what lets the engine
 loop's existing "something was dispatched, reseed" rule cover trajectories
 parking for free, with no separate mechanism.
+
+See `component/base.py` for the contract it shares with the other two.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
+from ..base import Component
+from ..rollout.engine import ComponentKind, Request
 from .trajectory import Trajectory
 
 
@@ -26,12 +31,13 @@ class AgentEvent:
     tid: int
 
 
-class AgentProxy:
+class AgentProxy(Component):
     """The single agent-layer participant in the engine's shared event queue.
 
-    `advance_one_event` is pure computation (scan `pending`, return the
-    earliest) with no side effects, so unlike a `RolloutInstance` there is no
-    undo log: `undo_last_event` just forgets the speculative pointer.
+    `speculate` is pure computation (scan `pending`, return the earliest) with
+    no side effects, so unlike a `RolloutInstance` there is no undo log:
+    `rollback` just forgets the speculative pointer. Its answer still goes stale
+    the same way an instance's does, which is why it is a speculation at all.
 
     There is deliberately no `advance_to`. Every pending call stores an absolute
     `fire_time`, computed from the global clock when the turn parked, so nothing
@@ -42,7 +48,10 @@ class AgentProxy:
     queue's ordering, which pops this component's entry first.
     """
 
+    kind: ClassVar[ComponentKind] = ComponentKind.AGENT_PROXY
+
     def __init__(self) -> None:
+        self.cid = 0
         self.pending: dict[int, Trajectory] = {}
         self._last_advanced: Trajectory | None = None
 
@@ -57,8 +66,22 @@ class AgentProxy:
         self.pending[traj.tid] = traj
         return True
 
-    def advance_one_event(self) -> AgentEvent | None:
-        """The earliest-firing pending call, or None if nothing is parked."""
+    @property
+    def has_speculation(self) -> bool:
+        """Whether a pending call has been handed to the queue and not yet
+        decided. Nothing was mutated to produce it, so taking it back is just
+        dropping the pointer."""
+        return self._last_advanced is not None
+
+    def speculate(self) -> AgentEvent | None:
+        """The earliest-firing pending call, or None if nothing is parked.
+
+        Idempotent while `pending` is unchanged, since every `fire_time` is an
+        absolute instant: re-asking returns the same call. A caller that has
+        just changed `pending` must `rollback` first, so that the answer it gets
+        is the new one rather than a reaffirmation of the old
+        (`Simulator._refresh_agent_proxy_event`).
+        """
         if not self.pending:
             self._last_advanced = None
             return None
@@ -66,18 +89,18 @@ class AgentProxy:
         self._last_advanced = traj
         return AgentEvent(t=traj.tool_wait.fire_time, tid=traj.tid)
 
-    def commit_last_event(self):
-        """The call `advance_one_event` last pointed at has actually fired:
-        remove it from `pending`, fold its output into the trajectory, and
-        return the resumed `Request`. Routing it onward is the caller's job.
+    def commit(self) -> Request:
+        """The call `speculate` last pointed at has actually fired: remove it
+        from `pending`, fold its output into the trajectory, and return the
+        resumed `Request`. Routing it onward is the caller's job.
         """
         traj = self._last_advanced
-        assert traj is not None, "commit_last_event() called with nothing advanced"
+        assert traj is not None, "commit() called with nothing speculated"
         del self.pending[traj.tid]
         traj.resume()
         self._last_advanced = None
         return traj.request
 
-    def undo_last_event(self) -> None:
-        """`advance_one_event` has no side effects to roll back."""
+    def rollback(self) -> None:
+        """`speculate` has no side effects to roll back."""
         self._last_advanced = None

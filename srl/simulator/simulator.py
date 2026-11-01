@@ -755,9 +755,9 @@ class Simulator:
         """Fold the tool call `AgentProxy` just committed into its trajectory's
         request and send it back to the router.
 
-        No argument: `AgentProxy.commit_last_event` already knows which
-        pending call it last advanced to -- `_run_engine` only calls this right
-        after confirming that component's queued event is the one that fired.
+        No argument: `AgentProxy.commit` already knows which pending call it
+        last speculated on -- `_run_engine` only calls this right after
+        confirming that component's queued event is the one that fired.
         `prompt_len` stays frozen (see `Trajectory.park_for_next_turn`'s
         docstring): the tool tokens and the next turn's budget both go into
         `generated`/`target_len` instead, which is what keeps every block this
@@ -765,7 +765,7 @@ class Simulator:
         `cancel()`/`abort_all()` call is needed: `_retire` already freed this
         request's KV with its hashes kept, when the turn ended.
         """
-        resumed = self.agent_proxy.commit_last_event()
+        resumed = self.agent_proxy.commit()
         self.router.enqueue([resumed], self.t)
 
     def _refresh_agent_proxy_event(self, queue: list[tuple[float, ComponentKind, int]]) -> None:
@@ -776,21 +776,21 @@ class Simulator:
         router, so it cannot invalidate any `RolloutInstance`'s or
         `TrainingSystem`'s speculation -- only `agent_proxy`'s own "nearest
         pending call" answer can have changed. Cheap even when nothing did:
-        `advance_one_event` is pure computation over however many calls are
-        currently pending, no undo log to roll back, so calling this
-        unconditionally after every `REQUEST_COMPLETE` costs one dict scan,
-        not a fleet-wide undo.
+        `speculate` is pure computation over however many calls are currently
+        pending, no undo log to roll back, so calling this unconditionally
+        after every `REQUEST_COMPLETE` costs one dict scan, not a fleet-wide
+        undo.
 
         The queue entry this may be superseding (if any) is left in `queue`
         rather than removed -- `heapq` cannot remove an arbitrary element
         cheaply. It becomes a stale duplicate, silently discarded when
         popped (see `_run_engine`'s agent-proxy branch): its time no longer
-        matches what `advance_one_event` currently reports.
+        matches what `speculate` currently reports.
         """
-        self.agent_proxy.undo_last_event()
-        event = self.agent_proxy.advance_one_event()
+        self.agent_proxy.rollback()
+        event = self.agent_proxy.speculate()
         if event is not None:
-            heapq.heappush(queue, (event.t, ComponentKind.AGENT_PROXY, 0))
+            heapq.heappush(queue, (event.t, self.agent_proxy.kind, self.agent_proxy.cid))
 
     def _drop_reason_for_complete(self, group: list[Request]) -> str:
         """Why a policy's `on_group_complete` refused this finished group.
@@ -1063,8 +1063,8 @@ class Simulator:
         meant to be running this call -- it does not (re-)start
         `self.training_system`, which happens once, in `_run_engine`, before
         the first seed. Every later reseed within that same `_run_engine`
-        call just re-asks it: `TrainingSystem.advance_one_event` always
-        returns the same fixed answer once started, so this is idempotent.
+        call just re-asks it: `TrainingSystem.speculate` always returns the
+        same fixed answer once started, so this is idempotent.
         `_undo_and_align` clears `queue` wholesale, so every reseed after
         that has to put all of this back.
         """
@@ -1078,12 +1078,15 @@ class Simulator:
                 events[inst.instance_id] = event
                 heapq.heappush(queue, (event.t, ComponentKind.ROLLOUT_INSTANCE, inst.instance_id))
         if deadline is not None:
-            train_event = self.training_system.advance_one_event()
+            train_event = self.training_system.speculate()
             if train_event is not None:
-                heapq.heappush(queue, (train_event.t, ComponentKind.TRAINING_SYSTEM, 0))
-        agent_event = self.agent_proxy.advance_one_event()
+                heapq.heappush(
+                    queue,
+                    (train_event.t, self.training_system.kind, self.training_system.cid),
+                )
+        agent_event = self.agent_proxy.speculate()
         if agent_event is not None:
-            heapq.heappush(queue, (agent_event.t, ComponentKind.AGENT_PROXY, 0))
+            heapq.heappush(queue, (agent_event.t, self.agent_proxy.kind, self.agent_proxy.cid))
 
     def _run_engine(
         self,
@@ -1100,10 +1103,10 @@ class Simulator:
         the single `self.agent_proxy` (`ComponentKind.AGENT_PROXY`). Only a
         rollout instance's entry carries a meaningful id: the other two are
         singletons, so their entries use a fixed placeholder id of 0. All three
-        share the same advance_one_event/commit_last_event/undo_last_event
-        shape, so the loop always
-        commits whichever has the earliest pending event and asks it (or, in the
-        broadcast cases below, every instance) to produce its next one.
+        implement `Component` (`component/base.py`): speculate, then commit or
+        roll back. So the loop always commits whichever has the earliest pending
+        event and asks it (or, in the broadcast cases below, every instance) to
+        produce its next one.
 
         Undo scope is deliberately not uniform across the three kinds:
         - An ordinary instance completion with nothing dispatchable: nobody else
@@ -1163,8 +1166,8 @@ class Simulator:
             # --- Training deadline reached: broadcast undo, commit, exit ---
             if kind is ComponentKind.TRAINING_SYSTEM:
                 self._undo_and_align(events, queue, deadline, force_align_t_local=True)
-                self.agent_proxy.undo_last_event()
-                self.training_system.commit_last_event()
+                self.agent_proxy.rollback()
+                self.training_system.commit()
                 self.telemetry.sync_all(self.instances)
                 break
 
@@ -1174,7 +1177,7 @@ class Simulator:
                 # refresh (`_refresh_agent_proxy_event`): heapq cannot remove an
                 # arbitrary element, so a superseded entry is just discarded
                 # once its time no longer matches the live answer.
-                current = self.agent_proxy.advance_one_event()
+                current = self.agent_proxy.speculate()
                 if current is None or current.t != t_event:
                     continue
                 # A tool call genuinely fired. Broadcast: the resumed request can

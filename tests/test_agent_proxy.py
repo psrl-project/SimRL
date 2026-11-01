@@ -1,9 +1,9 @@
 """Unit tests for `AgentProxy` in isolation -- no Simulator, no engine queue involved.
 
-Exercises exactly the "targeted undo" contract the plan depends on: advancing
-is pure (no snapshot needed), a competing commit elsewhere only ever needs
-`undo_last_event` + a fresh `advance_one_event` on this one component, never
-anything from a `RolloutInstance`.
+Exercises exactly the "targeted undo" contract the plan depends on: speculating
+is pure (no undo log needed), a competing commit elsewhere only ever needs
+`rollback` + a fresh `speculate` on this one component, never anything from a
+`RolloutInstance`.
 """
 
 from __future__ import annotations
@@ -11,7 +11,8 @@ from __future__ import annotations
 import pytest
 
 from srl.component.agent import AgentEvent, AgentProxy, Trajectory
-from srl.component.rollout.engine import Request
+from srl.component.base import Component
+from srl.component.rollout.engine import ComponentKind, Request
 from srl.workload.agentic import ToolTurn
 
 
@@ -21,6 +22,14 @@ def _traj(rid: int, tool_tokens: int, tool_latency: float, next_gen_len: int) ->
         request=req,
         pending_turns=[ToolTurn(tool_tokens=tool_tokens, tool_latency=tool_latency, next_gen_len=next_gen_len)],
     )
+
+
+class TestIsAComponent:
+    def test_identifies_itself_for_a_queue_entry(self):
+        proxy = AgentProxy()
+        assert isinstance(proxy, Component)
+        assert proxy.kind is ComponentKind.AGENT_PROXY
+        assert proxy.cid == 0
 
 
 class TestAddCall:
@@ -38,9 +47,9 @@ class TestAddCall:
         assert proxy.pending == {}
 
 
-class TestAdvanceOneEvent:
+class TestSpeculate:
     def test_empty_pending_returns_none(self):
-        assert AgentProxy().advance_one_event() is None
+        assert AgentProxy().speculate() is None
 
     def test_returns_the_earliest_of_several_pending_calls(self):
         proxy = AgentProxy()
@@ -48,61 +57,88 @@ class TestAdvanceOneEvent:
         b = _traj(rid=2, tool_tokens=1, tool_latency=0.05, next_gen_len=1)
         proxy.add_call(a, now=0.0)
         proxy.add_call(b, now=0.0)
-        event = proxy.advance_one_event()
+        event = proxy.speculate()
         assert event == AgentEvent(t=0.05, tid=2)
+
+    def test_re_asking_an_unchanged_proxy_returns_the_same_call(self):
+        """The idempotence `Component` requires: a loop that did not invalidate
+        this component may re-ask it and must get its outstanding answer back."""
+        proxy = AgentProxy()
+        proxy.add_call(_traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1), now=0.0)
+        assert proxy.speculate() == proxy.speculate()
+
+
+class TestHasSpeculation:
+    def test_false_until_something_is_speculated_and_false_again_after_commit(self):
+        proxy = AgentProxy()
+        assert not proxy.has_speculation
+        proxy.add_call(_traj(rid=1, tool_tokens=2, tool_latency=0.1, next_gen_len=6), now=0.0)
+        assert not proxy.has_speculation, "parking alone hands nothing to the queue"
+        proxy.speculate()
+        assert proxy.has_speculation
+        proxy.commit()
+        assert not proxy.has_speculation
+
+    def test_false_again_after_rollback(self):
+        proxy = AgentProxy()
+        proxy.add_call(_traj(rid=1, tool_tokens=2, tool_latency=0.1, next_gen_len=6), now=0.0)
+        proxy.speculate()
+        proxy.rollback()
+        assert not proxy.has_speculation
+        assert proxy.pending, "rollback drops the pointer, never the parked call itself"
 
 
 class TestTargetedUndo:
     """The exact scenario the plan's undo-scope table calls out: a competing
-    event elsewhere means this component's speculation gets undone and
-    re-advanced -- nothing more is needed, no RolloutInstance is involved."""
+    event elsewhere means this component's speculation gets rolled back and
+    re-speculated -- nothing more is needed, no RolloutInstance is involved."""
 
-    def test_undo_then_readvance_picks_up_a_newly_added_sooner_call(self):
+    def test_rollback_then_respeculate_picks_up_a_newly_added_sooner_call(self):
         proxy = AgentProxy()
         proxy.add_call(_traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1), now=0.0)
-        first = proxy.advance_one_event()
+        first = proxy.speculate()
         assert first.tid == 1
 
         # A park happens elsewhere in the fleet, adding a sooner call.
-        proxy.undo_last_event()
+        proxy.rollback()
         proxy.add_call(_traj(rid=2, tool_tokens=1, tool_latency=0.01, next_gen_len=1), now=0.0)
-        second = proxy.advance_one_event()
+        second = proxy.speculate()
         assert second == AgentEvent(t=0.01, tid=2)
 
-    def test_undo_without_a_prior_advance_is_a_harmless_noop(self):
-        AgentProxy().undo_last_event()  # must not raise
+    def test_rollback_without_a_prior_speculate_is_a_harmless_noop(self):
+        AgentProxy().rollback()  # must not raise
 
 
-class TestCommitLastEvent:
-    def test_resumes_the_advanced_trajectory_and_removes_it_from_pending(self):
+class TestCommit:
+    def test_resumes_the_speculated_trajectory_and_removes_it_from_pending(self):
         proxy = AgentProxy()
         traj = _traj(rid=1, tool_tokens=2, tool_latency=0.1, next_gen_len=6)
         proxy.add_call(traj, now=0.0)
-        proxy.advance_one_event()
+        proxy.speculate()
 
-        resumed = proxy.commit_last_event()
+        resumed = proxy.commit()
 
         assert resumed is traj.request
         assert resumed.generated == 2
         assert resumed.target_len == 4 + 2 + 6
         assert proxy.pending == {}
 
-    def test_only_commits_the_one_that_was_actually_advanced(self):
+    def test_only_commits_the_one_that_was_actually_speculated(self):
         proxy = AgentProxy()
         a = _traj(rid=1, tool_tokens=1, tool_latency=0.10, next_gen_len=1)
         b = _traj(rid=2, tool_tokens=1, tool_latency=0.05, next_gen_len=1)
         proxy.add_call(a, now=0.0)
         proxy.add_call(b, now=0.0)
-        proxy.advance_one_event()  # picks b (earlier)
+        proxy.speculate()  # picks b (earlier)
 
-        resumed = proxy.commit_last_event()
+        resumed = proxy.commit()
 
         assert resumed.rid == 2
         assert proxy.pending == {1: a}
 
-    def test_commit_without_a_prior_advance_asserts(self):
+    def test_commit_without_a_prior_speculate_asserts(self):
         with pytest.raises(AssertionError):
-            AgentProxy().commit_last_event()
+            AgentProxy().commit()
 
 
 class TestHasNoAdvanceTo:

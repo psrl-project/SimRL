@@ -121,14 +121,14 @@ class TestTargetedRefreshFixesStaleness:
         )
 
         resume_log = []
-        orig_commit = sim.agent_proxy.commit_last_event
+        orig_commit = sim.agent_proxy.commit
 
         def traced_commit():
             req = orig_commit()
             resume_log.append((sim.t, req.rid))
             return req
 
-        sim.agent_proxy.commit_last_event = traced_commit
+        sim.agent_proxy.commit = traced_commit
 
         sim.run()
 
@@ -144,7 +144,7 @@ class TestTrainingBroadcastsToAgentProxy:
     def test_training_undoes_agent_proxy_and_the_pending_call_survives(self):
         """Group 0 parks with a tool_latency long enough to still be pending
         when groups 1 and 2 alone satisfy the training batch. Training's
-        broadcast must call `agent_proxy.undo_last_event` too (not just every
+        broadcast must call `agent_proxy.rollback` too (not just every
         instance's), and the still-pending call must survive into the next
         `_run_engine` call rather than being lost or incorrectly resolved.
         """
@@ -167,17 +167,17 @@ class TestTrainingBroadcastsToAgentProxy:
         )
 
         undo_calls = []
-        orig_undo = sim.agent_proxy.undo_last_event
+        orig_undo = sim.agent_proxy.rollback
 
         def traced_undo():
             undo_calls.append(sim.t)
             return orig_undo()
 
-        sim.agent_proxy.undo_last_event = traced_undo
+        sim.agent_proxy.rollback = traced_undo
 
         result = sim.run()
 
-        assert undo_calls, "training must call agent_proxy.undo_last_event at least once"
+        assert undo_calls, "training must call agent_proxy.rollback at least once"
         assert 0 in sim.agent_proxy.pending, (
             "the still-parked trajectory must survive training's broadcast undo"
         )
@@ -248,14 +248,14 @@ class TestBatchedPathBoundsAgainstAgentProxy:
         sim._park_for_tool_call = traced_park
 
         resume_log = []
-        orig_commit = sim.agent_proxy.commit_last_event
+        orig_commit = sim.agent_proxy.commit
 
         def traced_commit():
             req = orig_commit()
             resume_log.append(sim.t)
             return req
 
-        sim.agent_proxy.commit_last_event = traced_commit
+        sim.agent_proxy.commit = traced_commit
 
         sim.run()
 
