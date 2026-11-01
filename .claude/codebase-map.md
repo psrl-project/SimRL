@@ -74,6 +74,7 @@ srl/
 │   │   └── proxy.py             # AgentProxy, AgentEvent: the shared-queue participant owning parked turns
 │   ├── recompute/cost.py    # Fixed, Analytical, TrainingForward recompute models
 │   ├── rollout/
+│   │   ├── backend.py        # RolloutBackend protocol, build_rollout_fleet (one place a fleet is built)
 │   │   ├── engine/           # The Python engine
 │   │   │   ├── request.py       # Request, Segment, ReqStatus (shared vocabulary)
 │   │   │   ├── instance.py      # PythonRolloutInstance: continuous batching, KV, preemption

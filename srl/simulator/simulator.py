@@ -15,11 +15,10 @@ from tqdm import tqdm
 
 from ..component.agent import AgentProxy, Trajectory
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
-from ..component.rollout.engine import ComponentKind, EngineEvent, PythonRolloutInstance, ReqStatus, Request
+from ..component.rollout.backend import RolloutBackend, build_rollout_fleet
+from ..component.rollout.engine import ComponentKind, EngineEvent, ReqStatus, Request
 from ..component.rollout.engine.eviction import build_eviction
-from ..component.rollout.engine.eviction.strategy import EVICTION_REGISTRY
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
-from ..component.rollout.router.strategy import STRATEGY_REGISTRY
 from ..component.sync.cost import FixedSyncCost, SyncCostModel
 from ..component.training import TrainingSystem
 from ..cost.rollout import RolloutCostModel
@@ -110,7 +109,6 @@ class Simulator:
         self.cfg = cfg
         # instance id -> whether `_batches_iterations` allows batching
         self._iteration_batching: dict[int, bool] = {}
-        self._backend = backend
         self.training_cost = training_cost or TrainingCostModel(
             FixedTrainingLatency(1.0),
             FixedTrainingMemory(0),
@@ -127,56 +125,14 @@ class Simulator:
         # loop always has one, so an aligned run must pass one explicitly.
         self.recompute_cost = recompute_cost or FixedRecomputeCost(0.0)
 
-        if self._backend not in _BACKENDS:
-            raise ValueError(f"Unknown backend {self._backend!r}. Available: {list(_BACKENDS)}.")
-        python_only = _python_engine_only_components(cfg)
-        if self._backend == "cpp" and python_only:
-            raise ValueError(
-                f"{', '.join(python_only)} need Python request state the C++ engine does not "
-                "carry. Use backend 'native' or 'auto'."
-            )
-        if self._backend == "auto":
-            try:
-                from srl._engine_cpp import CppRolloutInstance  # noqa: F401
+        self.instances: list[RolloutBackend]
+        """The rollout fleet, in whichever engine implementation `backend` resolved to.
 
-                self._backend = "native" if python_only else "cpp"
-            except ImportError:
-                self._backend = "native"
-
-        if self._backend == "cpp":
-            self._Request = _cpp_request_class()
-            cpp_cost = _make_cpp_cost(rollout_cost)
-            self.instances: list[PythonRolloutInstance] = []
-            for i in range(cfg.n_instances):
-                self.instances.append(
-                    _make_cpp_instance(
-                        cpp_cost, cfg, instance_id=i,
-                    )
-                )
-        else:
-            self._Request = Request
-            self.instances: list[PythonRolloutInstance] = []
-            if cfg.dynamic_parallel is None:
-                for i in range(cfg.n_instances):
-                    self.instances.append(
-                        PythonRolloutInstance(
-                            rollout_cost,
-                            token_budget=cfg.token_budget,
-                            kv_blocks=cfg.kv_blocks,
-                            block_size=cfg.block_size,
-                            max_running=cfg.max_concurrent,
-                            max_concurrency=cfg.max_concurrency,
-                            instance_id=i,
-                            reject_if_kv_full=cfg.reject_if_kv_full,
-                            reject_if_waiting=cfg.reject_if_waiting,
-                            reject_if_running_full=cfg.reject_if_running_full,
-                            enable_prefix_caching=cfg.enable_prefix_caching,
-                            eviction=build_eviction(cfg.eviction_strategy),
-                        )
-                    )
-            # Else: left empty. `SlotFleet` builds every slot's instance below, once `self.router`
-            # exists for it to rebind -- building a placeholder fleet here and discarding it would
-            # cost a full instance construction pass for nothing.
+        Empty while `cfg.dynamic_parallel` is set, until `SlotFleet` replaces it below.
+        """
+        self.instances, self._Request, self._backend = build_rollout_fleet(
+            cfg, rollout_cost, backend
+        )
 
         self.router = Router(
             strategy=build_strategy(cfg.routing_strategy, **cfg.routing_strategy_args),
@@ -1488,68 +1444,3 @@ class Simulator:
             staleness_horizon=self.cfg.staleness_horizon,
         )
 
-
-# --- C++ backend helpers ---
-
-_BACKENDS = ("auto", "native", "cpp")
-
-
-def _python_engine_only_components(cfg: SimConfig) -> list[str]:
-    """Names of the configured router strategy, eviction, and fleet shape that need the Python
-    engine."""
-    registered = (
-        (STRATEGY_REGISTRY, cfg.routing_strategy),
-        (EVICTION_REGISTRY, cfg.eviction_strategy),
-    )
-    names = [
-        name
-        for registry, name in registered
-        if getattr(registry.get(name), "python_engine_only", False)
-    ]
-    if cfg.dynamic_parallel is not None:
-        # SlotFleet builds plain PythonRolloutInstance objects and reshapes them with Python-side
-        # abort/requeue bookkeeping; the C++ engine has no equivalent.
-        names.append("dynamic_parallel")
-    return names
-
-
-
-def _cpp_request_class() -> type:
-    """Return the CppRequest class for use as a Request factory."""
-    from srl._engine_cpp import CppRequest
-
-    return CppRequest
-
-
-def _make_cpp_cost(py_cost: RolloutCostModel):
-    """
-    Wrap a Python cost model so the C++ engine can call it.
-
-    Every model goes through the same trampoline into the Python object. A model that
-    publishes `cpp_term_spec` is served from C++-side term memos and is called only on a miss.
-    """
-    from srl._engine_cpp import PyWrappedCostModel
-
-    return PyWrappedCostModel(py_cost)
-
-
-def _make_cpp_instance(cpp_cost, cfg: SimConfig, instance_id: int):
-    """Build a CppRolloutInstance with the same parameters as the Python path."""
-    from srl._engine_cpp import CppRolloutInstance
-
-    inst = CppRolloutInstance(
-        cost=cpp_cost,
-        token_budget=cfg.token_budget,
-        kv_blocks=cfg.kv_blocks,
-        block_size=cfg.block_size,
-        max_running=-1 if cfg.max_concurrent is None else cfg.max_concurrent,
-        max_concurrency=-1 if cfg.max_concurrency is None else cfg.max_concurrency,
-        instance_id=instance_id,
-        reject_if_kv_full=cfg.reject_if_kv_full,
-        reject_if_waiting=cfg.reject_if_waiting,
-        reject_if_running_full=cfg.reject_if_running_full,
-        enable_prefix_caching=cfg.enable_prefix_caching,
-    )
-    # The same strategy object the native path builds, so both engines consult one `select`.
-    inst.set_eviction(build_eviction(cfg.eviction_strategy))
-    return inst

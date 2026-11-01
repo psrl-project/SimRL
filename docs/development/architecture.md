@@ -43,6 +43,7 @@ srl/
 │   │                            (proxy.py): multi-turn tool-call park/resume, see below
 │   ├── recompute/cost.py        Log-prob recomputation cost models
 │   ├── rollout/
+│   │   ├── backend.py           RolloutBackend (the face both engines share), build_rollout_fleet
 │   │   ├── engine/              Request, PythonRolloutInstance, events, KV pool, eviction, undo
 │   │   │   ├── request.py       Request, Segment, ReqStatus (the shared vocabulary)
 │   │   │   ├── instance.py      PythonRolloutInstance: continuous batching, KV, preemption
@@ -413,7 +414,7 @@ It is wired into `Simulator`, not a separate harness. When `cfg.dynamic_parallel
 (`self.instances = self._dynamic_fleet.instances`), and `_run_engine` calls `_maybe_reshape()`
 after every batch-ending completion. `n_instances` is ignored once `dynamic_parallel` is set;
 instance count then comes from the slot table. `dynamic_parallel` is one of the names
-`_python_engine_only_components` returns, alongside any router strategy or eviction that declares
+`python_engine_only_components` returns, alongside any router strategy or eviction that declares
 itself `python_engine_only`: on `backend="auto"` this resolves to `native`, and `backend="cpp"`
 raises outright, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
 with Python-side bookkeeping the C++ engine has no equivalent for.

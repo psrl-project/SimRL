@@ -7,7 +7,7 @@ class owns:
 - the four stream schemas (`instance/*`, `rollout_step`, `train`, `request`),
 - the small amount of bookkeeping needed to log *committed* state only (a
   de-dup key per instance, and a flush cursor into
-  `PythonRolloutInstance.step_stats`), and
+  `RolloutBackend.step_stats`), and
 - the on/off switch: when disabled (`store=None` or `enabled=False`), every
   method below is a no-op and nothing touches disk.
 
@@ -23,25 +23,9 @@ from typing import TYPE_CHECKING
 from .store import JsonlStore
 
 if TYPE_CHECKING:
-    from ..component.rollout.engine import PythonRolloutInstance, Request
+    from ..component.rollout.backend import RolloutBackend
+    from ..component.rollout.engine import Request
     from ..component.rollout.router import Router
-
-
-def _n_running(inst: "PythonRolloutInstance") -> int:
-    """
-    Count running requests without converting the engine's container.
-
-    On the C++ backend `inst.running` builds a whole Python list per read, so its size
-    query `n_running` is used instead. A native instance has no such property.
-    """
-    count = getattr(inst, "n_running", None)
-    return len(inst.running) if count is None else int(count)
-
-
-def _n_waiting(inst: "PythonRolloutInstance") -> int:
-    """Count waiting requests without converting the engine's container."""
-    count = getattr(inst, "n_waiting", None)
-    return len(inst.waiting) if count is None else int(count)
 
 
 class SimTelemetry:
@@ -90,7 +74,7 @@ class SimTelemetry:
         """
         return self.store is None or self.store.excluded(stream)
 
-    def emit_instance(self, inst: PythonRolloutInstance) -> None:
+    def emit_instance(self, inst: RolloutBackend) -> None:
         """Log one occupancy sample for `inst`, skipping exact duplicates."""
         if self._suppressed(f"instance/{inst.instance_id}"):
             return
@@ -123,7 +107,7 @@ class SimTelemetry:
             waiting_len=waiting_len,
         )
 
-    def emit_instance_all(self, instances: Iterable[PythonRolloutInstance]) -> None:
+    def emit_instance_all(self, instances: Iterable[RolloutBackend]) -> None:
         for inst in instances:
             self.emit_instance(inst)
 
@@ -133,7 +117,7 @@ class SimTelemetry:
         self,
         t: float,
         router: "Router",
-        instances: Iterable[PythonRolloutInstance],
+        instances: Iterable[RolloutBackend],
     ) -> None:
         """Log one router queue-depth sample, skipping exact duplicates.
 
@@ -150,7 +134,9 @@ class SimTelemetry:
             return
         queue_len = router.queue_len
         queue_by_version = router.queue_depths
-        running = sum(_n_running(inst) + _n_waiting(inst) for inst in instances)
+        # Scalars, not `running`/`waiting`: reading either builds a whole Python list
+        # per instance on the C++ backend, and this runs once per committed event.
+        running = sum(inst.n_running + inst.n_waiting for inst in instances)
         key = (t, queue_len, tuple(queue_by_version.items()), running)
         if self._last_gateway_key == key:
             return
@@ -171,12 +157,12 @@ class SimTelemetry:
 
     # --- rollout steps ("rollout_step" stream) --------------------------
 
-    def flush_rollout_step(self, inst: PythonRolloutInstance, upto: int | None = None) -> None:
+    def flush_rollout_step(self, inst: RolloutBackend, upto: int | None = None) -> None:
         """
         Append any `inst.step_stats` entries committed since the last flush.
 
         Args:
-            inst (PythonRolloutInstance): The instance to flush.
+            inst (RolloutBackend): The instance to flush.
             upto (int | None): Flush only rows before this index. After a batch of committed
                 events, the trailing row belongs to a still speculative event that may yet
                 be undone.
@@ -209,7 +195,7 @@ class SimTelemetry:
             )
         self._stats_cursor[inst.instance_id] = total
 
-    def sync(self, inst: PythonRolloutInstance, stats_upto: int | None = None) -> None:
+    def sync(self, inst: RolloutBackend, stats_upto: int | None = None) -> None:
         """Emit committed occupancy + step telemetry for one instance."""
         self.emit_instance(inst)
         self.flush_rollout_step(inst, upto=stats_upto)
@@ -218,7 +204,7 @@ class SimTelemetry:
         """Return whether per-instance occupancy samples are switched off for `instance_id`."""
         return self._suppressed(f"instance/{instance_id}")
 
-    def sync_all(self, instances: Iterable[PythonRolloutInstance]) -> None:
+    def sync_all(self, instances: Iterable[RolloutBackend]) -> None:
         for inst in instances:
             self.sync(inst)
 

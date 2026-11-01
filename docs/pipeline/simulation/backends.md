@@ -4,7 +4,10 @@ The rollout engine exists twice. The Python engine is the reference and the only
 every feature is implemented. The C++ engine is a port of the same event loop, request
 model and KV pool, built as a pybind11 extension for speed. Everything above the engine
 (simulator, router, policy, forecast, telemetry) is Python and shared, so a backend is a
-choice of how `PythonRolloutInstance` and `Request` are implemented, not a different simulator.
+choice of how one interface is implemented, not a different simulator. That interface is
+`RolloutBackend` (`srl/component/rollout/backend.py`), which is also the one place a fleet
+is built: `build_rollout_fleet` resolves `"auto"`, refuses `"cpp"` for a configuration the
+C++ engine cannot serve, and hides the two engines' construction differences.
 
 | | Python engine | C++ engine |
 |---|---|---|
@@ -51,7 +54,7 @@ the Python engine instead of trying the extension:
   `inventory_deadline` reads, through the forecast pipeline (`srl/forecast/lanes.py`) the two
   strategies share.
 - A fleet shape can trigger the same gate without naming a strategy or eviction object at
-  all: `Simulator._python_engine_only_components` (`srl/simulator/simulator.py`) appends the
+  all: `python_engine_only_components` (`srl/component/rollout/backend.py`) appends the
   literal string `"dynamic_parallel"` to the same list whenever `cfg.dynamic_parallel is not
   None`, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
   with Python-side abort/requeue bookkeeping the C++ engine has no equivalent for.

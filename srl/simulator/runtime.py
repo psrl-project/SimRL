@@ -13,10 +13,11 @@ from typing import TYPE_CHECKING
 
 from psrl.workers.ps.staleness import InventorySnapshot
 
-from ..component.rollout.engine import PythonRolloutInstance, Request, TrajView
+from ..component.rollout.engine import Request, TrajView
 from ..forecast import InstanceState, TrainState
 
 if TYPE_CHECKING:
+    from ..component.rollout.backend import RolloutBackend
     from .simulator import Simulator
 
 
@@ -116,7 +117,7 @@ class SchedulingRuntime:
     # --- fleet and queue views -----------------------------------------
 
     @property
-    def instances(self) -> list[PythonRolloutInstance]:
+    def instances(self) -> list[RolloutBackend]:
         return list(self._sim.instances)
 
     @property
@@ -158,7 +159,7 @@ class SchedulingRuntime:
 
     def instance_state(
         self,
-        inst: PythonRolloutInstance,
+        inst: RolloutBackend,
         remaining_fn: Callable[[TrajView], float],
     ) -> InstanceState:
         """Project `inst` into the forecast's read-only `InstanceState`."""

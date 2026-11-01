@@ -6,7 +6,7 @@ without consuming policy inventory. That is what makes router queue depth a
 signal rather than a constant zero.
 
 **When dispatch runs.** A dispatch attempt can only succeed if KV capacity was
-released, because `PythonRolloutInstance.add_request`'s binding gate is a block count
+released, because `RolloutBackend.add_request`'s binding gate is a block count
 and nothing else in the attempt varies with time. Capacity is released in
 exactly three places, all of them already event boundaries: a request retiring
 (`REQUEST_COMPLETE`), a preemption freeing its victim, and a weight update
@@ -24,9 +24,9 @@ analogue.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-from ..engine import InstanceView, PythonRolloutInstance, Request, blocks_for, traj_view
+from ..engine import InstanceView, Request, traj_view
 from .request_queue import RouterQueue, SortKey
 from .strategy import (
     RoutingContext,
@@ -36,13 +36,16 @@ from .strategy import (
     select_with_context,
 )
 
+if TYPE_CHECKING:
+    from ..backend import RolloutBackend
+
 
 @dataclass
 class AdmissionGate:
     """Which instances may be offered a request at all.
 
     Mirrors SMG's `admission_reject_reason`. This decides *eligibility* only.
-    `PythonRolloutInstance.add_request` stays the authority on whether the request
+    `RolloutBackend.add_request` stays the authority on whether the request
     actually fits, and is not duplicated here: two places deciding admission is
     how the two drift apart.
     """
@@ -84,7 +87,7 @@ class Router:
     def __init__(
         self,
         strategy: RoutingStrategy,
-        instances: list[PythonRolloutInstance],
+        instances: list[RolloutBackend],
         gate: AdmissionGate | None = None,
         sort_key: SortKey = SortKey.SMALL_ID,
         enable_group_sticky: bool = False,
@@ -197,14 +200,14 @@ class Router:
 
     # --- dispatch --------------------------------------------------------
 
-    def _active_instances(self) -> list[PythonRolloutInstance]:
+    def _active_instances(self) -> list[RolloutBackend]:
         """Instances a placement or context build may consider: every instance when `awake`
         is unset, or only the awake subset when a `SlotFleet` has narrowed it."""
         if self.awake is None:
             return self.instances
         return [inst for inst in self.instances if inst.instance_id in self.awake]
 
-    def _view(self, inst: PythonRolloutInstance) -> InstanceView:
+    def _view(self, inst: RolloutBackend) -> InstanceView:
         load = inst.get_load()
         return InstanceView(
             instance_id=load.instance_id,
