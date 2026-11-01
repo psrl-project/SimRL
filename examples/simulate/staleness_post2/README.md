@@ -30,34 +30,55 @@ never sampled leaves no row, so a sampler that filters without cancelling
 reports no waste for work it has abandoned. Count generated-and-never-used
 tokens separately when comparing such a sampler with one that cancels.
 
-## The NeMo-RL ladder: L1, then L3, then L2
+## The NeMo-RL ladder: L1, then L3, and L2 only confounded
+
+The ablation runs inside NeMo-RL because the cross-framework pairings that look
+like single-layer ablations are not. AReaL's L1 is a cumulative bucket coupled
+to training progress (`accepted` never decrements); TRL's is a flat concurrency
+cap (`buffered` is released when generation finishes). These are different
+mechanism classes, so an AReaL-versus-TRL difference cannot be attributed to
+TRL's L3. ROLL's L1 is algebraically AReaL's, not TRL's, so ROLL-versus-TRL is
+not an L2 ablation either. Inside NeMo-RL, `_gate_window()` returns
+`max_staleness_versions` for every sampler except `in_order`, so the three
+samplers below share one admission implementation. That removes the L1
+confound, and it separates L3 cleanly. It does not separate L2, for the reason
+given under the table.
 
 `ready_first`, `weight_fifo` and `windowed` share `_gate_window()`, so their
 admission is the same. `ready_first` adds nothing (L1 alone); `weight_fifo`
-adds an L3 version filter at sampling; `windowed` adds an L2 cancel at publish
-on top of that. Each ran 1280 trajectories over 10 versions.
+adds an L3 version filter at sampling; `windowed` adds an L2 cancel at publish.
+Each ran 1280 trajectories over 10 versions.
 
 | knob | ready_first S / eff | weight_fifo S / eff | windowed S / eff | L3 marginal (wf / rf) | L2 marginal (w / wf) |
 |---|---|---|---|---|---|
 | 1 | 0 / 1403 | 0 / 1403 | 0 / 1403 | 1.000 | 1.000 |
-| 2 | 3 / 1945 | 2 / 1844 | 2 / 1844 | 0.948 | 1.000 |
-| 3 | 4 / 1808 | 3 / 1695 | 3 / 1722 | 0.938 | 1.016 |
-| 4 | 6 / 1812 | 4 / 1718 | 4 / 1719 | 0.948 | 1.001 |
-| 5 | 6 / 1833 | 5 / 1715 | 5 / 1731 | 0.936 | 1.010 |
+| 2 | 3 / 1945 | 1 / 1825 | 2 / 1844 | 0.938 | 1.011 |
+| 3 | 4 / 1808 | 2 / 1748 | 3 / 1722 | 0.967 | 0.985 |
+| 4 | 6 / 1812 | 3 / 1760 | 4 / 1719 | 0.971 | 0.977 |
+| 5 | 6 / 1833 | 4 / 1764 | 5 / 1731 | 0.962 | 0.982 |
 
 S is the achieved maximum staleness; eff is effective throughput in tokens/s.
+`windowed` wastes 5.6, 7.7, 6.7 and 5.9 percent at knobs 2 to 5; the other two
+waste 0.0 percent.
 
-- L3 buys the bound: it lowers achieved staleness by 1 to 2 versions at
-  every knob above 1, at a 5 to 6 percent throughput cost at equal knob.
-- L2 buys no bound. Achieved staleness is identical with and without it,
-  because the L3 filter already keeps stale groups out of every batch.
-- `weight_fifo` reports 0.0 percent waste at every knob. That is the
-  accounting, not the absence of discards. At knob 2 its consumed tokens
-  (12,629,806) and span (6848 s) equal `windowed`'s exactly, and the tokens in
-  groups it left below the sampling floor (754,010) equal the tokens
-  `windowed` drops (754,010). Counting those, `weight_fifo` discards 5.6, 8.6,
-  6.2 and 6.2 percent at knobs 2 to 5, against `windowed`'s 5.6, 7.7, 6.7 and
-  5.9 percent.
+- L3 is cleanly attributable. `weight_fifo` differs from `ready_first` by the
+  version filter alone as far as anything fires here. Adding it lowers achieved
+  staleness from 3, 4, 6, 6 to 1, 2, 3, 4 at knobs 2 to 5, two to three
+  versions, for 3 to 6 percent of effective throughput at equal knob.
+- L2 is not isolable by this ladder. `windowed` lands one version staler than
+  `weight_fifo` at every knob and pays 5.6 to 7.7 percent waste, the opposite
+  of what adding a publish-time cancel alone would predict. The two samplers
+  differ in selection discipline (`windowed` backfills across versions,
+  `weight_fifo` selects the single oldest in-window version and waits) and in
+  cancel scope (`windowed` cancels running and ready groups, `weight_fifo` only
+  ready ones), so their difference confounds two layers. The L2 marginal column
+  is that confounded ratio, not an L2 effect. Splitting it needs a hybrid arm
+  that varies one of the two with the other held fixed; the sweep has none.
+- `weight_fifo`'s eviction of ready groups below the floor is modelled but
+  inert in this regime: zero `drop` rows at every knob, so its 0.0 percent
+  waste is a property of this workload, not of the design. Exceedance counts
+  are unchanged; `weight_fifo` is still 0 of 5 and now sits below its own cap
+  at every knob.
 
 ## What loosening an L1-only quota does
 
