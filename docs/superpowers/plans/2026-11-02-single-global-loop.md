@@ -385,8 +385,8 @@ E5 / E7(交接与 tool call 返回)**从来没有进过逐字节闸门**,而阶�
    造 request(rid 计数器、workload、`_Request` 类)又做记账。拆成"造一组 request"和"把它交给
    inventory 与 router"两步,协作者数会掉下来 —— 但要**先量**,别又拆出一个需要 16 个东西的类。
 
-2. **"E7 不 stage"** 仍挂着。`_resume_from_tool_call()` 之后还 `_stage()`,而解释文档 §7 说
-   tool call 返回没理由去放新数据集 group。它会改 `inflight`、配额、队列内容,所以要单独量 diff。
+2. ~~**"E7 不 stage"** 仍挂着。~~ **完成(`7a94a1c`)。** 量完发现那次 stage 是死代码:
+   274 次调用、六个配置,手上有配额 0 次。模拟结果完全不变。
 
 3. **`maybe_reshape` 只在 E6 调用**,而 E8 的 publish 才是舰队最可能出现空闲实例的时刻。
    值得量,没量之前不要扩大调用点。
