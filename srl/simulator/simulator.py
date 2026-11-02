@@ -1149,8 +1149,18 @@ class Simulator:
                 self._invalidate_fleet(queue, t_event, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 self._resume_from_tool_call()
-                if not self._stage():
-                    self._dispatch_router()
+                # Dispatch, but do not stage. A returning tool call is not an
+                # admission trigger: it hands back work that was admitted long
+                # ago, so there is no reason for it to pull new groups off the
+                # dataset. The call that used to be here could not do anything
+                # anyway -- `_stage` drains the ingress credit to zero every
+                # time it runs, every grant is followed by a completion event
+                # that drains it, and completions vastly outnumber tool-call
+                # returns. Measured over 274 of these across six
+                # configurations, one of them with twelve real drops granting
+                # replacement credit: the credit was available zero times and
+                # nothing was ever staged.
+                self._dispatch_router()
                 self._seed_events(queue)
                 continue
 

@@ -156,11 +156,16 @@ def trace(name: str, out: Path) -> None:
 
     def note(kind: str, detail: str) -> None:
         n[0] += 1
-        # `repr`, not a fixed precision. `%.9f` once hid a real divergence:
-        # a deadline that moved in the last two digits (float addition is not
+        # No sequence number. It used to carry one, which made every diff
+        # cascade: removing 16 observations renumbered every line after them
+        # and reported a 34-line change as 1792. `diff` already gives the
+        # position from the file's own line numbers.
+        #
+        # `repr`, not a fixed precision. `%.9f` once hid a real divergence: a
+        # deadline that moved in the last two digits (float addition is not
         # associative) printed identically at nine decimals, so three traces
         # agreed while the telemetry md5s did not.
-        log.append(f"{n[0]:07d} t={sim.t!r} {kind} {detail}")
+        log.append(f"t={sim.t!r} {kind} {detail}")
 
     # --- the shared queue's pops: the event order itself ---
     import srl.simulator.simulator as simmod
@@ -228,7 +233,7 @@ def trace(name: str, out: Path) -> None:
     log.append(
         f"RESULT livelocked={result.livelocked} consumed={len(result.consumed)} "
         f"dropped={len(result.dropped)} t={sim.t!r} "
-        f"train_version={sim.train_version} n_events={n[0]}"
+        f"train_version={sim.train_version} n_observations={n[0]}"
     )
     out.write_text("\n".join(log) + "\n")
     print(f"{name}: {n[0]} traced points -> {out}")
