@@ -388,8 +388,26 @@ E5 / E7(交接与 tool call 返回)**从来没有进过逐字节闸门**,而阶�
 2. ~~**"E7 不 stage"** 仍挂着。~~ **完成(`7a94a1c`)。** 量完发现那次 stage 是死代码:
    274 次调用、六个配置,手上有配额 0 次。模拟结果完全不变。
 
-3. **`maybe_reshape` 只在 E6 调用**,而 E8 的 publish 才是舰队最可能出现空闲实例的时刻。
-   值得量,没量之前不要扩大调用点。
+3. ~~**`maybe_reshape` 只在 E6 调用**,而 E8 的 publish 才是舰队最可能出现空闲实例的时刻。~~
+   **量完了,不该加。** 观察是对的,结论反了。
+
+   `abort` 模式下 publish 会 abort 掉所有请求,所以那一刻舰队**必然是空的** —— 但那个"空"是
+   权重更新自己造出来的,不是低负载的信号。加一次 reshape 就会:
+
+   | | 基线 | 加了 publish 时 reshape |
+   |---|---|---|
+   | 模拟耗时 t | **4.015** | **37.723**(9 倍) |
+   | reshape 成功次数 | 0 | 7(来回抖动) |
+   | 结束时 awake | 两个 TP1 槽 | 一个 TP2 槽 |
+
+   机制很直接:**abort 排空 → reshape 看到 residents=0 → 合并成一半容量 → 紧接着整个被 abort 的
+   积压被放到那一半容量上 → 负载回来后又拆开。** 这正是 planner 自己 docstring 里警告的那种抖动
+   ("equal or lower thresholds thrash every reshape")。
+
+   `in_place` 模式是另一回事:那里 publish 不 abort,量的结果是**完全相同的输出**
+   (consumed=24 / t=9.871 / awake_end 一样),只是多调了 8 次 planner —— 一次无害的冗余。
+
+   所以:不兼容 `abort` 这种主流配置,在 `in_place` 下没用。不加。
 
 4. **agentic 没有标定锚点。** `extract_agentic_workload_trace` 没有生产调用者,所以 agentic 侧
    没有"模拟 vs 真实"的对照 —— psrl/verl 那两个标定 run 在 agentic 上是空缺的。注意那个文件
