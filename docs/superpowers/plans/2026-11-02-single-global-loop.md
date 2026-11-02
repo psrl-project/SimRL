@@ -41,7 +41,7 @@ bash outputs/refactor-baseline/gate.sh <step-name>
 
 ---
 
-## 第 1 步:`Trajectory` 自己回答"还有下一拍吗"(D9)
+## 第 1 步:`Trajectory` 自己回答"还有下一拍吗"(D9)—— 完成(`e2bb507` + `ebad83a`)
 
 最小的一步,不动控制流。
 
@@ -113,7 +113,7 @@ bash outputs/refactor-baseline/gate.sh <step-name>
 
 ---
 
-## 第 2 步:给 admission 的两半命名(D8)
+## 第 2 步:给 admission 的两半命名(D8)—— 完成(`d28b127`)
 
 1. **D8 的字面形式会改变放置顺序,不能那么做。** spec 写的是两个入口:
    `router.admit(group, t)` 和 `router.place(reqs, t)`。
@@ -143,7 +143,7 @@ bash outputs/refactor-baseline/gate.sh <step-name>
 
 ---
 
-## 第 3 步:提出 `_consume_batch`,**不**现在拆模块(D10 推迟)
+## 第 3 步:提出 `_consume_batch` —— 完成(`d28b127`);D10 后来也拆了(`6a8ae96`)
 
 ### 为什么推迟拆模块
 
@@ -173,7 +173,7 @@ _consume_batch(batch)   # 从 ready_groups / ready 摘掉、ledger.drop、释放
 
 ---
 
-## 第 4 步:单一全局循环(D7)
+## 第 4 步:单一全局循环(D7)—— 训练那一半完成(`714d9be`),循环那一半不做
 
 风险集中在这里,所以再拆三小步。
 
@@ -335,9 +335,85 @@ E5 / E7(交接与 tool call 返回)**从来没有进过逐字节闸门**,而阶�
 - `tests/test_engine_queue_invariant.py` 全部继续过,包括那两个 discard 测试。
 - 第 4c 步之后,**`SimResult.livelocked` 要和基线逐配置比对**,不只比 telemetry。
 
-## 做完之后
+## 最终账
 
-spec 的 "Out of scope" 里还留着四处 router 热路径开销(`_candidates` 先建全部 `InstanceView`
-再收窄、`committed_blocks()` 每次放置每个实例一次求和、`dispatch` 每放置一次重启版本扫描、
-`RouterQueue.remove_one` 的 O(layer) + heapify)。那些要先测量再动,不属于这一阶段;唯一可证
-等价的是把 `InstanceView` 的两个 block 计数改成惰性。
+| Commit | 内容 |
+|---|---|
+| `0f9276b` | 这份 plan,并否掉 D8 字面形式与 D9 第三段 |
+| `e2bb507` | `on_interrupt` 收到真正被中断的那批,不是整个 inflight |
+| `ebad83a` | `has_next_turn` / `begin_tool_call` / `accept` / `discard(rid)` |
+| `d28b127` | `_admit_group` 与 `_consume_batch` 提取 |
+| `714d9be` | 训练事件自己 publish + 上报,`_run_engine` 零参数 |
+| `2f6efce` | 划掉 spec D9 第三段,把 agentic 接进闸门 |
+| `0e18650` | inventory 契约变成断言 |
+| `6a8ae96` | `Inventory` 类,六个转移,零协作者 |
+
+`simulator.py` 1552(阶段 2 起点)→ **1517**,其间还长出了 `component/base.py`、
+`rollout/backend.py`、`simulator/inventory.py` 三个有单一职责的文件。
+
+## 四处 plan/spec 被实测否决
+
+每一处都是"先量再改"换来的,不是风格偏好:
+
+| 原计划 | 实测 | 结论 |
+|---|---|---|
+| D7 单一全局循环(4b/4c) | verl 对齐 run 里 `on_batch_attempt` 12 次调用对 5 次取批,**全部**来自外层;那 7 次差额正是真实 verl "取出来→查→被驱逐→回去等"的来回 | **两级结构是建模的一部分**,不是实现噪音。不做 |
+| D7 "队列空 = 活锁" | trace 里队列被取空是**常态**(所有实例都在等 tool call,时钟从 0.1355 跳到 0.4109) | 规则本身是错的 |
+| D7 4a:循环体搬进组件 | rollout 分支 62 行要 **19** 个 `self.` 成员 | 需要 `sim` 几乎全部的 `handle(sim)` 不是解耦 |
+| D8 两个放置入口 | router 队列里首次落地和三条回环路径统一排序、一趟走完 | 拆开会改放置顺序 → 改 KV 命中率 → 改一切,而且没有依据认为新顺序更对 |
+| D9 第三段:不碰 `pending` | 去掉那次移除,`commit()` 会把 `DROPPED` 的 request 交回 router 再生成一遍 | 诉求对,解法是给它命名(`discard(rid)`) |
+| D10 整体搬方法 | 7 个方法要 15 个外部成员;但对字段的写入只在 6 个方法里,且**转移本身零耦合** | 搬**转移**,不搬方法 |
+
+## 三次"验证本身失效",都不是闸门自己发现的
+
+1. `diff_backends` 的批量臂在拿一个 run 和它自己比(覆盖 `_batches_iterations` 的赋值变成了死属性)
+2. 容量测试的桩不再被调用,断言恒真
+3. 事件 trace 用 `%.9f` 打印,掩盖了一处真实的浮点结合律差异
+
+**规则:任何测试或工具覆盖内部实现时,断言那个覆盖真的生效,并数一下观察到几次。**
+数值比对一律 `repr`,不用固定精度。
+
+另外:闸门对 agentic 的覆盖曾经是**零** —— `diff_backends.py` 和两个对齐脚本里 "agentic"
+各出现 0 次,而 spec 的验收行明明写着要跑。现在 `gate.sh` 跑三个配置的事件 trace,`agentic`
+是唯一覆盖 E5/E7 的闸门项。
+
+## 还剩什么
+
+按"先量再动"排序,最该先做的在最前面:
+
+1. **`ingress` 没有模块可拆,但 `_stage_one_group` 本身该拆。** 16 个协作者里一大半是因为它既
+   造 request(rid 计数器、workload、`_Request` 类)又做记账。拆成"造一组 request"和"把它交给
+   inventory 与 router"两步,协作者数会掉下来 —— 但要**先量**,别又拆出一个需要 16 个东西的类。
+
+2. **"E7 不 stage"** 仍挂着。`_resume_from_tool_call()` 之后还 `_stage()`,而解释文档 §7 说
+   tool call 返回没理由去放新数据集 group。它会改 `inflight`、配额、队列内容,所以要单独量 diff。
+
+3. **`maybe_reshape` 只在 E6 调用**,而 E8 的 publish 才是舰队最可能出现空闲实例的时刻。
+   值得量,没量之前不要扩大调用点。
+
+4. **agentic 没有标定锚点。** `extract_agentic_workload_trace` 没有生产调用者,所以 agentic 侧
+   没有"模拟 vs 真实"的对照 —— psrl/verl 那两个标定 run 在 agentic 上是空缺的。注意那个文件
+   属于另一个会话的在改范围。
+
+5. **router 热路径四处**(spec Out of scope):`_candidates` 先建全部 `InstanceView` 再收窄、
+   `committed_blocks()` 每次放置每个实例一次求和、`dispatch` 每放置一次重启版本扫描、
+   `RouterQueue.remove_one` 的 O(layer) + heapify。**agentic 工作负载按 turn 数放大这些。**
+   唯一可证等价的是把 `InstanceView` 的两个 block 计数改成惰性。
+
+## 怎么继续用这套闸门
+
+```bash
+bash outputs/refactor-baseline/gate.sh <step-name>
+```
+
+比五样:`diff_backends` 两个 mode、pytest 的 FAILED/ERROR 集合、收集到的节点名、
+12 个 telemetry 的 md5、三个配置的事件 trace。产物约 670 KB(跑完自动删掉 5.5 GB 的 telemetry)。
+
+三条纪律,每一条都是交过学费的:
+
+- **闸门跑着的时候不要改任何文件。** 共享文件系统。污染过的结果不管显示什么都没价值 ——
+  该杀掉重跑,不要去解读。
+- **参照会漂。** 另一个会话也在这个分支上提交。节点名的 diff 能把每一处变化归属到人,
+  通过数不能。
+- **参照在 gitignore 的 `outputs/` 下。** 备份在 repo 外的 `simrl-gate-backup/`,
+  重新生成的命令写在 `traces/ORIGIN` 里。
