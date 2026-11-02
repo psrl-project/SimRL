@@ -40,7 +40,6 @@ from ..policy.base import Cancel, CancelAction, CompleteAction, PauseMode, SimSt
 from ..policy.ledger import GroupLedger
 from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
-from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
 from .inventory import Inventory
 from .runtime import SchedulingRuntime
@@ -367,7 +366,7 @@ class Simulator:
             get_snapshot(self._state()),
         )
 
-    def _next_request_shape(self) -> tuple[int, int, int]:
+    def _next_request_shape(self) -> tuple[int, int, int, tuple]:
         """
         Return `(group_id, prompt_len, target_len)` for the next request.
 
@@ -390,17 +389,18 @@ class Simulator:
             self.cfg.max_prompt_length,
             self.cfg.max_output_length,
         )
-        return group_id, prompt, target
+        return group_id, prompt, target, ()
 
-    def _next_agentic_request_shape(self) -> tuple[int, int, AgenticTrajectory]:
+    def _next_agentic_request_shape(self) -> tuple[int, int, int, tuple]:
         """
         Return `(group_id, prompt_len, trajectory)` for the next agentic request.
 
         Mirrors `_next_request_shape`, capped the same way via `clip_agentic_trajectory`.
 
         Returns:
-            tuple[int, int, AgenticTrajectory]: The group id, the system-capped
-                prompt length, and the system-capped turn plan.
+            tuple[int, int, int, tuple]: The source group id, the system-capped
+                prompt length, the first turn's capped length, and the remaining
+                turn plan.
         """
         group_id, prompt_len, trajectory = self.agentic_workload.request(self.next_rid)
         prompt, trajectory = clip_agentic_trajectory(
@@ -409,7 +409,11 @@ class Simulator:
             self.cfg.max_prompt_length,
             self.cfg.max_output_length,
         )
-        return group_id, prompt, trajectory
+        # Same tuple shape as the non-agentic one, so one staging call can take
+        # either. The first turn's length is the request's `target_len`; the rest
+        # of the plan lives on the Trajectory and is consumed turn by turn in
+        # `_collect`.
+        return group_id, prompt, trajectory.first_gen_len, tuple(trajectory.turns)
 
     def _training_sequence_length(self, req: Request) -> int:
         """Return the length the trainer sees, which is not the length generated.
@@ -528,10 +532,29 @@ class Simulator:
 
     def _stage_one_group(self) -> list[Request]:
         """Create one prompt group and expose it to placement admission."""
+        return self._stage_group(self._next_request_shape)
+
+    def _stage_one_agentic_group(self) -> list[Request]:
+        """Create one group of multi-turn trajectories and expose it to placement."""
+        return self._stage_group(self._next_agentic_request_shape)
+
+    def _stage_group(self, next_shape) -> list[Request]:
+        """Build one group from `next_shape` and put it in front of the router.
+
+        One path for both workload kinds, because everything except how a single
+        request is shaped is identical: the rid and group-id counters, registering
+        the trajectory, staging the group, enqueuing it, and one telemetry row per
+        member. Those ten lines used to be copied into both callers, so a change to
+        any of them -- a new container to register in, an extra telemetry field --
+        had to be made twice and nothing caught the omission.
+
+        `next_shape` returns `(source_group_id, prompt_len, target_len, turns)`, the
+        last entry empty for a single-turn request.
+        """
         group: list[Request] = []
         group_id = self.next_group_id
         for index in range(self.cfg.group_size):
-            source_group_id, prompt_len, target_len = self._next_request_shape()
+            source_group_id, prompt_len, target_len, turns = next_shape()
             req = self._Request(
                 rid=self.next_rid,
                 group_id=group_id,
@@ -541,38 +564,7 @@ class Simulator:
                 target_len=target_len,
                 v_traj=self.rollout_version,
             )
-            self.inv.trajectories[req.rid] = Trajectory(request=req)
-            self.next_rid += 1
-            group.append(req)
-
-        self.next_group_id += 1
-        self.inv.staged[group_id] = group
-        self.router.enqueue(group, self.t)
-        for req in group:
-            self.telemetry.write_request("enqueue", self.t, req)
-        return group
-
-    def _stage_one_agentic_group(self) -> list[Request]:
-        """Create one prompt group of multi-turn trajectories and expose it to placement.
-
-        `target_len` is set to the *first* turn's length only; the rest of the plan
-        lives on the `Trajectory` wrapping each request and is consumed turn by turn
-        from `_collect`.
-        """
-        group: list[Request] = []
-        group_id = self.next_group_id
-        for index in range(self.cfg.group_size):
-            source_group_id, prompt_len, trajectory = self._next_agentic_request_shape()
-            req = self._Request(
-                rid=self.next_rid,
-                group_id=group_id,
-                group_index=index,
-                source_group_id=source_group_id,
-                prompt_len=prompt_len,
-                target_len=trajectory.first_gen_len,
-                v_traj=self.rollout_version,
-            )
-            self.inv.trajectories[req.rid] = Trajectory(request=req, pending_turns=list(trajectory.turns))
+            self.inv.trajectories[req.rid] = Trajectory(request=req, pending_turns=list(turns))
             self.next_rid += 1
             group.append(req)
 
