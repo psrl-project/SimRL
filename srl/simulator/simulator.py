@@ -22,7 +22,7 @@ from ..component.rollout.backend import (
     build_rollout_fleet,
     queue_top,
 )
-from ..component.rollout.engine import ComponentKind, EngineEvent, ReqStatus, Request
+from ..component.rollout.engine import ComponentKind, EngineEvent, Request
 from ..component.rollout.engine.eviction import build_eviction
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
 from ..component.sync.cost import FixedSyncCost, SyncCostModel
@@ -42,6 +42,7 @@ from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
 from ..workload.agentic import AgenticTrajectory
 from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
+from .inventory import Inventory
 from .runtime import SchedulingRuntime
 
 
@@ -158,34 +159,19 @@ class Simulator:
         self.rollout_version: int = 0
         self.next_rid: int = 0
         self.next_group_id: int = 0
-        self.inflight: list[Request] = []
-        self._staged_groups: dict[int, list[Request]] = {}
-        self._admitted_group_ids: set[int] = set()
         # A flow limit on dataset ingress, not a staleness bound. See `_stage`.
         self._ingress_group_credits = 0
         self._ingress_granted = 0
         self._ingress_cap = cfg.n_versions * cfg.batch_size if cfg.ingress_lifetime_cap else math.inf
         self._grant_ingress_credits(cfg.ingress_window_groups or self._default_ingress_groups(cfg))
-        self.pending: dict[int, list[Request]] = {}
-        """Finished responses whose group is not complete yet, by group id.
+        self.inv = Inventory(group_size=cfg.group_size)
+        """Where every response is, between the dataset and a training batch.
 
-        A group is the unit of consumption, so a response waits here rather than
-        entering `ready` where a policy could select it without its siblings.
-        """
-        self.ready: list[Request] = []
-        self.ready_groups: list[list[Request]] = []
-        self.consumed: list[Request] = []
-        self.dropped: list[Request] = []
-        self.dropped_reasons: list[tuple[Request, str]] = []
-        """Parallel to `dropped`, since the reason lives here rather than on `Request`:
-        a C++-backed request does not support new attributes."""
-        self.trajectories: dict[int, Trajectory] = {}
-        """rid -> the Trajectory wrapping that response, one entry per response ever
-        staged, agentic or not. Lives here rather than on `Request` for the same reason
-        as `dropped_reasons`: a C++-backed request does not support new attributes.
-
-        `component.rollout.engine` never reads this -- it is Simulator-level
-        bookkeeping, same layering `Trajectory` itself documents.
+        The six containers and the transitions between them (`inventory.py`).
+        This class keeps the orchestration those transitions sit inside -- the
+        policy calls, the telemetry, the router and instance work -- because
+        that is what needs fifteen collaborators while the container moves need
+        none.
         """
         self.training_system = TrainingSystem()
         """The training-layer participant in `_run_engine`'s shared event queue.
@@ -193,10 +179,8 @@ class Simulator:
         self.agent_proxy = AgentProxy()
         """The agent-layer participant in `_run_engine`'s shared event queue.
         Owns every `Trajectory` currently parked for a simulated tool call --
-        always a subset of `self.trajectories`, never the other way around."""
+        always a subset of `self.inv.trajectories`, never the other way around."""
 
-        self.n_admitted: int = 0
-        self.n_consumed: int = 0
         self.train_timestamps: list[tuple[float, float]] = []
         self.train_peak_memory_bytes: list[int] = []
         self._ledger = GroupLedger()
@@ -356,11 +340,11 @@ class Simulator:
             batch_size=self.cfg.batch_size,
             group_size=self.cfg.group_size,
             max_staleness=self.cfg.staleness_horizon or 0,
-            inflight=self.inflight,
-            ready=self.ready,
-            ready_groups=self.ready_groups,
-            n_admitted=self.n_admitted,
-            n_consumed=self.n_consumed,
+            inflight=self.inv.inflight,
+            ready=self.inv.ready,
+            ready_groups=self.inv.ready_groups,
+            n_admitted=self.inv.n_admitted,
+            n_consumed=self.inv.n_consumed,
             n_instances=self.cfg.n_instances,
             groups=self._ledger.views(),
         )
@@ -475,7 +459,7 @@ class Simulator:
 
     def _can_place_from_router(self, req: Request) -> bool:
         """Whether placement may atomically admit `req`'s staged group."""
-        if req.group_id in self._admitted_group_ids:
+        if self.inv.is_admitted(req.group_id):
             return True
         return self.policy.admit_quota(self._state()) >= self.cfg.group_size
 
@@ -489,7 +473,7 @@ class Simulator:
         re-place a group that was admitted long ago, so for them this is a
         placement report and nothing else.
         """
-        if req.group_id not in self._admitted_group_ids:
+        if not self.inv.is_admitted(req.group_id):
             self._admit_group(req.group_id)
         self.policy.on_route(req, instance_id, self._state())
 
@@ -503,14 +487,11 @@ class Simulator:
         the indivisible unit of consumption -- its siblings are already queued
         and will follow.
         """
-        group = self._staged_groups.pop(group_id)
+        group = self.inv.admit(group_id)
         for member in group:
             member.v_traj = self.rollout_version
             member.admit_time = self.t
         self.router.rekey(group)
-        self._admitted_group_ids.add(group_id)
-        self.inflight.extend(group)
-        self.n_admitted += len(group)
         self.policy.on_admit(group, self._state())
         self._ledger.begin(group, self.rollout_version, self.t)
         for member in group:
@@ -560,12 +541,12 @@ class Simulator:
                 target_len=target_len,
                 v_traj=self.rollout_version,
             )
-            self.trajectories[req.rid] = Trajectory(request=req)
+            self.inv.trajectories[req.rid] = Trajectory(request=req)
             self.next_rid += 1
             group.append(req)
 
         self.next_group_id += 1
-        self._staged_groups[group_id] = group
+        self.inv.staged[group_id] = group
         self.router.enqueue(group, self.t)
         for req in group:
             self.telemetry.write_request("enqueue", self.t, req)
@@ -591,12 +572,12 @@ class Simulator:
                 target_len=trajectory.first_gen_len,
                 v_traj=self.rollout_version,
             )
-            self.trajectories[req.rid] = Trajectory(request=req, pending_turns=list(trajectory.turns))
+            self.inv.trajectories[req.rid] = Trajectory(request=req, pending_turns=list(trajectory.turns))
             self.next_rid += 1
             group.append(req)
 
         self.next_group_id += 1
-        self._staged_groups[group_id] = group
+        self.inv.staged[group_id] = group
         self.router.enqueue(group, self.t)
         for req in group:
             self.telemetry.write_request("enqueue", self.t, req)
@@ -626,7 +607,7 @@ class Simulator:
                     idle_rounds = 0
                 else:
                     self.policy.on_batch_unavailable(self._state())
-                    if not self.inflight and self._stage() == 0 and not self._has_work_pending():
+                    if not self.inv.inflight and self._stage() == 0 and not self._has_work_pending():
                         idle_rounds += 1
                         if idle_rounds > self.cfg.livelock_rounds:
                             return self._result(livelocked=True)
@@ -636,7 +617,7 @@ class Simulator:
                 # step's deadline and publishes it; with none it advances until
                 # a batch is worth taking. The engine reads which from
                 # `training_system`, so there is nothing to pass.
-                before = (self.t, len(self.inflight), len(self.ready), len(self.dropped))
+                before = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
                 self._run_engine()
 
                 if batch is not None:
@@ -644,7 +625,7 @@ class Simulator:
                     pbar.update(1)
                     continue
 
-                after = (self.t, len(self.inflight), len(self.ready), len(self.dropped))
+                after = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
                 idle_rounds = 0 if after != before else idle_rounds + 1
                 if idle_rounds > self.cfg.livelock_rounds:
                     return self._result(livelocked=True)
@@ -697,17 +678,13 @@ class Simulator:
         for req in done:
             if self._park_for_tool_call(req):
                 continue
-            if req in self.inflight:
-                self.inflight.remove(req)
-            # complete_time is already set by _retire via t_local. Do not overwrite.
+            whole = self.inv.retire(req)
+            # complete_time is already set by the engine via t_local. Do not overwrite.
             self.telemetry.write_request("complete", self.t, req)
             self._observe_completion(req)
             self._ledger.complete(req)
-            siblings = self.pending.setdefault(req.group_id, [])
-            siblings.append(req)
-            if len(siblings) < self.cfg.group_size:
-                continue
-            complete.append(sorted(self.pending.pop(req.group_id), key=lambda r: r.group_index))
+            if whole is not None:
+                complete.append(whole)
         if not complete:
             return
         # One snapshot after every completion, so each policy call sees this batch.
@@ -715,16 +692,13 @@ class Simulator:
         for group in complete:
             if self.policy.on_group_complete(group, st) is CompleteAction.DROP:
                 reason = self._drop_reason_for_complete(group)
+                self.inv.drop(group, {group[0].group_id: reason})
                 for member in group:
-                    member.status = ReqStatus.DROPPED
-                    self.dropped.append(member)
-                    self.dropped_reasons.append((member, reason))
                     self.telemetry.write_request("drop", self.t, member, drop_reason=reason)
                 self._ledger.drop(group[0].group_id)
                 self._grant_drop_replacements([group])
             else:
-                self.ready_groups.append(group)
-                self.ready.extend(group)
+                self.inv.release(group)
         self._emit_inventory()
 
     def _park_for_tool_call(self, req: Request) -> bool:
@@ -749,13 +723,13 @@ class Simulator:
         `_collect` without ever being staged (as in white-box tests that
         construct a `Request` directly) has no trajectory entry, which is
         indistinguishable from one with no pending turns -- same tolerant
-        reasoning as `_discard`'s `self.trajectories.pop(req.rid, None)`.
+        reasoning as `_discard`'s `self.inv.trajectories.pop(req.rid, None)`.
 
         Returns:
             bool: Whether `req` was parked. `_collect` skips its normal
                 completion bookkeeping when this is True.
         """
-        traj = self.trajectories.get(req.rid)
+        traj = self.inv.trajectories.get(req.rid)
         if traj is None or not traj.has_next_turn:
             return False
         traj.begin_tool_call(self.t)
@@ -861,17 +835,10 @@ class Simulator:
             unique_reqs.append(req)
 
         dropped_groups = {req.group_id for req in unique_reqs}
-        committed = [
-            req for req in unique_reqs if req.group_id in self._admitted_group_ids
-        ]
+        committed = [req for req in unique_reqs if self.inv.is_admitted(req.group_id)]
         self.policy.on_discard(committed, self._state())
         for group_id in dropped_groups:
-            self.pending.pop(group_id, None)
-            self._staged_groups.pop(group_id, None)
             self._ledger.drop(group_id)
-        self.ready_groups = [
-            group for group in self.ready_groups if group[0].group_id not in dropped_groups
-        ]
 
         # Take the dropped requests out of the router queue first. A queued
         # request is inflight but sits on no instance, so the per-instance
@@ -880,26 +847,18 @@ class Simulator:
         self.router.remove(unique_reqs)
         self.router.release_group_pins(dropped_groups)
 
-        to_cancel: list[Request] = []
+        reasons = {gid: pair[0] for gid, pair in (group_reasons or {}).items()}
+        # The containers in one call, so a response cannot be left in two of
+        # them. Returns the subset that was in flight, which is exactly the set
+        # whose KV still has to be released below -- `Inventory` knows nothing
+        # about instances.
+        to_cancel = self.inv.drop(unique_reqs, reasons)
         for req in unique_reqs:
-            if req in self.inflight:
-                self.inflight.remove(req)
-                to_cancel.append(req)
-            if req in self.ready:
-                self.ready.remove(req)
-            # A request parked for a tool call is in neither list above (it left
-            # its instance when the turn ended), so without this its Trajectory
-            # entry would outlive the drop and `_resume_from_tool_call` would
-            # later re-enqueue a request the rest of the simulator has written off.
-            self.trajectories.pop(req.rid, None)
-            # Same reasoning, one layer up: a still-parked trajectory is also
-            # registered with the agent proxy, and it has no other way to learn
-            # this rid was written off.
+            # One layer up from the trajectory entry `drop` removed: a
+            # still-parked trajectory is also registered with the agent proxy,
+            # which has no other way to learn this rid was written off.
             self.agent_proxy.discard(req.rid)
-            req.status = ReqStatus.DROPPED
-            self.dropped.append(req)
             reason, retry = (group_reasons or {}).get(req.group_id, ("l2_cancel", False))
-            self.dropped_reasons.append((req, reason))
             self.telemetry.write_request("drop", self.t, req, drop_reason=reason, retry=retry)
         if to_cancel:
             for inst in self.instances:
@@ -937,12 +896,12 @@ class Simulator:
         live = [
             req
             for group_id in actions
-            for req in (*self.inflight, *self.ready)
+            for req in (*self.inv.inflight, *self.inv.ready)
             if req.group_id == group_id
         ]
         if not live:
             return
-        inflight_group_ids = {req.group_id for req in self.inflight}
+        inflight_group_ids = {req.group_id for req in self.inv.inflight}
         group_reasons: dict[int, tuple[str, bool]] = {}
         for group_id, action in actions.items():
             retry = action is CancelAction.RETRY_FROM_SCRATCH
@@ -964,10 +923,10 @@ class Simulator:
         if self.cfg.group_size == 1:
             return list(reqs)
         wanted = {req.group_id for req in reqs}
-        pending = [req for gid in wanted for req in self.pending.get(gid, ())]
-        staged = [req for gid in wanted for req in self._staged_groups.get(gid, ())]
+        pending = [req for gid in wanted for req in self.inv.pending.get(gid, ())]
+        staged = [req for gid in wanted for req in self.inv.staged.get(gid, ())]
         live = [
-            req for req in (*self.inflight, *self.ready) if req.group_id in wanted
+            req for req in (*self.inv.inflight, *self.inv.ready) if req.group_id in wanted
         ]
         return [*reqs, *pending, *staged, *live]
 
@@ -1328,18 +1287,18 @@ class Simulator:
                 f"Unsupported pause mode {pause_mode!r} from policy {self.policy.name!r}, "
                 f"expected one of {get_args(PauseMode)!r}."
             )
-        if weights_changed and self._staged_groups:
-            staged = [req for group in self._staged_groups.values() for req in group]
+        if weights_changed and self.inv.staged:
+            staged = [req for group in self.inv.staged.values() for req in group]
             for req in staged:
                 assert req.generated == 0
                 req.v_traj = self.rollout_version
             self.router.rekey(staged)
-        if weights_changed and pause_mode == "abort" and self.inflight:
+        if weights_changed and pause_mode == "abort" and self.inv.inflight:
             aborted: list[Request] = []
             for inst in self.instances:
                 aborted.extend(inst.abort_all(requeue=False))
             self.router.enqueue(aborted, self.t)
-            # What was actually interrupted, which is not `self.inflight`. A
+            # What was actually interrupted, which is not `self.inv.inflight`. A
             # weight update reaches requests resident on an instance and nothing
             # else: one waiting in the router was never generating, and one
             # parked for a tool call left its instance when its turn ended
@@ -1423,12 +1382,7 @@ class Simulator:
         cleared here, which is the point: after this, nothing but `consumed`
         refers to it, so no later dispatch or batch attempt can select it twice.
         """
-        consumed_ids = {req.group_id for req in batch}
-        self.ready_groups = [
-            group for group in self.ready_groups if group[0].group_id not in consumed_ids
-        ]
-        taken = {id(req) for req in batch}
-        self.ready = [req for req in self.ready if id(req) not in taken]
+        consumed_ids = self.inv.consume(batch, self.train_version)
         for group_id in consumed_ids:
             self._ledger.drop(group_id)
         # A consumed group is finished with its instance, so its sticky pin is
@@ -1437,9 +1391,6 @@ class Simulator:
         # no longer exists.
         self.router.release_group_pins(consumed_ids)
         for req in batch:
-            req.consume_version = self.train_version
-            self.consumed.append(req)
-            self.n_consumed += 1
             self.telemetry.write_request("consume", self.t, req)
         self._emit_inventory()
 
@@ -1456,7 +1407,7 @@ class Simulator:
         worthless.
         """
         started_at = self.t
-        dropped_before = len(self.dropped)
+        dropped_before = len(self.inv.dropped)
         self._consume_batch(batch)
 
         sequence_lengths = tuple(self._training_sequence_length(req) for req in batch)
@@ -1529,88 +1480,33 @@ class Simulator:
             activation_recompute=step.workload.recompute,
             sync_time=step.sync_time,
             recompute_time=step.recompute_time,
-            n_inflight=len(self.inflight),
-            n_ready=len(self.ready),
-            n_pending=sum(len(group) for group in self.pending.values()),
-            n_dropped_step=len(self.dropped) - step.dropped_before,
+            n_inflight=len(self.inv.inflight),
+            n_ready=len(self.inv.ready),
+            n_pending=sum(len(group) for group in self.inv.pending.values()),
+            n_dropped_step=len(self.inv.dropped) - step.dropped_before,
             extrapolation_notes=step.estimate.diagnostics.get("extrapolation_notes"),
         )
         self.policy.check_invariants(self._state())
         self._check_inventory()
 
     def _check_inventory(self) -> None:
-        """Assert the simulator's own bookkeeping contract, once per training step.
+        """Assert the inventory contract, once per training step.
 
-        Six containers hold responses and each one means something different.
-        Which container a response is in *is* its state, and nothing enforced
-        that until this method: a response left in two of them, or missing from
-        all of them, changes the consumed and dropped totals a study reports
-        and nothing else would notice.
-
-        The four properties, and why each is not obvious:
-
-        1. Exactly one container per response. `_staged_groups` before
-           admission, `inflight` while generating, `pending` finished but
-           waiting for siblings, then `ready`, then `consumed` or `dropped`.
-        2. `ready` and `ready_groups` are two views of one set, flat and
-           grouped, so a drop has to leave both.
-        3. A trajectory parked for a tool call stays in `inflight` and is
-           *also* in `agent_proxy.pending` -- `_collect` returns early on a
-           handoff, before the removal. So the proxy's keys are a subset of
-           inflight, not a seventh container.
-        4. `dropped_reasons` runs parallel to `dropped`, since a reason cannot
-           be stored on a C++-backed `Request`. Two lists that must stay in
-           step by position.
-
-        Measured before being written down: a probe checking these after every
-        inventory mutation saw 228 observations across three synthetic
-        configurations and 8,877 across the two calibration runs, with no
-        violation. So this encodes an invariant the code already keeps, rather
-        than imposing a new one.
+        Delegated: the four properties and the measurements behind them live
+        with the containers (`inventory.py`). What this layer supplies is the
+        agent proxy's parked set, since a component is not a container.
 
         Per training step, not per event: the containers only change shape at
         admission, completion, consumption and discard, and a training step
         boundary is downstream of all four.
         """
-        piles = {
-            "staged": {r.rid for group in self._staged_groups.values() for r in group},
-            "inflight": {r.rid for r in self.inflight},
-            "pending": {r.rid for group in self.pending.values() for r in group},
-            "ready": {r.rid for r in self.ready},
-            "consumed": {r.rid for r in self.consumed},
-            "dropped": {r.rid for r in self.dropped},
-        }
-        names = list(piles)
-        for i, a in enumerate(names):
-            for b in names[i + 1:]:
-                overlap = piles[a] & piles[b]
-                assert not overlap, (
-                    f"response {sorted(overlap)[:4]} is in both `{a}` and `{b}`; "
-                    "which container a response is in is its state, so it must be in one"
-                )
-
-        grouped = {r.rid for group in self.ready_groups for r in group}
-        assert grouped == piles["ready"], (
-            f"`ready` and `ready_groups` disagree: flat-only {sorted(piles['ready'] - grouped)[:4]}, "
-            f"grouped-only {sorted(grouped - piles['ready'])[:4]}"
-        )
-
-        parked = set(self.agent_proxy.pending)
-        assert parked <= piles["inflight"], (
-            f"parked trajectory {sorted(parked - piles['inflight'])[:4]} is not in `inflight`; "
-            "a handoff keeps its inflight slot, it does not move out of it"
-        )
-
-        assert len(self.dropped) == len(self.dropped_reasons), (
-            f"`dropped` has {len(self.dropped)} entries but `dropped_reasons` has "
-            f"{len(self.dropped_reasons)}; they are parallel by position"
-        )
+        self.inv.check(parked=set(self.agent_proxy.pending))
 
     def _result(self, livelocked: bool = False) -> SimResult:
         return SimResult(
-            consumed=self.consumed,
-            dropped=self.dropped,
-            dropped_reasons=self.dropped_reasons,
+            consumed=self.inv.consumed,
+            dropped=self.inv.dropped,
+            dropped_reasons=self.inv.dropped_reasons,
             sim_time=self.t,
             versions_done=self.train_version,
             livelocked=livelocked,

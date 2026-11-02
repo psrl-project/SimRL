@@ -122,22 +122,22 @@ class SchedulingRuntime:
 
     @property
     def inflight(self) -> list[Request]:
-        return list(self._sim.inflight)
+        return list(self._sim.inv.inflight)
 
     @property
     def staged_groups(self) -> dict[int, list[Request]]:
-        return dict(self._sim._staged_groups)
+        return dict(self._sim.inv.staged)
 
     @property
     def admitted_group_ids(self) -> frozenset[int]:
-        return frozenset(self._sim._admitted_group_ids)
+        return frozenset(self._sim.inv.admitted_group_ids)
 
     @property
     def pending(self) -> dict[int, dict[int, float]]:
         """Finished-but-incomplete groups, each member's request id to its completion time."""
         return {
             group_id: {req.rid: req.complete_time for req in members}
-            for group_id, members in self._sim.pending.items()
+            for group_id, members in self._sim.inv.pending.items()
         }
 
     def queued(self) -> dict[int, list[Request]]:

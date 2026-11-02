@@ -69,7 +69,7 @@ def test_a_multi_turn_trajectory_consumes_with_the_full_token_total():
     req = result.consumed[0]
     assert req.prompt_len == 32, "prompt_len must stay frozen across turns"
     assert req.generated == 40 + 8 + 30 + 5 + 20
-    final = sim.trajectories[req.rid]
+    final = sim.inv.trajectories[req.rid]
     assert final.pending_turns == [], "no turn plan should outlive its trajectory"
     assert final.tool_wait is None, "no pending tool-wait should outlive its trajectory"
 
@@ -78,17 +78,17 @@ def test_dropping_a_parked_trajectory_cleans_up_its_trajectory_entry():
     traj = AgenticTrajectory(first_gen_len=20, turns=(ToolTurn(tool_tokens=4, tool_latency=5.0, next_gen_len=10),))
     sim = _agentic_sim([traj])
     sim._stage()
-    req = sim.inflight[0]
+    req = sim.inv.inflight[0]
 
     # Simulate having just parked req for a tool call, as Trajectory.begin_tool_call
     # would -- with one more turn still queued up after the one it is currently waiting on.
-    parked = sim.trajectories[req.rid]
+    parked = sim.inv.trajectories[req.rid]
     parked.pending_turns = [ToolTurn(tool_tokens=2, tool_latency=1.0, next_gen_len=5)]
     parked.tool_wait = PendingToolCall(fire_time=sim.t + 5.0, tool_tokens=4, next_gen_len=10)
 
     sim._discard([req])
 
-    assert req.rid not in sim.trajectories
+    assert req.rid not in sim.inv.trajectories
     assert req.status.name == "DROPPED"
 
 

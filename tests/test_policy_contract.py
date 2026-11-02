@@ -241,9 +241,9 @@ def _live_group(sim: Simulator, group_id: int = 0, version: int = 0) -> list[Req
         Request(rid=group_id * 10 + index, prompt_len=10, target_len=20, v_traj=version, group_id=group_id)
         for index in range(sim.cfg.group_size)
     ]
-    sim._staged_groups.pop(group_id, None)
-    sim._admitted_group_ids.add(group_id)
-    sim.inflight.extend(reqs)
+    sim.inv.staged.pop(group_id, None)
+    sim.inv.admitted_group_ids.add(group_id)
+    sim.inv.inflight.extend(reqs)
     sim._ledger.begin(reqs, version=version, now=sim.t)
     return reqs
 
@@ -273,11 +273,11 @@ def test_cancel_of_a_non_live_group_is_a_no_op() -> None:
     reqs = _live_group(sim)
     sim._ingress_group_credits = 0
     sim._discard(reqs)
-    dropped = len(sim.dropped)
+    dropped = len(sim.inv.dropped)
 
     sim._apply_cancels([Cancel(0, CancelAction.REPLACE), Cancel(99, CancelAction.DROP)])
 
-    assert len(sim.dropped) == dropped, "an already dropped group must not be dropped twice."
+    assert len(sim.inv.dropped) == dropped, "an already dropped group must not be dropped twice."
     assert sim._ingress_group_credits == 0, "a non-live group must not grant a credit."
 
 
@@ -336,7 +336,7 @@ def test_can_sample_gates_the_engine_stop_site() -> None:
         # publishes during the call, so reading it afterwards would flip it.
         stopping_for_a_batch = sim.training_system.is_idle
         original()
-        if stopping_for_a_batch and sim.inflight:
+        if stopping_for_a_batch and sim.inv.inflight:
             stops_with_gate_closed += 1
 
     sim._run_engine = spy
@@ -390,17 +390,17 @@ def _long_run(policy) -> Simulator:
 
 def test_abort_mode_loses_the_kv_and_reprefills() -> None:
     sim = _long_run(PSRLPolicy())
-    requests = [*sim.consumed, *sim.inflight]
+    requests = [*sim.inv.consumed, *sim.inv.inflight]
     assert any(req.num_aborts > 0 for req in requests)
     assert any(req.reprefill_tokens > 0 for req in requests)
 
 
 def test_in_place_mode_keeps_the_kv_and_switches_the_weight_version() -> None:
     sim = _long_run(_InPlace())
-    requests = [*sim.consumed, *sim.inflight]
+    requests = [*sim.inv.consumed, *sim.inv.inflight]
     assert all(req.num_aborts == 0 for req in requests), "in_place must not abort anything."
     assert all(req.reprefill_tokens == 0 for req in requests), "in_place must retain the KV."
-    assert any(len(req.segments) > 1 for req in sim.consumed), (
+    assert any(len(req.segments) > 1 for req in sim.inv.consumed), (
         "tokens generated after a publish must be tagged with the new version."
     )
 

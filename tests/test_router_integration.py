@@ -95,7 +95,7 @@ class TestNoStarvation:
         assert result.versions_done == 6
         # Everything admitted was eventually placed, so nothing was stranded.
         assert len(sim.router) == 0
-        assert sim.router.n_routed >= sim.n_admitted
+        assert sim.router.n_routed >= sim.inv.n_admitted
 
     def test_requests_are_not_lost_when_the_fleet_is_full(self):
         cfg = SimConfig(
@@ -109,7 +109,7 @@ class TestNoStarvation:
         result = sim.run()
         assert not result.livelocked
         accounted = result.n_consumed + len(result.dropped)
-        assert accounted + len(sim.inflight) == sim.n_admitted
+        assert accounted + len(sim.inv.inflight) == sim.inv.n_admitted
 
 
 class TestPlacementTimeAdmission:
@@ -139,8 +139,8 @@ class TestPlacementTimeAdmission:
         # One response was placed. The cap strands the rest in the router. The
         # default group_size is 1, so a placement commits exactly one response.
         assert len(sim.router) == 3
-        assert sim.n_admitted == 1
-        assert len(sim.inflight) == 1
+        assert sim.inv.n_admitted == 1
+        assert len(sim.inv.inflight) == 1
         assert policy.running == 1
         # The three queued responses hold quota but no instance.
         assert sim.router.queue_depths == {0: 3}
@@ -160,10 +160,10 @@ class TestPlacementTimeAdmission:
         sim = _sim(cfg, policy=ArealPolicy(max_inflight=1))
 
         sim._stage()
-        assert sim.n_admitted == 2
-        assert len(sim.inflight) == 2
+        assert sim.inv.n_admitted == 2
+        assert len(sim.inv.inflight) == 2
         assert len(sim.router) == 1
-        assert len(sim._admitted_group_ids) == 1
+        assert len(sim.inv.admitted_group_ids) == 1
         assert sim.policy.running == 1
 
     def test_unadmitted_groups_rebase_when_rollout_weights_advance(self):
@@ -187,8 +187,8 @@ class TestPlacementTimeAdmission:
         sim._stage()
         queued = [
             req
-            for group_id, group in sim._staged_groups.items()
-            if group_id not in sim._admitted_group_ids
+            for group_id, group in sim.inv.staged.items()
+            if group_id not in sim.inv.admitted_group_ids
             for req in group
         ]
         assert sim.router.queue_depths == {0: 3}
@@ -280,8 +280,8 @@ class TestPreemptOverflowInAFullRun:
             rid=2, group_id=2, prompt_len=100, target_len=100, v_traj=0
         )
         completed.complete_time = 0.0
-        sim.inflight.append(completed)
-        sim._admitted_group_ids.add(completed.group_id)
+        sim.inv.inflight.append(completed)
+        sim.inv.admitted_group_ids.add(completed.group_id)
         policy.on_admit([completed], sim._state())
         event = EngineEvent(
             kind=EventKind.REQUEST_COMPLETE,
@@ -313,8 +313,8 @@ class TestPreemptOverflowInAFullRun:
         assert outstanding[0] is None, "the injected event was never committed"
 
         assert sim.router.queue.peek() is victim
-        assert completed not in sim.inflight
-        assert completed in sim.ready
+        assert completed not in sim.inv.inflight
+        assert completed in sim.inv.ready
 
     def test_crossing_the_threshold_moves_work_across_instances(self):
         """The path the aligned baseline cannot exercise: it sets the threshold

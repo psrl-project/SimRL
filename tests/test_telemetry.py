@@ -234,7 +234,7 @@ class TestDropReasonTelemetry:
     def test_l2_cancel_for_a_group_still_generating(self, tmp_path):
         sim, store = _bare_sim(tmp_path, PSRLPolicy())
         req = Request(rid=0, prompt_len=1, target_len=10, v_traj=0, group_id=0)
-        sim.inflight.append(req)
+        sim.inv.inflight.append(req)
 
         sim._apply_cancels([Cancel(0, CancelAction.DROP)])
         store.close()
@@ -247,7 +247,7 @@ class TestDropReasonTelemetry:
     def test_l3_stale_for_a_group_already_in_the_ready_pool(self, tmp_path):
         sim, store = _bare_sim(tmp_path, PSRLPolicy())
         req = Request(rid=0, prompt_len=1, target_len=10, v_traj=0, group_id=0)
-        sim.ready.append(req)
+        sim.inv.ready.append(req)
 
         sim._apply_cancels([Cancel(0, CancelAction.REPLACE)])
         store.close()
@@ -260,7 +260,7 @@ class TestDropReasonTelemetry:
     def test_span_cap_and_retry_for_a_retry_from_scratch_cancel_with_an_explicit_reason(self, tmp_path):
         sim, store = _bare_sim(tmp_path, PSRLPolicy())
         req = Request(rid=0, prompt_len=1, target_len=10, v_traj=0, group_id=0)
-        sim.inflight.append(req)
+        sim.inv.inflight.append(req)
 
         sim._apply_cancels([Cancel(0, CancelAction.RETRY_FROM_SCRATCH, "span_cap")])
         store.close()
@@ -280,7 +280,7 @@ class TestDropReasonTelemetry:
         """
         sim, store = _bare_sim(tmp_path, PSRLPolicy())
         req = Request(rid=0, prompt_len=1, target_len=10, v_traj=0, group_id=0)
-        sim.inflight.append(req)
+        sim.inv.inflight.append(req)
 
         sim._apply_cancels([Cancel(0, CancelAction.RETRY_FROM_SCRATCH)])
         store.close()

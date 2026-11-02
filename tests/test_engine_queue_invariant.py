@@ -246,7 +246,7 @@ class TestDiscardReachesTheAgentProxy:
             "a dropped trajectory must leave `pending`, or `_resume_from_tool_call` "
             "would later re-enqueue a request the simulator has written off"
         )
-        assert sim.trajectories.get(req.rid) is None
+        assert sim.inv.trajectories.get(req.rid) is None
         assert sim.agent_proxy.speculate(sim.rollout_version) is None, (
             "with nothing parked the proxy must report no pending call"
         )

@@ -265,7 +265,7 @@ class TestRollGarbageCollection:
         assert running == {v.group_id for v in views if v.status != "done"}
         assert finished == {v.group_id for v in views if v.status == "done"}
         assert policy.running_prompts == len(running)
-        consumed_groups = sim.n_consumed // group_size
+        consumed_groups = sim.inv.n_consumed // group_size
         assert policy.completed_prompts == consumed_groups + len(finished)
 
     def test_gc_fires_at_publish_not_at_batch_commit(self, tmp_path):
@@ -290,7 +290,7 @@ class TestRollGarbageCollection:
         # replacement credits are the one exception, since each one backfills a
         # group already counted once before it was dropped permanently.
         base_cap = sim.cfg.n_versions * sim.cfg.batch_size
-        assert sim.n_admitted == base_cap + policy.gc_dropped, (
+        assert sim.inv.n_admitted == base_cap + policy.gc_dropped, (
             "each GC'd group must be refilled with exactly one fresh prompt, "
             "on top of the capped base admission."
         )
@@ -615,8 +615,8 @@ class TestPartialRolloutPublish:
         # Total ever admitted is capped at what training will ever consume
         # (see `Simulator._grant_ingress_credits`), so nothing is stranded.
         cap = cfg.n_versions * cfg.batch_size
-        assert sim.n_admitted == cap
-        assert sim.n_admitted == sim.n_consumed
+        assert sim.inv.n_admitted == cap
+        assert sim.inv.n_admitted == sim.inv.n_consumed
 
         admit_counts: dict[float, int] = {}
         for row in store.iter("request"):
@@ -710,7 +710,7 @@ class TestIngressAdmissionCap:
         sim, policy = _roll_sim(1, n_versions=3)
         sim.run()
         base_cap = sim.cfg.n_versions * sim.cfg.batch_size
-        assert sim.n_admitted <= base_cap + policy.gc_dropped
+        assert sim.inv.n_admitted <= base_cap + policy.gc_dropped
 
 
 class TestLengthCaps:

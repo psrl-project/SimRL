@@ -510,20 +510,20 @@ class TestEndToEnd:
 
     def test_a_multi_instance_run_completes_and_admits_work(self):
         sim = self._run(n_instances=2, max_staleness=1)
-        assert sim.n_admitted > 0
-        assert sim.n_admitted % 4 == 0
+        assert sim.inv.n_admitted > 0
+        assert sim.inv.n_admitted % 4 == 0
 
     def test_a_single_instance_run_completes(self):
         sim = self._run(n_instances=1, max_staleness=1)
-        assert sim.n_admitted > 0
+        assert sim.inv.n_admitted > 0
 
     def test_zero_staleness_exercises_the_deadline_fallback(self):
         """S=0 means the current rollout version's own groups have no slack: a group admitted
         this burst must still get a deadline before its own reservation lands in the inventory.
         """
         sim = self._run(n_instances=2, max_staleness=0)
-        assert sim.n_admitted > 0
+        assert sim.inv.n_admitted > 0
 
     def test_defer_false_never_leaves_a_feasible_member_queued_at_the_end(self):
         sim = self._run(n_instances=2, max_staleness=1, routing_strategy_args={"defer": False})
-        assert sim.n_admitted > 0
+        assert sim.inv.n_admitted > 0
