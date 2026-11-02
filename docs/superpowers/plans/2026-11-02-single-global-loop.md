@@ -211,7 +211,54 @@ reshape(dynamic fleet)。这些都不属于那个 rollout instance;它的职责�
 
 所以第 4 步只剩 4b 和 4c:**删参数、提循环,不搬函数体。**
 
-### 4b. 删掉 `stop_on_batch`
+### 停在这里:4b / 4c 和策略层的两级取批协议不兼容(已量)
+
+**这不是"有风险",是不兼容。** 量出来的:
+
+`verl_aligned.sh`(verl_v1 策略)一次完整 run:
+
+```
+on_batch_attempt 调用        12 次,全部来自 run() 的外层 while
+                              0 次来自引擎
+其中返回了非空 cancel         6 次
+累计取消                    128 个
+训练步数                      5
+```
+
+`psrl_aligned.sh`(psrl 策略)的 `on_batch_unavailable`:外层 5 次、引擎 743 次,
+但那个策略的副作用分支(`_maybe_proactive_filter` / `stuck_since`)**一次都没进** —— 所以
+psrl 那边是惰性的,没问题。**问题全在 verl 那 128 个取消上。**
+
+**为什么单循环重现不了 12。** `_next_batch` 自己的 docstring 把这套说清楚了:
+
+> `peek_batch` alone (pre-eviction, a superset of what `take_batch` can select) never
+> under-reports availability, so deferring costs at most one extra `_run_engine`
+> round-trip, never a missed stop.
+
+嵌套是**故意的两级协议**:
+
+| 层 | 做什么 | 调 hook 吗 |
+|---|---|---|
+| 引擎内 `stop_on_batch` | `peek_batch`,"可能凑齐了" | **不调**(`consume=False`) |
+| 驱动 `run` 外层 | `on_batch_attempt` + `take_batch`,权威判定 | **调**,而且会驱逐 |
+
+5 次训练对应 12 次调用,差的 7 次正是 docstring 说的那种 round-trip:peek 说可能有,
+驱逐把它拿掉了,于是这一轮不训练、重进引擎。**合并两级之后,这个 hook 要么每次完成都调
+(743 次,驱逐量暴增),要么每次真取批才调(5 次,少 7 次驱逐)—— 都不是 12。**
+
+而且这 128 个取消改动的是 `verl_v1._credit`,直接改变 verl 对齐 run 的输出,而那是**标定证据**。
+
+**另一件事:单循环的"队列空 = 活锁"也是错的。** 今天 `_run_engine` 带着空队列返回是**正常**的 ——
+所有实例都空转了,`run` 接着 stage 新活再进来。单循环会把第一次这种时刻判成活锁直接终止。
+所以活锁判定也绑在这个两级结构上,不能单独删。
+
+**结论:D7 的单一全局循环与策略层这套有文档、承重的两级取批协议不兼容。** 不该为了结构上的
+统一去拆一个有意为之的协议。阶段 3 到第 3 步为止。
+
+下面 4b / 4c 的原文保留,作为"查过、并且为什么不做"的记录。
+
+### 4b. ~~删掉 `stop_on_batch`~~(不做,见上)
+
 
 "批次凑齐了"从循环参数变成事件驱动的判断。
 
@@ -276,10 +323,15 @@ spec D7 列了三条,这一阶段每一小步都要重新确认它们没被调�
 
 ## 验收
 
-四个闸门项之外,这一阶段额外要的:
+**agentic 的覆盖缺口已经补上了(`gate.sh` 现在跑事件 trace)。** 查过:
+`diff_backends.py` 里 "agentic" 出现 **0** 次,两个对齐脚本也都 **0** 次 —— 也就是说
+E5 / E7(交接与 tool call 返回)**从来没有进过逐字节闸门**,而阶段 3 第 1 步正好动这两条路径。
 
-- **agentic 配置单独跑一次。** 两个对齐脚本都不是 agentic,所以 E5 / E7(交接与 tool call
-  返回)只有 agentic 配置覆盖,而第 1 步和第 4b 步正好动这两条路径。
+现在 `gate.sh` 跑 `outputs/trace_events.py` 的三个配置并和
+`outputs/refactor-baseline/traces/` 逐行比对,其中 `agentic` 是**唯一**覆盖那两条路径的闸门项。
+附带好处:trace 的差异指向第一个分叉的**事件**,而不只是"哪个文件不一样"。
+
+其余:
 - `tests/test_engine_queue_invariant.py` 全部继续过,包括那两个 discard 测试。
 - 第 4c 步之后,**`SimResult.livelocked` 要和基线逐配置比对**,不只比 telemetry。
 

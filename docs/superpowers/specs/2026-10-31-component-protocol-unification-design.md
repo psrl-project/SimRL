@@ -216,9 +216,23 @@ router.place(reqs, t)     # 已 admit 过的重新落地:只走 on_route
 `begin_tool_call` 必须重置 `req.prefilled = 0`:`_retire` 不像 `_release` 会清它,而非零
 `prefilled` 会让下次 `add_request` 的前缀命中查找直接早返回,跨拍 KV 复用就从另一个口子失效。
 
-**drop 一个正在等 tool call 的 trajectory 时不碰 agent proxy 的 `pending`。** tool call 是独立
+~~**drop 一个正在等 tool call 的 trajectory 时不碰 agent proxy 的 `pending`。** tool call 是独立
 的东西,照样触发,触发时发现 trajectory 已死就空转。这让 inventory 不需要知道 agent proxy 的
-内部结构,消掉 `_discard` 里那句 `self.agent_proxy.pending.pop(req.rid, None)`。
+内部结构,消掉 `_discard` 里那句 `self.agent_proxy.pending.pop(req.rid, None)`。~~
+
+**这一段是错的,实施时实测纠正(见 `plans/2026-11-02-single-global-loop.md` 第 1 步)。**
+那次移除是**承重的**:去掉之后 tool call 返回时 `commit()` 会 `traj.resume()`,然后把一个
+状态已经是 `DROPPED`、已经躺在 `self.dropped` 里的 request 交回 router,router 会把它放出去
+**再生成一遍 token**。spec 设想的"空转"要求 `commit` 里有一个活性检查,而那个检查不存在。
+
+诉求("inventory 不该知道 agent proxy 的内部结构")是对的,**解法是给那次移除一个名字**:
+`AgentProxy.discard(rid)`。移除行为一字不变,内部结构不再外泄,而且顺手清掉指向被移除
+trajectory 的悬空 `_last_advanced`。已落地于 `ebad83a`,覆盖在
+`tests/test_engine_queue_invariant.py::TestDiscardReachesTheAgentProxy`。
+
+**顺带一个教训:这条路径在整个测试套件、两个对齐 run、两个 `diff_backends` mode 上被触发
+0 次。** 它真实存在、是对的、而当时一个测试都没有 —— 所以照着这段 spec 改会删掉一个正确行为,
+而没有任何闸门会报警。
 
 ### D10. `simulator.py` 拆成三块
 
