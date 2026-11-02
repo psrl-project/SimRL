@@ -26,7 +26,7 @@ from ..component.rollout.engine import ComponentKind, EngineEvent, ReqStatus, Re
 from ..component.rollout.engine.eviction import build_eviction
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
 from ..component.sync.cost import FixedSyncCost, SyncCostModel
-from ..component.training import TrainingSystem
+from ..component.training import TrainingStep, TrainingSystem
 from ..cost.rollout import RolloutCostModel
 from ..cost.training import (
     FixedTrainingLatency,
@@ -203,7 +203,7 @@ class Simulator:
         self._training_end: float | None = None
         """Absolute time the in-progress training step publishes, `None` while idle.
 
-        Set in `_train` before `_run_engine(deadline=...)`, cleared after `_publish_weights`. Read by
+        Set in `_start_training`, cleared in `_finish_training`. Read by
         `SchedulingRuntime.train_state` for a strategy forecasting the training pipeline.
         """
 
@@ -614,35 +614,53 @@ class Simulator:
             while self.train_version < self.cfg.n_versions:
                 self._stage()
 
+                # The authoritative take, and the only one: `_run_engine`'s own
+                # check is a `consume=False` peek that deliberately does not run
+                # the policy's eviction hook. That split is the real framework's
+                # shape -- a trainer waits for a sampleable batch, assembles it,
+                # re-checks it live, and goes back to waiting if the recheck
+                # emptied it -- so the extra rounds here are modelled, not noise.
                 batch = self._next_batch(consume=True)
-                if batch is None:
+                if batch is not None:
+                    self._start_training(batch)
+                    idle_rounds = 0
+                else:
                     self.policy.on_batch_unavailable(self._state())
-                    if not self.inflight and self._stage() == 0:
-                        has_waiting = (
-                            any(inst.waiting for inst in self.instances)
-                            or bool(self.router)
-                        )
-                        if not has_waiting:
-                            idle_rounds += 1
-                            if idle_rounds > self.cfg.livelock_rounds:
-                                return self._result(livelocked=True)
-                            continue
-                    before = (self.t, len(self.inflight), len(self.ready), len(self.dropped))
-                    self._run_engine(stop_on_batch=True)
-                    after = (self.t, len(self.inflight), len(self.ready), len(self.dropped))
-                    idle_rounds = 0 if after != before else idle_rounds + 1
-                    if idle_rounds > self.cfg.livelock_rounds:
-                        return self._result(livelocked=True)
+                    if not self.inflight and self._stage() == 0 and not self._has_work_pending():
+                        idle_rounds += 1
+                        if idle_rounds > self.cfg.livelock_rounds:
+                            return self._result(livelocked=True)
+                        continue
+
+                # One call, both cases. With a step running it advances to that
+                # step's deadline and publishes it; with none it advances until
+                # a batch is worth taking. The engine reads which from
+                # `training_system`, so there is nothing to pass.
+                before = (self.t, len(self.inflight), len(self.ready), len(self.dropped))
+                self._run_engine()
+
+                if batch is not None:
+                    pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
+                    pbar.update(1)
                     continue
 
-                idle_rounds = 0
-                self._train(batch)
-                pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
-                pbar.update(1)
+                after = (self.t, len(self.inflight), len(self.ready), len(self.dropped))
+                idle_rounds = 0 if after != before else idle_rounds + 1
+                if idle_rounds > self.cfg.livelock_rounds:
+                    return self._result(livelocked=True)
 
             return self._result()
         finally:
             pbar.close()
+
+    def _has_work_pending(self) -> bool:
+        """Whether anything could still make progress without new staging.
+
+        Read only by `run`'s livelock counter, together with an empty `inflight`
+        and a staging pass that credited nothing: all three true means a round
+        genuinely cannot advance.
+        """
+        return any(inst.n_waiting for inst in self.instances) or bool(self.router)
 
     def _next_batch(self, consume: bool) -> list[Request] | None:
         """Return the next training batch, or None while the policy's sampling gate is closed.
@@ -1062,11 +1080,7 @@ class Simulator:
             if event is not None:
                 heapq.heappush(queue, (event.t, comp.kind, comp.cid))
 
-    def _run_engine(
-        self,
-        deadline: float | None = None,
-        stop_on_batch: bool = False,
-    ) -> None:
+    def _run_engine(self) -> None:
         """
         Unified engine loop driving every component in global time order.
 
@@ -1090,32 +1104,30 @@ class Simulator:
           `agent_proxy`'s own event firing (a tool call actually returned,
           which does reach the router): every instance is undone and realigned
           (broadcast).
-        - `training_system`'s event firing: every instance AND `agent_proxy` are
-          undone and realigned, then the loop exits -- the follow-up
-          (`_publish_weights`) runs in `_train`.
+        - `training_system`'s event firing: every instance is invalidated and
+          realigned, `agent_proxy`'s pointer is dropped, and the step publishes
+          and reports itself (`_finish_training`) before the loop returns.
 
-        When a stop condition triggers (the training deadline, or stop_on_batch
-        finding a complete batch), all pending events are undone, then all
-        instances are advanced to the stop time via `advance_to` to ensure a
-        consistent final state.
+        No parameters. It used to take two, and both were already determined by
+        state:
 
-        Args:
-            deadline (float | None): Stop when this time is reached. Also starts
-                `self.training_system`, once, for this call -- see
-                `TrainingSystem.start`. None means no time limit (use
-                stop_on_batch instead).
-            stop_on_batch (bool): Stop as soon as a training batch is ready.
+        - `deadline` duplicated the training system's own queue entry, which
+          `_seed_events` pushes whenever a step is running. The loop pops that
+          entry and the training branch below now does the step's own work, so
+          there is nothing left for the caller to pass in.
+        - `stop_on_batch` was exactly "no training step is running". Measured
+          over 1058 calls across the test suite: never once did the flag differ
+          from `training_system.is_idle`. It could not -- stopping for a ready
+          batch while a step is in progress would be pointless, since `start`
+          refuses a second one, and the only caller that passed False was the
+          one that had just started a step.
+
+        Returns when a batch is worth taking, when the training step publishes,
+        or when the queue drains. The caller's loop decides what to do next; an
+        empty queue is not an error, it means every participant is idle and the
+        caller should stage more work.
         """
         queue: list[QueueEntry] = []
-
-        if deadline is not None:
-            self.training_system.start(deadline)
-        else:
-            assert self.training_system.speculate(self.rollout_version) is None, (
-                "A training step is pending outside the call that started it. Only "
-                "`_train` starts one and its own loop commits it before returning, so "
-                "a third `_run_engine` call site must have appeared."
-            )
 
         # Place whatever is waiting before seeding. Entry to the engine loop is
         # a committed point, and without this an instance that went idle while
@@ -1134,20 +1146,33 @@ class Simulator:
         while queue:
             t_event, kind, extra = heapq.heappop(queue)
 
-            # --- Training deadline reached: invalidate the fleet, commit, exit ---
+            # --- The training step's deadline fired: publish and report it ---
             if kind is ComponentKind.TRAINING_SYSTEM:
-                self._invalidate_fleet(queue, deadline, force_align_t_local=True)
+                step = self.training_system.step
+                assert step is not None and step.deadline == t_event, (
+                    f"the training system's queue entry at t={t_event} does not match its "
+                    f"step ({step and step.deadline}). An entry outlived the step it "
+                    "was pushed for."
+                )
+                self._invalidate_fleet(queue, t_event, force_align_t_local=True)
                 # Not an invalidation: a finished training step changes nothing
                 # about when a tool call returns. This is teardown. The loop is
                 # leaving with the proxy holding a speculation nobody will
-                # commit or roll back, and `_publish_weights` runs next, which
-                # can discard a parked trajectory out from under it (`_discard`
-                # pops `agent_proxy.pending`). Dropping the pointer here means
-                # the next `_run_engine` re-derives from whatever survived.
+                # commit or roll back, and `_publish_weights` below can discard
+                # a parked trajectory out from under it. Dropping the pointer
+                # here means the next `_run_engine` re-derives from whatever
+                # survived.
                 self.agent_proxy.rollback()
                 self.training_system.commit()
                 self.telemetry.sync_all(self.instances)
-                break
+                # The finalize below, inlined for this one exit: it aligned to
+                # the deadline rather than to `self.t`, and it has to happen
+                # before the publish, which moves the clock by the weight load
+                # time and re-pins every instance to it.
+                self._align_instances(t_event, force_align_t_local=True)
+                self.telemetry.sync_all(self.instances)
+                self._finish_training(step)
+                return
 
             # --- Agent proxy entry: a tool call may have fired ---
             if kind is ComponentKind.AGENT_PROXY:
@@ -1215,7 +1240,10 @@ class Simulator:
                 # `event.completed` actually parked.
                 self._invalidate_agent_proxy(queue)
 
-                if stop_on_batch:
+                # Worth stopping for a batch only while no step is running:
+                # `TrainingSystem.start` refuses a second one, so a batch taken
+                # now could not be trained on anyway.
+                if self.training_system.is_idle:
                     if self._next_batch(consume=False) is not None:
                         if not cross_instance:
                             self._invalidate_fleet(queue, t_event)
@@ -1272,13 +1300,10 @@ class Simulator:
             if next_event is not None:
                 heapq.heappush(queue, (next_event.t, comp.kind, comp.cid))
 
-        # --- Finalize: advance all instances to stop_time ---
-        # For deadline, align all the instances to the exact deadline time.
-        # For stop_on_batch, algin all the instances to the nearest time before the global time.
-        if deadline:
-            self._align_instances(deadline, force_align_t_local=True)
-        else:
-            self._align_instances(self.t, force_align_t_local=False)
+        # --- Finalize: settle every instance at the stop time ---
+        # Only one case left: the training branch above returns rather than
+        # breaking, because it aligns to its own deadline instead.
+        self._align_instances(self.t, force_align_t_local=False)
         self.telemetry.sync_all(self.instances)
 
     def _publish_weights(self) -> None:
@@ -1358,7 +1383,8 @@ class Simulator:
         """
         Price one training step: latency plus memory, the workload priced, sync time, and recompute time.
 
-        Shared by `_train` and `SchedulingRuntime.cycle_time` so the two accountings cannot drift.
+        Shared by `_start_training` and `SchedulingRuntime.cycle_time`, so the two accountings
+        cannot drift.
 
         Returns:
             tuple[TrainingCostEstimate, TrainingWorkload, float, float]: The latency and memory
@@ -1417,64 +1443,97 @@ class Simulator:
             self.telemetry.write_request("consume", self.t, req)
         self._emit_inventory()
 
-    def _train(self, batch: list[Request]) -> None:
-        """Consume `batch`, train while rollout keeps generating, then publish.
+    def _start_training(self, batch: list[Request]) -> None:
+        """Take `batch` out of inventory, price the step, and start the clock.
 
-        Rollout keeps the previous `rollout_version` until train+sync finish, and the
-        policy decides at publish which live groups the new version makes worthless.
+        The second half of a training step -- publishing and reporting it --
+        belongs to the moment its deadline fires, so it lives in `_run_engine`'s
+        training branch rather than here. Everything that half needs is recorded
+        on the component as a `TrainingStep`.
+
+        Rollout keeps the previous `rollout_version` until train+sync finish, and
+        the policy decides at publish which live groups the new version makes
+        worthless.
         """
-        train_start = self.t
+        started_at = self.t
         dropped_before = len(self.dropped)
         self._consume_batch(batch)
 
         sequence_lengths = tuple(self._training_sequence_length(req) for req in batch)
-        total_tokens = sum(sequence_lengths)
-        training_estimate, training_workload, sync_time, recompute_time = self._train_cycle(sequence_lengths)
-        train_time = training_estimate.latency_s
-        peak_memory_bytes = training_estimate.peak_memory_bytes
+        estimate, workload, sync_time, recompute_time = self._train_cycle(sequence_lengths)
         if (
             self.cfg.training_gpu_memory_bytes is not None
-            and peak_memory_bytes > self.cfg.training_gpu_memory_bytes
+            and estimate.peak_memory_bytes > self.cfg.training_gpu_memory_bytes
         ):
             raise RuntimeError(
-                f"Predicted training peak memory {peak_memory_bytes} exceeds configured capacity "
-                f"{self.cfg.training_gpu_memory_bytes}."
+                f"Predicted training peak memory {estimate.peak_memory_bytes} exceeds configured "
+                f"capacity {self.cfg.training_gpu_memory_bytes}."
             )
 
-        total_duration = train_time + sync_time + recompute_time
+        # The three durations sum first, then the clock. Float addition is not
+        # associative and `self.t` is three orders of magnitude larger than the
+        # durations by late in a run, so `self.t + a + b + c` rounds differently
+        # from `self.t + (a + b + c)` -- it moved the published deadline in the
+        # last two digits, which the byte-identity gate caught and three
+        # synthetic event traces did not.
+        total_duration = estimate.latency_s + sync_time + recompute_time
         deadline = self.t + total_duration
+        self.training_system.start(
+            TrainingStep(
+                batch=batch,
+                deadline=deadline,
+                started_at=started_at,
+                dropped_before=dropped_before,
+                estimate=estimate,
+                workload=workload,
+                train_time=estimate.latency_s,
+                sync_time=sync_time,
+                recompute_time=recompute_time,
+                total_tokens=sum(sequence_lengths),
+            )
+        )
+        # Mirrors the deadline for `SchedulingRuntime.train_state`, which a
+        # strategy forecasting the training pipeline reads. Cleared in
+        # `_finish_training`.
         self._training_end = deadline
-        self._run_engine(deadline=deadline)
+
+    def _finish_training(self, step: TrainingStep) -> None:
+        """The step's deadline fired: publish the new weights and report it.
+
+        Called from `_run_engine`'s training branch, which has already taken the
+        step off the component. Takes it as an argument rather than reading it
+        back, because `commit` has cleared it by now -- the step is over.
+        """
         self._publish_weights()
         self._training_end = None
 
-        self.train_timestamps.append((train_start, self.t))
-        self.train_peak_memory_bytes.append(peak_memory_bytes)
+        self.train_timestamps.append((step.started_at, self.t))
+        self.train_peak_memory_bytes.append(step.estimate.peak_memory_bytes)
         self.telemetry.write_train(
             t=self.t,
-            start=train_start,
+            start=step.started_at,
             end=self.t,
             version=self.train_version,
-            n_groups=len(batch) // self.cfg.group_size,
+            n_groups=len(step.batch) // self.cfg.group_size,
             group_size=self.cfg.group_size,
-            n_reqs=len(batch),
-            total_tokens=total_tokens,
-            train_time=train_time,
-            peak_memory_bytes=peak_memory_bytes,
+            n_reqs=len(step.batch),
+            total_tokens=step.total_tokens,
+            train_time=step.train_time,
+            peak_memory_bytes=step.estimate.peak_memory_bytes,
             training_tp=self.training_parallelism.tp,
             training_pp=self.training_parallelism.pp,
             training_dp=self.training_parallelism.dp,
             training_cp=self.training_parallelism.cp,
-            micro_batch_size=training_workload.micro_batch_size,
-            schedule=training_workload.schedule,
-            activation_recompute=training_workload.recompute,
-            sync_time=sync_time,
-            recompute_time=recompute_time,
+            micro_batch_size=step.workload.micro_batch_size,
+            schedule=step.workload.schedule,
+            activation_recompute=step.workload.recompute,
+            sync_time=step.sync_time,
+            recompute_time=step.recompute_time,
             n_inflight=len(self.inflight),
             n_ready=len(self.ready),
             n_pending=sum(len(group) for group in self.pending.values()),
-            n_dropped_step=len(self.dropped) - dropped_before,
-            extrapolation_notes=training_estimate.diagnostics.get("extrapolation_notes"),
+            n_dropped_step=len(self.dropped) - step.dropped_before,
+            extrapolation_notes=step.estimate.diagnostics.get("extrapolation_notes"),
         )
         self.policy.check_invariants(self._state())
 

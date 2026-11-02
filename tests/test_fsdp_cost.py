@@ -796,7 +796,7 @@ def test_satisfies_the_contract_the_simulator_calls():
 
     It reads `latency_s` to advance the clock and `peak_memory_bytes` to flag OOM
     against configured capacity, so both must be positive and finite for a workload
-    built the way `Simulator._train` builds one.
+    built the way `Simulator._start_training` builds one.
     """
     import math
 

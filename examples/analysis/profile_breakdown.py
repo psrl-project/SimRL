@@ -33,7 +33,8 @@ for fsub, fn in [
     ("cli/main.py", "build_training_cost"),
     ("simulator/simulator.py", "run"),
     ("simulator/simulator.py", "_run_engine"),
-    ("simulator/simulator.py", "_train"),
+    ("simulator/simulator.py", "_start_training"),
+    ("simulator/simulator.py", "_finish_training"),
     ("visualizer/plots.py", "plot_all"),
 ]:
     v = find(fsub, fn)

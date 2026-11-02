@@ -219,7 +219,7 @@ def _parked_and_stopped() -> Simulator:
         n_instances=2,
     )
     sim._stage()
-    sim._run_engine(stop_on_batch=True)
+    sim._run_engine()
     assert sim.agent_proxy.pending, "nothing parked, so there is nothing to drop"
     return sim
 

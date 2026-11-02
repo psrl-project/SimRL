@@ -65,7 +65,7 @@ plt.rcParams.update(
     }
 )
 
-# The training block, in the order the phases actually run. `Simulator._train`
+# The training block, in the order the phases actually run. `Simulator._start_training`
 # only sums the three durations and never orders them, so the order here is the
 # one a real PSRL run exhibits: log-prob recomputation, then the optimizer step,
 # then the weight push. Lightest to darkest, so the block reads left to right.

@@ -309,7 +309,7 @@ class TestPreemptOverflowInAFullRun:
 
         comp.speculate = speculate_stub
         comp.commit = commit_stub
-        sim._run_engine(stop_on_batch=True)
+        sim._run_engine()
         assert outstanding[0] is None, "the injected event was never committed"
 
         assert sim.router.queue.peek() is victim

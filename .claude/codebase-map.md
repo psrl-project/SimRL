@@ -366,11 +366,15 @@ Renamed from `NativeInstance`. The C++ backend's equivalent is `CppRolloutInstan
 - `rollout_costs` (TP degree -> cost model) is required instead of `rollout_cost` when
   `cfg.dynamic_parallel` is set, since the fleet then spans multiple TP degrees.
 - `run() -> SimResult`
-- `_run_engine(deadline=None, stop_on_batch=False)`: the unified priority-queue loop. Component ids
-  `< len(self.instances)` are `RolloutInstance`s, `len(self.instances)` is `self.training_system`,
-  `len(self.instances) + 1` is `self.agent_proxy`.
+- `_run_engine()`: the unified priority-queue loop, no parameters. Queue entries are
+  `(time, ComponentKind, cid)` and `self.components[kind, cid]` resolves one; a rollout instance's
+  `cid` is its own id, both singletons use 0. Returns when a batch is worth taking, when the
+  training step publishes, or when the queue drains (which is normal, not a livelock).
+- `_start_training(batch)` / `_finish_training(step)`: the two halves of a training step, split
+  because it is priced when the batch is taken but reported when its deadline fires. The middle is
+  the loop, which keeps generating -- that overlap is what makes the run async.
 - `SimConfig` requires `group_size` to match `workload.group_size` (or `agentic_workload.group_size`
-  when set) and `request_complete` in `undoable_events`.
+  when set).
 - `SimResult`: `throughput`, `scg(s)`, `scg_count(s)`, `scg_curve()`, `staleness_report()`
 
 ### SlotFleet (`srl/simulator/dynamic_parallel/fleet.py`)
@@ -451,7 +455,7 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 14. `component.rollout.router.*` (depends on the engine and `forecast.length`. `strategies/` imports
     `forecast` at module level, and importing the package registers every strategy).
 15. `policy.base`, `policy.ledger`, `policy.rules`, `policy.*`, `policy.registry`.
-16. `workload.grouped`, `workload.agentic`, `workload.fitting`, `workload.inference`.
+16. `workload.grouped`, `workload.agentic`, `workload.fit`, `workload.inference`.
 17. `buffer.queue`.
 18. `telemetry.store`, `telemetry.writer` (depends on the engine), `telemetry.psrl_log`,
     `telemetry.verl_log`.

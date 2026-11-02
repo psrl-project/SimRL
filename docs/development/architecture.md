@@ -227,8 +227,10 @@ target.
 
 `srl/component/agent/`, `srl/component/training/system.py` and `srl/workload/agentic.py` let a
 response pause mid-generation for a simulated tool call and resume with more context, rather than
-generating its whole output in one pass. There is no Hydra or CLI surface for this: it is reachable
-only through the programmatic API, by setting `SimConfig.agentic_workload`.
+generating its whole output in one pass. `workload.source=agentic` (config group
+`workload=agentic_trace`) builds an `AgenticWorkload` from a collected trace through the regular
+Hydra/CLI path, the same way `workload.source=trace` builds a `GroupedWorkload`; see "Running
+one" below for the one place it differs, the config key it is bound to.
 
 ### Three kinds of component share the event queue
 
@@ -257,12 +259,16 @@ Undo scope is not uniform across the three kinds:
 
 - An ordinary instance completion with nothing dispatchable touches nobody else.
 - A completion that parks a trajectory (`Simulator._park_for_tool_call`, called from `_collect`)
-  only refreshes `agent_proxy` (`_refresh_agent_proxy_event`). This is targeted, not broadcast:
-  parking never reaches the router, so it cannot make any instance's own speculation wrong.
+  invalidates `agent_proxy` alone (`_invalidate_agent_proxy`). Parking never reaches the router, so
+  it cannot make any instance's own speculation wrong, and the proxy mutated nothing to produce its
+  answer, so there is no clock to realign -- just a pointer to drop and a dict to rescan.
 - A completion that makes something dispatchable, or `agent_proxy`'s own event firing (a tool call
-  actually returning, which does reach the router), undoes and realigns every instance.
-- `training_system` firing undoes and realigns every instance and `agent_proxy`, then the loop
-  exits back to `_train`.
+  actually returning, which does reach the router), invalidates and realigns the whole fleet
+  (`_invalidate_fleet`).
+- `training_system` firing invalidates and realigns the fleet, drops `agent_proxy`'s pointer, and
+  then publishes and reports the step itself (`_finish_training`) before the loop returns. The step
+  it needs for that is held on the component as a `TrainingStep`, which is what lets the event do
+  its own work rather than breaking out to reach the driver's locals.
 
 ### Trajectory and AgentProxy
 
@@ -293,9 +299,14 @@ change to it:
 
 ### Running one
 
-There is no Hydra key for this. `SimConfig(agentic_workload=...)` is used instead of, not
-alongside, `workload`; `SimConfig.__post_init__` checks `group_size` against whichever one is
-active. `clip_agentic_trajectory` (`srl/simulator/config.py`) caps a trajectory turn by turn
+Reached via `workload.source=agentic` (see above): `run_simulate` builds the workload with
+`build_workload(cfg.workload)` and, based on `isinstance(workload, AgenticWorkload)`, passes it
+as `SimConfig(agentic_workload=...)` instead of, not alongside, `SimConfig(workload=...)`.
+`SimConfig.__post_init__` checks `group_size` against whichever one is active. `SimConfig` itself
+is a plain Python dataclass assembled by `run_simulate`, not a Hydra structured config, so there
+is no dotted CLI override path directly onto it -- every field, agentic or not, is populated this
+same way. The programmatic API below remains available too, for callers that build a `SimConfig`
+directly. `clip_agentic_trajectory` (`srl/simulator/config.py`) caps a trajectory turn by turn
 against `max_prompt_length`/`max_output_length`, the same budget `clip_total_length` caps a
 single-turn request against, dropping a turn once it no longer fits instead of clipping it to a
 degenerate length. `tests/test_agentic_simulator.py` is the one working example:

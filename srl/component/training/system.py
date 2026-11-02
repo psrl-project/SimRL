@@ -3,11 +3,19 @@ currently in progress, if any.
 
 Unlike a `RolloutInstance` or `AgentProxy`, this component never speculates: a
 training step's duration is a pure function of the batch it was handed, priced
-once (by `Simulator._train_cycle`, unchanged) the moment a batch is actually
-taken. Nothing else in the simulation can change that number afterward, so once
-`start()` sets a deadline, `speculate` returns that same, never-revised answer
-until it fires. That is why `has_speculation` is permanently False and
-`rollback` asserts: see `component/base.py` for the contract both are part of.
+once the moment that batch is actually taken. Nothing else in the simulation can
+change that number afterward, so once `start()` records a step, `speculate`
+returns that same, never-revised answer until it fires. That is why
+`has_speculation` is permanently False and `rollback` asserts: see
+`component/base.py` for the contract both are part of.
+
+It holds the whole in-progress step, not just the deadline. A training step is
+priced at its start but reported at its end, and the ten values in between
+(the batch, the cost estimate, the start time, the drop watermark) used to live
+in `Simulator._train`'s locals (now `_start_training` / `_finish_training`). That
+is the only reason the loop had to break
+out when this component's event fired: not for control flow, but to get back to
+those locals. Keeping the step here lets the event do its own work.
 """
 
 from __future__ import annotations
@@ -15,8 +23,34 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from ...cost.training import TrainingCostEstimate, TrainingWorkload
 from ..base import Component, QueueEntry
 from ..rollout.engine import ComponentKind, Request
+
+
+@dataclass
+class TrainingStep:
+    """One training step, everything about it fixed when it started.
+
+    Priced once, at the instant the batch was taken: nothing in the simulation
+    can revise a step's duration once it is running, which is the property the
+    whole component rests on.
+    """
+
+    batch: list[Request]
+    """The requests being trained on. Already out of inventory."""
+    deadline: float
+    """Absolute time this step publishes at: start + train + sync + recompute."""
+    started_at: float
+    """When the batch was taken, for the train row's span."""
+    dropped_before: int
+    """`len(dropped)` at the start, so the row can report this step's own drops."""
+    estimate: TrainingCostEstimate
+    workload: TrainingWorkload
+    train_time: float
+    sync_time: float
+    recompute_time: float
+    total_tokens: int
 
 
 @dataclass
@@ -34,13 +68,28 @@ class TrainingSystem(Component):
 
     def __init__(self) -> None:
         self.cid = 0
-        self._deadline: float | None = None
+        self._step: TrainingStep | None = None
 
-    def start(self, deadline: float) -> None:
-        """A batch was just taken and priced; `deadline` is the absolute
-        simulated time the resulting training step will finish at."""
-        assert self._deadline is None, "start() called while a training step is already in progress"
-        self._deadline = deadline
+    @property
+    def is_idle(self) -> bool:
+        """Whether no training step is running.
+
+        The engine loop reads this to decide whether stopping for a ready batch
+        is worth anything: a batch taken while a step is in progress could not
+        be trained on anyway, since `start` refuses a second one.
+        """
+        return self._step is None
+
+    @property
+    def step(self) -> TrainingStep | None:
+        """The in-progress step, or None while idle. Read it before `commit`,
+        which clears it."""
+        return self._step
+
+    def start(self, step: TrainingStep) -> None:
+        """A batch was just taken and priced."""
+        assert self._step is None, "start() called while a training step is already in progress"
+        self._step = step
 
     @property
     def has_speculation(self) -> bool:
@@ -56,12 +105,12 @@ class TrainingSystem(Component):
     def speculate(self, version: int, bound: QueueEntry | None = None) -> TrainEvent | None:
         """Both arguments are ignored: a training step generates no tokens, and
         its event is one instant rather than a run that could be cut short."""
-        if self._deadline is None:
+        if self._step is None:
             return None
-        return TrainEvent(t=self._deadline)
+        return TrainEvent(t=self._step.deadline)
 
     def commit(self) -> Request | None:
-        self._deadline = None
+        self._step = None
         return None
 
     def rollback(self) -> None:
