@@ -381,9 +381,18 @@ E5 / E7(交接与 tool call 返回)**从来没有进过逐字节闸门**,而阶�
 
 按"先量再动"排序,最该先做的在最前面:
 
-1. **`ingress` 没有模块可拆,但 `_stage_one_group` 本身该拆。** 16 个协作者里一大半是因为它既
-   造 request(rid 计数器、workload、`_Request` 类)又做记账。拆成"造一组 request"和"把它交给
-   inventory 与 router"两步,协作者数会掉下来 —— 但要**先量**,别又拆出一个需要 16 个东西的类。
+1. ~~**`ingress` 没有模块可拆,但 `_stage_one_group` 本身该拆。**~~ **做了,但做的不是拆分
+   (`f08c859`)。**
+
+   量出来真正的问题不是方法内部,是**两个方法之间 10 行照抄**:`_stage_one_group`(25 行)和
+   `_stage_one_agentic_group`(30 行)只有 3 行不同 —— 取 shape 的函数、`target_len` 的来源、
+   以及 trajectory 带不带 pending turns。其余全部相同:rid/group 计数器、注册 trajectory、
+   `inv.staged`、`router.enqueue`、逐个成员的 telemetry 行。
+
+   **谁往那 10 行里加一步,都要记着在两边都加,而没有任何东西会报警。** 这才是缺陷。现在两个
+   caller 都委托给 `_stage_group(next_shape)`,剩下的唯一差异就是传哪个 shape 函数。
+
+   把它拆成"造请求"+"注册"会得到两个各需 8 个协作者的类 —— 正是 4a 和 D10 被取消的那个形状。
 
 2. ~~**"E7 不 stage"** 仍挂着。~~ **完成(`7a94a1c`)。** 量完发现那次 stage 是死代码:
    274 次调用、六个配置,手上有配额 0 次。模拟结果完全不变。
