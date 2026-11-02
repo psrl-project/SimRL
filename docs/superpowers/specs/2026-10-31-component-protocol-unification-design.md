@@ -308,14 +308,19 @@ srl/simulator/inventory.py                inflight / pending / ready / ready_gro
 
 ## Out of scope
 
-- **性能项,进单独的测量驱动的改动**:`Router._candidates` 在任何收窄之前就给每个实例建完整
-  `InstanceView`,trajectory sticky 随后把除 pin 之外的全扔掉;`InstanceView` 的
-  `committed_blocks()` 在 Python 引擎上是 `sum(r.ctx for r in waiting + running)`,每个实例每次
-  放置各一遍;`dispatch` 每成功放置一个就从最老版本重扫;`RouterQueue.remove_one` 是 O(层大小)
-  全量重建加 heapify。agentic 工作负载把这些按 turn 数放大。其中只有"把 `InstanceView` 的两个
-  块计数改成惰性 callable"是可证明等价的。sticky 快路径**不可证明等价**:今天 pin 只在被 gate
-  和 `narrow_candidates` 双重过滤后仍存活时才生效,而 `narrow_candidates` 对一元素列表和对 n
-  元素列表的结果可能不同(tier 和 lane 那几个相对收窄的策略)。
-- **`maybe_reshape` 的调用点**。它今天只在完成事件上调。publish 会 abort 全部在飞的活、是舰队
-  最可能出现空闲实例的时刻,所以"要不要也在那里调一次"值得量,但在有测量之前不要扩大调用点。
+- ~~**性能项,进单独的测量驱动的改动**~~ **量了,不值得做。** 四条加起来是总墙钟时间的 1-3%。
+
+  直接计时(agentic,4 实例、6 版本):`Router.dispatch` 占 **11.8%** 墙钟,引擎推进占 62.5%。
+  深积压场景(峰值队列 **800**)下 dispatch 升到 **14.9%**,plain 负载 26.0%。四条优化各自瞄准
+  的是这个比例里的零头 —— `committed_blocks()` 0.6-0.9%,`_next_from_version` 0.2%,
+  `remove_one` 0.1%,`_view` 整条 2.1-4.5%(而惰性化只省掉其中的块计数部分)。
+
+  而且**绝对时间不是瓶颈**:5.8 秒模拟时间跑完只要 267 毫秒。真要提速,目标是引擎 ——
+  KV pool 和 undo log(`record` 一次 run 被调 19.4 万次),不是 router。
+
+  原来那条"sticky 快路径不可证明等价"的顾虑仍然成立,只是现在没有理由去碰它了。
+- ~~**`maybe_reshape` 的调用点**~~ **量了,不该加。** publish 会 abort 全部在飞的活,所以那一刻
+  舰队必然是空的 —— 但那个空是 abort 自己造的。在 `abort` 模式下加一次 reshape:模拟耗时
+  **4.015 → 37.723(9 倍)**,成功 reshape 从 0 次变成 7 次来回抖动(合并 → 积压放上去 → 又拆开)。
+  在 `in_place` 模式下输出完全相同,只是多调 8 次 planner。一个模式变慢 9 倍,另一个什么也没变。
 - **"哪些提交不触发全局重分配"的 knob**(见 D4 末)。
