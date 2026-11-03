@@ -209,10 +209,10 @@ def trace(name: str, out: Path) -> None:
         ("_publish_weights", "PUBLISH"),
         ("_stage", "STAGE"),
         ("_dispatch_router", "DISPATCH"),
-        ("_invalidate_fleet", "INVALIDATE_FLEET"),
+        ("_invalidate_rollout_fleet", "INVALIDATE_FLEET"),
         ("_invalidate_agent_proxy", "INVALIDATE_AGENT"),
         ("_seed_events", "SEED"),
-        ("_align_instances", "ALIGN"),
+        ("_align_rollout_instances", "ALIGN"),
         ("_resume_from_tool_call", "RESUME_TOOL"),
     ):
         real = getattr(sim, attr, None)

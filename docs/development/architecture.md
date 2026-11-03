@@ -264,7 +264,7 @@ Undo scope is not uniform across the three kinds:
   answer, so there is no clock to realign -- just a pointer to drop and a dict to rescan.
 - A completion that makes something dispatchable, or `agent_proxy`'s own event firing (a tool call
   actually returning, which does reach the router), invalidates and realigns the whole fleet
-  (`_invalidate_fleet`).
+  (`_invalidate_rollout_fleet`).
 - `training_system` firing invalidates and realigns the fleet, drops `agent_proxy`'s pointer, and
   then publishes and reports the step itself (`_finish_training`) before the loop returns. The step
   it needs for that is held on the component as a `TrainingStep`, which is what lets the event do

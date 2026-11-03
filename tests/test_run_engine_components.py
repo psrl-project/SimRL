@@ -46,7 +46,7 @@ class TestParkDoesNotBroadcast:
     def test_a_park_with_nothing_dispatchable_triggers_zero_broadcast_undos(self):
         """Instance 0 parks (no other router work pending, cheap path).
         Instance 1 runs an unrelated plain completion concurrently.
-        `_invalidate_fleet` is always called with `t == self.t` at the moment of
+        `_invalidate_rollout_fleet` is always called with `t == self.t` at the moment of
         whatever triggered it, so no call sharing the park's exact simulated
         time means the park provably did not cause one.
         """
@@ -67,13 +67,13 @@ class TestParkDoesNotBroadcast:
         )
 
         broadcast_calls = []
-        orig_invalidate_fleet = sim._invalidate_fleet
+        orig_invalidate_rollout_fleet = sim._invalidate_rollout_fleet
 
-        def traced_invalidate_fleet(queue, t, force_align_t_local=False):
+        def traced_invalidate_rollout_fleet(queue, t, force_align_t_local=False):
             broadcast_calls.append(sim.t)
-            return orig_invalidate_fleet(queue, t, force_align_t_local=force_align_t_local)
+            return orig_invalidate_rollout_fleet(queue, t, force_align_t_local=force_align_t_local)
 
-        sim._invalidate_fleet = traced_invalidate_fleet
+        sim._invalidate_rollout_fleet = traced_invalidate_rollout_fleet
 
         park_events = []
         orig_park = sim._park_for_tool_call

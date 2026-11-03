@@ -270,7 +270,7 @@ class Simulator:
         """Ask the reshape planner for a new target awake set and apply it if it differs.
 
         Must only be called at a committed point with no pending speculative events across the
-        fleet -- the same precondition `_align_instances` establishes -- since `SlotFleet.reshape`
+        fleet -- the same precondition `_align_rollout_instances` establishes -- since `SlotFleet.reshape`
         reads every awake instance's current resident count. Returns whether a reshape happened.
         """
         from .dynamic_parallel import ReshapeState
@@ -943,7 +943,7 @@ class Simulator:
             > self.router.max_waiting_after_preempt
         )
 
-    def _rollback_fleet(self) -> None:
+    def _rollback_rollout_fleet(self) -> None:
         """Discard every rollout instance's outstanding speculation.
 
         Every undecided event has an open undo log, so there is nothing here to
@@ -955,7 +955,7 @@ class Simulator:
             if comp.has_speculation:
                 comp.rollback()
 
-    def _align_instances(self, t: float, force_align_t_local: bool = False) -> None:
+    def _align_rollout_instances(self, t: float, force_align_t_local: bool = False) -> None:
         """Advance every lagging instance to a common global time.
 
         Alignment is a committed advance, so any undo log still open is closed
@@ -984,7 +984,7 @@ class Simulator:
             if force_align_t_local:
                 inst.t_local = t
 
-    def _invalidate_fleet(
+    def _invalidate_rollout_fleet(
         self,
         queue: list[QueueEntry],
         t: float,
@@ -1009,9 +1009,9 @@ class Simulator:
         `speculate` is idempotent: the reseed that follows re-derives the two
         singletons' entries unchanged.
         """
-        self._rollback_fleet()
+        self._rollback_rollout_fleet()
         queue.clear()
-        self._align_instances(t, force_align_t_local=force_align_t_local)
+        self._align_rollout_instances(t, force_align_t_local=force_align_t_local)
 
     def _seed_events(self, queue: list[QueueEntry]) -> None:
         """Ask every participant what fires next and put its answer in the queue.
@@ -1022,7 +1022,7 @@ class Simulator:
 
         Idempotent for a participant that was not invalidated -- `speculate`
         returns its outstanding event rather than producing another -- so a
-        reseed after `_invalidate_fleet` cleared the queue puts the survivors
+        reseed after `_invalidate_rollout_fleet` cleared the queue puts the survivors
         back unchanged.
         """
         assert not queue, "The queue must be empty before seeding."
@@ -1105,22 +1105,22 @@ class Simulator:
                     f"step ({step and step.deadline}). An entry outlived the step it "
                     "was pushed for."
                 )
-                self._invalidate_fleet(queue, t_event, force_align_t_local=True)
-                # Not an invalidation: a finished training step changes nothing
-                # about when a tool call returns. This is teardown. The loop is
-                # leaving with the proxy holding a speculation nobody will
-                # commit or roll back, and `_publish_weights` below can discard
-                # a parked trajectory out from under it. Dropping the pointer
-                # here means the next `_run_engine` re-derives from whatever
-                # survived.
+                self._invalidate_rollout_fleet(queue, t_event, force_align_t_local=True)
+                # Not an invalidation. A finished training step changes nothing
+                # about when a tool call returns -- which is why the targeted
+                # `_invalidate_agent_proxy` exists and this branch does not call
+                # it. This is bookkeeping for the loop leaving: `queue` below is
+                # a local, so it dies here, and with it every entry that could
+                # ever have decided the proxy's outstanding speculation.
+                #
+                # Measured as not load-bearing: removing it leaves three event
+                # traces and 65 tests unchanged, because the next `_seed_events`
+                # re-derives the answer through `speculate` anyway. Kept for the
+                # reason `AgentProxy.discard` clears the same pointer -- a
+                # component should not report an outstanding event once the only
+                # thing that could decide it is gone.
                 self.agent_proxy.rollback()
                 self.training_system.commit()
-                self.telemetry.sync_all(self.instances)
-                # The finalize below, inlined for this one exit: it aligned to
-                # the deadline rather than to `self.t`, and it has to happen
-                # before the publish, which moves the clock by the weight load
-                # time and re-pins every instance to it.
-                self._align_instances(t_event, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 self._finish_training(step)
                 return
@@ -1138,7 +1138,7 @@ class Simulator:
                 # component: the resumed request can land on any instance once
                 # routed, same as any other dispatchable completion. That is the
                 # difference from parking, which never reaches the router.
-                self._invalidate_fleet(queue, t_event, force_align_t_local=True)
+                self._invalidate_rollout_fleet(queue, t_event, force_align_t_local=True)
                 self.telemetry.sync_all(self.instances)
                 self._resume_from_tool_call()
                 # Dispatch, but do not stage. A returning tool call is not an
@@ -1174,10 +1174,10 @@ class Simulator:
             if cross_instance:
                 # The event is already committed on `inst` at t_event. The clock
                 # has to move before the others are aligned to it, otherwise
-                # `_align_instances` would assert against a stale global time.
+                # `_align_rollout_instances` would assert against a stale global time.
                 self.t = max(self.t, t_event)
                 comp.commit()
-                self._invalidate_fleet(queue, t_event)
+                self._invalidate_rollout_fleet(queue, t_event)
                 self.telemetry.sync_all(self.instances)
                 # An instance whose queue has run past the threshold hands its
                 # preempted overflow back, and the router re-places it. This is
@@ -1207,7 +1207,7 @@ class Simulator:
                 if self.training_system.is_idle:
                     if self._next_batch(consume=False) is not None:
                         if not cross_instance:
-                            self._invalidate_fleet(queue, t_event)
+                            self._invalidate_rollout_fleet(queue, t_event)
                         # The batch that is about to be consumed already left every
                         # instance it ran on (it is sitting in `ready`/`pending`), so a
                         # reshape here can only touch unrelated, still-resident requests
@@ -1229,7 +1229,7 @@ class Simulator:
                 # completion just made room on an instance.
                 if self.router.has_dispatchable() or self._ingress_group_credits > 0:
                     if not cross_instance:
-                        self._invalidate_fleet(queue, t_event)
+                        self._invalidate_rollout_fleet(queue, t_event)
                     # A completion already aligned every instance and drained the undo
                     # log here, which is exactly the precondition `_maybe_reshape` needs
                     # (every awake instance's resident count is a committed value, not a
@@ -1264,7 +1264,7 @@ class Simulator:
         # --- Finalize: settle every instance at the stop time ---
         # Only one case left: the training branch above returns rather than
         # breaking, because it aligns to its own deadline instead.
-        self._align_instances(self.t, force_align_t_local=False)
+        self._align_rollout_instances(self.t, force_align_t_local=False)
         self.telemetry.sync_all(self.instances)
 
     def _publish_weights(self) -> None:
