@@ -34,9 +34,10 @@ from typing import Any
 
 import yaml
 
-from .._logging import setup_logging, srl_logger
-from .inference import _VLLMServer
-from .prefix_probe import PrefixCacheCounters, read_prefix_cache_counters
+from srl._logging import setup_logging, srl_logger
+from srl._vllm_server import VLLMServer
+
+from .counters import PrefixCacheCounters, read_prefix_cache_counters
 
 _RESET_PATH = "/reset_prefix_cache"
 # `/reset_prefix_cache` lives on vLLM's dev router
@@ -262,7 +263,7 @@ def run_scenarios(config_path: Path, model: str, port: int, output_path: Path) -
                 f"No runner for scenario {name!r}. Known: {sorted(_RUNNERS)}."
             )
         srl_logger.info("Scenario %s: starting a server.", name)
-        server = _VLLMServer(
+        server = VLLMServer(
             model_path=model,
             port=port,
             tp=1,

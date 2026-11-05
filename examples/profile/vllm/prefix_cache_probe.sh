@@ -20,7 +20,7 @@ PORT="${PORT:-8000}"
 OUT="${OUT:-outputs/profile/prefix_cache_probe}"
 mkdir -p "$OUT"
 
-python -m srl.workload.prefix_probe_run \
+python -m srl.profiler.adapters.vllm.prefix_cache.probe \
   --config examples/profile/vllm/prefix_cache_probe.yaml \
   --model "$MODEL" \
   --port "$PORT" \

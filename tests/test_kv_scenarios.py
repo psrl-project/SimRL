@@ -1,7 +1,7 @@
 """Simulated counterparts of the four controlled prefix-cache scenarios.
 
 These run the simulator's own block pool through the same four shapes
-`srl/workload/prefix_probe_run.py` drives a real vLLM server through, so the
+`srl/profiler/adapters/vllm/prefix_cache/probe.py` drives a real vLLM server through, so the
 two sides of the comparison in {doc}`../docs/simulation/prefix-cache` are both
 committed code rather than one of them being a transcript.
 
