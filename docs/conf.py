@@ -47,6 +47,7 @@ master_doc = "index"
 # the published site; without excluding it Sphinx tries to build every plan.
 exclude_patterns = [
     "_build",
+    "figures",
     "superpowers",
     "Thumbs.db",
     ".DS_Store",

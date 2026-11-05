@@ -7,7 +7,7 @@ loop that calls those models directly at every step.
 """
 from __future__ import annotations
 
-from figure_canvas import (
+from canvas import (
     BLUE,
     GOLD,
     INK,

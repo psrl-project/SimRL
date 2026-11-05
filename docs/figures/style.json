@@ -1,0 +1,24 @@
+{
+  "colors": {
+    "background": "#FFFFFF",
+    "white": "#FFFFFF",
+    "ink": "#252B31",
+    "muted": "#657079",
+    "line": "#D1D8DD",
+    "teal": "#387F70",
+    "gold": "#A2662D",
+    "red": "#B75348",
+    "blue": "#436B9E",
+    "pale_teal": "#EAF4EF",
+    "pale_gold": "#FFF1DA",
+    "pale_blue": "#E8F1FC",
+    "pale_gray": "#EFF1F3",
+    "pale_red": "#FBECE9"
+  },
+  "fonts": {
+    "latin": {"family": "Kalam", "regular": "Kalam-Regular.ttf", "bold": "Kalam-Bold.ttf"},
+    "cjk": {"family": "Kalam", "regular": "Kalam-Regular.ttf", "bold": "Kalam-Bold.ttf"}
+  },
+  "shapes": {"corner_radius_scale": 0.45, "outline_white_panels": true},
+  "lines": {"border_width": 1.8, "width_scale": 1.0, "sketch_offset": 0.65}
+}

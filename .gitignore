@@ -281,3 +281,6 @@ workflow/validate/experiments/*.py
 
 # Generated analysis experiments
 workflow/analysis/experiments/*.py
+
+# Re-recording traces exports a pinned checkout of srl/ here.
+docs/figures/.pinned/

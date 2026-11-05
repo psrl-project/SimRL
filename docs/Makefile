@@ -8,7 +8,12 @@ BUILDDIR      = _build
 help:
 	@$(SPHINXBUILD) -M help "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS) $(O)
 
-.PHONY: help Makefile
+.PHONY: help Makefile figures
+
+# Redraw every committed figure from its script. Each figure task appends its
+# own script here.
+figures:
+	cd figures && python draw_capabilities.py
 
 # Catch-all: route unknown targets to Sphinx's "make mode".
 %: Makefile

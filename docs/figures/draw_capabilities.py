@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from figure_canvas import (
+from canvas import (
     BLUE,
     GOLD,
     INK,
