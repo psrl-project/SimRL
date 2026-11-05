@@ -232,6 +232,9 @@ class TrainingCostConfig:
     reshard_after_forward: bool = True
     # Ulysses sequence-parallel degree of the profiled cell. 1 means plain FSDP.
     sequence_parallel: int = 1
+    # Qwen3.5 GDN kernel backend the cell was measured with: fla | eager. Meaningful
+    # only for hybrid models; "eager" is transformers' pure-torch fallback.
+    gdn_impl: str = "fla"
 
 
 @dataclass

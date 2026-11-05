@@ -208,7 +208,8 @@ sequence-parallel size).
 ### `fsdp`
 
 The FSDP2 and HSDP model. `shard_size` and `replicate_size` pick which profiled mesh to answer for,
-and `parallelism.dp` must equal their product. `optimizer_offload` and `reshard_after_forward`
+and `parallelism.dp` must equal their product. `optimizer_offload`, `reshard_after_forward`,
+`sequence_parallel` and `gdn_impl`
 must match a profiled cell.
 
 `batching_mode`

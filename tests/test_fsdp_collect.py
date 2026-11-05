@@ -135,6 +135,7 @@ def test_collect_tags_the_mesh_so_the_cell_key_can_read_it(tmp_path: Path):
     assert record.tags["replicate_size"] == "2"
     assert record.tags["optimizer_offload"] == "False"
     assert record.tags["reshard_after_forward"] == "True"
+    assert record.tags["gdn_impl"] == "fla"
 
 
 def test_collect_rejects_a_mesh_that_differs_from_the_candidate(tmp_path: Path):

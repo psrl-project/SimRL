@@ -48,6 +48,7 @@ class FsdpCandidate:
     reshard_after_forward: bool
     num_microbatches: int = 1
     sequence_parallel: int = 1
+    gdn_impl: str = "fla"
     repeat: int = 0
 
     def __post_init__(self) -> None:
@@ -67,6 +68,10 @@ class FsdpCandidate:
                 f"sequence_parallel {self.sequence_parallel} does not divide the "
                 f"world size {self.world_size}; Ulysses groups a subset of the "
                 "data-parallel ranks."
+            )
+        if self.gdn_impl not in ("fla", "eager"):
+            raise ProfileValidationError(
+                f"gdn_impl must be 'fla' or 'eager', got {self.gdn_impl!r}."
             )
         if self.repeat < 0:
             raise ProfileValidationError("repeat must be non-negative.")
@@ -123,6 +128,7 @@ class FsdpCandidate:
             reshard_after_forward=bool(value["reshard_after_forward"]),
             num_microbatches=int(value["num_microbatches"]),
             sequence_parallel=int(value.get("sequence_parallel", 1)),
+            gdn_impl=str(value.get("gdn_impl", "fla")),
             repeat=int(value.get("repeat", 0)),
         )
 
@@ -138,6 +144,7 @@ def enumerate_fsdp_candidates(
     reshard_after_forward: list[bool],
     num_microbatches: list[int] | None = None,
     sequence_parallel_sizes: list[int] | None = None,
+    gdn_impls: list[str] | None = None,
     repeats: int = 1,
 ) -> list[FsdpCandidate]:
     """
@@ -155,6 +162,9 @@ def enumerate_fsdp_candidates(
             Defaults to `[1]`. A degree that does not divide the world size
             describes no runnable topology and is skipped, like an indivisible
             shard degree.
+        gdn_impls (list[str] | None): Qwen3.5 GDN kernel backends to sweep.
+            Defaults to `["fla"]`. `eager` forces transformers' pure-torch
+            conv/delta-rule; `fla` refuses to run without the fast libraries.
     """
     if repeats <= 0:
         raise ProfileValidationError("repeats must be positive.")
@@ -170,6 +180,11 @@ def enumerate_fsdp_candidates(
     nmb_values = num_microbatches or [1]
     if any(value <= 0 for value in nmb_values):
         raise ProfileValidationError("num_microbatches must be positive.")
+    gdn_values = gdn_impls or ["fla"]
+    if any(value not in ("fla", "eager") for value in gdn_values):
+        raise ProfileValidationError(
+            f"gdn_impl must be 'fla' or 'eager', got {sorted(set(gdn_values))}."
+        )
     candidates: list[FsdpCandidate] = []
     dimensions = product(
         sorted(set(shard_sizes)),
@@ -180,8 +195,9 @@ def enumerate_fsdp_candidates(
         sorted(set(optimizer_offload)),
         sorted(set(reshard_after_forward)),
         sorted(set(sp_values)),
+        sorted(set(gdn_values)),
     )
-    for shard, n_seqs, length, nmb, checkpointing, offload, reshard, sp in dimensions:
+    for shard, n_seqs, length, nmb, checkpointing, offload, reshard, sp, gdn in dimensions:
         # A shard degree that does not divide the world describes no runnable topology.
         # The caller may intentionally pass a superset of sizes, so skip rather than raise.
         if world_size % shard != 0 or world_size % sp != 0:
@@ -198,6 +214,7 @@ def enumerate_fsdp_candidates(
                     optimizer_offload=offload,
                     reshard_after_forward=reshard,
                     sequence_parallel=sp,
+                    gdn_impl=gdn,
                     repeat=repeat,
                 )
             )

@@ -57,6 +57,12 @@ reshard_after_forward: true
 # FSDP with no sequence parallelism.
 sequence_parallel: 1
 
+# Qwen3.5 GDN kernel backend the cell was measured with: fla | eager.
+# "eager" is transformers' pure-torch conv/delta-rule (what a deployment whose
+# worker processes cannot import causal_conv1d/fla actually runs); it is 5.9x
+# slower on the backbone at 32k tokens. Ignored by models without GDN layers.
+gdn_impl: fla
+
 # Feature names for which out-of-domain queries are permitted instead of rejected.
 # Empty (the default) means strict: any query outside the fitted range raises immediately.
 # When a name is listed the prediction proceeds and the exceedance is recorded in the

@@ -170,6 +170,56 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     return model
 
 
+def apply_gdn_impl(model: torch.nn.Module, implementation: str) -> None:
+    """
+    Pin the Qwen3.5 GDN kernels to the backend this cell claims to measure.
+
+    Qwen3.5's linear-attention layers resolve their causal-conv and delta-rule callables at
+    construction: `fla`/`causal_conv1d` when those libraries import, transformers'
+    pure-torch fallbacks otherwise. The two differ by 5.9x on the backbone at 32k tokens,
+    so a cell that does not pin the backend prices whichever happened to be installed.
+    `eager` forces the fallback; `fla` refuses to run when the libraries are missing, so a
+    mislabelled cell cannot be produced silently. A model with no GDN layers has nothing to
+    pin, and asking for `eager` there describes no measurement.
+    """
+    modules = [m for m in model.modules() if type(m).__name__ == "Qwen3_5GatedDeltaNet"]
+    if not modules:
+        if implementation != "fla":
+            raise ValueError(
+                f"gdn_impl={implementation!r} was requested for a model with no GDN "
+                "layers; only 'fla' (the no-op label) is meaningful there."
+            )
+        return
+    if implementation == "fla":
+        from transformers.models.qwen3_5.modeling_qwen3_5 import (
+            torch_chunk_gated_delta_rule,
+        )
+
+        if any(module.causal_conv1d_fn is None for module in modules) or any(
+            module.chunk_gated_delta_rule is torch_chunk_gated_delta_rule
+            for module in modules
+        ):
+            raise ValueError(
+                "This cell claims gdn_impl='fla' but causal_conv1d/flash-linear-attention "
+                "are not importable in the profiling process, so the model would silently "
+                "use the torch fallback. Install them or profile with gdn_impl='eager'."
+            )
+        return
+    if implementation != "eager":
+        raise ValueError(f"Unknown gdn_impl {implementation!r}.")
+    from transformers.models.qwen3_5.modeling_qwen3_5 import (
+        torch_causal_conv1d_update,
+        torch_chunk_gated_delta_rule,
+        torch_recurrent_gated_delta_rule,
+    )
+
+    for module in modules:
+        module.causal_conv1d_fn = None
+        module.causal_conv1d_update = torch_causal_conv1d_update
+        module.chunk_gated_delta_rule = torch_chunk_gated_delta_rule
+        module.recurrent_gated_delta_rule = torch_recurrent_gated_delta_rule
+
+
 def apply_fsdp(model: torch.nn.Module, spec: dict[str, Any], mesh: DeviceMesh):
     """
     Shard each transformer block, then the root module.
@@ -374,6 +424,7 @@ def main() -> None:
         group_index = dist.get_rank() // sequence_parallel
     try:
         model = build_model(spec).cuda()
+        apply_gdn_impl(model, str(spec.get("gdn_impl", "fla")))
         if sp_group is not None:
             from .ulysses import enable_gathered_logits
 

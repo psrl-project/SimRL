@@ -66,6 +66,7 @@ def build_launch_spec(
         },
         "sequence_length": candidate.sequence_length,
         "sequence_parallel": candidate.sequence_parallel,
+        "gdn_impl": candidate.gdn_impl,
         "n_seqs_per_rank": candidate.n_seqs_per_rank,
         "num_microbatches": candidate.num_microbatches,
         "train_iters": config.max_steps,

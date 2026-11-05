@@ -596,6 +596,9 @@ def _generate_fsdp_candidates(
         sequence_parallel_sizes=(
             _as_int_list(search["sequence_parallel"]) if "sequence_parallel" in search else None
         ),
+        gdn_impls=(
+            [str(value) for value in search["gdn_impl"]] if "gdn_impl" in search else None
+        ),
     )
 
 

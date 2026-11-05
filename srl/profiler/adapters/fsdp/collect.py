@@ -210,6 +210,7 @@ def collect_fsdp_record(
             "optimizer_offload": str(candidate.optimizer_offload),
             "reshard_after_forward": str(candidate.reshard_after_forward),
             "sequence_parallel": str(candidate.sequence_parallel),
+            "gdn_impl": str(candidate.gdn_impl),
             "attn_implementation": config.attn_implementation,
         },
     )

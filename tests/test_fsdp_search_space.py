@@ -294,3 +294,27 @@ def test_enumerate_rejects_non_positive_shard_size():
             optimizer_offload=[False],
             reshard_after_forward=[True],
         )
+
+
+def test_gdn_impl_defaults_to_the_fast_path():
+    assert _candidate().gdn_impl == "fla"
+
+
+def test_rejects_an_unknown_gdn_implementation():
+    with pytest.raises(ProfileValidationError, match="gdn_impl"):
+        _candidate(gdn_impl="triton")
+
+
+def test_enumerate_sweeps_both_gdn_backends():
+    """The backend changes the measured step by 5.9x, so it is a cell, not a flag."""
+    candidates = enumerate_fsdp_candidates(
+        world_size=8,
+        shard_sizes=[8],
+        n_seqs_per_rank=[1],
+        sequence_lengths=[512],
+        gradient_checkpointing=[True],
+        optimizer_offload=[False],
+        reshard_after_forward=[True],
+        gdn_impls=["fla", "eager"],
+    )
+    assert {candidate.gdn_impl for candidate in candidates} == {"fla", "eager"}

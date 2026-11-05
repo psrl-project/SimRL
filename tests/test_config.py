@@ -62,6 +62,7 @@ class TestStructuredConfigs:
         assert cfg.rollout.router.reject_preempted_on_waiting is False
         assert cfg.rollout_cost.name == "roofline"
         assert cfg.training_cost.name == "fixed"
+        assert cfg.training_cost.gdn_impl == "fla"
         assert cfg.policy.name == "psrl"
         assert cfg.workload.output.name == "uniform"
         assert cfg.workload.prompt.name == "fixed"

@@ -1,0 +1,64 @@
+# Complement to qwen35_4b_eager.yaml: the over-budget microbatch shape.
+#
+# verl's dynamic batching allows one microbatch to exceed max_token_len by up to
+# one sequence, so the real 128,192-global budget produces a largest local
+# microbatch of ~40,060 tokens (5 x ~8,012), above the 32,768 the main eager grid
+# reaches. The fit gates on that maximum, so this add-on covers it with 5 x 8192.
+#
+# The run's actor workers logged "The fast path is not available ... Falling back
+# to torch implementation", so their 24 GDN layers ran transformers' pure-torch
+# conv/delta-rule. The main `qwen35_4b.yaml` sweep was taken with `fla` available,
+# which is 5.9x faster on the backbone at 32k tokens. This sweep measures the same
+# cell with `gdn_impl: eager`; its records are concatenated with the existing JSONL
+# before fitting, so both backends coexist as separate cells.
+#
+# Reduced grid. The real rank packs ~4 sequences of ~8k local tokens into each
+# microbatch, so `n_seqs_per_rank=4 x sequence_length=8192` is the query shape and
+# `n_seqs=1` gives the smaller design row. The fit needs four rows; three
+# microbatch counts give it rank 4 and cover `num_microbatches` 1-4. `sequence_length`
+# stays at 8192 because the real per-sequence local slice is at most ~8k; the
+# larger 16k/32k rows of the fla sweep are not needed to answer this cell and would
+# multiply the eager sweep's wall time.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 8
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_4b/fsdp_eager_40k
+
+training:
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  # Four retained steps (max - warmup) keep the median meaningful while cutting
+  # the eager pass, which is ~6x slower per step than the fla sweep.
+  max_steps: 8
+  warmup_steps: 3
+  attn_implementation: flash_attention_2
+
+profiling:
+  allow_incomplete: false
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  world_size: 8
+  shard_sizes: [8]
+  num_microbatches: [1, 2, 4]
+  # 5 x 8192 = 40,960 local, covering the real over-budget microbatch.
+  n_seqs_per_rank: [5]
+  sequence_lengths: [8192]
+  # The deployment's degree; 1 is already fitted by the fla sweep.
+  sequence_parallel: [4]
+  gdn_impl: [eager]
+  gradient_checkpointing: [true]
+  optimizer_offload: [true]
+  reshard_after_forward: [true]

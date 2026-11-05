@@ -184,6 +184,10 @@ export BATCHING_MODE="${BATCHING_MODE:-token_budget}"
 export MAX_TOKENS_PER_RANK="${MAX_TOKENS_PER_RANK:-$((TOKEN_BUDGET * TRAINING_SP))}"
 export MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-1}"
 export ACTIVATION_RECOMPUTE="${ACTIVATION_RECOMPUTE:-full}"
+# The run's actor workers could not import causal_conv1d/fla and logged
+# "The fast path is not available ... Falling back to torch implementation", so
+# their GDN layers ran the pure-torch kernels. The artifact must hold that cell.
+export TRAINING_GDN_IMPL="${TRAINING_GDN_IMPL:-eager}"
 export TRAINING_ARTIFACT="${TRAINING_ARTIFACT:-${ROOT_DIR}/outputs/cost/qwen35_4b/training_fsdp.json}"
 
 # The log-prob forward pass is priced as a fraction of the same fitted step; the
@@ -210,6 +214,6 @@ export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/swe_gym_aligned}"
 # defensible (measured median error 7.7% at a 4x stretch on the 8B sweep). The
 # sequences-per-microbatch feature is only a guard; real ragged batches pack more
 # short sequences than the uniform profiling batch does, so it is permitted too.
-export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} log_agent_turns=true rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} training_cost.sequence_parallel=${TRAINING_SP} training_cost.optimizer_offload=true training_cost.extrapolate=[num_microbatches,sequences_per_microbatch] ${EXTRA_OVERRIDES:-}"
+export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} log_agent_turns=true rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} training_cost.sequence_parallel=${TRAINING_SP} training_cost.gdn_impl=${TRAINING_GDN_IMPL} training_cost.optimizer_offload=true training_cost.extrapolate=[num_microbatches,sequences_per_microbatch] ${EXTRA_OVERRIDES:-}"
 
 bash "${SCRIPT_DIR}/simulate.sh"

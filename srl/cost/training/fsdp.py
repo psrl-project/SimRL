@@ -142,6 +142,17 @@ def _tag_bool(tags: dict[str, str], name: str) -> bool:
     return value == "True"
 
 
+def _tag_str(tags: dict[str, str], name: str) -> str:
+    """Read a string tag, refusing one the model does not define."""
+    try:
+        value = tags[name]
+    except KeyError as error:
+        raise ValueError(f"An FSDP record must carry the {name} tag.") from error
+    if value not in ("fla", "eager"):
+        raise ValueError(f"FSDP tag {name} must be 'fla' or 'eager', got {value!r}.")
+    return value
+
+
 def _selector(
     *,
     component: str,
@@ -155,6 +166,7 @@ def _selector(
     optimizer_offload: bool,
     reshard_after_forward: bool,
     sequence_parallel: int,
+    gdn_impl: str,
 ) -> dict[str, Any]:
     """
     Build the discrete cell selector both the fit and the predict side use.
@@ -176,6 +188,7 @@ def _selector(
         "optimizer_offload": optimizer_offload,
         "reshard_after_forward": reshard_after_forward,
         "sequence_parallel": sequence_parallel,
+        "gdn_impl": gdn_impl,
     }
 
 
@@ -193,6 +206,7 @@ class _CellKey:
     optimizer_offload: bool
     reshard_after_forward: bool
     sequence_parallel: int
+    gdn_impl: str
     parameter_count: int
 
     @property
@@ -224,6 +238,7 @@ class _CellKey:
             optimizer_offload=self.optimizer_offload,
             reshard_after_forward=self.reshard_after_forward,
             sequence_parallel=self.sequence_parallel,
+            gdn_impl=self.gdn_impl,
         )
 
     def static_bytes(self) -> float:
@@ -289,6 +304,7 @@ def _fsdp_records(
             optimizer_offload=_tag_bool(record.tags, "optimizer_offload"),
             reshard_after_forward=_tag_bool(record.tags, "reshard_after_forward"),
             sequence_parallel=sequence_parallel,
+            gdn_impl=_tag_str(record.tags, "gdn_impl"),
             parameter_count=int(parameter_count),
         )
         groups[key].append(record)
@@ -743,6 +759,7 @@ class _FsdpCellModel:
         optimizer_state_dtype: str,
         planner: MicrobatchPlanner,
         extrapolate: frozenset[str] = frozenset(),
+        gdn_impl: str = "fla",
     ):
         self.artifact = artifact
         self.shard_size = shard_size
@@ -751,6 +768,7 @@ class _FsdpCellModel:
         self.optimizer_offload = optimizer_offload
         self.reshard_after_forward = reshard_after_forward
         self.sequence_parallel = sequence_parallel
+        self.gdn_impl = gdn_impl
         self.parameter_dtype = parameter_dtype
         self.gradient_dtype = gradient_dtype
         self.optimizer_state_dtype = optimizer_state_dtype
@@ -802,6 +820,7 @@ class _FsdpCellModel:
                 optimizer_offload=self.optimizer_offload,
                 reshard_after_forward=self.reshard_after_forward,
                 sequence_parallel=self.sequence_parallel,
+                gdn_impl=self.gdn_impl,
             ),
         )
 
@@ -1042,6 +1061,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "optimizer_offload",
             "reshard_after_forward",
             "sequence_parallel",
+            "gdn_impl",
             "parameter_dtype",
             "gradient_dtype",
             "optimizer_state_dtype",
@@ -1080,6 +1100,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "optimizer_offload": bool(infer("optimizer_offload")),
             "reshard_after_forward": bool(infer("reshard_after_forward")),
             "sequence_parallel": int(infer("sequence_parallel")),
+            "gdn_impl": str(infer("gdn_impl")),
             "parameter_dtype": str(infer("parameter_dtype")),
             "gradient_dtype": str(infer("gradient_dtype")),
             "optimizer_state_dtype": str(infer("optimizer_state_dtype")),

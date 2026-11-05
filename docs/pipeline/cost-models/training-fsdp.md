@@ -182,7 +182,7 @@ that mixes short and long sequences in one microbatch.
 ```text
 (shard_size, replicate_size, recompute, optimizer,
  parameter_dtype, gradient_dtype, optimizer_state_dtype,
- optimizer_offload, reshard_after_forward, parameter_count)
+ optimizer_offload, reshard_after_forward, sequence_parallel, gdn_impl, parameter_count)
 ```
 
 Every entry's `parallelism` is canonicalised to `tp = pp = cp = dp = 1`. The mesh travels in the
@@ -247,7 +247,10 @@ training_cost:
 ```
 
 `shard_size` and `replicate_size` select the cell. Omit either only when the artifact holds one
-value for it. Dtypes, `optimizer_offload` and `reshard_after_forward` behave the same way.
+value for it. Dtypes, `optimizer_offload`, `reshard_after_forward`, `sequence_parallel` and
+`gdn_impl` behave the same way. `gdn_impl` is `fla` or `eager` (transformers' pure-torch GDN
+fallback); the latter is 5.9x slower on the Qwen3.5 backbone at 32k tokens, so a cell measured
+under one backend cannot answer for the other.
 
 `batching_mode` is a load-time choice, not a fitted coefficient:
 

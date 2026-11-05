@@ -48,6 +48,7 @@ def _record(
     replicate_size: int = 1,
     offload: bool = False,
     sequence_parallel: int = 1,
+    gdn_impl: str = "fla",
     status: str = "success",
     peak_allocated: int | None = None,
     peak_reserved: int | None = None,
@@ -132,6 +133,7 @@ def _record(
             "optimizer_offload": str(offload),
             "reshard_after_forward": "True",
             "sequence_parallel": str(sequence_parallel),
+            "gdn_impl": gdn_impl,
         },
     )
 
@@ -297,6 +299,47 @@ def _records_with_degree(sequence_parallel: int) -> list[ProfileRecord]:
         for length in (512, 1024, 2048)
         for num_microbatches in (1, 2, 4)
     ]
+
+
+def _records_with_gdn(gdn_impl: str) -> list[ProfileRecord]:
+    return [
+        _record(
+            n_seqs=1,
+            length=length,
+            num_microbatches=num_microbatches,
+            sequence_parallel=4,
+            gdn_impl=gdn_impl,
+        )
+        for length in (512, 1024, 2048)
+        for num_microbatches in (1, 2, 4)
+    ]
+
+
+def test_the_gdn_backend_is_its_own_cell():
+    """A fla measurement must not price an eager deployment: 5.9x on the backbone."""
+    artifact = FsdpTrainingCost.fit(
+        _records_with_gdn("fla") + _records_with_gdn("eager"), validation_fraction=0.0
+    )
+    latency = [e for e in artifact.entries if e.selector["component"] == "latency"]
+    assert sorted({e.selector["gdn_impl"] for e in latency}) == ["eager", "fla"]
+    eager = FsdpTrainingCost.from_artifact(
+        artifact, sequence_parallel=4, gdn_impl="eager"
+    )
+    assert eager.latency_model.gdn_impl == "eager"
+
+    fla_only = FsdpTrainingCost.fit(_records_with_gdn("fla"), validation_fraction=0.0)
+    cost = FsdpTrainingCost.from_artifact(fla_only, sequence_parallel=4, gdn_impl="eager")
+    with pytest.raises(KeyError, match="gdn_impl"):
+        cost.estimate(
+            TrainingWorkload(
+                sequence_lengths=(1024,),
+                micro_batch_size=1,
+                schedule="fsdp",
+                recompute="full",
+                optimizer="adam",
+            ),
+            TrainingParallelism(dp=8),
+        )
 
 
 def test_each_sequence_parallel_degree_is_its_own_cell():

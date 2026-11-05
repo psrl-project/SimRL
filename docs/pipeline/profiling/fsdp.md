@@ -45,6 +45,7 @@ about. Use `--index` or `--candidate-id` to run one candidate instead.
 | `n_seqs_per_rank` | sequences per rank per microbatch, i.e. the micro-batch size |
 | `sequence_lengths` | tokens per sequence, every microbatch a rank runs is this shape |
 | `sequence_parallel` | Ulysses degree. A discrete cell selector, not a swept-continuous axis; `world_size % sequence_parallel` must be zero |
+| `gdn_impl` | `fla` (default) or `eager`. Pins the Qwen3.5 GDN kernel backend; a discrete cell selector because the two differ by 5.9x at 32k tokens. `fla` refuses to run when the fast libraries are missing |
 | `gradient_checkpointing` | pinned `true` in the example, matching the RL recipe |
 | `optimizer_offload` | pinned `false` in the example, see {doc}`/reference/limitations` |
 | `reshard_after_forward` | whether parameters are freed after each block's forward |
