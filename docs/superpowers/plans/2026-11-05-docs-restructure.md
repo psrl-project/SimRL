@@ -1182,6 +1182,10 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
   `running` 的副本、列表长度和每个存活请求的字段全部快照，只有 KV 池是惰性登记。
 - `fleet.md:42` 的"其余条目留在队列里"只对 rollout 条目成立，完成之后 agent proxy 的条目会被
   丢掉重推。
+- `fleet.md` 与 `architecture.md` 里的训练段落加一句指向 `training.md`，这一页在它们写完之后才出现。
+- `training.md` 引用 `training-k1` 时留意：那张图的队列面板画在实例 1 投机之后、推入之前，所以没有
+  t=16 那条，并把 t=17 的训练条目标成 "next"。图本身的问题归 `docs/figures/replay`，页面不要复述
+  面板内容。
 
 - [ ] **Step 3a: 修掉搬移后仍指向旧位置的句子**
 
