@@ -59,5 +59,7 @@ at the walkthrough.
 
 installation
 walkthrough/index
+overview
+workflow
 concepts
 ```

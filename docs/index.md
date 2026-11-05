@@ -52,7 +52,7 @@ SimRL answers without running the job.
 
 ## Architecture
 
-A run is three stages, each with one job.
+A run is four layers, each with one job.
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built
@@ -60,20 +60,26 @@ A run is three stages, each with one job.
 :align: center
 :::
 
-Profiling
+Profile
 : A **profiler adapter** drives a real system, vLLM, Megatron-Bridge, an FSDP2 launcher, or
   individual CUDA kernels, and normalises what it observes into versioned JSONL. Adapters never
   model anything. They record.
 
-Cost models
+Model
 : A **cost model** turns those records into a prediction, either as a `CostArtifact` with a small
   set of coefficients and the input range they are valid over, or as a direct sum over measured
   kernel tables. Models never measure anything.
 
-Simulation
+Simulate
 : A **discrete-event simulator** replays the rollout and training loop on one clock under a
   staleness policy, asking the cost models for latencies and peak memory as it goes.
 
+Analyze
+: **Diagnosis**, **forecast**, and the **visualizer** turn a run's telemetry into an answer:
+  where the time went, how much longer the work in flight takes, or a figure. None of them
+  change what the run did.
+
 The boundary between the first two is a documented file format. That is what lets a new backend
 be added without touching the simulator, and a new cost model be fitted without re-profiling. See
-{doc}`/development/architecture` for the full package tree.
+{doc}`/development/architecture` for the full package tree, or {doc}`/getting-started/overview`
+for what each layer promises and refuses to do.

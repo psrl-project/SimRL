@@ -1,6 +1,6 @@
 # The pipeline
 
-SimRL is one pipeline with four stages. Each stage has a single job, and each hands the next
+SimRL is one pipeline with five stages. Each stage has a single job, and each hands the next
 one a file format that is documented rather than implied. That is what lets a backend change
 without touching the simulator, and a cost model change without re-profiling.
 
@@ -9,7 +9,7 @@ flowchart LR
     P["srl-profile<br/>measure a real system"] -->|JSONL records<br/>or kernel parquet| C["srl-regress<br/>fit coefficients"]
     C -->|CostArtifact JSON| S["srl<br/>discrete-event replay"]
     W["srl-workload<br/>prompt and response lengths"] --> S
-    S -->|telemetry| O["srl-plot<br/>figures and SCG"]
+    S -->|telemetry| O["Analyze<br/>plots, diagnosis, forecast"]
 ```
 
 | Stage | Page | Consumes | Produces |
@@ -17,7 +17,8 @@ flowchart LR
 | Profiling | {doc}`/pipeline/profiling/index` | a real GPU system and a sweep definition | versioned JSONL, or kernel parquet tables |
 | Cost models | {doc}`/pipeline/cost-models/index` | those records | a `CostArtifact` JSON, or a kernel sum with no artifact |
 | Workload | {doc}`/pipeline/workload/index` | a measured trace or hand-set parameters | groups of prompt and response lengths |
-| Simulation | {doc}`/pipeline/simulation/index` | two cost models and a workload | telemetry, plots, staleness and SCG numbers |
+| Simulation | {doc}`/pipeline/simulation/index` | two cost models and a workload | telemetry and a console summary |
+| Analyze | {doc}`/pipeline/analyze/index` | telemetry | plots, diagnosis and forecast |
 
 ## The three boundaries
 
