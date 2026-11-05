@@ -31,9 +31,16 @@ if TYPE_CHECKING:
 class SimTelemetry:
     """Commit-only JSONL telemetry sink for a single `Simulator` run."""
 
-    def __init__(self, store: JsonlStore | None, enabled: bool = True):
+    def __init__(
+        self,
+        store: JsonlStore | None,
+        enabled: bool = True,
+        instance_detail: bool = False,
+    ):
         self.store = store if enabled else None
+        self.instance_detail = instance_detail and self.store is not None
         self._last_instance_key: dict[int, tuple] = {}
+        self._last_detail_key: dict[int, tuple] = {}
         self._stats_cursor: dict[int, int] = {}
         self._last_gateway_key: tuple | None = None
         self._last_inventory_key: tuple | None = None
@@ -75,36 +82,57 @@ class SimTelemetry:
         return self.store is None or self.store.excluded(stream)
 
     def emit_instance(self, inst: RolloutBackend) -> None:
-        """Log one occupancy sample for `inst`, skipping exact duplicates."""
-        if self._suppressed(f"instance/{inst.instance_id}"):
+        """Log one aggregate occupancy sample for `inst`, and optionally its residents.
+
+        The aggregate record is scalars only. The per-resident maps are the
+        expensive part -- on the C++ backend every queue read rebuilds a Python
+        list -- and only phase reconstruction reads them, so they go to their
+        own opt-in stream.
+        """
+        aggregate = f"instance/{inst.instance_id}"
+        detail = f"instance_detail/{inst.instance_id}"
+        want_aggregate = not self._suppressed(aggregate)
+        want_detail = self.instance_detail and not self._suppressed(detail)
+        if not want_aggregate and not want_detail:
             return
+
+        t = inst.t_local
         kv_used = inst.blocks_used()
-        # Read each queue once, since every read converts a whole vector on the C++ backend.
-        running = inst.running
-        waiting = inst.waiting
-        running_len = self._req_len_snapshot(running)
-        waiting_len = self._req_len_snapshot(waiting)
-        # Include per-req generated lengths so two samples with the same
-        # occupancy counts but different progress are not collapsed.
-        gen_fp = tuple((r.rid, r.generated, r.prefilled) for r in (*running, *waiting))
-        key = (inst.t_local, len(running), len(waiting), kv_used, gen_fp)
+        n_running = inst.n_running
+        n_waiting = inst.n_waiting
+
+        if want_detail:
+            # Read each queue once; every read converts a whole vector on the C++ backend.
+            running = inst.running
+            waiting = inst.waiting
+            gen_fp = tuple((r.rid, r.generated, r.prefilled) for r in (*running, *waiting))
+            key = (t, n_running, n_waiting, kv_used, gen_fp)
+            if self._last_detail_key.get(inst.instance_id) != key:
+                self._last_detail_key[inst.instance_id] = key
+                self.store.write(
+                    detail,
+                    t=t,
+                    instance_id=inst.instance_id,
+                    running_len=self._req_len_snapshot(running),
+                    waiting_len=self._req_len_snapshot(waiting),
+                )
+
+        if not want_aggregate:
+            return
+        # `kv_used` already tracks generation progress, so the per-request
+        # fingerprint the detail stream needs adds nothing here.
+        key = (t, n_running, n_waiting, kv_used)
         if self._last_instance_key.get(inst.instance_id) == key:
             return
         self._last_instance_key[inst.instance_id] = key
         self.store.write(
-            f"instance/{inst.instance_id}",
-            t=inst.t_local,
+            aggregate,
+            t=t,
             instance_id=inst.instance_id,
-            # Per sample rather than once, because a `SlotFleet` may reshape mid-round:
-            # a sleeping slot's degree never changes, but its awake/asleep state does.
             tp=inst.tp,
-            num_running_reqs=len(running),
-            num_waiting_reqs=len(waiting),
+            num_running_reqs=n_running,
+            num_waiting_reqs=n_waiting,
             kv_cache_usage=kv_used / max(1, inst.kv_blocks),
-            kv_blocks_used=kv_used,
-            total_ctx=sum(r.ctx for r in running),
-            running_len=running_len,
-            waiting_len=waiting_len,
         )
 
     def emit_instance_all(self, instances: Iterable[RolloutBackend]) -> None:
@@ -201,8 +229,12 @@ class SimTelemetry:
         self.flush_rollout_step(inst, upto=stats_upto)
 
     def instance_stream_suppressed(self, instance_id: int) -> bool:
-        """Return whether per-instance occupancy samples are switched off for `instance_id`."""
-        return self._suppressed(f"instance/{instance_id}")
+        """Whether neither per-event occupancy stream is written for `instance_id`."""
+        if not self._suppressed(f"instance/{instance_id}"):
+            return False
+        return not (
+            self.instance_detail and not self._suppressed(f"instance_detail/{instance_id}")
+        )
 
     def sync_all(self, instances: Iterable[RolloutBackend]) -> None:
         for inst in instances:

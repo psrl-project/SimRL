@@ -96,28 +96,28 @@ class TestDisabledIsNoOp:
 
 
 class TestEnabledWritesRichRecords:
-    def test_emit_instance_writes_expected_schema(self, tmp_path):
+    def test_emit_instance_writes_aggregate_schema_only(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
         telemetry = SimTelemetry(store)
         inst = _make_instance()
-        req = _make_request()
-        inst.add_request(req, 0.0)
+        inst.add_request(_make_request(), 0.0)
         telemetry.emit_instance(inst)
         rows = list(store.iter("instance/0"))
         assert len(rows) == 1
         row = rows[0]
+        assert set(row) == {
+            "t",
+            "instance_id",
+            "tp",
+            "num_running_reqs",
+            "num_waiting_reqs",
+            "kv_cache_usage",
+        }
         assert row["instance_id"] == 0
         assert row["num_waiting_reqs"] == 1
         assert row["num_running_reqs"] == 0
         assert row["kv_cache_usage"] == 0.0
-        assert row["total_ctx"] == 0
-        assert row["running_len"] == {}
-        # `num_aborts` is part of the snapshot because a weight update discards
-        # generated tokens, leaving an interrupted waiter otherwise identical to
-        # a freshly admitted one.
-        assert row["waiting_len"] == {
-            "0": {"generated": 0, "target_len": 50, "ctx": 512, "prefilled": 0, "num_aborts": 0}
-        }
+        assert store.list_streams() == ["instance/0"]
 
     def test_emit_instance_deduplicates_identical_samples(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
@@ -197,6 +197,73 @@ class TestEnabledWritesRichRecords:
         telemetry.close()
         # A closed store's write handles are gone, but iter() re-opens for reads.
         assert len(list(store.iter("request"))) == 1
+
+
+class _QueueCounter:
+    """A real instance that counts reads of the two engine queues."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.running_reads = 0
+        self.waiting_reads = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    @property
+    def running(self):
+        self.running_reads += 1
+        return self._inner.running
+
+    @property
+    def waiting(self):
+        self.waiting_reads += 1
+        return self._inner.waiting
+
+
+class TestInstanceDetailStream:
+    def test_detail_is_opt_in(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        telemetry = SimTelemetry(store, instance_detail=True)
+        inst = _make_instance()
+        inst.add_request(_make_request(), 0.0)
+        telemetry.emit_instance(inst)
+        rows = list(store.iter("instance_detail/0"))
+        assert len(rows) == 1
+        row = rows[0]
+        assert set(row) == {"t", "instance_id", "running_len", "waiting_len"}
+        assert row["running_len"] == {}
+        assert row["waiting_len"] == {
+            "0": {"generated": 0, "target_len": 50, "ctx": 512, "prefilled": 0, "num_aborts": 0}
+        }
+
+    def test_aggregate_only_never_reads_the_queues(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        telemetry = SimTelemetry(store)
+        inst = _QueueCounter(_make_instance())
+        inst.add_request(_make_request(), 0.0)
+        telemetry.emit_instance(inst)
+        assert (inst.running_reads, inst.waiting_reads) == (0, 0)
+        assert len(list(store.iter("instance/0"))) == 1
+
+    def test_detail_reads_each_queue_once(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        telemetry = SimTelemetry(store, instance_detail=True)
+        inst = _QueueCounter(_make_instance())
+        inst.add_request(_make_request(), 0.0)
+        telemetry.emit_instance(inst)
+        assert (inst.running_reads, inst.waiting_reads) == (1, 1)
+        assert len(list(store.iter("instance_detail/0"))) == 1
+
+    def test_batching_is_off_while_either_stream_is_written(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        assert SimTelemetry(store).instance_stream_suppressed(0) is False
+        assert SimTelemetry(store, instance_detail=True).instance_stream_suppressed(0) is False
+
+        aggregate_excluded = JsonlStore(tmp_path / "other", exclude=("instance",))
+        assert SimTelemetry(aggregate_excluded).instance_stream_suppressed(0) is True
+        detail_only = SimTelemetry(aggregate_excluded, instance_detail=True)
+        assert detail_only.instance_stream_suppressed(0) is False
 
 
 def test_buffer_stream_records_reserve_and_occupy(tmp_path):

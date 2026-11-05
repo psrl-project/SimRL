@@ -179,9 +179,9 @@ class RolloutComponent(Component):
         stopping at the first.
 
         Batching reproduces every committed state and written row except the
-        per-event occupancy sample, so it is enabled only where the
-        `instance/*` telemetry stream is not written. Fixed for the run: it is
-        a property of what is being logged, not of the current state.
+        per-event occupancy sample, so it is enabled only where neither
+        `instance/*` nor `instance_detail/*` is written. Fixed for the run: it
+        is a property of what is being logged, not of the current state.
         """
         self._event: EngineEvent | None = None
         self.batched_through: float | None = None
