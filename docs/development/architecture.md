@@ -146,22 +146,6 @@ described in {doc}`/pipeline/simulation/index`.
 
 ---
 
-## The closed-form decode advance
-
-Simulating every token would make cost grow with output length, which is expensive at the mean
-output lengths real runs reach. A pure-decode segment, a run of steps over a fixed batch with no
-prefill and no arrival or departure, is integrated in closed form instead.
-
-Each model exposes `decode_coeffs(n_d, ctxsum) -> (F, alpha, beta)`, and the step cost is modelled
-as `tau(k) = max(F, alpha + beta * k)` for KV history `k`. `advance.elapsed`,
-`advance.steps_within` and `advance.crossing_step` in `srl/cost/rollout/advance.py` sum that
-exactly, and they use `Fraction` arithmetic when given rational inputs. `ComposedRollout` can
-instead integrate numerically with `LatticeIntegrator` (`srl/cost/rollout/segment.py`) when its
-utility surface is too steep for the closed form. `decode_coeffs` is an abstract method on
-`RolloutCostModel`, so a new rollout model cannot omit it.
-
----
-
 ## Speculative events and undo
 
 The engine loop must be able to stop in the middle of an event, because a training deadline or a

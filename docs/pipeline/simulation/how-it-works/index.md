@@ -107,4 +107,5 @@ points ({doc}`/pipeline/simulation/routing`). The times shown are schematic.
 ```{toctree}
 :maxdepth: 1
 
+single-instance
 ```
