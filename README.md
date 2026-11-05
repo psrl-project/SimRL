@@ -38,13 +38,14 @@ in seconds on CPU.
 
 ![How SimRL is built](assets/simrl-layers.png)
 
-Three concerns, three components, one documented seam between each pair:
+Four layers, each with one job, and a documented seam between each pair:
 
 | Stage | Component | What it does |
 |---|---|---|
 | Measure | `srl/profiler/` | Drives vLLM, Megatron-Bridge, FSDP2 or individual kernels and normalises observations into versioned JSONL. Adapters record. They never model. |
 | Model | `srl/cost/` | Fits coefficients plus a validity domain from that JSONL: rollout cost (roofline, composed, distserve, psrl), training cost (fixed, analytical, linear, hydraulis, FSDP latency/memory), and a kernel database behind both. Models interpolate. They never measure. |
 | Simulate | `srl/simulator/`, `srl/policy/`, `srl/component/` | Drives the rollout/training loop under one of twelve typed system presets, asking the cost models for latency and peak memory as it goes. |
+| Analyze | `srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Turns what a run wrote down into plots and a diagnosis, and predicts a live run's near future. Forecast reads the simulator's state, not its logs. Analysis never rewrites what a run recorded. |
 
 Each artifact is a JSON file, but it is only ever read once: `srl/cli/main.py` parses it into a Python cost-model
 object when a simulation starts, and every training/rollout step after that calls straight into that object's
@@ -53,6 +54,19 @@ methods, with no further file I/O during the run.
 The simulator engine has two interchangeable backends. The C++ engine runs by default. Set
 `SIMRL_BACKEND=native` for the Python reference engine. See
 [`docs/pipeline/simulation/backends.md`](docs/pipeline/simulation/backends.md).
+
+## 🔁 How a run works
+
+![The SimRL system map](assets/simrl-system-map.png)
+
+One clock, one priority queue, three kinds of participant. Each rollout instance, the single training
+system, and the single agent proxy all propose their next event by really executing it, tentatively.
+The earliest proposal is committed, and every proposal still open is taken back and aligned to that
+instant. Every duration comes from a cost model, so a run needs no GPU except when a KV-capacity
+probe has to happen.
+
+The full sequence, with a worked example, is in
+[docs/getting-started/workflow.md](docs/getting-started/workflow.md).
 
 ## 📦 Install
 
