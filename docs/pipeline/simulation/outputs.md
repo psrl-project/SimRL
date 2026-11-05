@@ -60,7 +60,10 @@ making progress.
 │   ├── rollout_step.jsonl
 │   ├── gateway.jsonl
 │   ├── buffer.jsonl
-│   └── instance/
+│   ├── instance/
+│   │   ├── 0.jsonl
+│   │   └── 1.jsonl
+│   └── instance_detail/          # only with log_instance_detail=true
 │       ├── 0.jsonl
 │       └── 1.jsonl
 ├── plots/
@@ -79,6 +82,7 @@ Re-running into the same `output_dir` replaces `logs/`. `run.log` is always writ
 |---|---|
 | `log_telemetry=false` | nothing but `run.log` is written, no plots. Telemetry has priority over any store |
 | `+log_exclude='instance,rollout_step'` | suppresses streams by name or prefix (`instance` covers every `instance/N`) at the source, without building their records. For sweeps whose analysis reads only `request.jsonl` |
+| `log_instance_detail=true` | adds `instance_detail/{id}`: one record per committed instance change carrying `running_len`/`waiting_len`. Required by phase reconstruction; off by default because it is most of a default run's wall clock |
 
 All logging is **commit-only**: records are written when state is committed, never for an
 event that may still be undone. The writer is `SimTelemetry` (`srl/telemetry/writer.py`).
@@ -152,16 +156,23 @@ One record per committed engine step or decode segment.
 
 ### `instance/N.jsonl`: per-instance occupancy
 
-One record per change in instance `N`'s committed state. A sample identical to the previous
-one in `t_local`, running and waiting counts, blocks used and each request's `(rid,
-generated, prefilled)` is skipped.
+One record per change in instance `N`'s committed state, scalars only. A sample identical to
+the previous one in `t_local`, running and waiting counts and blocks used is skipped.
 
 | Field | Meaning |
 |---|---|
 | `t`, `instance_id`, `tp` | time, instance and its tensor-parallel degree |
 | `num_running_reqs`, `num_waiting_reqs` | active batch and engine-side queue |
-| `kv_cache_usage`, `kv_blocks_used` | occupancy against `rollout.kv_blocks` |
-| `total_ctx` | context summed over running requests |
+| `kv_cache_usage` | blocks in use against `rollout.kv_blocks` |
+
+### `instance_detail/N.jsonl`: per-resident state
+
+Written only when `log_instance_detail=true`. One record per committed change, carrying the
+same `t` and `instance_id` plus the per-request maps phase reconstruction reads. This is the
+only stream that distinguishes an aborted waiter from a freshly admitted one.
+
+| Field | Meaning |
+|---|---|
 | `running_len`, `waiting_len` | per request id: `generated`, `target_len`, `ctx`, `prefilled`, `num_aborts` |
 
 ### `buffer.jsonl`: staleness inventory

@@ -81,8 +81,10 @@ Notes that the comments do not carry:
   training model has no artifact. The `hidden_size`, `vocab_size` and `parameter_count` keys at the
   end of the YAML block are not read by any code. The geometry has no configured source by design.
 
-`log_telemetry` and `log_exclude`
+`log_telemetry`, `log_instance_detail` and `log_exclude`
 : With `log_telemetry=false` nothing is written under `logs/` and no plots are drawn.
+  `log_instance_detail=true` adds the per-resident `running_len`/`waiting_len` maps to
+  `instance_detail/{id}`; it is off by default because only phase reconstruction reads them.
   `log_exclude` takes a comma-separated string of stream names or prefixes to skip, for example
   `+log_exclude='instance,rollout_step'`.
 
