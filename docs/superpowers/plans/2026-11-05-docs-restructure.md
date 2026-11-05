@@ -43,8 +43,9 @@
 - Produces: `docs/figures/canvas.py` 导出 `Canvas`、`OUT_DIRS`（`[assets, docs/_static/img]`）、
   `ASSETS`、`DOCS_IMG`，以及全部颜色常量（`BLUE`、`GOLD`、`INK`、`MUTED`、`PALE_BLUE`、
   `PALE_GOLD`、`PALE_TEAL`、`PALE_GRAY`、`PALE_RED`、`TEAL`、`RED`、`WHITE`、`LINE`）。
-- Produces: `Canvas(name, w, h, title, out_dir, bg=BG, only=None)`，方法 `save()`、
-  `save_plain(crop_top, suffix="-plain")`、`rendered()`、`layer(k)`。
+- Produces: `Canvas(name, w, h, title, out_dir)`，方法 `save()`、
+  `save_plain(crop_top, suffix="-plain")`、`rendered()`、`_checked_runs(s, bold, cjk)`。
+  背景固定取 `BG`，没有 `bg` 或 `only` 参数，分层脚手架不搬进来。
 - Produces: `make -C docs figures` 重画全部图。
 
 - [ ] **Step 1: 复制样式与字体**
