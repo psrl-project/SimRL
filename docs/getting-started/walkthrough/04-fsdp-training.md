@@ -272,6 +272,7 @@ the config names it:
 srl rollout_cost=roofline rollout_cost.artifact_path=outputs/cost/qwen3_8b/rollout_roofline.json \
     training_cost=fsdp \
     training_cost.artifact_path=outputs/cost/qwen3_8b/training_fsdp.json \
+    training_cost.packing=bshd \
     training_cost.shard_size=8 training_cost.replicate_size=1 \
     workload=dapo_trace workload.trace.path=outputs/workload/qwen3_8b_dapo_tp1/joint.jsonl \
     job.n_versions=3 job.batch_size=4 \

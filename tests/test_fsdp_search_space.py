@@ -318,3 +318,27 @@ def test_enumerate_sweeps_both_gdn_backends():
         gdn_impls=["fla", "eager"],
     )
     assert {candidate.gdn_impl for candidate in candidates} == {"fla", "eager"}
+
+
+def test_packing_defaults_to_the_deployment_layout():
+    """verl's FSDP path runs use_remove_padding=True, so packed is the default."""
+    assert _candidate().packing == "thd"
+
+
+def test_rejects_an_unknown_packing():
+    with pytest.raises(ProfileValidationError, match="packing"):
+        _candidate(packing="varlen")
+
+
+def test_enumerate_sweeps_both_packings():
+    candidates = enumerate_fsdp_candidates(
+        world_size=8,
+        shard_sizes=[8],
+        n_seqs_per_rank=[1],
+        sequence_lengths=[512],
+        gradient_checkpointing=[True],
+        optimizer_offload=[False],
+        reshard_after_forward=[True],
+        packings=["bshd", "thd"],
+    )
+    assert {candidate.packing for candidate in candidates} == {"bshd", "thd"}

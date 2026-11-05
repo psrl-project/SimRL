@@ -75,7 +75,11 @@ Notes that the comments do not carry:
 : `name` is `fixed`, the only model.   `weight_load_time` is read from this block whatever the `name`.
 
 `recompute_cost`
-: `name` is `fixed`, `analytical` or `training_forward`. `training_forward` reads the model's
+: `name` is `fixed`, `analytical`, `training_forward` or `training_forward_fitted`.
+  `training_forward_fitted` reads the measured `forward` component of the training artifact,
+  which is a no-grad forward pass profiled alongside the training step. Prefer it when the
+  artifact has one: `training_forward` derives the cost from a FLOP fraction (1/4 under full
+  recomputation), which fails when the backward is disproportionately expensive. `training_forward` reads the model's
   hidden size, vocabulary size and parameter count from the training artifact, or from the
   checkpoint named in `rollout_cost.model_path` or `rollout.kv_cache_sizing.model_path` when the
   training model has no artifact. The `hidden_size`, `vocab_size` and `parameter_count` keys at the
@@ -209,7 +213,7 @@ sequence-parallel size).
 
 The FSDP2 and HSDP model. `shard_size` and `replicate_size` pick which profiled mesh to answer for,
 and `parallelism.dp` must equal their product. `optimizer_offload`, `reshard_after_forward`,
-`sequence_parallel` and `gdn_impl`
+`sequence_parallel`, `gdn_impl` and `packing`
 must match a profiled cell.
 
 `batching_mode`

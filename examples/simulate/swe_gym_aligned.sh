@@ -14,24 +14,26 @@
 # token budget. The log directory holds only FIVE complete training steps: a
 # sixth begins and the run was killed inside it, so N_VERSIONS=5.
 #
-# AGREEMENT (2026-11-05, after three simulator corrections). Five versions,
+# AGREEMENT (2026-11-05, after five simulator corrections: KV capacity, container
+# pool, training token accounting, GDN kernel backend, packing). Five versions,
 # 16 groups of 16:
-#   span        11319 s vs 19171 s   (-41.0%)
-#   train/step    542.0 s vs 1883.9 s (-71.2%)
-#   recompute/st  154.0 s vs  202.6 s (-24.0%)
+#   span        16472 s vs 19171 s   (-14.1%)
+#   train/step   2224.2 s vs 1883.9 s (+18.1%)
+#   recompute/st  631.9 s vs  202.6 s (+211.9%)
 #   peak running     21 vs 16        (+31.2%)
-#   mean running      8.6 vs 8.9     (-3.7%, busy samples)
-#   peak KV        0.097 vs 0.095    (+2.5%)
-#   mean KV busy   0.037 vs 0.040    (-8.8%)
-#   idle fraction  0.122 vs 0.520
+#   mean running      7.9 vs 8.9     (-11.7%, busy samples)
+#   peak KV        0.101 vs 0.095    (+6.4%)
+#   mean KV busy   0.031 vs 0.040    (-22.2%)
+#   idle fraction  0.348 vs 0.520
 # The occupancy half matches: the real run is 16 episodes per instance at a
-# 9.5%-full KV cache, and so is this one. The span is short for two measured
-# reasons, not one: the training step is still ~3.5x cheaper than the real one,
-# and the real run spends 5,534 s in validation (2,561.8 s before training and
-# 2,972.4 s after step 5, from MainRayTrainer.log), which this script does not
-# simulate at all.
+# 9.5%-full KV cache, and so is this one. The training step is now within 18%.
+# The span is not yet a clean verdict for two reasons: the recompute model
+# overpredicts 3.1x (see below), and the real run spends 5,534 s in validation
+# (2,561.8 s before training and 2,972.4 s after step 5, from
+# MainRayTrainer.log), which this script does not simulate at all. The two
+# errors partially cancel, which is why the span looks closer than either half.
 #
-# Three corrections produced this. The first was a capacity bug: the KV probe
+# Five corrections produced this. The first was a capacity bug: the KV probe
 # measured 8,166 blocks of the engine's own 528-token page (a hybrid model pads
 # its mamba pages to the attention page), and the simulator applied that count
 # to its configured 16-token page, a 33x under-sized cache. The old run's KV
@@ -58,29 +60,42 @@
 # handed max_tokens_per_rank=32,048 instead of the product. Both are fixed:
 # `FsdpLatencyModel._microbatches` partitions across `dp // sp`, and this
 # script passes `TOKEN_BUDGET * TRAINING_SP`. Train/step went from 140 s to
-# 542 s against the real 1,884 s; recompute from 40 s to 154 s against 203 s.
-# The workload itself matches: the four trained versions hold 256 episodes and
-# ~7.0-7.6M tokens each, which is what this simulator plans per step.
+# 542 s; recompute from 40 s to 154 s. The workload itself matches: the four
+# trained versions hold 256 episodes and ~7.0-7.6M tokens each, which is what
+# this simulator plans per step.
 #
-# The remaining 3.5x is a kernel-backend mismatch, verified on 2026-11-05. The
-# real run's actor workers logged "The fast path is not available ... Falling
-# back to torch implementation" at model load: `causal_conv1d`/`fla` were not
-# importable in those processes, so the 24 GDN (linear-attention) layers ran
-# transformers' pure-torch `torch_chunk_gated_delta_rule` and
-# `torch_causal_conv1d`. The profiler ran with both libraries present, so its
-# cell measured the fla kernel. On one H20 at 32,768 tokens (backbone only,
-# full gradient checkpointing) the same fwd+bwd takes 11.4 s with fla and
-# 67.4 s with the torch fallback -- 5.91x, and 34.9 vs 22.3 GiB. Scaling the
-# fallback to this run's ~905k local tokens per rank gives ~1,900 s per step,
-# against the measured `timing_s/update_actor` of 1,778-2,006 s: the mismatch
-# accounts for essentially the whole remaining gap. The forward-only log-prob
-# pass shows the same effect more mildly (189-210 s vs the model's ~136 s
-# forward share), because it runs the same slower GDN kernels once rather than
-# three times. The profile must be taken with the deployment's kernel path
-# (refit this cell with the fallback, or carry the backend as a cell selector)
-# before the training side can be called aligned. There is a smaller residual
-# on the rollout side too: a simulated episode takes 319 s at the median
-# (admit to completion) against 181 s in the real trace.
+# The fourth was the GDN kernel backend. The real actor workers logged "The
+# fast path is not available ... Falling back to torch implementation":
+# `causal_conv1d`/`fla` were not importable in those processes, so the 24 GDN
+# layers ran transformers' pure-torch conv/delta-rule. The profiler ran with
+# both libraries present. On one H20 at 32,768 tokens (backbone only, full
+# gradient checkpointing) the same fwd+bwd takes 11.4 s with fla and 67.4 s with
+# the fallback -- 5.91x, 34.9 vs 22.3 GiB. `gdn_impl` is a discrete cell
+# selector (`fla` | `eager`); the eager cell was profiled in three additive
+# grids and the combined artifact holds both. Train/step went 542 -> 1,092 s.
+#
+# The fifth was the batch layout. The actor runs `use_remove_padding=True`: each
+# rank packs its sequence slices into one row and the attention reads
+# cu_seqlens, while every earlier FSDP profile record was padded (`packing:
+# bshd`). Measured with the same model and eager GDN at 4 x 8192: padded 26.9 s,
+# packed 64.9 s -- 2.41x on the backbone; the profiler's whole step is 1.72x
+# because the head and FSDP plumbing dilute it. `packing` is a discrete cell
+# selector (`thd` | `bshd`), default `thd` because that is what verl runs; the
+# thd cell was profiled in 8 candidates. Train/step went 1,092 -> 2,224 s
+# against the real 1,884 s, i.e. +18.1% instead of -42.0%.
+#
+# What is left is not the backbone any more. The run's progress bars show 27-30
+# microbatches per rank at 61-67 s each and a forward-only pass at 6.7 s per
+# microbatch. The trainer's fused-CE head was measured at 2.5x the profiler's HF
+# head, but that is +0.3 s per 8k tokens (~2% of a step), so the head is not the
+# gap. The profiler's varlen pack is ~1.1x the real trainer's, which is the
+# +18%. The larger modeling error now is `recompute_cost=training_forward`: it
+# prices the log-prob pass as 1/4 of the training step by FLOP ratio, but this
+# backend's backward is far more expensive than that ratio assumes -- the run
+# measures the forward at 0.107 of the actor step (203 s vs 1,884 s), so the
+# model returns 632 s. Calibrating it needs a measured forward-only component in
+# the FSDP profile, not another kernel axis. A simulated episode still takes
+# 319 s at the median (admit to completion) against 181 s in the real trace.
 #
 # THE LOG DIRECTORY IS POLLUTED. It was reused across runs on Oct 16, 17 and 21,
 # so stale collector and worker logs sit beside the real run's. Three explicit
@@ -188,11 +203,17 @@ export ACTIVATION_RECOMPUTE="${ACTIVATION_RECOMPUTE:-full}"
 # "The fast path is not available ... Falling back to torch implementation", so
 # their GDN layers ran the pure-torch kernels. The artifact must hold that cell.
 export TRAINING_GDN_IMPL="${TRAINING_GDN_IMPL:-eager}"
+# The actor runs `use_remove_padding=True`: each rank packs its sequence slices
+# into one row and the attention reads cu_seqlens. With the eager GDN backend the
+# packed step is ~1.7x the padded one, so the artifact must hold the thd cell.
+export TRAINING_PACKING="${TRAINING_PACKING:-thd}"
 export TRAINING_ARTIFACT="${TRAINING_ARTIFACT:-${ROOT_DIR}/outputs/cost/qwen35_4b/training_fsdp.json}"
 
-# The log-prob forward pass is priced as a fraction of the same fitted step; the
-# real run spends roughly two minutes per step on it.
-export RECOMPUTE_MODEL="${RECOMPUTE_MODEL:-training_forward}"
+# The log-prob forward pass is priced from the artifact's measured forward-only
+# component. The FLOP-derived fraction (training_forward) assumes the backward is
+# twice the forward; this backend's is far more expensive, so the real forward is
+# 0.107 of the actor step, not 0.25.
+export RECOMPUTE_MODEL="${RECOMPUTE_MODEL:-training_forward_fitted}"
 
 # Rollout cost from a vLLM profile at the deployment's TP degree.
 export ROLLOUT_MODEL="${ROLLOUT_MODEL:-psrl}"
@@ -214,6 +235,6 @@ export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/swe_gym_aligned}"
 # defensible (measured median error 7.7% at a 4x stretch on the 8B sweep). The
 # sequences-per-microbatch feature is only a guard; real ragged batches pack more
 # short sequences than the uniform profiling batch does, so it is permitted too.
-export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} log_agent_turns=true rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} training_cost.sequence_parallel=${TRAINING_SP} training_cost.gdn_impl=${TRAINING_GDN_IMPL} training_cost.optimizer_offload=true training_cost.extrapolate=[num_microbatches,sequences_per_microbatch] ${EXTRA_OVERRIDES:-}"
+export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} log_agent_turns=true rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} training_cost.sequence_parallel=${TRAINING_SP} training_cost.gdn_impl=${TRAINING_GDN_IMPL} training_cost.packing=${TRAINING_PACKING} training_cost.optimizer_offload=true training_cost.extrapolate=[num_microbatches,sequences_per_microbatch] ${EXTRA_OVERRIDES:-}"
 
 bash "${SCRIPT_DIR}/simulate.sh"

@@ -63,6 +63,7 @@ class TestStructuredConfigs:
         assert cfg.rollout_cost.name == "roofline"
         assert cfg.training_cost.name == "fixed"
         assert cfg.training_cost.gdn_impl == "fla"
+        assert cfg.training_cost.packing == "thd"
         assert cfg.policy.name == "psrl"
         assert cfg.workload.output.name == "uniform"
         assert cfg.workload.prompt.name == "fixed"
@@ -275,6 +276,13 @@ class TestFactoryFunctions:
         cfg = OmegaConf.create({"name": "fixed", "time_per_token": 0.001})
         model = build_recompute_cost(cfg, FixedTrainingCost(latency_s=1.0, peak_memory_bytes=0))
         assert isinstance(model, FixedRecomputeCost)
+
+    def test_the_fitted_forward_recompute_needs_a_forward_component(self):
+        training = TrainingCostModel(FixedTrainingLatency(100.0), FixedTrainingMemory(0))
+        with pytest.raises(ValueError, match="forward component"):
+            build_recompute_cost(
+                OmegaConf.create({"name": "training_forward_fitted"}), training
+            )
 
     def test_build_training_forward_recompute_cost(self):
         """The log-prob pass priced off the same training model as the optimizer step."""

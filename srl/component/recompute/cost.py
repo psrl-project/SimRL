@@ -79,6 +79,31 @@ class AnalyticalRecomputeCost(RecomputeCostModel):
         return flops / (world_size * self.peak_flops) * self.overhead_factor
 
 
+class FittedForwardRecomputeCost(RecomputeCostModel):
+    """A forward-only pass priced by the training artifact's measured `forward` component.
+
+    `TrainingForwardRecomputeCost` derives the log-prob cost from FLOP accounting
+    (2 forward / 8 total for full recomputation). That ratio assumes the backward is
+    twice the forward; a backend whose backward is disproportionately expensive
+    breaks it. Qwen3.5's eager GDN fallback is the measured case: the real forward-only
+    pass is 0.107 of the actor step, not 0.25, so the FLOP model overprices the
+    recompute by ~2.3x. The FSDP profiler now times a no-grad forward over the same
+    microbatch plan; this model reads that cell instead.
+    """
+
+    def __init__(self, training_cost):
+        forward_time = getattr(training_cost, "forward_time", None)
+        if not callable(forward_time):
+            raise ValueError(
+                "training_forward_fitted needs an FSDP training cost whose artifact "
+                "carries a measured forward component; this one does not."
+            )
+        self.training_cost = training_cost
+
+    def recompute_time(self, workload: TrainingWorkload, parallelism: TrainingParallelism) -> float:
+        return self.training_cost.forward_time(workload, parallelism)
+
+
 class TrainingForwardRecomputeCost(RecomputeCostModel):
     """A fraction of the fitted training step, set by FLOP accounting.
 

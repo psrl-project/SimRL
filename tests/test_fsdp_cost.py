@@ -49,6 +49,8 @@ def _record(
     offload: bool = False,
     sequence_parallel: int = 1,
     gdn_impl: str = "fla",
+    packing: str = "bshd",
+    forward_times: tuple[float, ...] = (),
     status: str = "success",
     peak_allocated: int | None = None,
     peak_reserved: int | None = None,
@@ -114,6 +116,7 @@ def _record(
             optimizer="adam",
             microbatches=microbatches,
             step_times_s=(step, step * 1.001, step * 0.999) if status == "success" else (),
+            forward_times_s=forward_times,
             rank_memory=(
                 (RankMemory(rank=0, allocated_bytes=allocated, reserved_bytes=reserved),)
                 if status == "success"
@@ -134,6 +137,7 @@ def _record(
             "reshard_after_forward": "True",
             "sequence_parallel": str(sequence_parallel),
             "gdn_impl": gdn_impl,
+            "packing": packing,
         },
     )
 
@@ -313,6 +317,52 @@ def _records_with_gdn(gdn_impl: str) -> list[ProfileRecord]:
         for length in (512, 1024, 2048)
         for num_microbatches in (1, 2, 4)
     ]
+
+
+def _records_with_packing(packing: str) -> list[ProfileRecord]:
+    return [
+        _record(
+            n_seqs=1,
+            length=length,
+            num_microbatches=num_microbatches,
+            sequence_parallel=4,
+            packing=packing,
+        )
+        for length in (512, 1024, 2048)
+        for num_microbatches in (1, 2, 4)
+    ]
+
+
+def test_the_batch_layout_is_its_own_cell():
+    """A padded measurement must not price a varlen deployment: 2.4x on the backbone."""
+    artifact = FsdpTrainingCost.fit(
+        _records_with_packing("bshd") + _records_with_packing("thd"),
+        validation_fraction=0.0,
+    )
+    latency = [e for e in artifact.entries if e.selector["component"] == "latency"]
+    assert sorted({e.selector["packing"] for e in latency}) == ["bshd", "thd"]
+    thd = FsdpTrainingCost.from_artifact(
+        artifact, sequence_parallel=4, packing="thd"
+    )
+    assert thd.latency_model.packing == "thd"
+
+    bshd_only = FsdpTrainingCost.fit(
+        _records_with_packing("bshd"), validation_fraction=0.0
+    )
+    cost = FsdpTrainingCost.from_artifact(
+        bshd_only, sequence_parallel=4, packing="thd"
+    )
+    with pytest.raises(KeyError, match="packing"):
+        cost.estimate(
+            TrainingWorkload(
+                sequence_lengths=(1024,),
+                micro_batch_size=1,
+                schedule="fsdp",
+                recompute="full",
+                optimizer="adam",
+            ),
+            TrainingParallelism(dp=8),
+        )
 
 
 def test_the_gdn_backend_is_its_own_cell():
@@ -1141,3 +1191,46 @@ def test_a_sequence_parallel_degree_that_does_not_divide_dp_is_refused():
     cost = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=4)
     with pytest.raises(TrainingOutOfDomainError, match="does not divide"):
         cost.latency_model._microbatches(workload, TrainingParallelism(dp=6))
+
+
+def test_a_fitted_forward_component_prices_the_recompute_pass():
+    """The log-prob pass is measured, not derived from a FLOP fraction of the step."""
+    records = [
+        _record(
+            n_seqs=1,
+            length=length,
+            num_microbatches=num_microbatches,
+            forward_times=(
+                num_microbatches * length / 5000.0,
+                num_microbatches * length / 5000.0 * 1.01,
+            ),
+        )
+        for length in (512, 1024, 2048)
+        for num_microbatches in (1, 2, 4)
+    ]
+    artifact = FsdpTrainingCost.fit(records, validation_fraction=0.0)
+    forward = [e for e in artifact.entries if e.selector["component"] == "forward"]
+    assert len(forward) == 1
+    cost = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=1)
+    workload = TrainingWorkload(
+        sequence_lengths=(1024,) * 8,
+        micro_batch_size=1,
+        schedule="fsdp",
+        recompute="full",
+        optimizer="adam",
+    )
+    assert cost.forward_time(workload, TrainingParallelism(dp=8)) > 0
+
+
+def test_an_artifact_without_forward_samples_refuses_the_fitted_recompute():
+    artifact = FsdpTrainingCost.fit(_records(), validation_fraction=0.0)
+    cost = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=1)
+    workload = TrainingWorkload(
+        sequence_lengths=(1024,) * 8,
+        micro_batch_size=1,
+        schedule="fsdp",
+        recompute="full",
+        optimizer="adam",
+    )
+    with pytest.raises(KeyError, match="forward"):
+        cost.forward_time(workload, TrainingParallelism(dp=8))

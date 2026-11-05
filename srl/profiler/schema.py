@@ -400,6 +400,14 @@ class TrainingPayload:
     optimizer: str
     microbatches: tuple[SequenceStats, ...]
     step_times_s: tuple[float, ...] = ()
+    forward_times_s: tuple[float, ...] = ()
+    """Wall time of a forward-only pass over the same microbatches, no_grad.
+
+    Measured in the same candidate process after the timed training loop, one
+    warmup loop discarded. This is the quantity the log-prob recompute pass pays;
+    trying to infer it as a FLOP fraction of the training step fails whenever the
+    backward is disproportionately expensive.
+    """
     timers_s: dict[str, tuple[float, ...]] = field(default_factory=dict)
     rank_memory: tuple[RankMemory, ...] = ()
     peak_allocated_bytes: int | None = None
@@ -435,6 +443,8 @@ class TrainingPayload:
             raise ProfileValidationError("Every microbatch count must equal micro_batch_size.")
         if any(value <= 0 for value in self.step_times_s):
             raise ProfileValidationError("step_times_s values must be positive.")
+        if any(value <= 0 for value in self.forward_times_s):
+            raise ProfileValidationError("forward_times_s values must be positive.")
         if self.parameter_count is not None:
             _positive(self.parameter_count, "parameter_count")
         _positive(self.warmup_steps, "warmup_steps", allow_zero=True)
@@ -457,6 +467,7 @@ class TrainingPayload:
             optimizer=str(value["optimizer"]),
             microbatches=tuple(SequenceStats.from_dict(item) for item in value["microbatches"]),
             step_times_s=tuple(float(item) for item in value.get("step_times_s", [])),
+            forward_times_s=tuple(float(item) for item in value.get("forward_times_s", [])),
             timers_s={
                 str(name): tuple(float(item) for item in samples)
                 for name, samples in value.get("timers_s", {}).items()

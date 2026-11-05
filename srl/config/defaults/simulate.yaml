@@ -223,8 +223,10 @@ sync_cost:
 # Log-prob recomputation cost model, the training-side forward pass. It is roughly
 # a quarter of a real training block, so the 0.0 default understates every block.
 recompute_cost:
-  # fixed | analytical | training_forward.
-  # training_forward prices it as a FLOP-derived fraction of the fitted training
+  # fixed | analytical | training_forward | training_forward_fitted.
+  # training_forward_fitted reads the measured forward-only cell from the training
+  # artifact; prefer it when the artifact has one. training_forward prices it as a
+  # FLOP-derived fraction of the fitted training
   # step (1/4 under full activation recompute, plus an unembedding correction), so
   # it needs no coefficient of its own.
   name: fixed

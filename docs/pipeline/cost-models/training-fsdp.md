@@ -175,6 +175,12 @@ nothing to fill. Even above one, the balanced partition groups similar lengths t
 suppresses the difference. The modes diverge only with `micro_batch_size > 1` **and** a partition
 that mixes short and long sequences in one microbatch.
 
+The artifact can also carry a **`forward` component** per cell. It is a fit of the no-grad
+forward-only times (`profiles` records' `forward_times_s`) against the same microbatch plan, and
+it is what `recompute_cost=training_forward_fitted` reads. A cell whose records predate the
+forward measurement has no such entry; asking for it raises rather than falling back to the FLOP
+fraction.
+
 ## Cell key and lookup
 
 `_CellKey` is
@@ -182,7 +188,8 @@ that mixes short and long sequences in one microbatch.
 ```text
 (shard_size, replicate_size, recompute, optimizer,
  parameter_dtype, gradient_dtype, optimizer_state_dtype,
- optimizer_offload, reshard_after_forward, sequence_parallel, gdn_impl, parameter_count)
+ optimizer_offload, reshard_after_forward, sequence_parallel, gdn_impl, packing,
+ parameter_count)
 ```
 
 Every entry's `parallelism` is canonicalised to `tp = pp = cp = dp = 1`. The mesh travels in the
@@ -248,9 +255,11 @@ training_cost:
 
 `shard_size` and `replicate_size` select the cell. Omit either only when the artifact holds one
 value for it. Dtypes, `optimizer_offload`, `reshard_after_forward`, `sequence_parallel` and
-`gdn_impl` behave the same way. `gdn_impl` is `fla` or `eager` (transformers' pure-torch GDN
-fallback); the latter is 5.9x slower on the Qwen3.5 backbone at 32k tokens, so a cell measured
-under one backend cannot answer for the other.
+`gdn_impl` and `packing` behave the same way. `gdn_impl` is `fla` or `eager` (transformers'
+pure-torch GDN fallback); the latter is 5.9x slower on the Qwen3.5 backbone at 32k tokens, so a
+cell measured under one backend cannot answer for the other. `packing` is `bshd` or `thd` (one
+packed row with cu_seqlens, the trainer's `use_remove_padding=True`); the packed layout is 2.4x
+the padded one with the eager GDN backend, so the two are separate cells as well.
 
 `batching_mode` is a load-time choice, not a fitted coefficient:
 

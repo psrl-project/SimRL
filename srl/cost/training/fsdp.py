@@ -142,14 +142,14 @@ def _tag_bool(tags: dict[str, str], name: str) -> bool:
     return value == "True"
 
 
-def _tag_str(tags: dict[str, str], name: str) -> str:
+def _tag_str(tags: dict[str, str], name: str, allowed: tuple[str, ...]) -> str:
     """Read a string tag, refusing one the model does not define."""
     try:
         value = tags[name]
     except KeyError as error:
         raise ValueError(f"An FSDP record must carry the {name} tag.") from error
-    if value not in ("fla", "eager"):
-        raise ValueError(f"FSDP tag {name} must be 'fla' or 'eager', got {value!r}.")
+    if value not in allowed:
+        raise ValueError(f"FSDP tag {name} must be one of {allowed}, got {value!r}.")
     return value
 
 
@@ -167,6 +167,7 @@ def _selector(
     reshard_after_forward: bool,
     sequence_parallel: int,
     gdn_impl: str,
+    packing: str,
 ) -> dict[str, Any]:
     """
     Build the discrete cell selector both the fit and the predict side use.
@@ -189,6 +190,7 @@ def _selector(
         "reshard_after_forward": reshard_after_forward,
         "sequence_parallel": sequence_parallel,
         "gdn_impl": gdn_impl,
+        "packing": packing,
     }
 
 
@@ -207,6 +209,7 @@ class _CellKey:
     reshard_after_forward: bool
     sequence_parallel: int
     gdn_impl: str
+    packing: str
     parameter_count: int
 
     @property
@@ -239,6 +242,7 @@ class _CellKey:
             reshard_after_forward=self.reshard_after_forward,
             sequence_parallel=self.sequence_parallel,
             gdn_impl=self.gdn_impl,
+            packing=self.packing,
         )
 
     def static_bytes(self) -> float:
@@ -304,7 +308,8 @@ def _fsdp_records(
             optimizer_offload=_tag_bool(record.tags, "optimizer_offload"),
             reshard_after_forward=_tag_bool(record.tags, "reshard_after_forward"),
             sequence_parallel=sequence_parallel,
-            gdn_impl=_tag_str(record.tags, "gdn_impl"),
+            gdn_impl=_tag_str(record.tags, "gdn_impl", ("fla", "eager")),
+            packing=_tag_str(record.tags, "packing", ("bshd", "thd")),
             parameter_count=int(parameter_count),
         )
         groups[key].append(record)
@@ -344,18 +349,22 @@ def _successful(records: list[ProfileRecord]) -> list[ProfileRecord]:
     ]
 
 
-def _latency_arrays(records: list[ProfileRecord]) -> tuple[np.ndarray, np.ndarray]:
-    """Build one design row per candidate, its steps reduced by a median."""
+def _latency_arrays(
+    records: list[ProfileRecord],
+    times=lambda payload: payload.step_times_s,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build one design row per candidate, its samples reduced by a median."""
     rows: list[tuple[float, float, float, float]] = []
     targets: list[float] = []
     for record in records:
         payload = record.payload
         if record.run.status != "success" or not isinstance(payload, TrainingPayload):
             continue
-        if not payload.step_times_s:
+        samples = times(payload)
+        if not samples:
             continue
         rows.append(_latency_features(payload).design_row())
-        targets.append(robust_step_time(payload.step_times_s))
+        targets.append(robust_step_time(samples))
     return np.asarray(rows, dtype=np.float64), np.asarray(targets, dtype=np.float64)
 
 
@@ -365,19 +374,27 @@ def _fit_latency_entry(
     *,
     validation_fraction: float,
     require_full_rank: bool,
+    component: str = "latency",
+    times=lambda payload: payload.step_times_s,
 ) -> ArtifactEntry | None:
-    successful = _successful(records)
+    successful = [
+        record
+        for record in _successful(records)
+        if record.run.status == "success"
+        and isinstance(record.payload, TrainingPayload)
+        and times(record.payload)
+    ]
     if not successful:
         return None
     train_records, validation_records = split_records_by_run(
         successful,
         validation_fraction=validation_fraction,
     )
-    train_x, train_y = _latency_arrays(train_records)
-    validation_x, validation_y = _latency_arrays(validation_records)
+    train_x, train_y = _latency_arrays(train_records, times)
+    validation_x, validation_y = _latency_arrays(validation_records, times)
     if len(train_y) < LATENCY_TERM_COUNT:
         raise ValueError(
-            f"FSDP latency needs at least {LATENCY_TERM_COUNT} candidates for {key!r}."
+            f"FSDP {component} needs at least {LATENCY_TERM_COUNT} candidates for {key!r}."
         )
     parameters, inliers, rank = scaled_nonnegative_fit(train_x, train_y)
     if require_full_rank:
@@ -387,7 +404,7 @@ def _fit_latency_entry(
     train_predicted = train_x @ parameters
     validation_predicted = validation_x @ parameters
     all_features = [_latency_features(record.payload) for record in successful]
-    dispersions = [step_time_dispersion(record.payload.step_times_s) for record in successful]
+    dispersions = [step_time_dispersion(times(record.payload)) for record in successful]
     feature_ranges = latency_feature_ranges(
         all_features,
         slots_feature="num_microbatches",
@@ -403,7 +420,7 @@ def _fit_latency_entry(
     )
     return ArtifactEntry(
         parallelism=key.parallelism,
-        selector=key.selector("latency"),
+        selector=key.selector(component),
         coefficients=latency_coefficients(parameters),
         train_metrics=FitMetrics.from_predictions(
             train_y,
@@ -440,6 +457,7 @@ def _fit_latency_entry(
             ),
             "max_step_dispersion": max(dispersions) if dispersions else 0.0,
             "median_step_dispersion": float(np.median(dispersions)) if dispersions else 0.0,
+            "component": component,
         },
     )
 
@@ -760,6 +778,7 @@ class _FsdpCellModel:
         planner: MicrobatchPlanner,
         extrapolate: frozenset[str] = frozenset(),
         gdn_impl: str = "fla",
+        packing: str = "bshd",
     ):
         self.artifact = artifact
         self.shard_size = shard_size
@@ -769,6 +788,7 @@ class _FsdpCellModel:
         self.reshard_after_forward = reshard_after_forward
         self.sequence_parallel = sequence_parallel
         self.gdn_impl = gdn_impl
+        self.packing = packing
         self.parameter_dtype = parameter_dtype
         self.gradient_dtype = gradient_dtype
         self.optimizer_state_dtype = optimizer_state_dtype
@@ -821,6 +841,7 @@ class _FsdpCellModel:
                 reshard_after_forward=self.reshard_after_forward,
                 sequence_parallel=self.sequence_parallel,
                 gdn_impl=self.gdn_impl,
+                packing=self.packing,
             ),
         )
 
@@ -881,6 +902,31 @@ class FsdpLatencyModel(_FsdpCellModel, TrainingLatencyModel):
     ) -> float:
         latency, _ = self.predict_with_notes(workload, parallelism)
         return latency
+
+    def forward_latency(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> float:
+        """
+        Return the measured forward-only latency for one consumed batch.
+
+        The `forward` component is fitted from a no-grad forward pass over the same
+        microbatch plan, not from the training step. That distinction matters when the
+        backward is disproportionately expensive: on Qwen3.5 with the eager GDN backend
+        the real log-prob pass is 0.107 of the actor step, while a FLOP-derived forward
+        share would say 0.25.
+        """
+        entry = self._entry("forward", workload, parallelism)
+        microbatches = self._microbatches(workload, parallelism)
+        features = latency_features(microbatches, TrainingParallelism(dp=parallelism.dp))
+        for name, value in (
+            ("tokens", features.tokens),
+            ("num_microbatches", features.slots),
+            ("sequences_per_microbatch", float(max(item.count for item in microbatches))),
+        ):
+            check_feature_range(entry, name, value, extrapolate=self.extrapolate)
+        return latency_from_coefficients(entry.coefficients, features)
 
     def predict_with_notes(
         self,
@@ -1000,10 +1046,20 @@ class FsdpTrainingCost(TrainingCostModel):
                 validation_fraction=validation_fraction,
                 require_full_rank=require_full_rank,
             )
+            forward_entry = _fit_latency_entry(
+                key,
+                cell_records,
+                validation_fraction=validation_fraction,
+                require_full_rank=require_full_rank,
+                component="forward",
+                times=lambda payload: payload.forward_times_s,
+            )
             if latency_entry is not None:
                 entries.append(latency_entry)
             if memory_entry is not None:
                 entries.append(memory_entry)
+            if forward_entry is not None:
+                entries.append(forward_entry)
         if not entries:
             raise ValueError("No FSDP entries could be fitted.")
         return CostArtifact(
@@ -1062,6 +1118,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "reshard_after_forward",
             "sequence_parallel",
             "gdn_impl",
+            "packing",
             "parameter_dtype",
             "gradient_dtype",
             "optimizer_state_dtype",
@@ -1101,6 +1158,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "reshard_after_forward": bool(infer("reshard_after_forward")),
             "sequence_parallel": int(infer("sequence_parallel")),
             "gdn_impl": str(infer("gdn_impl")),
+            "packing": str(infer("packing")),
             "parameter_dtype": str(infer("parameter_dtype")),
             "gradient_dtype": str(infer("gradient_dtype")),
             "optimizer_state_dtype": str(infer("optimizer_state_dtype")),
@@ -1115,6 +1173,19 @@ class FsdpTrainingCost(TrainingCostModel):
             memory_model=FsdpMemoryModel(**common),
             model=ModelDescriptor.from_dict(artifact.model),
         )
+
+    def forward_time(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> float:
+        """Return the artifact's measured forward-only latency for this batch.
+
+        Raises:
+            KeyError: The cell has no `forward` component, which means the artifact
+                predates the forward measurement or that cell was profiled without it.
+        """
+        return self.latency_model.forward_latency(workload, parallelism)
 
     def estimate(
         self,

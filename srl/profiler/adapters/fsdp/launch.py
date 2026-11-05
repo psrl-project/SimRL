@@ -261,6 +261,7 @@ def synthetic_batch(
     sequence_parallel: int = 1,
     sequence_parallel_rank: int = 0,
     group_index: int = 0,
+    packing: str = "bshd",
 ) -> dict[str, torch.Tensor]:
     """
     Build one uniform padded microbatch.
@@ -276,6 +277,14 @@ def synthetic_batch(
     slices of a single global row. The generator is seeded per group so those slices
     are pieces of the same sequence rather than unrelated samples, and positions run
     through the global row so rotary embeddings line up.
+
+    `packing="thd"` is the trainer's `use_remove_padding=True` layout: this rank's
+    sequence slices are concatenated into one row, and positions restart at 0 per
+    segment so HuggingFace's flash path infers `cu_seqlens` from them and runs the
+    varlen kernel. The real trainer passes cu_seqlens explicitly and uses global
+    positions; only the rotary values differ, not the kernel cost. This is a
+    distinct cell because the packed path costs 2.4x the padded one on Qwen3.5 with
+    the eager GDN backend.
     """
     import torch
 
@@ -285,10 +294,17 @@ def synthetic_batch(
     generator = torch.Generator(device="cpu").manual_seed(1234 + group_index)
     full_ids = torch.randint(0, int(spec["vocab_size"]), (n_seqs, total), generator=generator)
     start = sequence_parallel_rank * local
-    input_ids = full_ids[:, start : start + local].to(device)
-    position_ids = (
-        torch.arange(start, start + local, device=device).unsqueeze(0).expand(n_seqs, local)
-    )
+    if packing == "thd":
+        rows = [full_ids[index, start : start + local] for index in range(n_seqs)]
+        input_ids = torch.cat(rows).unsqueeze(0).to(device)
+        position_ids = torch.cat(
+            [torch.arange(0, local, device=device) for _ in range(n_seqs)]
+        ).unsqueeze(0)
+    else:
+        input_ids = full_ids[:, start : start + local].to(device)
+        position_ids = (
+            torch.arange(start, start + local, device=device).unsqueeze(0).expand(n_seqs, local)
+        )
     return {
         "input_ids": input_ids,
         "labels": input_ids.clone(),
@@ -439,6 +455,7 @@ def main() -> None:
             sequence_parallel=sequence_parallel,
             sequence_parallel_rank=sp_rank,
             group_index=group_index,
+            packing=str(spec.get("packing", "bshd")),
         )
         built = observed_mesh(mesh)
         measurement.record_topology(
@@ -471,6 +488,17 @@ def main() -> None:
         # step needs no warmup of its own and can contaminate no retained sample.
         # The zero_grad matters: without it the final timed step's gradients accumulate
         # into this one and change the reduce-scatter's input state.
+        # Forward-only cost for the recompute model. The real log-prob pass is one
+        # forward per microbatch under no_grad, so it is measured in this same
+        # candidate process instead of a second sweep: one discarded warmup loop,
+        # then three retained loops at the candidate's accumulation depth.
+        with torch.no_grad():
+            for index in range(4):
+                measurement.forward_begin()
+                for _ in range(num_microbatches):
+                    model(**batch)
+                measurement.forward_end()
+        measurement.discard_first_forward()
         optimizer.zero_grad(set_to_none=True)
         _measure_collectives(model, batch, optimizer, measurement, num_microbatches)
         measurement.on_train_end()

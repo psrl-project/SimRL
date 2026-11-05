@@ -46,6 +46,9 @@ search_space:
   sequence_lengths: [512, 2048, 8192, 16384]
   # psrl enables gradient checkpointing, so the profiled cell matches what runs.
   gradient_checkpointing: [true]
+  # This cell was measured padded; a deployment running use_remove_padding
+  # must instead profile and query packing: [thd].
+  packing: [bshd]
   # Pinned False for this sweep. Offloading is a first-order effect on both latency and
   # memory and deserves its own cells, but sweeping it doubles a 5.5-hour run, and one
   # complete surface is worth more than two half-covered ones. Profile True separately.

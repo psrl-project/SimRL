@@ -142,7 +142,11 @@ Two small cost models are added to every training step.
   `training_cost.activation_recompute`, plus an unembedding correction) and reads the
   geometry from the training artifact, or from the checkpoint named by
   `rollout_cost.model_path` or `rollout.kv_cache_sizing.model_path` when the training model
-  has no descriptor. The default `fixed` with `time_per_token: 0.0` charges nothing.
+  has no descriptor. `training_forward_fitted` instead reads the training artifact's measured
+  `forward` component, a no-grad forward profiled with the same microbatches; it is the
+  faithful choice when the backward's cost does not follow the 2:4 FLOP ratio (measured
+  Qwen3.5 eager-GDN run: forward is 0.107 of the step, not 0.25). The default `fixed` with
+  `time_per_token: 0.0` charges nothing.
 
 ## Environment variables
 

@@ -39,5 +39,8 @@ search_space:
   sequence_lengths: [512, 1024, 2048, 4096]
   sequence_parallel: [1, 4]
   gradient_checkpointing: [true]
+  # This cell was measured padded; a deployment running use_remove_padding
+  # must instead profile and query packing: [thd].
+  packing: [bshd]
   optimizer_offload: [true]
   reshard_after_forward: [true]

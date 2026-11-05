@@ -54,6 +54,7 @@ class FsdpMeasurement:
         self._n_seqs_per_rank = int(spec["n_seqs_per_rank"])
         self._num_microbatches = int(spec["num_microbatches"])
         self._step_times: list[float] = []
+        self._forward_times: list[float] = []
         self._started_at: float | None = None
         self._static_allocated_bytes: int | None = None
         self._observed_mesh: dict[str, int] | None = None
@@ -138,6 +139,26 @@ class FsdpMeasurement:
         self._collective_timers.setdefault("all_gather", []).append(all_gather_s)
         self._collective_timers.setdefault("reduce_scatter", []).append(reduce_scatter_s)
 
+    def forward_begin(self) -> None:
+        """Start one forward-only measurement, using the same synchronized clock."""
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        self._started_at = time.perf_counter()
+
+    def forward_end(self) -> None:
+        """Record one forward-only pass over the accumulation depth."""
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        if self._started_at is None:
+            raise RuntimeError("forward_end fired without a matching start.")
+        self._forward_times.append(time.perf_counter() - self._started_at)
+        self._started_at = None
+
+    def discard_first_forward(self) -> None:
+        """Drop the warmup forward loop so only steady-state samples are recorded."""
+        if self._forward_times:
+            self._forward_times.pop(0)
+
     def step_end(self) -> None:
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -183,6 +204,7 @@ class FsdpMeasurement:
         """
         payload: dict[str, Any] = {
             "step_times_s": list(self._step_times),
+            "forward_times_s": list(self._forward_times),
             "timers_s": {
                 name: tuple(values) for name, values in self._collective_timers.items()
             },

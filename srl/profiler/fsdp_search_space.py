@@ -49,6 +49,7 @@ class FsdpCandidate:
     num_microbatches: int = 1
     sequence_parallel: int = 1
     gdn_impl: str = "fla"
+    packing: str = "thd"
     repeat: int = 0
 
     def __post_init__(self) -> None:
@@ -72,6 +73,10 @@ class FsdpCandidate:
         if self.gdn_impl not in ("fla", "eager"):
             raise ProfileValidationError(
                 f"gdn_impl must be 'fla' or 'eager', got {self.gdn_impl!r}."
+            )
+        if self.packing not in ("bshd", "thd"):
+            raise ProfileValidationError(
+                f"packing must be 'bshd' or 'thd', got {self.packing!r}."
             )
         if self.repeat < 0:
             raise ProfileValidationError("repeat must be non-negative.")
@@ -129,6 +134,7 @@ class FsdpCandidate:
             num_microbatches=int(value["num_microbatches"]),
             sequence_parallel=int(value.get("sequence_parallel", 1)),
             gdn_impl=str(value.get("gdn_impl", "fla")),
+            packing=str(value.get("packing", "thd")),
             repeat=int(value.get("repeat", 0)),
         )
 
@@ -145,6 +151,7 @@ def enumerate_fsdp_candidates(
     num_microbatches: list[int] | None = None,
     sequence_parallel_sizes: list[int] | None = None,
     gdn_impls: list[str] | None = None,
+    packings: list[str] | None = None,
     repeats: int = 1,
 ) -> list[FsdpCandidate]:
     """
@@ -165,6 +172,10 @@ def enumerate_fsdp_candidates(
         gdn_impls (list[str] | None): Qwen3.5 GDN kernel backends to sweep.
             Defaults to `["fla"]`. `eager` forces transformers' pure-torch
             conv/delta-rule; `fla` refuses to run without the fast libraries.
+        packings (list[str] | None): Batch layouts to sweep. `bshd` is the
+            padded per-row layout; `thd` concatenates the sequences into one
+            row and lets the attention read cu_seqlens from position ids, which
+            is what the trainer's `use_remove_padding=True` runs.
     """
     if repeats <= 0:
         raise ProfileValidationError("repeats must be positive.")
@@ -185,6 +196,11 @@ def enumerate_fsdp_candidates(
         raise ProfileValidationError(
             f"gdn_impl must be 'fla' or 'eager', got {sorted(set(gdn_values))}."
         )
+    packing_values = packings or ["thd"]
+    if any(value not in ("bshd", "thd") for value in packing_values):
+        raise ProfileValidationError(
+            f"packing must be 'bshd' or 'thd', got {sorted(set(packing_values))}."
+        )
     candidates: list[FsdpCandidate] = []
     dimensions = product(
         sorted(set(shard_sizes)),
@@ -196,8 +212,9 @@ def enumerate_fsdp_candidates(
         sorted(set(reshard_after_forward)),
         sorted(set(sp_values)),
         sorted(set(gdn_values)),
+        sorted(set(packing_values)),
     )
-    for shard, n_seqs, length, nmb, checkpointing, offload, reshard, sp, gdn in dimensions:
+    for shard, n_seqs, length, nmb, checkpointing, offload, reshard, sp, gdn, packing in dimensions:
         # A shard degree that does not divide the world describes no runnable topology.
         # The caller may intentionally pass a superset of sizes, so skip rather than raise.
         if world_size % shard != 0 or world_size % sp != 0:
@@ -215,6 +232,7 @@ def enumerate_fsdp_candidates(
                     reshard_after_forward=reshard,
                     sequence_parallel=sp,
                     gdn_impl=gdn,
+                    packing=packing,
                     repeat=repeat,
                 )
             )

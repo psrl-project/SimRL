@@ -599,6 +599,9 @@ def _generate_fsdp_candidates(
         gdn_impls=(
             [str(value) for value in search["gdn_impl"]] if "gdn_impl" in search else None
         ),
+        packings=(
+            [str(value) for value in search["packing"]] if "packing" in search else None
+        ),
     )
 
 

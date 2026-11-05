@@ -46,6 +46,7 @@ about. Use `--index` or `--candidate-id` to run one candidate instead.
 | `sequence_lengths` | tokens per sequence, every microbatch a rank runs is this shape |
 | `sequence_parallel` | Ulysses degree. A discrete cell selector, not a swept-continuous axis; `world_size % sequence_parallel` must be zero |
 | `gdn_impl` | `fla` (default) or `eager`. Pins the Qwen3.5 GDN kernel backend; a discrete cell selector because the two differ by 5.9x at 32k tokens. `fla` refuses to run when the fast libraries are missing |
+| `packing` | `thd` (default, one packed row with cu_seqlens; what verl's `use_remove_padding=True` runs) or `bshd` (padded per row). A discrete selector: with the eager GDN backend the packed path is 2.4x the padded one |
 | `gradient_checkpointing` | pinned `true` in the example, matching the RL recipe |
 | `optimizer_offload` | pinned `false` in the example, see {doc}`/reference/limitations` |
 | `reshard_after_forward` | whether parameters are freed after each block's forward |
@@ -107,6 +108,12 @@ Each candidate is one `torchrun` child (`srl.profiler.adapters.fsdp.launch`) dri
    contaminate none.
 9. Gathers each rank's peak and has rank 0 write `srl_metrics.json`.
 
+After the timed training loop the child runs four no-grad forward-only loops over the same
+microbatches, discards the first as warmup, and records `forward_times_s`. That is the log-prob
+recompute pass the simulator's `training_forward_fitted` model reads. Measuring it costs a few
+forward passes per candidate and avoids inferring it from the training step, which fails when the
+backward is disproportionately expensive.
+
 The synthetic batch is one uniform padded microbatch, repeated `num_microbatches` times.
 Profiling measures uniform shapes only. Forming ragged microbatches from real trajectory lengths
 is the simulate-side planner's job (`MicrobatchPlanner`).
@@ -116,10 +123,19 @@ loaded transformers implementation finds. For a hybrid model such as Qwen3.5, th
 (linear-attention) layers use `fla`'s chunked delta-rule and `causal_conv1d` when those packages
 are importable, and transformers' pure-torch fallbacks otherwise. On one H20 at 32,768 tokens the
 backbone fwd+bwd is 11.4 s with `fla` and 67.4 s with the fallback (5.91x, 22.3 vs 34.9 GiB), so a
-cell measured under one backend does not price a deployment running the other. Take the profile in
-the same environment as the training run, and check the child's log for "The fast path is not
-available" before trusting a cell. The backend is not yet a cell selector; until it is, this is a
-manual cross-check between the profiler environment and the trainer's.
+cell measured under one backend does not price a deployment running the other. `gdn_impl`
+(`fla` | `eager`) is therefore a discrete cell selector, like `optimizer_offload`: `eager` forces
+the fallback in the child, `fla` raises when the libraries are missing, and the training config
+selects the matching cell.
+
+`packing` (`bshd` | `thd`) is the batch layout. `thd` builds one packed row from the rank's
+sequence slices and restarts `position_ids` at 0 per segment, which makes HuggingFace's flash path
+infer `cu_seqlens` and run the varlen kernel. The real trainer's `use_remove_padding=True` passes
+cu_seqlens explicitly and uses global positions; only the rotary values differ, not the kernel
+cost. This is a cell selector because the layout changes the measured cost by 2.4x on Qwen3.5 with
+the eager GDN backend, not a cosmetic flag. Take the profile in the same environment as the deployment (or pin the
+backend explicitly) and check the child's log for "The fast path is not available" before trusting
+a cell.
 
 `prepare` also records the effective mesh the child built as `observed_mesh`, and `collect`
 compares it with the candidate. A record whose observed mesh disagrees is rejected with a hard

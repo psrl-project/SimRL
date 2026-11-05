@@ -235,6 +235,11 @@ class TrainingCostConfig:
     # Qwen3.5 GDN kernel backend the cell was measured with: fla | eager. Meaningful
     # only for hybrid models; "eager" is transformers' pure-torch fallback.
     gdn_impl: str = "fla"
+    # Batch layout the cell was measured with: bshd (padded per row) | thd (one
+    # packed row; the trainer's use_remove_padding=True path). thd is the default
+    # because it is what verl's FSDP path runs; a bshd artifact must be asked for
+    # explicitly.
+    packing: str = "thd"
 
 
 @dataclass
@@ -249,10 +254,12 @@ class SyncCostConfig:
 class RecomputeCostConfig:
     """Recompute cost configuration."""
 
-    # fixed | analytical | training_forward. Prefer training_forward: it prices
-    # the log-prob pass as a FLOP-derived fraction of the fitted training step,
-    # so it inherits that model's topology and sequence-length behaviour rather
-    # than needing an achieved-FLOPs number of its own.
+    # fixed | analytical | training_forward | training_forward_fitted.
+    # training_forward prices the log-prob pass as a FLOP-derived fraction of the
+    # fitted training step (2/8 under full recomputation). training_forward_fitted
+    # reads the `forward` component measured in the FSDP profile; prefer it when the
+    # artifact has one, because the FLOP fraction fails when the backward is
+    # disproportionately expensive.
     name: str = "fixed"
     time_per_token: float = 0.0
     model_params: int = 0

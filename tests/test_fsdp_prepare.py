@@ -156,6 +156,7 @@ def test_launch_spec_is_versioned_and_self_contained(tmp_path: Path):
         "n_seqs_per_rank",
         "num_microbatches",
         "gdn_impl",
+        "packing",
         "train_iters",
         "gradient_checkpointing",
         "optimizer_offload",

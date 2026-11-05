@@ -164,6 +164,7 @@ def collect_fsdp_record(
         optimizer=config.optimizer,
         microbatches=microbatches,
         step_times_s=step_times,
+        forward_times_s=tuple(float(item) for item in metrics.get("forward_times_s", [])),
         timers_s={
             str(name): tuple(float(item) for item in values)
             for name, values in metrics.get("timers_s", {}).items()
@@ -211,6 +212,7 @@ def collect_fsdp_record(
             "reshard_after_forward": str(candidate.reshard_after_forward),
             "sequence_parallel": str(candidate.sequence_parallel),
             "gdn_impl": str(candidate.gdn_impl),
+            "packing": str(candidate.packing),
             "attn_implementation": config.attn_implementation,
         },
     )

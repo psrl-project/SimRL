@@ -13,6 +13,7 @@ from omegaconf import DictConfig
 from .._logging import setup_logging, srl_logger
 from ..component.recompute.cost import (
     AnalyticalRecomputeCost,
+    FittedForwardRecomputeCost,
     FixedRecomputeCost,
     RecomputeCostModel,
     TrainingForwardRecomputeCost,
@@ -452,6 +453,8 @@ def build_recompute_cost(
             vocab_size=vocab_size,
             parameter_count=parameter_count,
         )
+    if name == "training_forward_fitted":
+        return FittedForwardRecomputeCost(training_cost)
     raise ValueError(f"Unknown recompute cost model: {name!r}.")
 
 
