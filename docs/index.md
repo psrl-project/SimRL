@@ -52,8 +52,8 @@ SimRL answers without running the job.
 
 ## Architecture
 
-SimRL is four layers, each with one job. Only the last three run during a simulation. Profiling
-happens once, beforehand, on real hardware.
+SimRL is four layers, each with one job. Only Profile needs real hardware, and it runs once,
+beforehand. The other three run on a CPU.
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built

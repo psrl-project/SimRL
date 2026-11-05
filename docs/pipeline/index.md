@@ -1,8 +1,9 @@
 # The pipeline
 
-SimRL is one pipeline with five stages. Each stage has a single job, and each hands the next
-one a file format that is documented rather than implied. That is what lets a backend change
-without touching the simulator, and a cost model change without re-profiling.
+SimRL is one pipeline with five stages. Each stage has a single job, and every hand-off but one
+is a file format that is documented rather than implied. That is what lets a backend change
+without touching the simulator, and a cost model change without re-profiling. The exception is
+forecast, which reads a running simulator's live state rather than a file.
 
 ```{mermaid}
 flowchart LR
@@ -21,9 +22,9 @@ flowchart LR
 | Simulation | {doc}`/pipeline/simulation/index` | two cost models and a workload | telemetry and a console summary |
 | Analyze | {doc}`/pipeline/analyze/index` | telemetry, or a live simulator's state for forecast | plots, diagnosis and forecast |
 
-Two names that look like missing stages are not: the staleness policies are part of Simulate
-rather than a sixth stage ({doc}`/pipeline/simulation/policies`), and Workload is a stage here
-but is drawn inside the Simulate layer in the four-layer figure on
+One name that looks like a missing stage is not: the staleness policies belong to the
+Simulation stage rather than a sixth one ({doc}`/pipeline/simulation/policies`). Workload is a
+stage here, but it is drawn inside the Simulate layer of the four-layer figure on
 {doc}`/getting-started/overview`.
 
 ## The three boundaries

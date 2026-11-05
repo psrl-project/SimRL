@@ -27,12 +27,11 @@ These five steps repeat for every training step of a run.
 4. **Training consumes and publishes.** A full batch starts a training step, and when the step
    ends it publishes updated weights back to the engines.
 5. **Telemetry is written.** Logging is commit-only, so a record lands when state is committed
-   and never for an event that may still be undone, and nothing but `run.log` is written if
-   `log_telemetry=false`.
+   and never for an event that may still be undone ({doc}`/pipeline/simulation/outputs`).
 
-Diagnosis and the plots read that telemetry back once the run has written it. Forecast is the
-one output that does not: it reads a live simulator's state, which is how a router strategy can
-consult it in step 2.
+Diagnosis and the plots read that telemetry back once the run has written it. Forecast does
+not: it reads a live simulator's state, which is how a router strategy can consult it in
+step 2.
 
 ## Four outputs, four questions
 
