@@ -1142,7 +1142,7 @@ git commit -m "docs(readme): four layers and the system map"
 - [ ] **Step 2: 修掉旧符号**
 
 ```bash
-grep -rn "advance_one_event\|commit_last_event\|undo_last_event\|_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v superpowers
+grep -rn "_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v superpowers
 ```
 
 `docs/development/architecture.md` 与 `docs/pipeline/simulation/backends.md` 里的旧名改成
@@ -1168,6 +1168,21 @@ grep -rn "srl.policy.registry\|parse_batch_rollout" docs --include='*.md' | grep
 `docs/pipeline/workload/index.md` 的 `parse_batch_rollout` 改成 `srl/workload/agentic_trace.py`
 里真实存在的函数名，先 `grep -n "^def " srl/workload/agentic_trace.py` 确认。
 
+- [ ] **Step 2b: 收尾 `how-it-works` 三页的小口径**
+
+Task 5 与 Task 6 复审留下的措辞问题，一次改完：
+
+- `fleet.md` 的 Goal 句说"收回下一个已提交事件所矛盾的东西"，实际代码收回的是**每一个**开放的
+  投机，不管矛不矛盾（第 5 步就是一次没矛盾的收回，重算后得到同一个事件）。改成"收回下一个
+  已提交事件可能矛盾的每一次抢跑"。
+- `fleet.md` 的 lock-step 一段只说每轮对齐的代价随实例数线性增长，却没说自己一次收回也是逐实例
+  的。补一句：队列省的是付这个代价的**频率**，不是单次代价。
+- `fleet.md:70-72` 重复了 `index.md` 关于"产出事件就是执行事件"的论述，改成一句指回 index。
+- `fleet.md:72-74` 说每个改动都当场记下旧值，实际 `_open_log` 在开头就把实例标量、`waiting` 与
+  `running` 的副本、列表长度和每个存活请求的字段全部快照，只有 KV 池是惰性登记。
+- `fleet.md:42` 的"其余条目留在队列里"只对 rollout 条目成立，完成之后 agent proxy 的条目会被
+  丢掉重推。
+
 - [ ] **Step 3a: 修掉搬移后仍指向旧位置的句子**
 
 `docs/development/adapters-and-cost-models.md:160` 让读者去 `/development/architecture` 找
@@ -1180,6 +1195,8 @@ grep -rn "srl.policy.registry\|parse_batch_rollout" docs --include='*.md' | grep
 - `docs/pipeline/simulation/outputs.md:149` 把每一行 `decode` 都叫 "closed-form"
 - `docs/pipeline/cost-models/composed-rollout.md:179` 把格点误差的数字指向
   `validation.md`，那里并没有
+- `docs/pipeline/simulation/backends.md` 的 "Selective undo" 说队列"commits the earliest, and
+  rolls back the rest"，而 `_run_engine` 要么收回整个 rollout fleet，要么一个都不收回
 
 - [ ] **Step 3b: 补全 `routing.md` 的 dispatch 触发点**
 
@@ -1194,7 +1211,7 @@ tool call 返回之后那一次。`srl/simulator/simulator.py` 有六处 `_dispa
 make -C docs strict
 make -C docs figures
 git status --short
-grep -rn "advance_one_event\|commit_last_event\|undo_last_event\|_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v superpowers
+grep -rn "_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v superpowers
 wc -l README.md
 ```
 
