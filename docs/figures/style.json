@@ -17,7 +17,7 @@
   },
   "fonts": {
     "latin": {"family": "Kalam", "regular": "Kalam-Regular.ttf", "bold": "Kalam-Bold.ttf"},
-    "cjk": {"family": "Kalam", "regular": "Kalam-Regular.ttf", "bold": "Kalam-Bold.ttf"}
+    "cjk": {"family": "LXGW WenKai", "regular": "WenKai-Arrow.ttf", "bold": "WenKai-Arrow.ttf"}
   },
   "shapes": {"corner_radius_scale": 0.45, "outline_white_panels": true},
   "lines": {"border_width": 1.8, "width_scale": 1.0, "sketch_offset": 0.65}

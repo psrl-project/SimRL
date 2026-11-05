@@ -48,8 +48,7 @@ def draw_a(c):
         if i:
             c.arrow(boxes[i - 1][1] + 5, top + bh / 2, bx - 5, top + bh / 2, MUTED, 2)
 
-    # Arrowheads stop between two stages, the three places a system can
-    # intervene, coloured as in the staleness-blog pipeline figure.
+    # Each arrowhead stops in the gap between two stages, the three places a system can intervene.
     targets = [boxes[1][0] - 9, boxes[2][0] - 9, boxes[3][0] - 9]
     tags = [("L1  Admission", BLUE), ("L2  Runtime", GOLD), ("L3  Filtering", TEAL)]
     starts = [x + 26, x + 254, x + 480]
@@ -172,7 +171,7 @@ def build(out_dirs=None):
         c.save()
         # Every embed (README, docs/index.md) sits right under its own
         # heading saying "What you can do with SimRL", so the in-figure
-        # title would be a duplicate -- crop it for both.
+        # title would be a duplicate. Crop it for both.
         c.save_plain(146)
 
 

@@ -3,7 +3,8 @@
 Colors, shapes and line widths come from `docs/figures/style.json` and the
 faces from `docs/figures/fonts/`. A `Canvas` turns one set of drawing calls into
 a PNG and an SVG, written to `assets/` and `docs/_static/img/`. A panel or a
-line of text that would fall outside the canvas raises instead of being clipped.
+line of text that would fall outside the canvas raises instead of being clipped,
+and so does a character its face has no glyph for.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
 FIGURES = Path(__file__).resolve().parent
@@ -37,8 +39,8 @@ FONT_LATIN = FONT_DIR / LATIN["regular"]
 BOLD_LATIN = FONT_DIR / LATIN["bold"]
 FONT_CJK = FONT_DIR / CJK["regular"]
 BOLD_CJK = FONT_DIR / CJK["bold"]
-# Latin and CJK name the same family in `style.json`, so the CJK keys overwrite the Latin
-# ones and must point at the same files. The SVG and the raster output both resolve through `FACES`.
+# The SVG and the raster text both resolve their file through `FACES`. The CJK slot
+# has no bold face, so its bold entry is the regular file.
 FACES = {
     (LATIN["family"], False): FONT_LATIN,
     (LATIN["family"], True): BOLD_LATIN,
@@ -53,11 +55,29 @@ FONT_RELATIVE = {
     DOCS_IMG: "../../figures/fonts",
     DOCS_IMG / "replay": "../../../figures/fonts",
 }
+SVG_NAMESPACES = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
+
+
+def font_relative(out_dir):
+    """Return the relative URL from SVGs written to ``out_dir`` to the font directory."""
+    try:
+        return FONT_RELATIVE[out_dir]
+    except KeyError:
+        listed = ", ".join(str(d) for d in FONT_RELATIVE)
+        raise KeyError(f"Unlisted output directory {str(out_dir)!r}. Use one of {listed}, "
+                       "or add the directory to FONT_RELATIVE.") from None
 
 
 @lru_cache(maxsize=400)
 def load_font(path, size):
     return ImageFont.truetype(str(path), max(1, round(size)))
+
+
+@lru_cache(maxsize=None)
+def glyph_coverage(path):
+    """Return the code points that the face at ``path`` has a glyph for."""
+    with TTFont(str(path)) as font:
+        return frozenset(font.getBestCmap())
 
 
 def is_latin(char):
@@ -123,6 +143,7 @@ class Canvas:
         # How far down the content reaches. `footer` checks it so a chart or a
         # panel can never be drawn over the takeaway rule.
         self._content_bottom = 0.0
+        font_base = font_relative(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         s = self.SUPERSAMPLE
         self.bg, self.only = bg, only
@@ -136,9 +157,9 @@ class Canvas:
                 # raster path does not use.
                 face = FACES[(family["family"], bold)].name
                 css.append(f'@font-face{{font-family:"{family["family"]}";'
-                           f'src:url("{FONT_RELATIVE[out_dir]}/{face}");font-weight:{weight}}}')
+                           f'src:url("{font_base}/{face}");font-weight:{weight}}}')
         self.svg = [
-            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+            f'<svg {SVG_NAMESPACES} width="{w}" height="{h}" '
             f'viewBox="0 0 {w} {h}" role="img"><title>{_escape(title)}</title>',
             f'<style>{"".join(css)}</style>',
             f'<rect width="{w}" height="{h}" fill="{bg}"/>',
@@ -311,8 +332,24 @@ class Canvas:
                 runs.append([family, ch])
         return runs
 
-    def measure(self, s, size=28, bold=False, cjk=False):
+    def _checked_runs(self, s, bold, cjk):
+        """Split ``s`` into same-font runs, raising if a face has no glyph for one of them.
+
+        PIL draws a character its face lacks as that face's notdef glyph instead of
+        failing, which is a blank in the arrow subset.
+        """
         runs = self._runs(s, cjk)
+        for family, run in runs:
+            face = FACES[(family, bold)]
+            covered = glyph_coverage(face)
+            if not covered.issuperset(map(ord, run)):
+                char = next(ch for ch in run if ord(ch) not in covered)
+                raise ValueError(f"{self.name}: Cannot draw {char!r} (U+{ord(char):04X}) because "
+                                 f"{face.name} has no glyph for it. Text: {s!r}.")
+        return runs
+
+    def measure(self, s, size=28, bold=False, cjk=False):
+        runs = self._checked_runs(s, bold, cjk)
         width = sum(self.d.textlength(run, font=font_of(fam, size, bold)) for fam, run in runs)
         top = min(font_of(fam, size, bold).getbbox(run, anchor="ls")[1] for fam, run in runs)
         bottom = max(font_of(fam, size, bold).getbbox(run, anchor="ls")[3] for fam, run in runs)
@@ -322,9 +359,10 @@ class Canvas:
         """Draw ``s`` with its top edge at ``y`` and return the advance width.
 
         Raises rather than drawing out of bounds, so a type-size change fails
-        loudly instead of quietly overlapping something.
+        loudly instead of quietly overlapping something. It also raises for a
+        character the face has no glyph for.
         """
-        runs = self._runs(s, cjk)
+        runs = self._checked_runs(s, bold, cjk)
         length = sum(self.d.textlength(run, font=font_of(fam, size, bold)) for fam, run in runs)
         if maxw is not None and length > maxw:
             raise ValueError(f"{self.name}: text too wide ({length:.1f} > {maxw}): {s}")
@@ -504,7 +542,7 @@ class Canvas:
             (self.w * self.PNG_SCALE, new_h * self.PNG_SCALE), Image.LANCZOS
         ).save(self.out_dir / f"{name}.png", optimize=True)
         head = (
-            f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{new_h}" '
+            f'<svg {SVG_NAMESPACES} width="{self.w}" height="{new_h}" '
             f'viewBox="0 {crop_top} {self.w} {new_h}" role="img">'
             f"<title>{_escape(self.title)}</title>"
         )

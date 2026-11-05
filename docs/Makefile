@@ -10,8 +10,8 @@ help:
 
 .PHONY: help Makefile figures
 
-# Redraw every committed figure from its script. Each figure task appends its
-# own script here.
+# Redraw every committed figure from its script. Keep it in `.PHONY`: a directory
+# named `figures` exists, so make would otherwise call this target up to date.
 figures:
 	cd figures && python draw_capabilities.py
 

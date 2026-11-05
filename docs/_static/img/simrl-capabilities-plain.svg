@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 146 1600 900" role="img"><title>What you can do with SimRL</title>
-<style>@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Bold.ttf");font-weight:700}</style>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="900" viewBox="0 146 1600 900" role="img"><title>What you can do with SimRL</title>
+<style>@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"LXGW WenKai";src:url("../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"LXGW WenKai";src:url("../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
 <rect width="1600" height="1046" fill="#FFFFFF"/>
 <text x="60.00" y="90.00" font-size="54" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">What you can do with SimRL</tspan></text>
 <text x="60.00" y="129.00" font-size="30" font-weight="400" fill="#657079"><tspan x="60.00" font-family="Kalam">Simulate a framework, design a deployment, predict at runtime, research policies.</tspan></text>
