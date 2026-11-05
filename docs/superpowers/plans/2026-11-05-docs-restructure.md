@@ -841,6 +841,10 @@ git commit -m "docs(simulation): document the fleet event queue"
    队列空。
 4. 训练事件到达时依次做四件事：作废 rollout fleet 并对齐、丢弃 agent proxy 的指针、提交
    自身、写 telemetry 并 publish。
+   顺带补一句 `_train_cycle` 做的事：整个 batch 只定价一次，用 batch 的序列长度构造
+   `TrainingWorkload`，再向 `TrainingCostModel` 要延迟与峰值内存，recompute 与 sync 各自由
+   自己的成本模型给出。这句原来住在 `architecture.md` 的事件循环一节，Task 4 已经删掉那一节，
+   现在没有别处讲它。
 5. 点明第二步不是作废。publish 不改变任何 tool call 的返回时刻，所以 proxy 只是丢掉一个
    指针，它持有的绝对时刻不需要重算。
 6. publish 的两种暂停模式：`abort` 让在途请求丢掉 KV 并重新入队，`in_place` 让它们继续。
@@ -906,7 +910,14 @@ git commit -m "docs(simulation): document the training step"
 8. 常见误解：一条，`Parking a trajectory does not invalidate the fleet. The tool call has
    not returned yet, so nothing can be placed.`
 
-- [ ] **Step 2: 追加 toctree 并构建**
+- [ ] **Step 2: 改掉四处指向旧位置的链接**
+
+`docs/pipeline/workload/index.md:63`、`docs/pipeline/simulation/backends.md:66`、
+`docs/pipeline/simulation/prefix-cache.md:91`、`docs/pipeline/simulation/routing.md:209` 都用
+`{doc}` 指向 `/development/architecture` 讲多轮轨迹。这些链接不会断，所以 strict build 发现不了，
+但它们指的内容已经搬走，改成指向本页。
+
+- [ ] **Step 3: 追加 toctree 并构建**
 
 `how-it-works/index.md` toctree 追加 `agent`。运行 `make -C docs strict`。
 
@@ -1108,8 +1119,9 @@ git commit -m "docs(readme): four layers and the system map"
 ### Task 12: `development/docs.md`、漂移修复、最终验收
 
 **Files:**
-- Modify: `docs/development/docs.md`（owner 表与图工具链）
-- Modify: `docs/development/architecture.md`（去掉 `advance_one_event` 等旧名）
+- Modify: `docs/development/docs.md`（owner 表、图工具链、site layout 区块）
+- Modify: `docs/development/index.md`（"three layers" 与 "the event loop" 两处导航文案）
+- Modify: `docs/development/architecture.md`（确认剩下的引擎方法名是对的，那一段讲的是引擎实例自己的方法）
 - Modify: `docs/pipeline/simulation/backends.md`（去掉旧名）
 - Modify: `docs/reference/limitations.md`（`srl.policy.registry` 改成真实路径）
 - Modify: `docs/pipeline/workload/index.md`（`parse_batch_rollout` 改成真实符号）
@@ -1134,6 +1146,15 @@ grep -rn "advance_one_event\|commit_last_event\|undo_last_event\|_invalidate_fle
 
 `docs/development/architecture.md` 与 `docs/pipeline/simulation/backends.md` 里的旧名改成
 `speculate`、`commit`、`rollback`。改完再跑一次上面的 grep，非 `superpowers/` 的结果必须为零。
+
+只有 `_invalidate_fleet` 与 `_align_instances` 是过期名字，改成带 `rollout` 的现名。
+`advance_one_event`、`commit_last_event`、`undo_last_event` 是引擎实例自己的方法，仍然存在，
+`backends.md` 用它们描述 `test_engine_cpp_undo_invisible.py` 是对的，不要改。
+
+顺手把两处还没有 owner 的导航文案改成现状：`docs/development/index.md` 里说这一节讲
+"three layers" 与 "the event loop"，而现在事件循环已经搬到 `pipeline/simulation/how-it-works/`。
+`docs/development/docs.md` 的 site layout 代码块也要补上 `pipeline/simulation/how-it-works/`
+与 `pipeline/analyze/`。
 
 - [ ] **Step 3: 修模块路径**
 

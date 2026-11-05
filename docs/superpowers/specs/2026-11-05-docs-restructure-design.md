@@ -14,7 +14,8 @@
 包树、依赖方向、事件循环、投机与撤销、多轮 agent 轨迹。而 `docs/development/docs.md` 自己的
 "one owner per fact" 表把包树和依赖方向指派给了这一页。教学内容被塞进开发参考，后果是改代码的人
 去改 `architecture.md`，不会去改 `pipeline/`，文档就慢慢和代码脱节。事实漂移只有 3 行
-（`advance_one_event` / `commit_last_event` / `undo_last_event` 已从代码删除），但结构漂移
+（旧文写着三个参与者共用 `advance_one_event` 那一套形状，而它其实只是引擎实例自己的方法，
+`RolloutComponent` 在它之上包了 `speculate` / `commit` / `rollback`），但结构漂移
 会让下一轮漂移继续发生。
 
 **第三，讲法没有落到文字上。** 讲解 PPT 的第 6 章把模拟器拆成"单实例、多实例、训练、agent"
@@ -100,8 +101,9 @@ docs/
 | `development/architecture.md` | 训练 deadline 与 publish 的段落 | `how-it-works/training.md` |
 | 无 | diagnosis、forecast、visualizer、compare | `pipeline/analyze/`，新写 |
 
-搬完之后 `development/architecture.md` 只剩三层结构、包树、依赖方向三节。它的开头要写明这一页
-不解释模拟器怎么工作，并链接到 `how-it-works/index.md`。
+搬完之后 `development/architecture.md` 不再持有模拟器机制的正文，只留下四层概述、包树、依赖方向，
+以及本来就属于开发参考的小节（C++ 引擎、动态并行、预测、守卫、编程接口）。它的开头要写明
+这一页不解释模拟器怎么工作，并链接到 `how-it-works/index.md`。
 
 `docs/development/docs.md` 的 owner 表新增两行：
 
@@ -251,8 +253,8 @@ docs/figures/
 
 - `make -C docs strict` 零 warning
 - `make -C docs figures` 从干净 clone 可执行
-- 符号审计：`docs/` 中不再出现 `advance_one_event`、`commit_last_event`、
-  `undo_last_event`、`_invalidate_fleet`、`_align_instances`
+- 符号审计：`docs/` 中不再出现 `_invalidate_fleet` 与 `_align_instances`。`advance_one_event`
+  这类引擎实例方法可以保留，`backends.md` 讲 `test_engine_cpp_undo_invisible.py` 那一处是对的
 - 模块路径审计：`srl.policy.registry` 改为真实路径，`parse_batch_rollout` 的引用改为真实符号
 - 每个搬迁章节在站点里只有一个 owner，`architecture.md` 不再出现事件循环的正文
 - README 行数不超过 250
