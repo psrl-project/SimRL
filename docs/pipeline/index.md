@@ -10,6 +10,7 @@ flowchart LR
     C -->|CostArtifact JSON| S["srl<br/>discrete-event replay"]
     W["srl-workload<br/>prompt and response lengths"] --> S
     S -->|telemetry| O["Analyze<br/>plots, diagnosis, forecast"]
+    S -->|live state<br/>for forecast| O
 ```
 
 | Stage | Page | Consumes | Produces |
@@ -18,7 +19,12 @@ flowchart LR
 | Cost models | {doc}`/pipeline/cost-models/index` | those records | a `CostArtifact` JSON, or a kernel sum with no artifact |
 | Workload | {doc}`/pipeline/workload/index` | a measured trace or hand-set parameters | groups of prompt and response lengths |
 | Simulation | {doc}`/pipeline/simulation/index` | two cost models and a workload | telemetry and a console summary |
-| Analyze | {doc}`/pipeline/analyze/index` | telemetry | plots, diagnosis and forecast |
+| Analyze | {doc}`/pipeline/analyze/index` | telemetry, or a live simulator's state for forecast | plots, diagnosis and forecast |
+
+Two names that look like missing stages are not: the staleness policies are part of Simulate
+rather than a sixth stage ({doc}`/pipeline/simulation/policies`), and Workload is a stage here
+but is drawn inside the Simulate layer in the four-layer figure on
+{doc}`/getting-started/overview`.
 
 ## The three boundaries
 

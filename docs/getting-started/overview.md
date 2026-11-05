@@ -1,8 +1,10 @@
 # Overview
 
 SimRL replays one asynchronous RL training run on a CPU, to answer what a given configuration
-would do. Changing a parallelism, a policy preset, or a batch size costs a few seconds, not a
-cluster.
+would do. Changing a policy preset or a batch size costs a few seconds rather than a cluster.
+Changing a parallelism is that cheap only where the cost models were fitted, because a fitted
+model refuses a mesh it never saw instead of extrapolating
+({doc}`/pipeline/simulation/domain-gates`).
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built
@@ -22,8 +24,8 @@ Simulate
 : One clock and one queue replay the rollout and training loop. It never touches a GPU.
 
 Analyze
-: Turn what the run wrote down into an answer about where its time went. It never changes
-  the run.
+: Turn what the run wrote down into an answer about where its time went. It never rewrites
+  what a run recorded.
 
 ## Packages
 
@@ -32,7 +34,10 @@ Analyze
 | Profile | `srl/profiler/` |
 | Model | `srl/cost/` |
 | Simulate | `srl/simulator/`, `srl/component/`, `srl/policy/`, `srl/workload/` |
-| Analyze | `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` |
+| Analyze | `srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` |
+
+{doc}`/development/architecture` owns the package tree and the import rules between these
+packages.
 
 {doc}`/getting-started/workflow` walks through what these four layers do during one run.
 {doc}`/pipeline/index` is the pipeline that produces and consumes what each layer needs.

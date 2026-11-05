@@ -17,7 +17,9 @@ GPU and no profiling data, and finishes in seconds.
 1. {doc}`/getting-started/installation` sets up the environment. The pinned third-party install in
    `third_party/install.sh` is only needed if you intend to profile.
 2. {doc}`/getting-started/walkthrough/index` is the main path.
-3. {doc}`/getting-started/concepts` defines the vocabulary the rest of the site assumes: *cell*, *slice*,
+3. {doc}`/getting-started/overview` names the four layers and what each one refuses to do.
+4. {doc}`/getting-started/workflow` follows one run through the simulator, step by step.
+5. {doc}`/getting-started/concepts` defines the vocabulary the rest of the site assumes: *cell*, *slice*,
    *utility*, *feature range*, *version*. Several of these look like ordinary words but
    carry a precise meaning. Read it before or after the walkthrough, whichever you prefer.
 

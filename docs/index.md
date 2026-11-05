@@ -52,7 +52,8 @@ SimRL answers without running the job.
 
 ## Architecture
 
-A run is four layers, each with one job.
+SimRL is four layers, each with one job. Only the last three run during a simulation. Profiling
+happens once, beforehand, on real hardware.
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built
@@ -75,9 +76,10 @@ Simulate
   staleness policy, asking the cost models for latencies and peak memory as it goes.
 
 Analyze
-: **Diagnosis**, **forecast**, and the **visualizer** turn a run's telemetry into an answer:
-  where the time went, how much longer the work in flight takes, or a figure. None of them
-  change what the run did.
+: The **visualizer** and **diagnosis** turn a run's telemetry into a figure, or into an account
+  of where the time went. **Forecast** reads a live simulator's state instead, and answers how
+  much longer the work in flight takes, which is what lets two router strategies call it mid-run.
+  Analysis never rewrites what a run recorded.
 
 The boundary between the first two is a documented file format. That is what lets a new backend
 be added without touching the simulator, and a new cost model be fitted without re-profiling. See
