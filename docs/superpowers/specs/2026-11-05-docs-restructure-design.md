@@ -192,12 +192,12 @@ docs/figures/
 ├── style.json
 ├── fonts/Kalam-Regular.ttf
 ├── fonts/Kalam-Bold.ttf
+├── fonts/WenKai-Arrow.ttf
+├── fonts/OFL.txt
 ├── canvas.py
-├── layers.py
-├── draw_architecture.py
 ├── draw_capabilities.py
+├── draw_layers.py
 ├── draw_system_map.py
-├── draw_concepts.py
 └── replay/
     ├── common.py
     ├── anim_common.py
@@ -210,16 +210,19 @@ docs/figures/
     └── traces/stage-{1,2,3,4}.json
 ```
 
-- `canvas.py` 是现有 `scripts/figure_canvas.py` 的完整版，额外提供 `layer()`、`rendered()`
-  与按名字保存，供分层导出使用
-- 字体与样式收进仓库，`canvas.py` 不再读仓库外的目录。CJK 字符回退系统无衬线字体，因为这些图
-  全部是英文
-- `scripts/draw_architecture.py` 与 `scripts/draw_capabilities.py` 移入 `docs/figures/`，
-  并从 `figure_canvas` 改为 `from canvas import`
+- `canvas.py` 是现有 `scripts/figure_canvas.py` 的完整版，额外提供 `rendered()` 与按名字保存
+- 字体与样式收进仓库，`canvas.py` 不再读仓库外的目录。拉丁用幻灯片打过补丁的 Kalam，数字
+  `1` 不会读成 `l`
+- CJK 槽位放一份 ASCII 加右箭头的文楷子集。回放画布会把含数字的 token 交给这个族，所以子集
+  必须覆盖 ASCII。文楷是 OFL 1.1 且带保留字体名，子集属于修改版，因此 family 改名为
+  `SimRL Figure`，许可证随 `fonts/OFL.txt` 一起提交
+- `scripts/draw_architecture.py` 移入 `docs/figures/` 后由 `draw_layers.py` 取代，旧的三段图
+  在换图时删除
 - `OUT_DIRS` 保持不变，同时写 `assets/` 与 `docs/_static/img/`，README 与站点拿同一份图
 - `render_demo.py` 只读已提交的 trace，不跑仿真，所以重画是确定性的
 - `replay_stages.py` 重录 trace，需要跑仿真，并拒绝画出未通过校验的帧
-- `docs/Makefile` 增加 `figures` 目标，放在通配规则之前
+- `docs/Makefile` 增加 `figures` 目标，并加进 `.PHONY`，因为同名目录存在时 make 会认为目标
+  已是最新
 - `docs/conf.py` 的 `exclude_patterns` 增加 `figures`，否则 `docs/figures/README.md` 会成为
   孤儿页并让 strict build 失败
 
