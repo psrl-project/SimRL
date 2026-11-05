@@ -70,7 +70,7 @@ Profile
 Model
 : A **cost model** turns those records into a prediction, either as a `CostArtifact` with a small
   set of coefficients and the input range they are valid over, or as a direct sum over measured
-  kernel tables. Models never measure anything.
+  kernel tables. Models never measure the latency or the memory they predict.
 
 Simulate
 : A **discrete-event simulator** replays the rollout and training loop on one clock under a

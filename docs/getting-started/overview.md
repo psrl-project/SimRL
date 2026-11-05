@@ -19,11 +19,12 @@ Profile
   never models anything.
 
 Model
-: For any state, how long the next step takes and whether it fits. It never measures
-  anything itself.
+: For any state, how long the next step takes and whether it fits. It never measures the
+  latency or the memory it predicts.
 
 Simulate
-: One clock and one queue replay the rollout and training loop. It never touches a GPU.
+: One clock and one queue replay the rollout and training loop. It needs no GPU, apart from
+  an optional KV capacity probe.
 
 Analyze
 : Turn what the run wrote down into an answer about where its time went. It never rewrites
