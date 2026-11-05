@@ -1123,6 +1123,7 @@ git commit -m "docs(readme): four layers and the system map"
 - Modify: `docs/development/index.md`（"three layers" 与 "the event loop" 两处导航文案）
 - Modify: `docs/development/architecture.md`（确认剩下的引擎方法名是对的，那一段讲的是引擎实例自己的方法）
 - Modify: `docs/pipeline/simulation/backends.md`（去掉旧名）
+- Modify: `docs/pipeline/simulation/routing.md`（补全 dispatch 的触发点）
 - Modify: `docs/reference/limitations.md`（`srl.policy.registry` 改成真实路径）
 - Modify: `docs/pipeline/workload/index.md`（`parse_batch_rollout` 改成真实符号）
 
@@ -1166,6 +1167,13 @@ grep -rn "srl.policy.registry\|parse_batch_rollout" docs --include='*.md' | grep
 `python -c "print(__import__('srl.policy').__file__)"` 确认后再写。
 `docs/pipeline/workload/index.md` 的 `parse_batch_rollout` 改成 `srl/workload/agentic_trace.py`
 里真实存在的函数名，先 `grep -n "^def " srl/workload/agentic_trace.py` 确认。
+
+- [ ] **Step 3b: 补全 `routing.md` 的 dispatch 触发点**
+
+`docs/pipeline/simulation/routing.md` 的 "When dispatch runs" 列了四个触发点，漏了
+tool call 返回之后那一次。`srl/simulator/simulator.py` 有六处 `_dispatch_router()` 调用，
+`_resume_from_tool_call()` 之后的那一处就是漏掉的。补上它，否则 `simulation/index.md` 那句
+"每一个触发点都在 routing 里有列表"就是假的。
 
 - [ ] **Step 4: 全量验收**
 
