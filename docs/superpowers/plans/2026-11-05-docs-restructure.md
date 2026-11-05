@@ -1168,6 +1168,19 @@ grep -rn "srl.policy.registry\|parse_batch_rollout" docs --include='*.md' | grep
 `docs/pipeline/workload/index.md` 的 `parse_batch_rollout` 改成 `srl/workload/agentic_trace.py`
 里真实存在的函数名，先 `grep -n "^def " srl/workload/agentic_trace.py` 确认。
 
+- [ ] **Step 3a: 修掉搬移后仍指向旧位置的句子**
+
+`docs/development/adapters-and-cost-models.md:160` 让读者去 `/development/architecture` 找
+"闭式积分"，而那一节已经搬到 `how-it-works/single-instance`。改成指向新页。
+
+顺带修三处对积分方式的误述，它们不会让构建失败，但会让读者以为所有 decode 段都是精确闭式：
+
+- `docs/pipeline/simulation/backends.md:119` 说 `ComposedRollout` "integrates exactly"，
+  实际它用的是格点数值积分
+- `docs/pipeline/simulation/outputs.md:149` 把每一行 `decode` 都叫 "closed-form"
+- `docs/pipeline/cost-models/composed-rollout.md:179` 把格点误差的数字指向
+  `validation.md`，那里并没有
+
 - [ ] **Step 3b: 补全 `routing.md` 的 dispatch 触发点**
 
 `docs/pipeline/simulation/routing.md` 的 "When dispatch runs" 列了四个触发点，漏了
