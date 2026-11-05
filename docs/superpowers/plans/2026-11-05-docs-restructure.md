@@ -1,0 +1,1094 @@
+# 文档站重构 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 按七层讲法重排 `docs/`，把模拟器机制从开发参考下放到 `pipeline/`，补上 `Analyze` 与 `how-it-works` 两组页面，并把所有插图脚本收进 `docs/figures/`。
+
+**Architecture:** 站点保持四个顶层分区（getting-started / pipeline / reference / development），`pipeline/` 内部改成五个阶段。模拟器的教学叙事从 `development/architecture.md` 搬到 `pipeline/simulation/how-it-works/`，`architecture.md` 只留包树与依赖方向。图脚本全部住在 `docs/figures/`，样式与字体随仓库提交，`make -C docs figures` 可从干净 clone 重画。
+
+**Tech Stack:** Sphinx 9 + MyST Markdown + pydata 主题，PIL 绘图，`make -C docs strict` 做验收。
+
+**Spec:** `docs/superpowers/specs/2026-11-05-docs-restructure-design.md`
+
+## Global Constraints
+
+- 无分号。无 em dash 与 en dash（U+2014 与 U+2013）。无双空格。代码注释与文档正文都适用。
+- 交叉引用一律 `{doc}` 角色，不用裸 Markdown 链接。
+- 每个新页不超过 200 行。
+- 一个事实只有一个 owner，其余页面一句话引用并链接。
+- 例子里的数字必须标注为某一次录制运行，不写成当前默认值。
+- 每步结束后 `make -C docs strict` 必须零 warning。
+- 图脚本只写 `assets/` 与 `docs/_static/img/`，不写别处。
+- 迁移步骤里的 `$SIMRL_BLOG` 是讲解 PPT 所在博客目录，只在搭建时使用，不要写进任何
+  提交的文件。开始前在 shell 里 `export SIMRL_BLOG=<该目录>`。
+
+---
+
+### Task 1: 图工具链搬进 `docs/figures/`，现有两张图从仓库内重画
+
+**Files:**
+- Create: `docs/figures/style.json`
+- Create: `docs/figures/fonts/Kalam-Regular.ttf`
+- Create: `docs/figures/fonts/Kalam-Bold.ttf`
+- Create: `docs/figures/canvas.py`
+- Create: `docs/figures/README.md`
+- Move: `scripts/draw_architecture.py` → `docs/figures/draw_architecture.py`
+- Move: `scripts/draw_capabilities.py` → `docs/figures/draw_capabilities.py`
+- Delete: `scripts/figure_canvas.py`
+- Modify: `docs/Makefile`
+- Modify: `docs/conf.py` (`exclude_patterns`)
+- Modify: `.gitignore`
+
+**Interfaces:**
+- Produces: `docs/figures/canvas.py` 导出 `Canvas`、`OUT_DIRS`（`[assets, docs/_static/img]`）、
+  `ASSETS`、`DOCS_IMG`，以及全部颜色常量（`BLUE`、`GOLD`、`INK`、`MUTED`、`PALE_BLUE`、
+  `PALE_GOLD`、`PALE_TEAL`、`PALE_GRAY`、`PALE_RED`、`TEAL`、`RED`、`WHITE`、`LINE`）。
+- Produces: `Canvas(name, w, h, title, out_dir, bg=BG, only=None)`，方法 `save()`、
+  `save_plain(crop_top, suffix="-plain")`、`rendered()`、`layer(k)`。
+- Produces: `make -C docs figures` 重画全部图。
+
+- [ ] **Step 1: 复制样式与字体**
+
+```bash
+mkdir -p docs/figures/fonts
+cp $SIMRL_BLOG/SimRL_blog/figure-style/style.json docs/figures/style.json
+cp $SIMRL_BLOG/SimRL_blog/figure-style/fonts/Kalam-Regular.ttf docs/figures/fonts/
+cp $SIMRL_BLOG/SimRL_blog/figure-style/fonts/Kalam-Bold.ttf docs/figures/fonts/
+```
+
+上面三条 `cp` 的源路径只在搭建这一步使用，不写进任何提交的文件。
+
+- [ ] **Step 2: 把 `style.json` 的 CJK 字体指向 Kalam**
+
+仓库只带 Kalam，因为全部图都是英文。把 `docs/figures/style.json` 的 `fonts` 块改成：
+
+```json
+  "fonts": {
+    "latin": {"family": "Kalam", "regular": "Kalam-Regular.ttf", "bold": "Kalam-Bold.ttf"},
+    "cjk": {"family": "Kalam", "regular": "Kalam-Regular.ttf", "bold": "Kalam-Bold.ttf"}
+  },
+```
+
+- [ ] **Step 3: 以幻灯片 canvas 为底本建立 `docs/figures/canvas.py`**
+
+```bash
+cp $SIMRL_BLOG/SimRL_ppt/scripts/canvas.py docs/figures/canvas.py
+```
+
+- [ ] **Step 4: 改掉仓库外的路径**
+
+把文件开头的路径块替换为：
+
+```python
+FIGURES = Path(__file__).resolve().parent
+REPO = FIGURES.parents[1]
+STYLE_PATH = FIGURES / "style.json"
+FONT_DIR = FIGURES / "fonts"
+ASSETS = REPO / "assets"
+DOCS_IMG = REPO / "docs" / "_static" / "img"
+OUT_DIRS = [ASSETS, DOCS_IMG]
+```
+
+把读取样式的两行改成一行：
+
+```python
+STYLE = json.loads(STYLE_PATH.read_text(encoding="utf-8"))
+```
+
+把 `FONT_RELATIVE = "../scripts/fonts"` 替换为：
+
+```python
+# The SVG names the font by a relative URL, so the string depends on how deep
+# the published copy sits. Every directory the repository writes to is here.
+FONT_RELATIVE = {
+    ASSETS: "../docs/figures/fonts",
+    DOCS_IMG: "../../figures/fonts",
+}
+```
+
+把 `__init__` 里 `src:url("{FONT_RELATIVE}/{face}")` 改成
+`src:url("{FONT_RELATIVE.get(out_dir, "../../figures/fonts")}/{face}")`。
+
+- [ ] **Step 5: 保持现有 PNG 的像素尺寸**
+
+`canvas.py` 里把 `PNG_SCALE = 2` 改成 `PNG_SCALE = 3`。现有两张图是按 3 倍导出的，
+改成 2 会让它们缩小。回放帧在 Task 3 里单独覆盖回 2。
+
+- [ ] **Step 6: 补回 `save_plain`**
+
+在 `Canvas` 类里 `save()` 之后加入：
+
+```python
+    def save_plain(self, crop_top, suffix="-plain"):
+        """Save a variant with the in-figure title band cropped off.
+
+        Pans the SVG viewBox and crops the PNG instead of redrawing, so the
+        titled and plain variants cannot drift apart.
+        """
+        name = f"{self.name}{suffix}"
+        new_h = self.h - crop_top
+        s = self.SUPERSAMPLE
+        cropped = self.im.crop((0, crop_top * s, self.w * s, self.h * s))
+        cropped.resize(
+            (self.w * self.PNG_SCALE, new_h * self.PNG_SCALE), Image.LANCZOS
+        ).save(self.out_dir / f"{name}.png", optimize=True)
+        head = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{new_h}" '
+            f'viewBox="0 {crop_top} {self.w} {new_h}" role="img">'
+            f"<title>{_escape(self.title)}</title>"
+        )
+        svg = [head, *self.svg[1:], "</svg>"]
+        (self.out_dir / f"{name}.svg").write_text("\n".join(svg), encoding="utf-8")
+```
+
+- [ ] **Step 7: 搬两个绘图脚本**
+
+```bash
+git mv scripts/draw_architecture.py docs/figures/draw_architecture.py
+git mv scripts/draw_capabilities.py docs/figures/draw_capabilities.py
+git rm scripts/figure_canvas.py
+sed -i 's/^from figure_canvas import/from canvas import/' docs/figures/draw_architecture.py docs/figures/draw_capabilities.py
+```
+
+- [ ] **Step 8: 确认重画结果**
+
+```bash
+cd docs/figures && python draw_architecture.py && python draw_capabilities.py
+cd ../.. && git status --short assets docs/_static/img
+```
+
+期望：`assets/simrl-architecture.png`、`simrl-architecture-plain.png`、
+`simrl-capabilities.png`、`simrl-capabilities-plain.png` 及其 SVG 都没有出现在
+`git status` 的输出里，说明图与提交版本一致。若只有 SVG 因转义方式不同而变化，用
+`git diff --stat` 确认变化行数很小，打开其中一张确认渲染正常，然后接受这次变化。
+
+如果 PNG 变了，停下来。原因只可能是 `PNG_SCALE` 或 `SUPERSAMPLE` 与旧值不同，改回
+`3` 与 `4` 再跑。
+
+- [ ] **Step 9: 写 `docs/figures/README.md`**
+
+````markdown
+# Figures
+
+Every figure in the README and the docs site is drawn by a script here.
+
+```bash
+make -C docs figures
+```
+
+Outputs go to `assets/` for the README and `docs/_static/img/` for the site, so
+an embed and its source cannot drift apart.
+
+| Script | Draws |
+|---|---|
+| `draw_architecture.py` | the three-stage pipeline |
+| `draw_capabilities.py` | the four things you can do with SimRL |
+
+## Style
+
+`style.json` and the two Kalam faces are vendored here, so a clean clone can
+redraw everything. The CJK entry in `style.json` points at the Latin face
+because every figure in this repository is set in English.
+````
+
+- [ ] **Step 10: 加 Makefile 目标与 Sphinx 排除**
+
+`docs/Makefile` 在 `.PHONY` 之后、通配规则之前加入：
+
+```make
+# Redraw every committed figure from its script. Each figure task appends its
+# own script here.
+figures:
+	cd figures && python draw_capabilities.py
+```
+
+`docs/conf.py` 的 `exclude_patterns` 列表加入 `"figures"`。
+
+`.gitignore` 末尾追加：
+
+```gitignore
+# Re-recording traces exports a pinned checkout of srl/ here.
+docs/figures/.pinned/
+```
+
+- [ ] **Step 11: 构建并提交**
+
+```bash
+make -C docs strict
+git add docs/figures docs/Makefile docs/conf.py .gitignore assets docs/_static/img
+git commit -m "docs(figures): move the drawing toolchain into docs/figures"
+```
+
+期望：strict build 零 warning。
+
+---
+
+### Task 2: 四层结构图与系统图
+
+**Files:**
+- Create: `docs/figures/draw_layers.py`
+- Create: `docs/figures/draw_system_map.py`
+- Create: `assets/simrl-layers.png` 与 `.svg`，`docs/_static/img/` 下同名两份
+- Create: `assets/simrl-system-map.png` 与 `.svg`，`docs/_static/img/` 下同名两份
+- Delete: `docs/figures/draw_architecture.py`
+- Delete: `assets/simrl-architecture.png|svg` 与 `assets/simrl-architecture-plain.png|svg`
+- Delete: `docs/_static/img/simrl-architecture.png|svg` 与 `simrl-architecture-plain.png|svg`
+- Modify: `README.md:39`
+- Modify: `docs/index.md:57`
+- Modify: `docs/development/architecture.md:27`
+- Modify: `docs/Makefile`（`figures` 目标）
+
+**Interfaces:**
+- Consumes: `Canvas`、`OUT_DIRS` 与颜色常量 from `docs/figures/canvas.py`。
+- Produces: 图名 `simrl-layers` 与 `simrl-system-map`，各一份 PNG 与 SVG，写成两份到
+  `assets/` 与 `docs/_static/img/`。
+
+- [ ] **Step 1: 复制两个源脚本**
+
+```bash
+cp $SIMRL_BLOG/SimRL_ppt/scripts/fig_s12_architecture.py docs/figures/draw_layers.py
+cp $SIMRL_BLOG/SimRL_ppt/scripts/fig_s13_system_map.py docs/figures/draw_system_map.py
+```
+
+- [ ] **Step 2: 让 `draw_layers.py` 写两个目录**
+
+文件头的导入块
+
+```python
+import sys
+
+sys.dont_write_bytecode = True
+
+from canvas import (BLUE, GOLD, INK, MUTED, PALE_BLUE, PALE_GOLD, PALE_GRAY,
+                    PALE_TEAL, TEAL, Canvas)
+import layers
+```
+
+换成
+
+```python
+from canvas import (BLUE, GOLD, INK, MUTED, PALE_BLUE, PALE_GOLD, PALE_GRAY,
+                    PALE_TEAL, TEAL, Canvas, OUT_DIRS)
+```
+
+`draw` 的签名与画布构造
+
+```python
+def draw(only=None, bg="#ffffff"):
+    c = Canvas("s12_architecture", W, H, "SimRL layers", bg=bg, only=only)
+```
+
+换成
+
+```python
+def draw(out_dir, only=None, bg="#ffffff"):
+    c = Canvas("simrl-layers", W, H, "How SimRL is built",
+               out_dir=out_dir, bg=bg, only=only)
+```
+
+文件末尾
+
+```python
+if __name__ == "__main__":
+    layers.save_stack(draw, 5)
+    print("wrote s12_architecture + 5 layers")
+```
+
+换成
+
+```python
+def build(out_dirs=None):
+    for out_dir in out_dirs or OUT_DIRS:
+        draw(out_dir).save()
+
+
+if __name__ == "__main__":
+    build()
+```
+
+- [ ] **Step 3: 让 `draw_system_map.py` 写两个目录**
+
+同样的三处替换。导入块换掉 `import layers` 并加 `OUT_DIRS`。签名与画布构造
+
+```python
+def draw(only=None, bg="#ffffff"):
+    c = Canvas("s13_system_map", W, H, "SimRL workflow", bg=bg, only=only)
+```
+
+换成
+
+```python
+def draw(out_dir, only=None, bg="#ffffff"):
+    c = Canvas("simrl-system-map", W, H, "The SimRL system map",
+               out_dir=out_dir, bg=bg, only=only)
+```
+
+文件末尾换成与 Step 2 相同的 `build` 结构，`print` 一行可以删掉。
+
+- [ ] **Step 4: 跑两个脚本**
+
+```bash
+cd docs/figures && python draw_layers.py && python draw_system_map.py
+cd ../.. && ls -l assets/simrl-layers.* assets/simrl-system-map.* docs/_static/img/simrl-layers.* docs/_static/img/simrl-system-map.*
+```
+
+期望：八个文件存在。`simrl-layers.png` 是 4500x2100，`simrl-system-map.png` 也是
+4500x2100（两张画布都是 1500x700，按 3 倍导出）。
+
+- [ ] **Step 5: 打开两张图确认**
+
+```bash
+python -c "
+from PIL import Image
+for n in ('simrl-layers', 'simrl-system-map'):
+    im = Image.open(f'assets/{n}.png')
+    im.resize((im.width // 3, im.height // 3)).save(f'/tmp/{n}-check.png')
+    print(n, im.size)
+"
+```
+
+用 Read 工具打开 `/tmp/simrl-layers-check.png` 与 `/tmp/simrl-system-map-check.png`。
+确认四层横幅或系统图的文字没有重叠，箭头都指向正确的方块。
+
+- [ ] **Step 6: 切换三处引用并删除旧图**
+
+```bash
+sed -i 's|assets/simrl-architecture-plain.png|assets/simrl-layers.png|' README.md
+sed -i 's|/_static/img/simrl-architecture-plain.png|/_static/img/simrl-layers.png|' docs/index.md docs/development/architecture.md
+git rm docs/figures/draw_architecture.py
+git rm assets/simrl-architecture.png assets/simrl-architecture.svg
+git rm assets/simrl-architecture-plain.png assets/simrl-architecture-plain.svg
+git rm docs/_static/img/simrl-architecture.png docs/_static/img/simrl-architecture.svg
+git rm docs/_static/img/simrl-architecture-plain.png docs/_static/img/simrl-architecture-plain.svg
+```
+
+`draw_architecture.py` 在 Task 1 里已被 `git mv` 到 `docs/figures/`，所以删的是新路径。
+
+- [ ] **Step 7: 更新 `docs/figures/README.md` 的脚本表**
+
+把 `draw_architecture.py` 那一行换成两行：
+
+```markdown
+| `draw_layers.py` | the four-layer pipeline |
+| `draw_system_map.py` | one clock, one queue, three kinds of participant |
+```
+
+- [ ] **Step 8: 更新 Makefile 的 `figures` 目标**
+
+```make
+# Redraw every committed figure from its script. Each figure task appends its
+# own script here.
+figures:
+	cd figures && python draw_capabilities.py && python draw_layers.py \
+	    && python draw_system_map.py
+```
+
+- [ ] **Step 9: 构建并提交**
+
+```bash
+make -C docs strict
+git add docs/figures assets docs/_static/img README.md docs/index.md docs/development/architecture.md docs/Makefile
+git commit -m "docs(figures): draw the four layers and the system map"
+```
+
+期望：strict build 零 warning。
+
+### Task 3: 回放渲染器搬迁与关键帧生成
+
+**Files:**
+- Create: `docs/figures/replay/common.py`
+- Create: `docs/figures/replay/anim_common.py`
+- Create: `docs/figures/replay/anim_fleet.py`
+- Create: `docs/figures/replay/anim_fleet_story.py`
+- Create: `docs/figures/replay/anim_stage1.py`
+- Create: `docs/figures/replay/replay_stages.py`
+- Create: `docs/figures/replay/render_demo.py`
+- Create: `docs/figures/replay/trace_query.py`
+- Create: `docs/figures/replay/traces/stage-{1,2,3,4}.json`
+- Create: `docs/_static/img/replay/` 下的 22 张 PNG 与 22 个 SVG，以及 `manifest.json`
+
+**Interfaces:**
+- Consumes: `Canvas` from `docs/figures/canvas.py`。
+- Produces: `render_demo.py` 写出 `engine-k1..k3`、`fleet-k1..k9`、`training-k1..k5`、
+  `agent-k1..k5`，外加 `manifest.json`。`manifest.json` 的 `stages` 字典按 stage 编号
+  存 `keyframes`，每项有 `file`、`caption`、`clock`、`trace_index`。
+
+- [ ] **Step 1: 复制渲染器与 trace**
+
+```bash
+mkdir -p docs/figures/replay/traces
+SRC=$SIMRL_BLOG/SimRL_ppt/scripts/replay
+cp "$SRC"/common.py "$SRC"/anim_common.py "$SRC"/anim_fleet.py "$SRC"/anim_fleet_story.py \
+   "$SRC"/anim_stage1.py "$SRC"/replay_stages.py "$SRC"/render_demo.py "$SRC"/trace_query.py \
+   docs/figures/replay/
+cp "$SRC"/traces/stage-1.json "$SRC"/traces/stage-2.json "$SRC"/traces/stage-3.json \
+   "$SRC"/traces/stage-4.json docs/figures/replay/traces/
+```
+
+- [ ] **Step 2: 重写 `common.py` 的路径块**
+
+把这一段
+
+```python
+PPT = Path(__file__).resolve().parents[2]
+SCRIPTS = PPT / "scripts"
+SIMRL = Path("<the deck machine's hardcoded checkout>")
+COMMIT = "d28b127"
+PINNED_ROOT = PPT / ".pinned"
+TRACES = Path(__file__).resolve().parent / "traces"
+DEMO = PPT / "figures" / "demo"
+```
+
+替换为
+
+```python
+REPLAY = Path(__file__).resolve().parent
+FIGURES = REPLAY.parent
+REPO = FIGURES.parents[1]
+SCRIPTS = FIGURES
+SIMRL = REPO
+COMMIT = "d28b127"
+PINNED_ROOT = FIGURES / ".pinned"
+TRACES = REPLAY / "traces"
+DEMO = REPO / "docs" / "_static" / "img" / "replay"
+```
+
+`COMMIT` 保持原值。它是 trace 里记录的 commit，不是当前 HEAD。
+
+- [ ] **Step 3: 让回放帧用 2 倍导出**
+
+`canvas.py` 的默认 `PNG_SCALE` 是 3，回放帧是 2 倍导出的。在
+`docs/figures/replay/anim_common.py` 的 `class SlideCanvas(Canvas):` 里加一行：
+
+```python
+    PNG_SCALE = 2
+```
+
+- [ ] **Step 4: 去掉 `frames.json`**
+
+`frames.json` 是幻灯片构建器用来数帧数的，仓库里没有消费者。删除
+`docs/figures/replay/render_demo.py` 里的 `write_frame_count` 函数，以及调用它的两处
+`write_frame_count(...)`。
+
+- [ ] **Step 5: 先提交一份参照帧**
+
+把幻灯片目录里已渲染的帧拷进来，作为 Step 6 的比对基准：
+
+```bash
+mkdir -p docs/_static/img/replay
+cp $SIMRL_BLOG/SimRL_ppt/figures/demo/*.png \
+   $SIMRL_BLOG/SimRL_ppt/figures/demo/*.svg \
+   docs/_static/img/replay/
+git add docs/figures/replay docs/_static/img/replay
+git commit -m "docs(figures): vendor the replay renderer and its traces"
+```
+
+- [ ] **Step 6: 重新渲染并比对**
+
+```bash
+cd docs/figures/replay && python render_demo.py
+cd ../../.. && git status --short docs/_static/img/replay
+```
+
+期望：`git status` 只列出 `manifest.json`（它的 `trace` 字段记录了旧路径），22 张
+PNG 与 22 个 SVG 都不在列表里。
+
+若有 PNG 出现在列表里，用像素比对确认差异：
+
+```bash
+python - <<'EOF'
+import subprocess, numpy as np
+from PIL import Image
+import io
+files = subprocess.run(["git", "diff", "--name-only", "--", "docs/_static/img/replay"],
+                       capture_output=True, text=True).stdout.split()
+for f in files:
+    if not f.endswith(".png"):
+        continue
+    old = Image.open(io.BytesIO(subprocess.run(["git", "show", f"HEAD:{f}"],
+                                               capture_output=True).stdout)).convert("RGB")
+    new = Image.open(f).convert("RGB")
+    same = old.size == new.size and np.array_equal(np.asarray(old), np.asarray(new))
+    print(f, old.size, new.size, "identical" if same else "DIFFERS")
+EOF
+```
+
+期望每行都是 `identical`。
+
+- [ ] **Step 7: 修正 `manifest.json` 的 `trace` 字段**
+
+`render_demo.py` 的 `stage_summary` 里 `"trace": f"scripts/replay/traces/stage-{...}.json"`
+改成 `f"docs/figures/replay/traces/stage-{meta['stage']}.json"`，再跑一次
+`python render_demo.py`。
+
+- [ ] **Step 8: 加进 Makefile 并提交**
+
+在 `docs/figures/README.md` 的脚本表末尾加一行：
+
+```markdown
+| `replay/render_demo.py` | the keyframe sequences used by the simulator pages |
+```
+
+把 `docs/Makefile` 的 `figures` 目标改成
+
+```make
+# Redraw every committed figure from its script. Each figure task appends its
+# own script here.
+figures:
+	cd figures && python draw_capabilities.py && python draw_layers.py \
+	    && python draw_system_map.py && python replay/render_demo.py
+```
+
+```bash
+make -C docs figures
+git status --short docs/_static/img/replay
+git add docs/figures/replay docs/_static/img/replay docs/Makefile
+git commit -m "docs(figures): redraw the replay frames from the vendored traces"
+```
+
+---
+
+### Task 4: `how-it-works/index.md`，并把契约内容从 `architecture.md` 搬走
+
+**Files:**
+- Create: `docs/pipeline/simulation/how-it-works/index.md`
+- Modify: `docs/pipeline/simulation/index.md`（toctree 增加 `how-it-works/index`，并入事件循环的两条细节）
+- Modify: `docs/development/architecture.md`（删掉 `## The event loop` 与
+  `### Three kinds of component share the event queue` 两节）
+
+**Interfaces:**
+- Produces: `how-it-works/index.md` 的 toctree 目前只含自身，后续四个页面各自追加。
+
+- [ ] **Step 1: 写 `index.md`**
+
+标题 `# How the simulator works`。正文按以下顺序，每条一段：
+
+1. Goal 一句：`This section explains one clock and one priority queue, and the three kinds of
+   participant that share it.`
+2. 队列条目是 `(t, kind, id)`。`kind` 决定问谁，`id` 决定问哪一个成员。
+3. 三类参与者：每个 `RolloutInstance`、唯一的 `TrainingSystem`、唯一的 `AgentProxy`。
+   引用 `srl/component/base.py` 的 `Component`。
+4. 契约：`speculate()` 产出下一个事件并返回它，`commit()` 接受它，`rollback()` 收回它。
+   `has_speculation` 表示"我交出去的事件还没被决定"，不是"我开了 undo log"。
+5. 为什么必须试：下一个事件的时刻算不出来，只能执行出来看。这就是动词叫 `speculate`
+   而不是 `peek` 的原因。
+6. "Pending" 的含义是尚未决定是否保留，不是尚未执行。
+7. 只有 rollout instance 有时钟。另外两个存的是绝对时刻，所以对齐是 fleet 操作，
+   `advance_to` 故意不在契约里。
+8. 一张图：`/pipeline/simulation/how-it-works/` 这一页用 `s13` 系统图
+   （`/_static/img/simrl-system-map.png`），图注写明这是同一个队列的三种参与者。
+
+- [ ] **Step 2: 把事件循环的正文搬到 `simulation/index.md`**
+
+`docs/development/architecture.md` 里的 `## The event loop` 一节和
+`docs/pipeline/simulation/index.md` 已有的六步列表讲的是同一轮运行。删掉前者，换成一句：
+
+```markdown
+What one iteration does, and why the router only runs after a committed capacity
+release, is described in {doc}`/pipeline/simulation/index`.
+```
+
+在 `simulation/index.md` 的六步列表里补两条只在前者出现过的细节：
+
+- 入口流量由 `ingress_window_groups` 限制，每次权重发布再放行 `batch_size` 个组
+- router 只在一次已提交的容量释放之后放置请求，也就是完成、抢占或发布之后，绝不在 decode
+  段中间
+
+然后删除 `### Three kinds of component share the event queue` 整节，换成一句：
+
+```markdown
+The three kinds of participant that share the event queue, and the contract they
+implement, are described in {doc}`/pipeline/simulation/how-it-works/index`.
+```
+
+- [ ] **Step 3: 接进 toctree**
+
+`docs/pipeline/simulation/index.md` 末尾的 toctree 加第一项 `how-it-works/index`。
+
+- [ ] **Step 4: 构建**
+
+```bash
+make -C docs strict
+```
+
+期望：零 warning。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add docs/pipeline/simulation docs/development/architecture.md
+git commit -m "docs(simulation): add the how-it-works overview"
+```
+
+---
+
+### Task 5: `single-instance.md`
+
+**Files:**
+- Create: `docs/pipeline/simulation/how-it-works/single-instance.md`
+- Modify: `docs/pipeline/simulation/how-it-works/index.md`（toctree 加本页）
+- Modify: `docs/development/architecture.md`（删掉 "The closed-form decode advance" 一节）
+
+**Interfaces:**
+- Consumes: 本页链接到 `docs/pipeline/cost-models/rollout.md` 讲模型，不重复模型细节。
+
+- [ ] **Step 1: 写页面**
+
+标题 `# One rollout instance`。结构：
+
+1. Goal：`Price one engine iteration without simulating a single token.`
+2. 两种 iteration：waiting 队列非空时先 decode 再 chunked prefill，waiting 为空时整段
+   decode 到完成或 KV 溢出前一步。
+3. 三种事件：`ITERATION_DONE`、`REQUEST_COMPLETE`、`PREEMPT`。
+4. jump 与积分：在段起点按 0、1024、2048 采样，梯形平均作为区间速率，末段按线性处理。
+   点名 `srl/cost/rollout/advance.py` 的 `elapsed`、`steps_within`、`crossing_step`。
+5. 溢出的那一步用除法算，jump 停在溢出前一步，然后抢占最新的那个请求，释放它的块但保留
+   哈希。
+6. 例子（标注为一次录制运行，来自 `engine` 关键帧）：
+   - t=3，每 iteration 预算 8 token。先给 r0 解 1 个 token，剩下的 7 个用于 r1 的
+     prompt，r1 到 11 of 12 token，说明长于预算的 prompt 会被切成多段 prefill。
+   - t=16，解码耗尽池子的 10 个 KV 块，r2 被抢占，回到 waiting 队首，释放的块里有 3 个
+     保留哈希。
+7. 两张图：`/_static/img/replay/engine-k1.png` 与 `engine-k2.png`，图注用 manifest 里的
+   caption 原句。
+8. 常见误解：一条，`A jump is not an approximation of the same steps. It is the same steps,
+   integrated.`
+
+- [ ] **Step 2: 追加 toctree 并构建**
+
+`how-it-works/index.md` 的 toctree 追加 `single-instance`。运行 `make -C docs strict`。
+期望零 warning。
+
+- [ ] **Step 3: 提交**
+
+```bash
+git add docs/pipeline/simulation/how-it-works docs/development/architecture.md
+git commit -m "docs(simulation): document one rollout instance"
+```
+
+---
+
+### Task 6: `fleet.md`
+
+**Files:**
+- Create: `docs/pipeline/simulation/how-it-works/fleet.md`
+- Modify: `docs/pipeline/simulation/how-it-works/index.md`（toctree 加本页）
+- Modify: `docs/development/architecture.md`（删掉 "Speculative events and undo" 一节）
+
+- [ ] **Step 1: 写页面**
+
+标题 `# A fleet on one clock`。结构：
+
+1. Goal：`Let every instance run ahead, and take back whatever the next committed event
+   contradicts.`
+2. 为什么不能各跑各的：router 把请求放到某个实例上，会改变别的实例刚做过的假设。
+3. 三步循环：`speculate` 各自跑出一个事件，`commit` 最早的那个，其余 `rollback` 并对齐到
+   这个时刻。
+4. 与 lock-step 的对比：每轮全部对齐，代价随实例数线性增长。队列只提交一个赌注，通常只
+   作废那些确实被影响的实例。
+5. 回滚的语义：撤销的是已经执行的动作。`undo` 记录旧值，重放日志从新到旧。
+6. 对齐只对 rollout instance 有意义，因为只有它把状态索引在时间上。
+7. 九步回放（标注为一次录制运行）：
+   1. t=1，两个实例都投机过。实例 0 跑到 t=6，那里 r0 与 r2 完成。实例 1 跑到 t=9，
+      那里池子满、r3 被抢占。
+   2. t=6 的条目弹出并提交，r0 与 r2 完成，释放 7 个块。
+   3. router 现在可以放置请求，于是实例 1 到 t=9 的投机被回滚，对齐到 t=6，握着 8 个块里
+      的 7 个。
+   4. router 把 r4 放到实例 0，这是实例 1 被回滚掉的那次投机无从知道的。
+   5. 两边重新投机。实例 0 在 t=7 提交 r4 的 prefill iteration，再投机到 t=10 的 r4 完成。
+      实例 1 投机到 t=9 的 r3 抢占。
+   6. t=9 的抢占弹出并提交，r3 失去 4 个块，保留 8 个已生成 token。
+   7. 抢占可能把工作交给另一个实例，于是实例 0 到 t=10 的投机被回滚，fleet 对齐到 t=9。
+   8. router 从实例 1 收回 r3，可以放到别处，因为回放把 `max_waiting_after_preempt`
+      设成 0 并关掉了轨迹粘性。
+   9. router 把 r3 放到实例 0，它必须重新 prefill 那 14 个 token。
+8. 图：`/_static/img/replay/fleet-k3.png`（t=6，实例 0 提交、实例 1 回滚到 t=6）与
+   `fleet-k9.png`（r3 换了实例）。图注用 manifest caption。
+9. 常见误解：一条，`A rolled back event is not an event that did not happen. It happened,
+   and then it was undone.`
+
+- [ ] **Step 2: 追加 toctree 并构建**
+
+`how-it-works/index.md` toctree 追加 `fleet`。运行 `make -C docs strict`。
+
+- [ ] **Step 3: 提交**
+
+```bash
+git add docs/pipeline/simulation/how-it-works docs/development/architecture.md
+git commit -m "docs(simulation): document the fleet event queue"
+```
+
+---
+
+### Task 7: `training.md`
+
+**Files:**
+- Create: `docs/pipeline/simulation/how-it-works/training.md`
+- Modify: `docs/pipeline/simulation/how-it-works/index.md`（toctree 加本页）
+- Modify: `docs/development/architecture.md`（删掉 `generate` 与 `recompute + train + sync`
+  两条里关于 deadline 的段落，保留其它）
+
+- [ ] **Step 1: 写页面**
+
+标题 `# The training step`。结构：
+
+1. Goal：`Put the training step in the same queue as everything else, so the loop has one
+   kind of entry.`
+2. `TrainingStep` 持有 batch、deadline、开始时刻、estimate、工作量、train/sync/recompute
+   时长与总 token 数。点名 `srl/component/training/system.py`。
+3. 训练事件的时刻是 deadline，不是循环条件。理由：一个事件循环只该有一个停止条件，就是
+   队列空。
+4. 训练事件到达时依次做四件事：作废 rollout fleet 并对齐、丢弃 agent proxy 的指针、提交
+   自身、写 telemetry 并 publish。
+5. 点明第二步不是作废。publish 不改变任何 tool call 的返回时刻，所以 proxy 只是丢掉一个
+   指针，它持有的绝对时刻不需要重算。
+6. publish 的两种暂停模式：`abort` 让在途请求丢掉 KV 并重新入队，`in_place` 让它们继续。
+7. 五步回放（标注为一次录制运行）：
+   1. t=13，三个请求的 batch（r0、r2、r4）被消费，训练开始，deadline 以 `t=17 training`
+      进入队列。到 t=14，两个实例分别投机到 t=16 与 t=18。
+   2. t=16 训练仍在进行，实例继续生成。r3 完成，r8 在实例 1 上跑，队列里下一个是
+      t=17 的 training。
+   3. t=17 的条目弹出，实例 0 到 t=18 与实例 1 到 t=22 的投机都被回滚，fleet 对齐到 t=17。
+   4. 权重从 v0 发布到 v1，暂停模式是 abort，于是 r5、r6、r7、r8 丢掉 KV 但保留 token
+      并被重新放置，r9、r10、r11 在 router 队列里等待。
+   5. 下一轮在 t=17 播种队列，两个实例重新 prefill 被中断的请求，到 t=17 分别投机到 t=19
+      与 t=23，此时还没有训练条目入队。
+8. 图：`/_static/img/replay/training-k1.png` 与 `training-k4.png`。
+9. 常见误解：一条，`The training deadline is an entry in the queue, not a comparison the
+   loop makes after every pop.`
+
+- [ ] **Step 2: 追加 toctree 并构建**
+
+`how-it-works/index.md` toctree 追加 `training`。运行 `make -C docs strict`。
+
+- [ ] **Step 3: 提交**
+
+```bash
+git add docs/pipeline/simulation/how-it-works docs/development/architecture.md
+git commit -m "docs(simulation): document the training step"
+```
+
+---
+
+### Task 8: `agent.md`
+
+**Files:**
+- Create: `docs/pipeline/simulation/how-it-works/agent.md`
+- Modify: `docs/pipeline/simulation/how-it-works/index.md`（toctree 加本页）
+- Modify: `docs/development/architecture.md`（删掉 `## Multi-turn agentic trajectories` 整节，
+  换成一句指向新页）
+
+- [ ] **Step 1: 写页面**
+
+标题 `# Tool calls and multiple turns`。结构：
+
+1. Goal：`Let a response stop mid-generation for a tool call and resume with more context.`
+2. 三个数据结构：`Trajectory` 包一个 `Request`，加 `pending_turns` 与 `tool_wait`。
+   `ToolTurn` 描述一轮工具的三个数：注入的 token、模拟延迟、下一轮生成长度。
+   `PendingToolCall` 记录绝对返回时刻。点名 `srl/component/agent/trajectory.py`。
+3. `AgentProxy` 只贡献一个事件，就是最早到期的那个 tool call。点名
+   `srl/component/agent/proxy.py`。
+4. park 时释放 KV 块但保留哈希，恢复时命中前缀。`prompt_len` 跨轮不变，这是块哈希稳定的
+   前提。
+5. 为什么 tool call 返回要作废整个 fleet，而 publish 不需要作废 proxy：前者会到达 router，
+   改变放置，后者不改任何时刻。
+6. 五步回放（标注为一次录制运行）：
+   1. t=7 实例 0 跑完 r0 与 r2 的第一轮，两者为一次 t=10 返回的 tool call 挂起，块被释放
+      但保留哈希，队列里只多了一条 `t=10 agent proxy`。
+   2. 实例 1 的投机没有被这次挂起碰到。它在同一时刻排在 proxy 条目之前弹出并原样提交，
+      于是 r1 与 r3 完成。
+   3. r2 的 t=10 返回弹出，实例 0 到 t=11 的投机被回滚，fleet 对齐到 t=10。
+   4. t=11 r2 的 18 token 上下文从缓存块 prefill，命中 12 个，只重算 6 个。实例 0 投机到
+      t=16，那里 r0 与 r2 完成。
+   5. t=16 r2 与 r0 一起跑完第二轮，此时 4 条 response 可以交给训练。
+7. 图：`/_static/img/replay/agent-k1.png` 与 `agent-k4.png`。
+8. 常见误解：一条，`Parking a trajectory does not invalidate the fleet. The tool call has
+   not returned yet, so nothing can be placed.`
+
+- [ ] **Step 2: 追加 toctree 并构建**
+
+`how-it-works/index.md` toctree 追加 `agent`。运行 `make -C docs strict`。
+
+- [ ] **Step 3: 提交**
+
+```bash
+git add docs/pipeline/simulation/how-it-works docs/development/architecture.md
+git commit -m "docs(simulation): document tool calls and multiple turns"
+```
+
+---
+
+### Task 9: `pipeline/analyze/` 三页
+
+**Files:**
+- Create: `docs/pipeline/analyze/index.md`
+- Create: `docs/pipeline/analyze/diagnosis.md`
+- Create: `docs/pipeline/analyze/forecast.md`
+- Modify: `docs/pipeline/index.md`（toctree 加 `analyze/index`）
+
+**Interfaces:**
+- Consumes: `srl/diagnosis/__init__.py` 的公开入口、`srl/forecast/__init__.py` 的公开入口、
+  `srl/cli/compare.py`、`srl/cli/plot.py`、`srl/visualizer/plots.py`。
+
+- [ ] **Step 1: 写 `index.md`**
+
+标题 `# Analyze`。结构：
+
+1. Goal：`Turn what a run wrote down into an answer about where its time went.`
+2. 四类产出与差别：telemetry 是原始事件流，plots 是它的可读投影，diagnosis 回答"这一步的
+   时间花在哪"，forecast 回答"照现在这样还要多久"。
+3. 一句实话：`srl-plot` 与 `srl-compare` 是命令行工具，diagnosis 与 forecast 目前是库
+   接口，没有独立命令。
+4. 表：四类产出、入口、输入、输出。
+
+- [ ] **Step 2: 写 `diagnosis.md`**
+
+标题 `# Diagnosis`。必须覆盖：
+
+1. 只读已写出的 JSONL，不重跑仿真。
+2. 五个入口与各自回答的问题，逐条：
+   - `request_phases`：每个请求的时间线。
+   - `steps`：每个训练步被哪个请求卡住。
+   - `staleness_breakdown`：整轮运行的 staleness 组成。
+   - `consumed_by_step`：每个训练 batch 的同一组成。
+   - `bounds`：`span_solo_all` 与 `span_tail_only` 两个乐观上界。
+3. `idle_windows` 与 `instance_imbalance`：训练等待时 fleet 在做什么。全部实例都忙说明
+   fleet 饱和，实例空闲且 router 队列为空说明工作还不存在，两者对应完全不同的结论。
+4. 上界的性质：两个 bound 都固定消费集合与训练时长，只去掉竞争，所以忽略容量。大 headroom
+   是机制取胜的必要条件，不是充分条件。
+5. 一个可复现命令：用 `srl-staleness-plot`，因为它就是 `staleness_breakdown` 的消费者。
+   命令用仓库相对路径与 `output_dir` 占位符，不写绝对路径。
+6. 不保证什么：它不预测改动的收益，只说明时间花在哪。
+
+- [ ] **Step 3: 写 `forecast.md`**
+
+标题 `# Forecast`。必须覆盖：
+
+1. `DrainResult` 与 `InstanceForecast`：一个实例上每个请求何时完成。空队列时按 decode
+   段推进，有队列时先 decode 一轮再按先来先服务填 prefill 块。
+2. KV 是上界，抢占不建模。`kv_overflow` 为真时完成时刻作废。
+3. `Interrupt`：把一次计划中的 publish 叠加到回放上，驻留请求在 publish 时被中断。
+4. `PipelineForecast`：按 psrl 自己的 reserve/occupy 规则算出每个 buffer 的 READY 时刻
+   `F_k`，再串成 `E_k = max(F_k, E_{k-1}) + tau`。
+5. `length` 模块：`OracleLength` 与 `NoisyOracleLength`，后者用确定性的 lognormal 误差
+   问策略能承受多大的预测误差。
+6. 消费者：`inventory_deadline` 路由策略用它的 `evaluate_placement` 比较候选放置。
+7. 不保证什么：预测只在该策略自己的模型内自洽，不保证和真实系统一致。
+
+- [ ] **Step 4: 接进 toctree 并构建**
+
+`docs/pipeline/index.md` 的 toctree 在 `simulation/index` 之后加 `analyze/index`。
+`analyze/index.md` 的 toctree 列出 `diagnosis` 与 `forecast`。运行 `make -C docs strict`。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add docs/pipeline/analyze docs/pipeline/index.md
+git commit -m "docs(analyze): document diagnosis and forecast"
+```
+
+---
+
+### Task 10: `overview.md`、`workflow.md`、`pipeline/index.md`、`docs/index.md`
+
+**Files:**
+- Create: `docs/getting-started/overview.md`
+- Create: `docs/getting-started/workflow.md`
+- Modify: `docs/getting-started/index.md`（toctree 加两页）
+- Modify: `docs/pipeline/index.md`（四段改五段）
+- Modify: `docs/index.md`（换图，改文案）
+
+- [ ] **Step 1: 写 `overview.md`**
+
+标题 `# Overview`。结构：
+
+1. 一段定位：SimRL 在 CPU 上回放一次异步 RL 训练，回答"这个配置会怎样"。
+2. 四层图 `/_static/img/simrl-architecture-plain.png`。
+3. 四段，每段一句 Goal 加一句它不做什么：
+   - Profile：`A few cheap measurements, taken once, so we can predict large runs we never
+     execute.` 它不建模。
+   - Model：`For any state, how long the next step takes and whether it fits.` 它不测量。
+   - Simulate：`One clock and one queue replay the rollout and training loop.` 它不接触 GPU。
+   - Analyze：`Turn what the run wrote down into an answer about where its time went.`
+     它不改写运行。
+4. 一张表：四层对应的包路径。
+5. 结尾两条链接：`{doc}`/getting-started/workflow`` 与 `{doc}`/pipeline/index``。
+
+- [ ] **Step 2: 写 `workflow.md`**
+
+标题 `# How a run goes`。结构：
+
+1. 系统图 `/_static/img/simrl-system-map.png`。
+2. 五步走完一次运行：workload 进来、router 分派、engine 生成、training 消费并 publish、
+   telemetry 落盘、analyze 读回来。用编号列表。
+3. 三种产物各自回答什么：telemetry 回答"发生了什么"，plots 回答"看起来像什么"，
+   diagnosis 回答"时间花在哪"。
+4. 链接到 `{doc}`/pipeline/simulation/outputs`` 与 `{doc}`/pipeline/analyze/index``。
+
+- [ ] **Step 3: 改 `pipeline/index.md`**
+
+把开头 `SimRL is one pipeline with four stages` 改成五个阶段，并在表格里加一行 Analyze，
+指向 `pipeline/analyze/index`。把那里的 mermaid 图补一个 Analyze 节点。
+
+- [ ] **Step 4: 改 `docs/index.md`**
+
+`Architecture` 一节换成四层图 `/_static/img/simrl-architecture-plain.png`（图不变，但正文
+从三段改成四层），并加一句指向 `{doc}`/getting-started/overview``。
+
+- [ ] **Step 5: 接进 toctree 并构建**
+
+`docs/getting-started/index.md` 的 toctree 在 `concepts` 之前加 `overview` 与 `workflow`。
+运行 `make -C docs strict`。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add docs/getting-started docs/pipeline/index.md docs/index.md
+git commit -m "docs: add the overview and workflow pages"
+```
+
+---
+
+### Task 11: README
+
+**Files:**
+- Modify: `README.md`（结构图路径已在 Task 2 换好，这一步只改文字）
+
+- [ ] **Step 1: 改正文**
+
+把 `Three concerns, three components, one documented seam between each pair:` 改成
+
+```markdown
+Four layers, each with one job, and a documented seam between each pair:
+```
+
+表格加第四行：
+
+```markdown
+| Analyze | `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Replays a finished run's telemetry into a diagnosis, a forecast, or a figure. Analysis reads. It never changes what the run did. |
+```
+
+- [ ] **Step 2: 加 workflow 小节**
+
+在 `How SimRL is built` 之后插入：
+
+```markdown
+## 🔁 How a run works
+
+![The SimRL system map](assets/simrl-system-map.png)
+
+One clock, one priority queue, three kinds of participant. Each rollout instance,
+the single training system, and the single agent proxy all propose their next
+event by really executing it, tentatively. The earliest proposal is committed,
+and anyone whose proposal the committed event contradicts is rolled back and
+aligned. No GPU is touched: every duration comes from a cost model.
+
+The full sequence, with a worked example, is in
+[docs/getting-started/workflow.md](docs/getting-started/workflow.md).
+```
+
+- [ ] **Step 3: 检查行数并构建**
+
+```bash
+wc -l README.md
+```
+
+期望不超过 250 行。运行 `make -C docs strict` 确认文档站没有因为 README 的链接改动而报错。
+
+- [ ] **Step 4: 提交**
+
+```bash
+git add README.md
+git commit -m "docs(readme): four layers and the system map"
+```
+
+---
+
+### Task 12: `development/docs.md`、漂移修复、最终验收
+
+**Files:**
+- Modify: `docs/development/docs.md`（owner 表与图工具链）
+- Modify: `docs/development/architecture.md`（去掉 `advance_one_event` 等旧名）
+- Modify: `docs/pipeline/simulation/backends.md`（去掉旧名）
+- Modify: `docs/reference/limitations.md`（`srl.policy.registry` 改成真实路径）
+- Modify: `docs/pipeline/workload/index.md`（`parse_batch_rollout` 改成真实符号）
+
+- [ ] **Step 1: 更新 owner 表**
+
+`docs/development/docs.md` 的 "One owner per fact" 表加两行：
+
+```markdown
+| Simulator mechanics, invariants and worked examples | `pipeline/simulation/how-it-works/` |
+| Diagnosis, forecast and comparison outputs | `pipeline/analyze/` |
+```
+
+把 `Package tree and dependency direction` 那一行的 owner 加一句限定：
+`development/architecture.md` owns only the package tree and the dependency direction.
+
+- [ ] **Step 2: 修掉旧符号**
+
+```bash
+grep -rn "advance_one_event\|commit_last_event\|undo_last_event\|_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v superpowers
+```
+
+`docs/development/architecture.md` 与 `docs/pipeline/simulation/backends.md` 里的旧名改成
+`speculate`、`commit`、`rollback`。改完再跑一次上面的 grep，非 `superpowers/` 的结果必须为零。
+
+- [ ] **Step 3: 修模块路径**
+
+```bash
+grep -rn "srl.policy.registry\|parse_batch_rollout" docs --include='*.md' | grep -v superpowers
+```
+
+`docs/reference/limitations.md` 的 `srl.policy.registry` 改成实际存在的模块，用
+`python -c "print(__import__('srl.policy').__file__)"` 确认后再写。
+`docs/pipeline/workload/index.md` 的 `parse_batch_rollout` 改成 `srl/workload/agentic_trace.py`
+里真实存在的函数名，先 `grep -n "^def " srl/workload/agentic_trace.py` 确认。
+
+- [ ] **Step 4: 全量验收**
+
+```bash
+make -C docs strict
+make -C docs figures
+git status --short
+grep -rn "advance_one_event\|commit_last_event\|undo_last_event\|_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v superpowers
+wc -l README.md
+```
+
+期望：strict 零 warning，`make figures` 之后 `git status` 无输出，grep 无输出，
+README 不超过 250 行。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add docs/development/docs.md docs/development/architecture.md \
+        docs/pipeline/simulation/backends.md docs/reference/limitations.md \
+        docs/pipeline/workload/index.md
+git commit -m "docs: update the ownership table and fix stale symbols"
+```
+
+---
+
+## Self-Review
+
+**Spec coverage:**
+
+| Spec 要求 | 任务 |
+|---|---|
+| 站点结构五阶段 | Task 10 |
+| `how-it-works` 五页 | Task 4 到 Task 8 |
+| `analyze/` 三页 | Task 9 |
+| `architecture.md` 瘦身 | Task 4 到 Task 8 每步删一节 |
+| 图工具链收进 `docs/figures` | Task 1 |
+| s13 系统图 | Task 2 |
+| 回放帧可重画 | Task 3 |
+| README 三处改动 | Task 11 |
+| owner 表 | Task 12 |
+| 漂移修复 | Task 12 |
+| 验收 | Task 12 |
+
+**占位符扫描：** 无 TBD、无 "similar to Task N"、无未定义的符号。Task 12 Step 3 要求先
+grep 再改，是因为真实符号名要以代码为准，改法已给出。
+
+**类型一致性：** `OUT_DIRS`、`save_plain`、`slide canvas.PNG_SCALE` 在 Task 1 定义，
+Task 2 与 Task 3 直接使用，签名一致。
