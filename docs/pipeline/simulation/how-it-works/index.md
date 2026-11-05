@@ -110,4 +110,5 @@ points ({doc}`/pipeline/simulation/routing`). The times shown are schematic.
 single-instance
 fleet
 training
+agent
 ```

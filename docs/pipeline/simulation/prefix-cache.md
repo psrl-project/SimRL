@@ -88,7 +88,7 @@ Agentic turn boundary
   prefix hit again. This depends on `prompt_len` staying frozen across every turn: `lineage.py`'s
   `shared_blocks = prompt_len // block_size` threshold would otherwise reclassify a turn's own
   response blocks from `"r"` to `"p"` and make them unfindable. See
-  {doc}`/development/architecture` for the rest of the agentic-trajectory mechanics.
+  {doc}`/pipeline/simulation/how-it-works/agent` for the rest of the agentic-trajectory mechanics.
 
 The separation of `free` from `reset_hashes` is what makes the preemption/weight-update cases
 different.

@@ -63,7 +63,7 @@ Not every new rollout feature needs the Python engine this way. `SIMRL_BACKEND=c
 supports multi-turn agentic trajectories and the unified `RolloutInstance`/`TrainingSystem`/
 `AgentProxy` event queue they run on: `tests/test_agentic_simulator.py` runs the same
 configuration under both backends and asserts identical results. See
-{doc}`/development/architecture` for what agentic trajectories are.
+{doc}`/pipeline/simulation/how-it-works/agent` for what agentic trajectories are.
 
 Use the Python engine also when you want to step through engine code, or when the
 extension is stale.

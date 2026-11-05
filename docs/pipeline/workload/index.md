@@ -60,8 +60,8 @@ not `GroupedWorkload`) for multi-turn trajectories that pause for a simulated to
 no parametric path of its own: a measured trace, via
 `srl.workload.agentic.collect.parse_batch_rollout`, or, from a small one, a statistical fit
 (`source: agentic_fit`, config group `workload=agentic_fitted_trace`) -- see "Fitting a larger
-synthetic agentic trace from a small one" below. See {doc}`/development/architecture`
-("Multi-turn agentic trajectories") for how it works.
+synthetic agentic trace from a small one" below. See
+{doc}`/pipeline/simulation/how-it-works/agent` for how the simulator runs one.
 
 ## The parametric families
 

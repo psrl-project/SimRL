@@ -201,12 +201,12 @@ falls through to the full candidate set when the pinned instance cannot help.
 `rollout.router.enable_trajectory_sticky` (`srl/component/rollout/router/router.py`, default
 `true`) is checked first, since it is the more specific of the two. It pins a *resumed*
 request, one already carrying an `instance_id` from an earlier placement, back onto that
-same instance -- covering both loopback paths that re-enqueue an already-placed request, a
-weight-update abort and a preemption overflow. It is on by default, unlike
+same instance. That covers every loopback path that re-enqueues an already-placed request: a
+weight-update abort, a preemption overflow and a returning tool call. It is on by default, unlike
 `enable_group_sticky`, because none of the systems this study models migrate a resumed
-trajectory across instances at all. (This "trajectory" is an unrelated, older use of the
-word from the newer agentic-trajectory `Trajectory` class -- the same English word, a
-different concept; see {doc}`/development/architecture` for the latter.) Only when
+trajectory across instances at all. (This "trajectory" is an older use of the word than the
+agentic `Trajectory` class, and a different concept.
+{doc}`/pipeline/simulation/how-it-works/agent` covers the latter.) Only when
 trajectory-sticky does not apply, typically a request's very first placement, does a
 group-sticky pin (`enable_group_sticky`) get a chance: it pins every response of a group to
 the instance that took the group's first one, and is released when the group is consumed or
