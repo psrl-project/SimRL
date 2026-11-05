@@ -897,15 +897,16 @@ git commit -m "docs(simulation): document the training step"
    前提。
 5. 为什么 tool call 返回要作废整个 fleet，而 publish 不需要作废 proxy：前者会到达 router，
    改变放置，后者不改任何时刻。
-6. 五步回放（标注为一次录制运行）：
-   1. t=7 实例 0 跑完 r0 与 r2 的第一轮，两者为一次 t=10 返回的 tool call 挂起，块被释放
-      但保留哈希，队列里只多了一条 `t=10 agent proxy`。
-   2. 实例 1 的投机没有被这次挂起碰到。它在同一时刻排在 proxy 条目之前弹出并原样提交，
-      于是 r1 与 r3 完成。
-   3. r2 的 t=10 返回弹出，实例 0 到 t=11 的投机被回滚，fleet 对齐到 t=10。
-   4. t=11 r2 的 18 token 上下文从缓存块 prefill，命中 12 个，只重算 6 个。实例 0 投机到
-      t=16，那里 r0 与 r2 完成。
-   5. t=16 r2 与 r0 一起跑完第二轮，此时 4 条 response 可以交给训练。
+6. 五步回放（数字取自 `traces/stage-4.json`，不是幻灯片字幕）：
+   1. t=5 实例 0 跑完 r0 与 r2 的第一轮，两者为一次 t=8 返回的 tool call 挂起，块被释放
+      但保留哈希，队列里只多了一条 `t=8 agent proxy`。
+   2. 实例 1 的 t=8 条目排在 proxy 之前弹出并原样提交，r1 与 r3 完成，proxy 条目被丢掉
+      重推，内容不变。
+   3. t=8 有两次返回。r0 先回来，放到实例 0 并投机到 t=9。r2 后回来，那次投机被回滚，
+      fleet 对齐到 t=8。
+   4. r2 被放到实例 0，尽管实例 1 此刻空闲。两个请求 14 token 的上下文都命中 12 个，
+      只重算 2 个。实例 0 投机到 t=11。
+   5. t=11 两者完成，`ready=4`。
 7. 图：`/_static/img/replay/agent-k1.png` 与 `agent-k4.png`。
 8. 常见误解：一条，`Parking a trajectory does not invalidate the fleet. The tool call has
    not returned yet, so nothing can be placed.`
@@ -1190,6 +1191,15 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
   指向 `agent.md`，这一页最后才出现。
 - `.claude/codebase-map.md:30` 说 agentic 运行会强制走 native 引擎。实测 cpp 跑同样的配置结果一致，
   这句要改。
+- `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
+  与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
+- `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
+  直接写出 `pipeline/simulation/how-it-works/agent.md`。
+- `docs/pipeline/simulation/routing.md:205` 说 pin 覆盖 "every loopback path"，随后只列了三处，
+  而动态并行的 reshape 也是一处。把 "every" 去掉。
+- `docs/pipeline/workload/index.md:62` 有一个遗留的 ` -- `。
+- 旧的一节里说过 `write_agentic_trace` 与 `read_agentic_trace` 在
+  `srl/workload/agentic/trace.py`，现在站点里没有别处提它们。在 `agent.md` 的 workload 小节补一句。
 
 - [ ] **Step 3a: 修掉搬移后仍指向旧位置的句子**
 
