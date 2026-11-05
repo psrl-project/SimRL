@@ -36,7 +36,7 @@ in seconds on CPU.
 
 ## 🔬 How SimRL is built
 
-![How SimRL is built](assets/simrl-architecture-plain.png)
+![How SimRL is built](assets/simrl-layers.png)
 
 Three concerns, three components, one documented seam between each pair:
 

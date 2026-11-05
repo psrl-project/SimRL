@@ -13,7 +13,8 @@ help:
 # Redraw every committed figure from its script. Keep it in `.PHONY`: a directory
 # named `figures` exists, so make would otherwise call this target up to date.
 figures:
-	cd figures && python draw_capabilities.py
+	cd figures && python draw_capabilities.py && python draw_layers.py \
+	    && python draw_system_map.py
 
 # Catch-all: route unknown targets to Sphinx's "make mode".
 %: Makefile

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1500" height="700" viewBox="0 0 1500 700" role="img"><title>How SimRL is built</title>
+<style>@font-face{font-family:"Kalam";src:url("../docs/figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../docs/figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../docs/figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../docs/figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="700" fill="#ffffff"/>
+<rect x="10.0" y="6.0" width="1480.0" height="136.0" rx="8.1" fill="#E8F1FC"/>
+<text x="36.00" y="63.00" font-size="44" font-weight="700" fill="#436B9E"><tspan x="36.00" font-family="Kalam">Profile</tspan></text>
+<text x="38.00" y="113.00" font-size="30" font-weight="700" fill="#436B9E"><tspan x="38.00" font-family="Kalam">on GPUs</tspan></text>
+<rect x="310.0" y="20.0" width="375.3" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="328.00" y="58.00" font-size="33" font-weight="700" fill="#436B9E"><tspan x="328.00" font-family="Kalam">Kernel</tspan></text>
+<text x="328.00" y="100.00" font-size="28" font-weight="400" fill="#657079"><tspan x="328.00" font-family="Kalam">one op, one shape</tspan></text>
+<rect x="707.3" y="20.0" width="375.3" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="725.33" y="58.00" font-size="33" font-weight="700" fill="#436B9E"><tspan x="725.33" font-family="Kalam">Rollout</tspan></text>
+<text x="725.33" y="100.00" font-size="28" font-weight="400" fill="#657079"><tspan x="725.33" font-family="Kalam">a live vLLM server</tspan></text>
+<rect x="1104.7" y="20.0" width="375.3" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="1122.67" y="55.00" font-size="33" font-weight="700" fill="#436B9E"><tspan x="1122.67" font-family="Kalam">Training</tspan></text>
+<text x="1122.67" y="98.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1122.67" font-family="Kalam">Megatron, FSDP</tspan></text>
+<rect x="10.0" y="190.0" width="1480.0" height="136.0" rx="8.1" fill="#FFF1DA"/>
+<text x="36.00" y="247.00" font-size="44" font-weight="700" fill="#A2662D"><tspan x="36.00" font-family="Kalam">Model</tspan></text>
+<text x="38.00" y="297.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="38.00" font-family="Kalam">on CPU</tspan></text>
+<rect x="310.0" y="204.0" width="375.3" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="328.00" y="242.00" font-size="33" font-weight="700" fill="#A2662D"><tspan x="328.00" font-family="Kalam">Kernel cost</tspan></text>
+<text x="328.00" y="284.00" font-size="28" font-weight="400" fill="#657079"><tspan x="328.00" font-family="Kalam">one call</tspan></text>
+<rect x="707.3" y="204.0" width="375.3" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="725.33" y="242.00" font-size="33" font-weight="700" fill="#A2662D"><tspan x="725.33" font-family="Kalam">Rollout cost</tspan></text>
+<text x="725.33" y="284.00" font-size="28" font-weight="400" fill="#657079"><tspan x="725.33" font-family="Kalam">prefill, decode</tspan></text>
+<rect x="1104.7" y="204.0" width="375.3" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="1122.67" y="239.00" font-size="33" font-weight="700" fill="#A2662D"><tspan x="1122.67" font-family="Kalam">Training cost</tspan></text>
+<text x="1122.67" y="284.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1122.67" font-family="Kalam">latency, memory</tspan></text>
+<rect x="10.0" y="374.0" width="1480.0" height="136.0" rx="8.1" fill="#EAF4EF"/>
+<text x="36.00" y="431.00" font-size="44" font-weight="700" fill="#387F70"><tspan x="36.00" font-family="Kalam">Simulate</tspan></text>
+<text x="38.00" y="481.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="38.00" font-family="Kalam">on CPU</tspan></text>
+<rect x="310.0" y="388.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="328.00" y="426.00" font-size="33" font-weight="700" fill="#387F70"><tspan x="328.00" font-family="Kalam">Workload</tspan></text>
+<text x="328.00" y="468.00" font-size="28" font-weight="400" fill="#657079"><tspan x="328.00" font-family="Kalam">what to run</tspan></text>
+<rect x="608.0" y="388.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="626.00" y="426.00" font-size="33" font-weight="700" fill="#387F70"><tspan x="626.00" font-family="Kalam">Simulator</tspan></text>
+<text x="626.00" y="464.00" font-size="28" font-weight="400" fill="#657079"><tspan x="626.00" font-family="Kalam">one event queue</tspan></text>
+<rect x="906.0" y="388.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="924.00" y="423.00" font-size="33" font-weight="700" fill="#387F70"><tspan x="924.00" font-family="Kalam">Components</tspan></text>
+<text x="924.00" y="468.00" font-size="28" font-weight="400" fill="#657079"><tspan x="924.00" font-family="Kalam">rollout, training</tspan></text>
+<rect x="1204.0" y="388.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="1222.00" y="426.00" font-size="33" font-weight="700" fill="#387F70"><tspan x="1222.00" font-family="Kalam">Policy</tspan></text>
+<text x="1222.00" y="468.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1222.00" font-family="Kalam">admit, cancel</tspan></text>
+<rect x="10.0" y="558.0" width="1480.0" height="136.0" rx="8.1" fill="#EFF1F3"/>
+<text x="36.00" y="615.00" font-size="44" font-weight="700" fill="#252B31"><tspan x="36.00" font-family="Kalam">Analyze</tspan></text>
+<text x="38.00" y="665.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="38.00" font-family="Kalam">on CPU</tspan></text>
+<rect x="310.0" y="572.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="328.00" y="610.00" font-size="33" font-weight="700" fill="#252B31"><tspan x="328.00" font-family="Kalam">Telemetry</tspan></text>
+<text x="328.00" y="652.00" font-size="28" font-weight="400" fill="#657079"><tspan x="328.00" font-family="Kalam">event logs</tspan></text>
+<rect x="608.0" y="572.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="626.00" y="610.00" font-size="33" font-weight="700" fill="#252B31"><tspan x="626.00" font-family="Kalam">Visualizer</tspan></text>
+<text x="626.00" y="652.00" font-size="28" font-weight="400" fill="#657079"><tspan x="626.00" font-family="Kalam">plots</tspan></text>
+<rect x="906.0" y="572.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="924.00" y="607.00" font-size="33" font-weight="700" fill="#252B31"><tspan x="924.00" font-family="Kalam">Diagnosis</tspan></text>
+<text x="924.00" y="652.00" font-size="28" font-weight="400" fill="#657079"><tspan x="924.00" font-family="Kalam">critical path</tspan></text>
+<rect x="1204.0" y="572.0" width="276.0" height="108.0" rx="5.4" fill="#ffffff"/>
+<text x="1222.00" y="607.00" font-size="33" font-weight="700" fill="#252B31"><tspan x="1222.00" font-family="Kalam">Forecast</tspan></text>
+<text x="1222.00" y="652.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1222.00" font-family="Kalam">predict mid-run</tspan></text>
+<path d="M 150.0 144.0 Q 150.64 166.00 150.0 188.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 150.0 188.0 Q 146.27 181.49 142.5 175.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 150.0 188.0 Q 153.73 181.49 157.5 175.0" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="182.00" y="172.00" font-size="29" font-weight="400" fill="#657079"><tspan x="182.00" font-family="Kalam">profile records, kernel tables</tspan></text>
+<path d="M 150.0 328.0 Q 150.16 350.00 150.0 372.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 150.0 372.0 Q 146.27 365.49 142.5 359.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 150.0 372.0 Q 153.73 365.49 157.5 359.0" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="182.00" y="356.00" font-size="29" font-weight="400" fill="#657079"><tspan x="182.00" font-family="Kalam">cost artifacts</tspan></text>
+<path d="M 150.0 512.0 Q 150.57 534.00 150.0 556.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 150.0 556.0 Q 146.27 549.49 142.5 543.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 150.0 556.0 Q 153.73 549.49 157.5 543.0" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="182.00" y="540.00" font-size="29" font-weight="400" fill="#657079"><tspan x="182.00" font-family="Kalam">event logs</tspan></text>
+</svg>

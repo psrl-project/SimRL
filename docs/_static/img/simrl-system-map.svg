@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1500" height="700" viewBox="0 0 1500 700" role="img"><title>The SimRL system map</title>
+<style>@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="700" fill="#ffffff"/>
+<rect x="10.0" y="10.0" width="272.0" height="330.0" rx="8.1" fill="#E8F1FC"/>
+<text x="28.00" y="53.00" font-size="38" font-weight="700" fill="#436B9E"><tspan x="28.00" font-family="Kalam">Profilers</tspan></text>
+<text x="28.00" y="94.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">the only stage</tspan></text>
+<text x="28.00" y="130.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">that needs GPUs</tspan></text>
+<rect x="22.0" y="150.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="34.00" y="180.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="34.00" font-family="Kalam">Kernel shapes</tspan></text>
+<rect x="22.0" y="206.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="34.00" y="234.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="34.00" font-family="Kalam">vLLM server</tspan></text>
+<rect x="22.0" y="262.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="34.00" y="291.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="34.00" font-family="Kalam">Megatron, FSDP</tspan></text>
+<path d="M 146.0 342.0 Q 146.00 360.00 146.0 378.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 146.0 378.0 Q 142.27 371.49 138.5 365.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 146.0 378.0 Q 149.73 371.49 153.5 365.0" fill="none" stroke="#657079" stroke-width="4"/>
+<rect x="10.0" y="380.0" width="272.0" height="310.0" rx="8.1" fill="#FFF1DA"/>
+<text x="28.00" y="423.00" font-size="38" font-weight="700" fill="#A2662D"><tspan x="28.00" font-family="Kalam">Cost models</tspan></text>
+<text x="28.00" y="464.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">fitted on profiles</tspan></text>
+<rect x="22.0" y="484.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="34.00" y="514.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="34.00" font-family="Kalam">Kernel latency</tspan></text>
+<rect x="22.0" y="540.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="34.00" y="570.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="34.00" font-family="Kalam">Prefill, decode</tspan></text>
+<rect x="22.0" y="596.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="34.00" y="624.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="34.00" font-family="Kalam">Time, memory</tspan></text>
+<rect x="320.0" y="10.0" width="850.0" height="680.0" rx="9.0" fill="#EAF4EF" stroke="#387F70" stroke-width="4"/>
+<text x="340.00" y="59.00" font-size="44" font-weight="700" fill="#387F70"><tspan x="340.00" font-family="Kalam">Simulator</tspan></text>
+<path d="M 284.0 535.0 Q 301.00 535.00 318.0 535.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 318.0 535.0 Q 311.49 538.73 305.0 542.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 318.0 535.0 Q 311.49 531.27 305.0 527.5" fill="none" stroke="#657079" stroke-width="4"/>
+<rect x="1210.0" y="10.0" width="280.0" height="130.0" rx="8.1" fill="#E8F1FC"/>
+<text x="1228.00" y="53.00" font-size="38" font-weight="700" fill="#436B9E"><tspan x="1228.00" font-family="Kalam">Workload</tspan></text>
+<text x="1228.00" y="94.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1228.00" font-family="Kalam">prompts, lengths</tspan></text>
+<path d="M 1208.0 75.0 Q 1190.00 75.00 1172.0 75.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1172.0 75.0 Q 1178.51 71.27 1185.0 67.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1172.0 75.0 Q 1178.51 78.73 1185.0 82.5" fill="none" stroke="#657079" stroke-width="4"/>
+<rect x="596.0" y="92.0" width="558.0" height="586.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="614.00" y="131.00" font-size="36" font-weight="700" fill="#252B31"><tspan x="614.00" font-family="Kalam">Components</tspan></text>
+<rect x="711.0" y="148.0" width="270.0" height="60.0" rx="5.4" fill="#EFEAF5"/>
+<text x="763.25" y="186.00" font-size="31" font-weight="700" fill="#6E5A8E"><tspan x="763.25" font-family="Kalam">Agent proxy</tspan></text>
+<rect x="606.0" y="332.0" width="110.0" height="184.0" rx="5.4" fill="#FFF1DA"/>
+<text x="616.92" y="373.00" font-size="31" font-weight="700" fill="#A2662D"><tspan x="616.92" font-family="Kalam">Router</tspan></text>
+<rect x="616.0" y="422.0" width="22.0" height="22.0" rx="1.8" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<rect x="646.0" y="422.0" width="22.0" height="22.0" rx="1.8" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<rect x="676.0" y="422.0" width="22.0" height="22.0" rx="1.8" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<rect x="746.0" y="262.0" width="200.0" height="150.0" rx="5.4" fill="#EAF4EF"/>
+<text x="760.00" y="293.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="760.00" font-family="Kalam">engine 0</tspan></text>
+<text x="760.00" y="336.00" font-size="28" font-weight="400" fill="#657079"><tspan x="760.00" font-family="Kalam">KV</tspan></text>
+<rect x="816.0" y="324.0" width="112.0" height="18.0" rx="3.6" fill="#FFFFFF"/>
+<rect x="816.0" y="324.0" width="70.0" height="18.0" rx="3.6" fill="#387F70"/>
+<rect x="760.0" y="362.0" width="150.0" height="9.0" rx="1.8" fill="#FFFFFF" stroke="#387F70" stroke-width="2"/>
+<rect x="760.0" y="377.0" width="110.0" height="9.0" rx="1.8" fill="#FFFFFF" stroke="#387F70" stroke-width="2"/>
+<rect x="760.0" y="392.0" width="130.0" height="9.0" rx="1.8" fill="#FFFFFF" stroke="#387F70" stroke-width="2"/>
+<rect x="746.0" y="437.0" width="200.0" height="150.0" rx="5.4" fill="#EAF4EF"/>
+<text x="760.00" y="468.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="760.00" font-family="Kalam">engine 1</tspan></text>
+<text x="760.00" y="511.00" font-size="28" font-weight="400" fill="#657079"><tspan x="760.00" font-family="Kalam">KV</tspan></text>
+<rect x="816.0" y="499.0" width="112.0" height="18.0" rx="3.6" fill="#FFFFFF"/>
+<rect x="816.0" y="499.0" width="40.0" height="18.0" rx="3.6" fill="#387F70"/>
+<rect x="760.0" y="537.0" width="120.0" height="9.0" rx="1.8" fill="#FFFFFF" stroke="#387F70" stroke-width="2"/>
+<rect x="760.0" y="552.0" width="160.0" height="9.0" rx="1.8" fill="#FFFFFF" stroke="#387F70" stroke-width="2"/>
+<rect x="760.0" y="567.0" width="90.0" height="9.0" rx="1.8" fill="#FFFFFF" stroke="#387F70" stroke-width="2"/>
+<rect x="986.0" y="332.0" width="158.0" height="184.0" rx="5.4" fill="#E8F1FC"/>
+<text x="1010.37" y="401.00" font-size="31" font-weight="700" fill="#436B9E"><tspan x="1010.37" font-family="Kalam">Training</tspan></text>
+<text x="1015.20" y="442.00" font-size="31" font-weight="700" fill="#436B9E"><tspan x="1015.20" font-family="Kalam">system</tspan></text>
+<path d="M 718.0 362.0 Q 731.00 362.00 744.0 362.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 744.0 362.0 Q 737.49 365.73 731.0 369.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 744.0 362.0 Q 737.49 358.27 731.0 354.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 948.0 362.0 Q 966.00 362.00 984.0 362.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 984.0 362.0 Q 977.49 365.73 971.0 369.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 984.0 362.0 Q 977.49 358.27 971.0 354.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 718.0 492.0 Q 731.00 492.00 744.0 492.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 744.0 492.0 Q 737.49 495.73 731.0 499.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 744.0 492.0 Q 737.49 488.27 731.0 484.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 948.0 492.0 Q 966.00 492.00 984.0 492.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 984.0 492.0 Q 977.49 495.73 971.0 499.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 984.0 492.0 Q 977.49 488.27 971.0 484.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 846.0 210.0 Q 845.68 235.00 846.0 260.0" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<path d="M 846.0 260.0 Q 842.27 253.49 838.5 247.0" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<path d="M 846.0 260.0 Q 849.73 253.49 853.5 247.0" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<path d="M 846.0 210.0 Q 849.73 216.51 853.5 223.0" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<path d="M 846.0 210.0 Q 842.27 216.51 838.5 223.0" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<polyline points="1065.0,518.0 1065.0,618.0 846.0,618.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 846.0 618.0 Q 846.00 603.50 846.0 589.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 846.0 589.0 Q 849.73 595.51 853.5 602.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 846.0 589.0 Q 842.27 595.51 838.5 602.0" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="746.00" y="648.00" font-size="28" font-weight="400" fill="#657079"><tspan x="746.00" font-family="Kalam">publish weights</tspan></text>
+<circle cx="661.0" cy="297.0" r="24.0" fill="#A2662D"/>
+<text x="645.52" y="300.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="645.52" font-family="SimRL Figure">L1</tspan></text>
+<circle cx="1065.0" cy="568.0" r="24.0" fill="#A2662D"/>
+<text x="1049.52" y="571.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1049.52" font-family="SimRL Figure">L2</tspan></text>
+<circle cx="1065.0" cy="297.0" r="24.0" fill="#A2662D"/>
+<text x="1049.52" y="300.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1049.52" font-family="SimRL Figure">L3</tspan></text>
+<rect x="1210.0" y="190.0" width="280.0" height="330.0" rx="8.1" fill="#FFF1DA"/>
+<text x="1228.00" y="233.00" font-size="38" font-weight="700" fill="#A2662D"><tspan x="1228.00" font-family="Kalam">Policy</tspan></text>
+<text x="1228.00" y="272.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1228.00" font-family="Kalam">12 presets</tspan></text>
+<circle cx="1250.0" cy="326.0" r="24.0" fill="#A2662D"/>
+<text x="1234.52" y="329.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1234.52" font-family="SimRL Figure">L1</tspan></text>
+<text x="1286.00" y="333.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="1286.00" font-family="Kalam">admit groups</tspan></text>
+<circle cx="1250.0" cy="392.0" r="24.0" fill="#A2662D"/>
+<text x="1234.52" y="395.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1234.52" font-family="SimRL Figure">L2</tspan></text>
+<text x="1286.00" y="399.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="1286.00" font-family="Kalam">cancel work</tspan></text>
+<circle cx="1250.0" cy="458.0" r="24.0" fill="#A2662D"/>
+<text x="1234.52" y="461.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1234.52" font-family="SimRL Figure">L3</tspan></text>
+<text x="1286.00" y="465.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="1286.00" font-family="Kalam">filter batch</tspan></text>
+<path d="M 1208.0 355.0 Q 1190.00 355.00 1172.0 355.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1172.0 355.0 Q 1178.51 351.27 1185.0 347.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1172.0 355.0 Q 1178.51 358.73 1185.0 362.5" fill="none" stroke="#657079" stroke-width="4"/>
+<rect x="336.0" y="92.0" width="220.0" height="586.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<circle cx="380.0" cy="140.0" r="28.0" fill="#FFFFFF" stroke="#387F70" stroke-width="4"/>
+<path d="M 380.0 140.0 Q 380.00 131.60 380.0 123.2" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 380.0 140.0 Q 386.30 142.80 392.6 145.6" fill="none" stroke="#387F70" stroke-width="4"/>
+<text x="354.00" y="210.00" font-size="31" font-weight="700" fill="#252B31"><tspan x="354.00" font-family="Kalam">one global</tspan></text>
+<text x="354.00" y="246.00" font-size="31" font-weight="700" fill="#252B31"><tspan x="354.00" font-family="Kalam">clock</tspan></text>
+<text x="354.00" y="289.00" font-size="29" font-weight="400" fill="#657079"><tspan x="354.00" font-family="Kalam">event queue</tspan></text>
+<rect x="350.0" y="318.0" width="192.0" height="72.0" rx="4.5" fill="#EAF4EF" stroke="#387F70" stroke-width="3"/>
+<text x="362.00" y="345.00" font-size="29" font-weight="700" fill="#387F70"><tspan x="362.00" font-family="Kalam">t = 6</tspan></text>
+<text x="362.00" y="376.00" font-size="28" font-weight="400" fill="#657079"><tspan x="362.00" font-family="Kalam">engine 1</tspan></text>
+<rect x="350.0" y="402.0" width="192.0" height="72.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="3"/>
+<text x="362.00" y="429.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="362.00" font-family="Kalam">t = 9</tspan></text>
+<text x="362.00" y="460.00" font-size="28" font-weight="400" fill="#657079"><tspan x="362.00" font-family="Kalam">engine 0</tspan></text>
+<rect x="350.0" y="486.0" width="192.0" height="72.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="3"/>
+<text x="362.00" y="513.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="362.00" font-family="Kalam">t = 13</tspan></text>
+<text x="362.00" y="544.00" font-size="28" font-weight="400" fill="#657079"><tspan x="362.00" font-family="Kalam">training</tspan></text>
+<rect x="350.0" y="570.0" width="192.0" height="72.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="3"/>
+<text x="362.00" y="597.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="362.00" font-family="Kalam">t = 16</tspan></text>
+<text x="362.00" y="630.00" font-size="28" font-weight="400" fill="#657079"><tspan x="362.00" font-family="Kalam">tool call</tspan></text>
+<path d="M 558.0 380.0 Q 576.00 380.00 594.0 380.0" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 594.0 380.0 Q 587.49 383.73 581.0 387.5" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 594.0 380.0 Q 587.49 376.27 581.0 372.5" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 558.0 380.0 Q 564.51 376.27 571.0 372.5" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 558.0 380.0 Q 564.51 383.73 571.0 387.5" fill="none" stroke="#387F70" stroke-width="4"/>
+<rect x="1210.0" y="570.0" width="280.0" height="120.0" rx="8.1" fill="#EFF1F3"/>
+<text x="1228.00" y="613.00" font-size="38" font-weight="700" fill="#252B31"><tspan x="1228.00" font-family="Kalam">Analyze</tspan></text>
+<text x="1228.00" y="654.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1228.00" font-family="Kalam">logs, plots</tspan></text>
+<path d="M 1172.0 630.0 Q 1190.00 630.00 1208.0 630.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1208.0 630.0 Q 1201.49 633.73 1195.0 637.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1208.0 630.0 Q 1201.49 626.27 1195.0 622.5" fill="none" stroke="#657079" stroke-width="4"/>
+</svg>

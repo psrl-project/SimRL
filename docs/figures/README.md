@@ -11,7 +11,8 @@ an embed and its source cannot drift apart.
 
 | Script | Draws |
 |---|---|
-| `draw_architecture.py` | the three-stage pipeline |
+| `draw_layers.py` | the four-layer pipeline |
+| `draw_system_map.py` | one clock, one queue, three kinds of participant |
 | `draw_capabilities.py` | the four things you can do with SimRL |
 
 ## Style and fonts

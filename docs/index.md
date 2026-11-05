@@ -54,7 +54,7 @@ SimRL answers without running the job.
 
 A run is three stages, each with one job.
 
-:::{image} /_static/img/simrl-architecture-plain.png
+:::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built
 :width: 100%
 :align: center
