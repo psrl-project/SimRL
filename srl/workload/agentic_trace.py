@@ -45,11 +45,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, ToolTurn
 
 from .._logging import srl_logger
+from .stats import summary_stats
 
 
 def _read_jsonl(path: str | Path) -> list[dict[str, Any]]:
@@ -243,25 +242,6 @@ def parse_batch_rollout(rollout_jsonl_path: str | Path, session_turns_dir: str |
     return groups
 
 
-def _stats(values: list[float], n_bins: int = 20) -> dict[str, Any]:
-    """Summary statistics and a histogram, empty-safe for an empty series."""
-    if not values:
-        return {}
-    array = np.asarray(values, dtype=np.float64)
-    counts, bin_edges = np.histogram(array, bins=n_bins)
-    return {
-        "mean": float(array.mean()),
-        "median": float(np.median(array)),
-        "p95": float(np.percentile(array, 95)),
-        "min": float(array.min()),
-        "max": float(array.max()),
-        "histogram": {
-            "bin_edges": [float(edge) for edge in bin_edges],
-            "counts": [int(count) for count in counts],
-        },
-    }
-
-
 def compute_agentic_stats(groups: list[AgenticGroup], n_bins: int = 20) -> dict[str, Any]:
     """
     Summarize turn counts and per-turn fields across an agentic group set.
@@ -284,8 +264,8 @@ def compute_agentic_stats(groups: list[AgenticGroup], n_bins: int = 20) -> dict[
     return {
         "n_groups": len(groups),
         "n_trajectories": len(trajectories),
-        "turns_per_trajectory": _stats(turn_counts, n_bins=n_bins),
-        "tool_tokens": _stats(tool_tokens, n_bins=n_bins),
-        "tool_latency": _stats(tool_latency, n_bins=n_bins),
-        "next_gen_len": _stats(next_gen_len, n_bins=n_bins),
+        "turns_per_trajectory": summary_stats(turn_counts, n_bins=n_bins, empty_ok=True),
+        "tool_tokens": summary_stats(tool_tokens, n_bins=n_bins, empty_ok=True),
+        "tool_latency": summary_stats(tool_latency, n_bins=n_bins, empty_ok=True),
+        "next_gen_len": summary_stats(next_gen_len, n_bins=n_bins, empty_ok=True),
     }

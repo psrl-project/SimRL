@@ -14,12 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+from .stats import summary_stats
 
 
 def compute_length_stats(lengths: list[int], n_bins: int = 20) -> dict[str, Any]:
-    """
-    Compute summary statistics and a histogram for a list of lengths.
+    """Compute summary statistics and a histogram for a list of lengths.
 
     Args:
         lengths (list[int]): Token lengths to summarize.
@@ -29,19 +28,7 @@ def compute_length_stats(lengths: list[int], n_bins: int = 20) -> dict[str, Any]
         dict[str, Any]: `mean`, `median`, `p95`, `min`, `max`, and a
         `histogram` with `bin_edges`/`counts`.
     """
-    array = np.asarray(lengths, dtype=np.int64)
-    counts, bin_edges = np.histogram(array, bins=n_bins)
-    return {
-        "mean": float(array.mean()),
-        "median": float(np.median(array)),
-        "p95": float(np.percentile(array, 95)),
-        "min": int(array.min()),
-        "max": int(array.max()),
-        "histogram": {
-            "bin_edges": [float(edge) for edge in bin_edges],
-            "counts": [int(count) for count in counts],
-        },
-    }
+    return summary_stats(lengths, n_bins=n_bins, integral_bounds=True)
 
 
 @dataclass(frozen=True)
