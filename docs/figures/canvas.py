@@ -103,32 +103,6 @@ def _escape(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-class _Gate:
-    """Forwards drawing calls to an ImageDraw only while `on`. Measurement always works."""
-
-    _MEASURE = ("textlength", "textbbox", "textsize")
-
-    def __init__(self, real):
-        self._real = real
-        self.on = True
-
-    def __getattr__(self, name):
-        attr = getattr(self._real, name)
-        if self.on or name in self._MEASURE:
-            return attr
-        return lambda *a, **k: None
-
-
-class _GateList(list):
-    """A list whose `append` is dropped while `on` is False (SVG element sink)."""
-
-    on = True
-
-    def append(self, item):
-        if self.on:
-            super().append(item)
-
-
 class Canvas:
     # PIL draws lines and rounded rects aliased. Rendering at this multiple and
     # downsampling with LANCZOS in save() is what actually antialiases them.
@@ -137,7 +111,7 @@ class Canvas:
     PNG_SCALE = 3
     MARGIN = 60
 
-    def __init__(self, name, w, h, title, out_dir, bg=BG, only=None):
+    def __init__(self, name, w, h, title, out_dir):
         self.name, self.w, self.h, self.title = name, w, h, title
         self.out_dir = out_dir
         # How far down the content reaches. `footer` checks it so a chart or a
@@ -146,10 +120,8 @@ class Canvas:
         font_base = font_relative(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         s = self.SUPERSAMPLE
-        self.bg, self.only = bg, only
-        self.im = Image.new("RGB", (w * s, h * s), bg)
-        self._gate = _Gate(ImageDraw.Draw(self.im))
-        self.d = self._gate
+        self.im = Image.new("RGB", (w * s, h * s), BG)
+        self.d = ImageDraw.Draw(self.im)
         css = []
         for family in (LATIN, CJK):
             for weight, bold in ((400, False), (700, True)):
@@ -162,15 +134,8 @@ class Canvas:
             f'<svg {SVG_NAMESPACES} width="{w}" height="{h}" '
             f'viewBox="0 0 {w} {h}" role="img"><title>{_escape(title)}</title>',
             f'<style>{"".join(css)}</style>',
-            f'<rect width="{w}" height="{h}" fill="{bg}"/>',
+            f'<rect width="{w}" height="{h}" fill="{BG}"/>',
         ]
-        self.svg = _GateList(self.svg)
-
-    def layer(self, k):
-        """Start animation layer `k`. When `only` is set, only that layer is drawn."""
-        on = self.only is None or self.only == k
-        self._gate.on = on
-        self.svg.on = on
 
     # ------------------------------------------------------------------ shapes
 
@@ -490,8 +455,6 @@ class Canvas:
         import io
 
         self._content_bottom = max(self._content_bottom, y + h)
-        if not self._gate.on:
-            return
 
         s = self.SUPERSAMPLE
         scaled = im.convert("RGB").resize((round(w * s), round(h * s)), Image.LANCZOS)
@@ -512,7 +475,7 @@ class Canvas:
 
         fig.set_size_inches(w / 100, h / 100)
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=100 * self.SUPERSAMPLE, facecolor=self.bg)
+        fig.savefig(buf, format="png", dpi=100 * self.SUPERSAMPLE, facecolor=BG)
         buf.seek(0)
         self.paste(Image.open(buf), x, y, w, h)
 

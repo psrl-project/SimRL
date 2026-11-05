@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1500" height="700" viewBox="0 0 1500 700" role="img"><title>The SimRL system map</title>
 <style>@font-face{font-family:"Kalam";src:url("../docs/figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../docs/figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../docs/figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../docs/figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
-<rect width="1500" height="700" fill="#ffffff"/>
+<rect width="1500" height="700" fill="#FFFFFF"/>
 <rect x="10.0" y="10.0" width="272.0" height="330.0" rx="8.1" fill="#E8F1FC"/>
 <text x="28.00" y="53.00" font-size="38" font-weight="700" fill="#436B9E"><tspan x="28.00" font-family="Kalam">Profilers</tspan></text>
 <text x="28.00" y="94.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">the only stage</tspan></text>
@@ -92,7 +92,7 @@
 <text x="1049.52" y="300.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1049.52" font-family="SimRL Figure">L3</tspan></text>
 <rect x="1210.0" y="190.0" width="280.0" height="330.0" rx="8.1" fill="#FFF1DA"/>
 <text x="1228.00" y="233.00" font-size="38" font-weight="700" fill="#A2662D"><tspan x="1228.00" font-family="Kalam">Policy</tspan></text>
-<text x="1228.00" y="272.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1228.00" font-family="Kalam">12 presets</tspan></text>
+<text x="1228.00" y="274.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1228.00" font-family="Kalam">typed presets</tspan></text>
 <circle cx="1250.0" cy="326.0" r="24.0" fill="#A2662D"/>
 <text x="1234.52" y="329.00" font-size="27" font-weight="700" fill="#FFFFFF"><tspan x="1234.52" font-family="SimRL Figure">L1</tspan></text>
 <text x="1286.00" y="333.00" font-size="29" font-weight="700" fill="#252B31"><tspan x="1286.00" font-family="Kalam">admit groups</tspan></text>

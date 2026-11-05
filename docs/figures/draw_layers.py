@@ -28,11 +28,9 @@ def band_y(i):
     return 6 + i * (BAND_H + GAP)
 
 
-def draw(out_dir, only=None, bg="#ffffff"):
-    c = Canvas("simrl-layers", W, H, "How SimRL is built",
-               out_dir=out_dir, bg=bg, only=only)
+def draw(out_dir):
+    c = Canvas("simrl-layers", W, H, "How SimRL is built", out_dir=out_dir)
     for i, (name, where, color, pale, cards) in enumerate(LAYERS):
-        c.layer(i)
         y = band_y(i)
         c.rect(10, y, W - 20, BAND_H, fill=pale, radius=18, outline=False)
         c.text(36, y + 22, name, 44, color, bold=True)
@@ -45,7 +43,6 @@ def draw(out_dir, only=None, bg="#ffffff"):
             c.rect(x, y + 14, cw, BAND_H - 28, fill="#ffffff", radius=12)
             c.text(x + 18, y + 24, title, 33, color, bold=True, maxw=cw - 30)
             c.text(x + 18, y + 72, sub, 28, MUTED, maxw=cw - 30)
-    c.layer(4)
     for i, label in enumerate(LINKS):
         y0 = band_y(i) + BAND_H
         y1 = band_y(i + 1)

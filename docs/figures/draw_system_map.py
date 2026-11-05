@@ -45,8 +45,8 @@ def clock_icon(c, cx, cy, r):
     c.line(cx, cy, cx + r * 0.45, cy + r * 0.2, TEAL, 4)
 
 
-def hook(c, cx, cy, label, r=24):
-    c.circle(cx, cy, r, GOLD)
+def hook(c, cx, cy, label):
+    c.circle(cx, cy, 24, GOLD)
     c.text_center(cx, cy - 16, label, 27, WHITE, bold=True, cjk=True)
 
 
@@ -60,43 +60,28 @@ def engine(c, x, y, k, kv, bars):
         c.rect(x + 14, y + 100 + i * 15, bw, 9, fill=WHITE, radius=4, stroke=TEAL, width=2)
 
 
-def draw(out_dir, only=None, bg="#ffffff"):
-    c = Canvas("simrl-system-map", W, H, "The SimRL system map",
-               out_dir=out_dir, bg=bg, only=only)
+def draw(out_dir):
+    c = Canvas("simrl-system-map", W, H, "The SimRL system map", out_dir=out_dir)
 
-    c.layer(0)
-    x, y, w, h = PROF
+    x, _, w, _ = PROF
     ty = header(c, PROF, "Profilers", ["the only stage", "that needs GPUs"], BLUE, PALE_BLUE)
     chips(c, x + 12, ty + 6, w - 24, ["Kernel shapes", "vLLM server", "Megatron, FSDP"], BLUE)
 
-    # 1: the arrow from the profilers, before the cost models themselves
-    c.layer(1)
     cxl = (LX0 + LX1) / 2
     c.arrow(cxl, PROF[1] + PROF[3] + 2, cxl, COST[1] - 2, MUTED, 4)
 
-    # 2: cost models
-    c.layer(2)
-    x, y, w, h = COST
+    x, _, w, _ = COST
     ty = header(c, COST, "Cost models", ["fitted on profiles"], GOLD, PALE_GOLD)
     chips(c, x + 12, ty + 6, w - 24, ["Kernel latency", "Prefill, decode", "Time, memory"], GOLD)
 
-    # 3: the simulator frame alone
-    c.layer(3)
     c.rect(SX0, SY0, SX1 - SX0, SY1 - SY0, fill=PALE_TEAL, radius=20, stroke=TEAL, width=4)
     c.text(SX0 + 20, SY0 + 14, "Simulator", 44, TEAL, bold=True)
 
-    # 4: the arrow from the cost models into it
-    c.layer(4)
     c.arrow(LX1 + 2, COST[1] + COST[3] / 2, SX0 - 2, COST[1] + COST[3] / 2, MUTED, 4)
 
-    # 5: workload, then 6: its arrow in
-    c.layer(5)
     header(c, WORK, "Workload", ["prompts, lengths"], BLUE, PALE_BLUE)
-    c.layer(6)
     c.arrow(RX0 - 2, WORK[1] + WORK[3] / 2, SX1 + 2, WORK[1] + WORK[3] / 2, MUTED, 4)
 
-    # 7: the components, as boxes only
-    c.layer(7)
     x, y, w, h = COMP
     c.rect(x, y, w, h, fill=WHITE, radius=16)
     c.text(x + 18, y + 12, "Components", 36, INK, bold=True)
@@ -112,8 +97,6 @@ def draw(out_dir, only=None, bg="#ffffff"):
     c.box_text(x + 390, y + 276, 158, 50, "Training", 31, BLUE, bold=True)
     c.box_text(x + 390, y + 318, 158, 50, "system", 31, BLUE, bold=True)
 
-    # 8: every arrow inside the components, and the three hook marks
-    c.layer(8)
     cx, cy, _, _ = COMP
     for yy in (270, 400):
         c.arrow(cx + 122, cy + yy, cx + 148, cy + yy, MUTED, 4)
@@ -126,18 +109,14 @@ def draw(out_dir, only=None, bg="#ffffff"):
     hook(c, cx + 469, cy + 476, "L2")
     hook(c, cx + 469, cy + 205, "L3")
 
-    # 9: the policy module and its arrow into the simulator, whose rows name the L1 to L3 hook marks
-    c.layer(9)
-    x, y, w, h = POLICY
-    ty = header(c, POLICY, "Policy", ["12 presets"], GOLD, PALE_GOLD)
+    x, _, w, _ = POLICY
+    ty = header(c, POLICY, "Policy", ["typed presets"], GOLD, PALE_GOLD)
     for k, (tag, word) in enumerate((("L1", "admit groups"), ("L2", "cancel work"), ("L3", "filter batch"))):
         ry = ty + 14 + k * 66
         hook(c, x + 40, ry + 24, tag)
         c.text(x + 76, ry + 8, word, 29, INK, bold=True, maxw=w - 88)
     c.arrow(RX0 - 2, POLICY[1] + POLICY[3] / 2, SX1 + 2, POLICY[1] + POLICY[3] / 2, MUTED, 4)
 
-    # 10: the clock and its queue
-    c.layer(10)
     x, y, w, h = CLOCK
     c.rect(x, y, w, h, fill=WHITE, radius=16)
     clock_icon(c, x + 44, y + 48, 28)
@@ -154,8 +133,6 @@ def draw(out_dir, only=None, bg="#ffffff"):
         c.text(x + 26, ry + 38, who, 28, MUTED)
     c.arrow_both(CLOCK[0] + CLOCK[2] + 2, 380, COMP[0] - 2, 380, TEAL, 4)
 
-    # 11: analyze, and the arrow that feeds it
-    c.layer(11)
     header(c, ANALYZE, "Analyze", ["logs, plots"], INK, PALE_GRAY)
     c.arrow(SX1 + 2, ANALYZE[1] + ANALYZE[3] / 2, RX0 - 2, ANALYZE[1] + ANALYZE[3] / 2, MUTED, 4)
     return c

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1500" height="700" viewBox="0 0 1500 700" role="img"><title>How SimRL is built</title>
 <style>@font-face{font-family:"Kalam";src:url("../docs/figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../docs/figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../docs/figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../docs/figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
-<rect width="1500" height="700" fill="#ffffff"/>
+<rect width="1500" height="700" fill="#FFFFFF"/>
 <rect x="10.0" y="6.0" width="1480.0" height="136.0" rx="8.1" fill="#E8F1FC"/>
 <text x="36.00" y="63.00" font-size="44" font-weight="700" fill="#436B9E"><tspan x="36.00" font-family="Kalam">Profile</tspan></text>
 <text x="38.00" y="113.00" font-size="30" font-weight="700" fill="#436B9E"><tspan x="38.00" font-family="Kalam">on GPUs</tspan></text>
