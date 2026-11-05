@@ -504,6 +504,10 @@ DEMO = REPO / "docs" / "_static" / "img" / "replay"
 
 `COMMIT` 保持原值。它是 trace 里记录的 commit，不是当前 HEAD。
 
+`_install_extension` 里那行 `"source": str(BUILT_EXTENSION)` 改成
+`"source": str(BUILT_EXTENSION.relative_to(SIMRL))`，并把四份 trace 里已经写进去的绝对路径
+换成同一个相对路径。仓库是公开的，四份 trace 会随文档一起提交，本机路径不能留在里面。
+
 - [ ] **Step 3: 让回放帧用 2 倍导出，并让子类也走字形检查**
 
 `canvas.py` 的默认 `PNG_SCALE` 是 3，回放帧是 2 倍导出的。在
@@ -538,6 +542,14 @@ cp $SIMRL_BLOG/SimRL_ppt/figures/demo/*.png \
    $SIMRL_BLOG/SimRL_ppt/figures/demo/*.svg docs/_static/img/replay/
 git add docs/figures/replay docs/_static/img/replay
 git commit -m "docs(figures): vendor the replay renderer and its traces"
+```
+
+先确认这些 PNG 真的被跟踪了。`.gitignore` 里的 `**/*.png` 会把 `docs/_static/img/replay/`
+一起忽略，已有的 `!assets/*.png` 只匹配直接子文件。没有例外规则时 `git add` 会静默跳过全部
+22 张 PNG，后面每一步 `git status` 检查都会空跑。在 `.gitignore` 里加：
+
+```gitignore
+!docs/_static/img/replay/*.png
 ```
 
 参照帧是幻灯片目录里那一份。把完整文楷临时换进字体目录，重画一次。渲染器本身搬得忠实的标志
