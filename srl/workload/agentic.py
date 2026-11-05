@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .trace_io import iter_trace_records, write_jsonl_trace
+
 
 @dataclass(frozen=True)
 class ToolTurn:
@@ -144,7 +146,7 @@ class AgenticWorkload:
         return self._requests[index % len(self._requests)]
 
 
-def _turn_to_dict(turn: ToolTurn) -> dict[str, Any]:
+def turn_to_dict(turn: ToolTurn) -> dict[str, Any]:
     return {
         "tool_tokens": turn.tool_tokens,
         "tool_latency": turn.tool_latency,
@@ -152,11 +154,41 @@ def _turn_to_dict(turn: ToolTurn) -> dict[str, Any]:
     }
 
 
-def _trajectory_to_dict(trajectory: AgenticTrajectory) -> dict[str, Any]:
+def trajectory_to_dict(trajectory: AgenticTrajectory) -> dict[str, Any]:
     return {
         "first_gen_len": trajectory.first_gen_len,
-        "turns": [_turn_to_dict(turn) for turn in trajectory.turns],
+        "turns": [turn_to_dict(turn) for turn in trajectory.turns],
     }
+
+
+def trajectory_from_dict(value: dict[str, Any]) -> AgenticTrajectory:
+    return AgenticTrajectory(
+        first_gen_len=int(value["first_gen_len"]),
+        turns=tuple(
+            ToolTurn(
+                tool_tokens=int(turn["tool_tokens"]),
+                tool_latency=float(turn["tool_latency"]),
+                next_gen_len=int(turn["next_gen_len"]),
+            )
+            for turn in value["turns"]
+        ),
+    )
+
+
+def group_to_dict(group: AgenticGroup) -> dict[str, Any]:
+    return {
+        "group_id": group.group_id,
+        "prompt_len": group.prompt_len,
+        "trajectories": [trajectory_to_dict(trajectory) for trajectory in group.trajectories],
+    }
+
+
+def group_from_dict(value: dict[str, Any]) -> AgenticGroup:
+    return AgenticGroup(
+        group_id=int(value["group_id"]),
+        prompt_len=int(value["prompt_len"]),
+        trajectories=tuple(trajectory_from_dict(item) for item in value["trajectories"]),
+    )
 
 
 def write_agentic_trace(
@@ -184,29 +216,12 @@ def write_agentic_trace(
         )
 
     output = Path(output_path)
-    output.parent.mkdir(parents=True, exist_ok=True)
     header = {
-        "_meta": True,
         "n_groups": len(groups),
         "group_size": group_size,
         **metadata,
     }
-    with output.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps(header) + "\n")
-        for group in groups:
-            fh.write(
-                json.dumps(
-                    {
-                        "group_id": group.group_id,
-                        "prompt_len": group.prompt_len,
-                        "trajectories": [
-                            _trajectory_to_dict(t) for t in group.trajectories
-                        ],
-                    }
-                )
-                + "\n"
-            )
-    return output
+    return write_jsonl_trace(output, header, (group_to_dict(group) for group in groups))
 
 
 def read_agentic_trace(path: str | Path, n_groups: int = 0) -> list[AgenticGroup]:
@@ -221,35 +236,10 @@ def read_agentic_trace(path: str | Path, n_groups: int = 0) -> list[AgenticGroup
         list[AgenticGroup]: Groups in file order.
     """
     groups: list[AgenticGroup] = []
-    with Path(path).open(encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
-            if "trajectories" not in record:
-                continue
-            trajectories = tuple(
-                AgenticTrajectory(
-                    first_gen_len=int(t["first_gen_len"]),
-                    turns=tuple(
-                        ToolTurn(
-                            tool_tokens=int(turn["tool_tokens"]),
-                            tool_latency=float(turn["tool_latency"]),
-                            next_gen_len=int(turn["next_gen_len"]),
-                        )
-                        for turn in t["turns"]
-                    ),
-                )
-                for t in record["trajectories"]
-            )
-            groups.append(
-                AgenticGroup(
-                    group_id=int(record["group_id"]),
-                    prompt_len=int(record["prompt_len"]),
-                    trajectories=trajectories,
-                )
-            )
-            if n_groups and len(groups) >= n_groups:
-                break
+    for record in iter_trace_records(path):
+        if "trajectories" not in record:
+            continue
+        groups.append(group_from_dict(record))
+        if n_groups and len(groups) >= n_groups:
+            break
     return groups

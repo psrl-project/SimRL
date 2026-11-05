@@ -43,7 +43,8 @@ from typing import Any, Literal, TypeAlias
 
 import numpy as np
 
-from .trace import RequestGroup
+from .trace import RequestGroup, group_from_dict, group_to_dict
+
 
 AxisMode: TypeAlias = Literal["exact", "fit"]
 
@@ -414,10 +415,7 @@ class WorkloadFit:
             "group_mode": self.group_mode,
             "group_size": self.group_size,
             "max_output_tokens": self.max_output_tokens,
-            "real_groups": [
-                {"group_id": g.group_id, "prompt_len": g.prompt_len, "output_lens": list(g.output_lens)}
-                for g in self.real_groups
-            ],
+            "real_groups": [group_to_dict(g) for g in self.real_groups],
             "prompt_family": self.prompt_family.to_dict() if self.prompt_family is not None else None,
             "regression_a": self.regression_a,
             "regression_b": self.regression_b,
@@ -456,14 +454,7 @@ class WorkloadFit:
             group_mode=value["group_mode"],
             group_size=int(value["group_size"]),
             max_output_tokens=int(value["max_output_tokens"]),
-            real_groups=tuple(
-                RequestGroup(
-                    group_id=int(g["group_id"]),
-                    prompt_len=int(g["prompt_len"]),
-                    output_lens=tuple(int(v) for v in g["output_lens"]),
-                )
-                for g in value["real_groups"]
-            ),
+            real_groups=tuple(group_from_dict(g) for g in value["real_groups"]),
             prompt_family=_ContinuousFit.from_dict(prompt_family) if prompt_family is not None else None,
             regression_a=value.get("regression_a"),
             regression_b=value.get("regression_b"),

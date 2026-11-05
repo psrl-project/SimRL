@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .stats import summary_stats
+from .trace_io import iter_trace_records, write_jsonl_trace
 
 
 def compute_length_stats(lengths: list[int], n_bins: int = 20) -> dict[str, Any]:
@@ -43,6 +44,25 @@ class RequestGroup:
     group_id: int
     prompt_len: int
     output_lens: tuple[int, ...]
+
+
+def group_to_dict(group: RequestGroup) -> dict[str, Any]:
+    """Convert one group to its JSONL record."""
+    return {
+        "group_id": group.group_id,
+        "prompt_len": group.prompt_len,
+        "output_lens": list(group.output_lens),
+    }
+
+
+def group_from_dict(record: dict[str, Any]) -> RequestGroup:
+    """Build one group from its JSONL record."""
+    return RequestGroup(
+        group_id=int(record["group_id"]),
+        prompt_len=int(record["prompt_len"]),
+        output_lens=tuple(int(value) for value in record["output_lens"]),
+    )
+
 
 
 def compute_group_stats(
@@ -109,7 +129,6 @@ def write_group_trace(
         )
 
     output = Path(output_path)
-    output.parent.mkdir(parents=True, exist_ok=True)
     max_output_tokens = int(metadata.get("max_output_tokens", 0))
     if max_output_tokens < 1:
         raise ValueError(
@@ -118,26 +137,12 @@ def write_group_trace(
             f"{metadata.get('max_output_tokens')!r}."
         )
     header = {
-        "_meta": True,
         "n_groups": len(groups),
         "group_size": group_size,
         "stats": compute_group_stats(groups, max_output_tokens, n_bins=n_bins),
         **metadata,
     }
-    with output.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps(header) + "\n")
-        for group in groups:
-            fh.write(
-                json.dumps(
-                    {
-                        "group_id": group.group_id,
-                        "prompt_len": group.prompt_len,
-                        "output_lens": list(group.output_lens),
-                    }
-                )
-                + "\n"
-            )
-    return output
+    return write_jsonl_trace(output, header, (group_to_dict(group) for group in groups))
 
 
 def read_group_trace(path: str | Path, n_groups: int = 0) -> list[RequestGroup]:
@@ -152,21 +157,10 @@ def read_group_trace(path: str | Path, n_groups: int = 0) -> list[RequestGroup]:
         list[RequestGroup]: Groups in file order.
     """
     groups: list[RequestGroup] = []
-    with Path(path).open(encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
-            if "output_lens" not in record:
-                continue
-            groups.append(
-                RequestGroup(
-                    group_id=int(record["group_id"]),
-                    prompt_len=int(record["prompt_len"]),
-                    output_lens=tuple(int(v) for v in record["output_lens"]),
-                )
-            )
-            if n_groups and len(groups) >= n_groups:
-                break
+    for record in iter_trace_records(path):
+        if "output_lens" not in record:
+            continue
+        groups.append(group_from_dict(record))
+        if n_groups and len(groups) >= n_groups:
+            break
     return groups

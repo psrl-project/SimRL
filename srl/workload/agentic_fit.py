@@ -82,7 +82,14 @@ from typing import Any, Literal, TypeAlias
 
 import numpy as np
 
-from .agentic import AgenticGroup, AgenticTrajectory, ToolTurn, _trajectory_to_dict
+from .agentic import (
+    AgenticGroup,
+    AgenticTrajectory,
+    ToolTurn,
+    group_from_dict,
+    group_to_dict,
+    trajectory_to_dict,
+)
 from .fit import (
     AxisMode,
     _capped_fraction,
@@ -372,28 +379,6 @@ def _validate_agentic_groups(groups: list[AgenticGroup]) -> int:
             f"got {offending}."
         )
     return group_size
-
-
-def _trajectory_from_dict(value: dict[str, Any]) -> AgenticTrajectory:
-    return AgenticTrajectory(
-        first_gen_len=int(value["first_gen_len"]),
-        turns=tuple(
-            ToolTurn(
-                tool_tokens=int(turn["tool_tokens"]),
-                tool_latency=float(turn["tool_latency"]),
-                next_gen_len=int(turn["next_gen_len"]),
-            )
-            for turn in value["turns"]
-        ),
-    )
-
-
-def _group_from_dict(value: dict[str, Any]) -> AgenticGroup:
-    return AgenticGroup(
-        group_id=int(value["group_id"]),
-        prompt_len=int(value["prompt_len"]),
-        trajectories=tuple(_trajectory_from_dict(t) for t in value["trajectories"]),
-    )
 
 
 @dataclass(frozen=True)
@@ -713,14 +698,7 @@ class AgenticWorkloadFit:
             "tool_tokens_mode": self.tool_tokens_mode,
             "tool_latency_mode": self.tool_latency_mode,
             "group_size": self.group_size,
-            "real_groups": [
-                {
-                    "group_id": g.group_id,
-                    "prompt_len": g.prompt_len,
-                    "trajectories": [_trajectory_to_dict(t) for t in g.trajectories],
-                }
-                for g in self.real_groups
-            ],
+            "real_groups": [group_to_dict(g) for g in self.real_groups],
             "prompt_family": self.prompt_family.to_dict() if self.prompt_family is not None else None,
             "turn_count_fit": self.turn_count_fit.to_dict() if self.turn_count_fit is not None else None,
             "next_gen_len_fit": self.next_gen_len_fit.to_dict() if self.next_gen_len_fit is not None else None,
@@ -763,7 +741,7 @@ class AgenticWorkloadFit:
             tool_tokens_mode=value["tool_tokens_mode"],
             tool_latency_mode=value["tool_latency_mode"],
             group_size=int(value["group_size"]),
-            real_groups=tuple(_group_from_dict(g) for g in value["real_groups"]),
+            real_groups=tuple(group_from_dict(g) for g in value["real_groups"]),
             prompt_family=_ContinuousFit.from_dict(prompt_family) if prompt_family is not None else None,
             turn_count_fit=_AxisFit.from_dict(turn_count_fit) if turn_count_fit is not None else None,
             next_gen_len_fit=_AxisFit.from_dict(next_gen_len_fit) if next_gen_len_fit is not None else None,
