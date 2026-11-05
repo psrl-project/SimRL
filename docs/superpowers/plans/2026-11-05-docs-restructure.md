@@ -498,7 +498,7 @@ DEMO = REPO / "docs" / "_static" / "img" / "replay"
 
 `COMMIT` 保持原值。它是 trace 里记录的 commit，不是当前 HEAD。
 
-- [ ] **Step 3: 让回放帧用 2 倍导出**
+- [ ] **Step 3: 让回放帧用 2 倍导出，并让子类也走字形检查**
 
 `canvas.py` 的默认 `PNG_SCALE` 是 3，回放帧是 2 倍导出的。在
 `docs/figures/replay/anim_common.py` 的 `class SlideCanvas(Canvas):` 里加一行：
@@ -507,56 +507,90 @@ DEMO = REPO / "docs" / "_static" / "img" / "replay"
     PNG_SCALE = 2
 ```
 
+`SlideCanvas` 重写了 `text()`，用来把含数字的 token 交给 CJK 字体族。它绕过了基类的字形
+覆盖检查，而 CJK 槽位只是一个 ASCII 加箭头的子集，缺字时会静默画成空白。把重写后的
+`text()` 开头那句 `runs = self._runs(s, cjk)` 换成：
+
+```python
+        runs = self._checked_runs(s, bold, cjk)
+```
+
+`_checked_runs` 是 Task 1 在 `Canvas` 上加的方法，签名 `(self, s, bold, cjk)`，对每个 run
+逐个字符查 cmap，缺失就抛 `ValueError` 并指出字符、码位与字体文件。
+
 - [ ] **Step 4: 去掉 `frames.json`**
 
 `frames.json` 是幻灯片构建器用来数帧数的，仓库里没有消费者。删除
 `docs/figures/replay/render_demo.py` 里的 `write_frame_count` 函数，以及调用它的两处
 `write_frame_count(...)`。
 
-- [ ] **Step 5: 先提交一份参照帧**
-
-把幻灯片目录里已渲染的帧拷进来，作为 Step 6 的比对基准：
+- [ ] **Step 5: 先提交参照帧，并用完整字体证明搬运忠实**
 
 ```bash
 mkdir -p docs/_static/img/replay
 cp $SIMRL_BLOG/SimRL_ppt/figures/demo/*.png \
-   $SIMRL_BLOG/SimRL_ppt/figures/demo/*.svg \
-   docs/_static/img/replay/
+   $SIMRL_BLOG/SimRL_ppt/figures/demo/*.svg docs/_static/img/replay/
 git add docs/figures/replay docs/_static/img/replay
 git commit -m "docs(figures): vendor the replay renderer and its traces"
 ```
 
-- [ ] **Step 6: 重新渲染并比对**
+参照帧是幻灯片目录里那一份。把完整文楷临时换进字体目录，重画一次。渲染器本身搬得忠实的标志
+是 22 张 PNG 逐像素一致：
 
 ```bash
-cd docs/figures/replay && python render_demo.py
-cd ../../.. && git status --short docs/_static/img/replay
+cp docs/figures/fonts/WenKai-Arrow.ttf /tmp/WenKai-Arrow.keep
+cp $SIMRL_BLOG/SimRL_ppt/scripts/fonts/LXGWWenKai-Regular.ttf docs/figures/fonts/WenKai-Arrow.ttf
+cd docs/figures/replay && python render_demo.py && cd ../../..
+git status --short docs/_static/img/replay
 ```
 
-期望：`git status` 只列出 `manifest.json`（它的 `trace` 字段记录了旧路径），22 张
-PNG 与 22 个 SVG 都不在列表里。
+期望：PNG 一张都不在列表里。SVG 会全部出现，因为字体 family 名和相对路径都变了，这是预期的。
 
-若有 PNG 出现在列表里，用像素比对确认差异：
+若有 PNG 出现，说明渲染器没搬对，停下报告，不要继续。
+
+恢复子集：
+
+```bash
+cp /tmp/WenKai-Arrow.keep docs/figures/fonts/WenKai-Arrow.ttf
+```
+
+- [ ] **Step 6: 用子集重画，接受箭头处的抗锯齿差异**
+
+```bash
+cd docs/figures/replay && python render_demo.py && cd ../../..
+git status --short docs/_static/img/replay
+```
+
+期望：14 张含箭头的 PNG 出现。原因是 FreeType 会给完整字体里的 `←↑→↓` 自动 hint，而对任何
+子集都不做。这四种字形之外，其余 94 个 ASCII 字形逐像素一致。这个差异无法靠调整字符集消除，
+换了 14 种子集都一样。
+
+确认差异只落在箭头处：
 
 ```bash
 python - <<'EOF'
-import subprocess, numpy as np
+import subprocess, io, numpy as np
 from PIL import Image
-import io
-files = subprocess.run(["git", "diff", "--name-only", "--", "docs/_static/img/replay"],
+files = subprocess.run(["git", "status", "--porcelain", "--", "docs/_static/img/replay"],
                        capture_output=True, text=True).stdout.split()
-for f in files:
-    if not f.endswith(".png"):
-        continue
+for f in [x for x in files if x.endswith(".png")]:
     old = Image.open(io.BytesIO(subprocess.run(["git", "show", f"HEAD:{f}"],
                                                capture_output=True).stdout)).convert("RGB")
     new = Image.open(f).convert("RGB")
-    same = old.size == new.size and np.array_equal(np.asarray(old), np.asarray(new))
-    print(f, old.size, new.size, "identical" if same else "DIFFERS")
+    if old.size != new.size:
+        print(f, "SIZE", old.size, new.size)
+        continue
+    a, b = np.asarray(old).astype(int), np.asarray(new).astype(int)
+    d = np.abs(a - b).max(axis=2)
+    print(f, "diff_px", int((d > 0).sum()), "max_delta", int(d.max()))
 EOF
 ```
 
-期望每行都是 `identical`。
+期望每行 `diff_px` 只有几千以内、`max_delta` 不超过 100 左右。出现整块或大面积的差异说明不是
+字体问题，停下报告。
+
+确认之后把重画结果提交为新基准。仓库里提交的帧必须等于仓库自己的渲染器加仓库自己的字体，
+幻灯片目录里那一份只是搬运时的参照。
 
 - [ ] **Step 7: 修正 `manifest.json` 的 `trace` 字段**
 
