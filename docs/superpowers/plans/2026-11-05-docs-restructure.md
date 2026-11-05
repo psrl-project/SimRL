@@ -230,14 +230,20 @@ because every figure in this repository is set in English.
 
 - [ ] **Step 10: 加 Makefile 目标与 Sphinx 排除**
 
-`docs/Makefile` 在 `.PHONY` 之后、通配规则之前加入：
+`docs/Makefile` 把 `figures` 加进 `.PHONY`，并在通配规则之前加入目标：
 
 ```make
+.PHONY: help Makefile figures
+
 # Redraw every committed figure from its script. Each figure task appends its
 # own script here.
 figures:
 	cd figures && python draw_capabilities.py
 ```
+
+不加 `.PHONY` 的话，`docs/figures/` 存在时 make 会认为目标已是最新，直接打印
+`'figures' is up to date.` 而什么都不做，后续任何以 `make figures` 为前置的检查都会变成
+空跑。
 
 `docs/conf.py` 的 `exclude_patterns` 列表加入 `"figures"`。
 
@@ -577,11 +583,16 @@ figures:
 ```
 
 ```bash
+rm docs/_static/img/replay/engine-k1.png
 make -C docs figures
+test -f docs/_static/img/replay/engine-k1.png
 git status --short docs/_static/img/replay
 git add docs/figures/replay docs/_static/img/replay docs/Makefile
 git commit -m "docs(figures): redraw the replay frames from the vendored traces"
 ```
+
+先删一帧再跑，这样 make 目标空跑时会立刻露馅。`figures` 已在 Task 1 加进 `.PHONY`，
+改这个目标时不要把它删掉。
 
 ---
 
