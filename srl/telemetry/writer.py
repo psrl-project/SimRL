@@ -4,7 +4,8 @@
 It just calls the methods below with the values it already computed. This
 class owns:
 
-- the four stream schemas (`instance/*`, `rollout_step`, `train`, `request`),
+- the stream schemas (`instance/*`, the opt-in `instance_detail/*`, `rollout_step`,
+  `train`, `request`),
 - the small amount of bookkeeping needed to log *committed* state only (a
   de-dup key per instance, and a flush cursor into
   `RolloutBackend.step_stats`), and
@@ -49,7 +50,7 @@ class SimTelemetry:
     def enabled(self) -> bool:
         return self.store is not None
 
-    # --- instance occupancy ("instance/{id}" stream) --------------------
+    # --- instance occupancy ("instance/{id}" and "instance_detail/{id}") ---
 
     @staticmethod
     def _req_len_snapshot(reqs: Iterable[Request]) -> dict[str, dict[str, int]]:
@@ -119,8 +120,8 @@ class SimTelemetry:
 
         if not want_aggregate:
             return
-        # `kv_used` already tracks generation progress, so the per-request
-        # fingerprint the detail stream needs adds nothing here.
+        # The key covers every field the record carries except `instance_id` and
+        # `tp`, which are constant per instance.
         key = (t, n_running, n_waiting, kv_used)
         if self._last_instance_key.get(inst.instance_id) == key:
             return

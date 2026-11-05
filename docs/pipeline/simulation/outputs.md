@@ -81,7 +81,7 @@ Re-running into the same `output_dir` replaces `logs/`. `run.log` is always writ
 | Setting | Effect |
 |---|---|
 | `log_telemetry=false` | nothing but `run.log` is written, no plots. Telemetry has priority over any store |
-| `+log_exclude='instance,rollout_step'` | suppresses streams by name or prefix (`instance` covers every `instance/N`) at the source, without building their records. For sweeps whose analysis reads only `request.jsonl` |
+| `+log_exclude='instance,rollout_step'` | suppresses streams by name or prefix (`instance` covers every `instance/N` but not `instance_detail/N`, which is excluded by its own name) at the source, without building their records. For sweeps whose analysis reads only `request.jsonl` |
 | `log_instance_detail=true` | adds `instance_detail/{id}`: one record per committed instance change carrying `running_len`/`waiting_len`. Required by phase reconstruction; off by default because it is most of a default run's wall clock |
 
 All logging is **commit-only**: records are written when state is committed, never for an

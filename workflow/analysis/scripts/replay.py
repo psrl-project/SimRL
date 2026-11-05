@@ -51,6 +51,11 @@ def run(row: dict[str, Any], root: Path, trace_dir: Path):
     driver = _load(f"replay_driver_{abs(hash(script))}", script)
     trace_dir.mkdir(parents=True, exist_ok=True)
     sim, n_instances = driver.build(row["replay"]["spec"], trace_dir)
+    if not sim.telemetry.instance_detail:
+        raise RuntimeError(
+            f"{script.name} did not enable instance_detail; diagnose needs it. "
+            "Set log_instance_detail=True in the driver's build()."
+        )
     result = sim.run()
     sim.telemetry.close()
     return sim, result, n_instances

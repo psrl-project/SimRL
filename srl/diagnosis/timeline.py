@@ -4,10 +4,10 @@ The `instance_detail/N` stream records a resident's `generated`, `ctx` and
 `prefilled` at every committed change on that instance, so consecutive records
 bracket an interval whose kind is decided by the state at its start. A run
 without per-resident detail (`log_instance_detail=false`, the default) cannot
-be reconstructed and says so. `prefilled < ctx`
-means context is still being computed, `prefilled >= ctx` with `generated`
-rising means decoding, and a drop of `prefilled` back below `ctx` after tokens
-already existed means an abort or a preemption discarded the cache.
+be reconstructed and says so. `prefilled < ctx` means context is still being
+computed, `prefilled >= ctx` with `generated` rising means decoding, and a drop
+of `prefilled` back below `ctx` after tokens already existed means an abort or
+a preemption discarded the cache.
 
 Every reconstruction is cross-checked against `request`, a stream this module
 does not use to build phases, so a silent mismatch becomes a failed `Check`
@@ -116,7 +116,7 @@ def _detail_streams(store) -> list[str]:
 
 
 def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, list[Phase]]:
-    """Walk each instance stream, turning consecutive record pairs into phases.
+    """Walk each `instance_detail` stream, turning consecutive record pairs into phases.
 
     A record is written only when committed state changed, so the interval
     between two consecutive records has one kind throughout, decided by the

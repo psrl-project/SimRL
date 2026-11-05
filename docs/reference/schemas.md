@@ -283,7 +283,8 @@ them.
 
 | Stream | One row per | Main fields |
 |---|---|---|
-| `instance/<id>` | Change in an instance's occupancy | `t`, `instance_id`, `tp`, `num_running_reqs`, `num_waiting_reqs`, `kv_cache_usage`, `kv_blocks_used`, `total_ctx`, `running_len`, `waiting_len` |
+| `instance/<id>` | Change in an instance's occupancy | `t`, `instance_id`, `tp`, `num_running_reqs`, `num_waiting_reqs`, `kv_cache_usage` |
+| `instance_detail/<id>` | Change in an instance's occupancy or any resident's progress. Written only with `log_instance_detail=true` | `t`, `instance_id`, `running_len`, `waiting_len`, each a map from request id to `generated`, `target_len`, `ctx`, `prefilled` and `num_aborts` |
 | `rollout_step` | Engine step record | `t`, `instance_id`, `phase`, `steps`, `n_prefill`, `n_prefill_hit`, `n_prefill_computed`, `n_decode`, `n_tokens`, `dt`, `saturated`, `saturated_steps` |
 | `gateway` | Change in the router queue | `t`, `queue_len`, `pending_request_num`, `running_request_num`, `queue_by_version`, `n_routed`, `n_reroutes`, `n_cross_instance_reroutes` |
 | `buffer` | Change in the staleness inventory | `t`, `train_version`, `rollout_version`, `buffers`, a list of `buffer_id`, `ready_num_entries`, `n_occupied`, `n_reserved` and `reserved_group_ids`. Written only by policies that keep an inventory |

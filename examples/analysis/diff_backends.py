@@ -2,12 +2,13 @@
 Check that the C++ engine reproduces the native one exactly.
 
 Both backends run the same simulation in-process with every telemetry stream enabled,
-and each stream is compared row by row. The engine is deterministic, so any difference
-is a bug, and the first differing row names the stream, the time and the fields.
+including the per-resident `instance_detail/*` stream, and each stream is compared row
+by row. The engine is deterministic, so any difference is a bug, and the first differing
+row names the stream, the time and the fields.
 
-`--mode batching` instead turns off the `instance/*` stream, which lets the engine
-commit runs of ITERATION_DONE itself, and compares both batched backends against native
-event-by-event stepping.
+`--mode batching` instead turns off both `instance/*` and `instance_detail/*`, which lets
+the engine commit runs of ITERATION_DONE itself, and compares both batched backends
+against native event-by-event stepping.
 
 The cases reach paths a benign run skips: preemption, chunked prefill, prefix caching
 on and off, partial rollout aborts, concurrency caps, and several instances.
@@ -90,6 +91,11 @@ def run(
     cfg_kwargs = dict(cfg_kwargs)
     group_size = cfg_kwargs.pop("group_size", 1)
     pause_mode = cfg_kwargs.pop("pause_mode", "abort")
+    # Per-resident detail is the finest cross-backend check, so it is on unless an
+    # excluded stream would make it moot.
+    cfg_kwargs.setdefault(
+        "log_instance_detail", "instance" not in exclude and "instance_detail" not in exclude
+    )
     if group_size == 1:
         workload = GroupedWorkload.from_lengths(prompts, lengths)
     else:
@@ -207,7 +213,7 @@ CASES = {
 
 def check_batching(tag, base: Path, cfg_kwargs, lengths, prompts, policy, cost_name) -> int:
     """Check both batched backends against native event-by-event stepping."""
-    exclude = ("instance",)
+    exclude = ("instance", "instance_detail")
     ref_dir = base / "native_unbatched"
     try:
         ref = run("native", cfg_kwargs, lengths, prompts, policy, ref_dir, cost_name,

@@ -14,7 +14,7 @@ overlap. Reconstructed from `instance/N` (which records each resident's `generat
 | `prefill` | On an instance, `prefilled < ctx`, first attempt |
 | `reprefill` | Same, after a cache discard. `attempt` is 1 or more |
 | `decode` | On an instance, `prefilled >= ctx`, `generated` rising |
-| `engine_wait` | In an instance's `waiting_len` |
+| `engine_wait` | In the `waiting_len` of an `instance_detail` record |
 | `router_queue` | Admitted, unfinished, on no instance |
 | `weight_load` | An uncovered stretch overlapping a publish's weight-load window, which is `dt - train_time - sync_time - recompute_time` before `end` |
 

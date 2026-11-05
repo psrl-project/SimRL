@@ -28,8 +28,9 @@ Three numbers decide that, and they have to be read together:
 
 The trainer timeline comes from the `train` stream, whose records carry `start`
 and `end` per step, so an inter-step gap is a stall by construction rather than
-by inference. Residency comes from the per-instance streams, which snapshot
-`running_len` and `waiting_len` keyed by rid at every engine event. A request in
+by inference. Residency comes from the `instance_detail/*` streams, which exist
+only when the run set `log_instance_detail=true` and snapshot `running_len` and
+`waiting_len` keyed by rid at every engine event. A request in
 neither is still in the router queue and is reported as a third state, because
 conflating "queued at the fleet" with "queued at an instance" would hide the
 case where admission, not the engine, is holding the batch up.
@@ -78,7 +79,13 @@ def residency(run: str) -> dict[int, list[tuple[float, str]]]:
     reroute, so the series are merged on time rather than kept per instance.
     """
     series: dict[int, list[tuple[float, str]]] = defaultdict(list)
-    for path in sorted(glob.glob(os.path.join(run, "logs", "instance", "*.jsonl"))):
+    paths = sorted(glob.glob(os.path.join(run, "logs", "instance_detail", "*.jsonl")))
+    if not paths:
+        raise FileNotFoundError(
+            f"No instance_detail streams under {run}/logs. Residency needs per-request "
+            "detail: re-run the simulation with log_instance_detail=true."
+        )
+    for path in paths:
         with open(path) as handle:
             for line in handle:
                 rec = json.loads(line)

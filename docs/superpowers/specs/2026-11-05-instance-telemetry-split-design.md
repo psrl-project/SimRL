@@ -89,10 +89,10 @@ t, instance_id, running_len, waiting_len
    `inst.waiting`, which is where pybind rebuilds a whole Python list per read.
 3. Detail path (`log_instance_detail=true` and the stream not excluded): read each queue
    once, build `running_len` and `waiting_len`, and write `instance_detail/{id}`.
-4. The aggregate dedup key becomes `(t, n_running, n_waiting, kv_used)`. `kv_used` already
-   tracks generation progress, so the per-request fingerprint adds nothing; two samples at
-   the same `t` with different occupancy (the abort discontinuity the plot relies on) still
-   both survive. The detail stream keeps the richer
+4. The aggregate dedup key becomes `(t, n_running, n_waiting, kv_used)`. It covers every
+   field the record carries except `instance_id` and `tp`, which are constant per instance,
+   so the per-request fingerprint adds nothing; two samples at the same `t` with different
+   occupancy (the abort discontinuity the plot relies on) still both survive. The detail stream keeps the richer
    `(t, n_running, n_waiting, kv_used, gen_fp)` key because it reads the vectors anyway.
 
 When detail is enabled, the single vector read serves both records. The two streams are
@@ -101,8 +101,10 @@ detail only, and the reverse writes aggregate only.
 
 ### Configuration
 
-`srl/config/schema.py` adds `log_instance_detail: bool = False`, passed through
-`srl/cli/main.py` into `SimTelemetry`. There is no dual-write and no reader fallback:
+`srl/config/schema.py` adds `log_instance_detail: bool = False`, and
+`srl/config/defaults/simulate.yaml` declares it too, because Hydra struct mode rejects a
+`+log_instance_detail=true` override for a key the composed config does not contain.
+`srl/cli/main.py` passes it into `SimTelemetry`. There is no dual-write and no reader fallback:
 `log_exclude` keeps its current meaning, and the detail stream simply does not exist unless
 the flag is set.
 
@@ -114,6 +116,13 @@ the flag is set.
 - `srl/diagnosis/timeline.py::_engine_phases` reads `instance_detail/*` and iterates with
   `itertools.pairwise(store.iter(...))` instead of `list(...)`, so peak memory is O(1) in
   the number of records rather than O(file size).
+- Every other reader of the per-resident maps moves to `instance_detail/*` as well:
+  the replay drivers under `workflow/` (which enable the flag whenever they write telemetry,
+  and `workflow/analysis/scripts/replay.py` refuses a driver that does not),
+  `scripts/analysis/stall_attribution.py` (errors naming `log_instance_detail=true` when the
+  stream is absent), and `examples/analysis/diff_backends.py` (default mode turns the flag on
+  so the per-resident cross-backend comparison survives; `--mode batching` excludes both
+  streams).
 - With no detail stream present, `request_phases` raises an error naming
   `log_instance_detail=true` rather than silently returning timelines that only contain
   router-queue and weight-load gaps.
@@ -126,15 +135,18 @@ there is no compatibility path: re-run with `log_instance_detail=true` to diagno
 
 ## Expected result
 
-| | Today | Default after | Detail on |
-|---|---:|---:|---:|
-| Wall (`verl_aligned.sh`, 5 versions) | 159-212 s | ~20 s | ~159 s |
-| Logs | 2.2 GB | ~60 MB | 2.2 GB |
-| Peak RSS during plotting | 9.0 GB | ~100 MB | O(1) with the streaming reader |
+Measured by the end-to-end gate on `examples/simulate/verl_aligned.sh` (5 versions):
+
+| | Before | `log_telemetry=false` | Default after | Detail on |
+|---|---:|---:|---:|---:|
+| Wall | 159-212 s | 10.80 s | 17.71 s | 118.84 s |
+| Logs | 2.2 GB | 0 | 55 MB | not recorded |
+| Peak RSS of the run | not recorded | 242 MB | 508 MB | not recorded |
 
 Wall and log figures for the default arm are dominated by the aggregate stream (~21 MB of
 `instance/*`) plus `rollout_step` (~32 MB) and `request` (~5 MB), which this design does
-not change.
+not change. The plotting-side peak memory is not measured here; the streaming reader makes
+it independent of the number of records, but no figure is claimed.
 
 ## Verification
 
@@ -149,6 +161,8 @@ not change.
 - End-to-end gate: `examples/simulate/verl_aligned.sh` produces the same Consumed,
   Throughput, and sim_time as `log_telemetry=false`, and default wall time is at most 2x
   the no-telemetry baseline.
+- `tests/test_config.py`: composing the simulate config with `log_instance_detail=true`
+  resolves.
 
 ## Non-goals
 

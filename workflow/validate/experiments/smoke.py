@@ -54,7 +54,8 @@ def build(spec: dict, output_dir: Path | None = None):
 
     Args:
         spec (dict): `{"point": <POINT dict>, "strategy": str, "strategy_args": dict, "cap": int}`.
-        output_dir (Path | None): When set, write every telemetry stream here.
+        output_dir (Path | None): When set, write every telemetry stream here, including
+            `instance_detail/*`, which diagnosis needs.
 
     Returns:
         tuple: An unstarted `Simulator` and the instance count.
@@ -71,13 +72,12 @@ def build(spec: dict, output_dir: Path | None = None):
         strategy_args=spec["strategy_args"],
         cap=spec.get("cap", 0),
     )
-    sim = fa._build_medium(regime, cost_model, mdt)
+    store = None
     if output_dir is not None:
         from srl.telemetry.store import JsonlStore
-        from srl.telemetry.writer import SimTelemetry
 
-        sim.cfg.log_telemetry = True
-        sim.telemetry = SimTelemetry(JsonlStore(output_dir, overwrite=True), enabled=True)
+        store = JsonlStore(output_dir, overwrite=True)
+    sim = fa._build_medium(regime, cost_model, mdt, store)
     return sim, point.n_instances
 
 

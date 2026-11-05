@@ -240,7 +240,7 @@ srl/
 │       └── fleet.py             # SlotFleet: owns every slot's instance, reshapes the awake subset
 ├── telemetry/
 │   ├── store.py             # JsonlStore
-│   ├── writer.py            # SimTelemetry (instance/*, rollout_step, gateway, request, train)
+│   ├── writer.py            # SimTelemetry (instance/*, opt-in instance_detail/*, rollout_step, gateway, request, train)
 │   ├── psrl_log.py          # convert_psrl_logs, extract_workload_trace
 │   └── verl_log.py          # (new) convert_verl_logs: a real verl separate_async run's telemetry -> JsonlStore
 ├── visualizer/
@@ -406,8 +406,9 @@ Read-only facade for a routing strategy that declares `bind_runtime`: `now`, `tr
 Post-hoc diagnosis of a finished run: reads only the JSONL telemetry streams the run already
 wrote, so a diagnosis never re-simulates and never changes what it measures.
 - `request_phases` (`timeline.py`): reconstructs each `RequestTimeline`'s phases (`router_queue`,
-  `engine_wait`, `prefill`, `reprefill`, `decode`, `weight_load`, ...) from the `instance/N`
-  stream, cross-checked against the `request` stream it does not use to build phases.
+  `engine_wait`, `prefill`, `reprefill`, `decode`, `weight_load`, ...) from the opt-in
+  `instance_detail/N` stream (`log_instance_detail=true`), cross-checked against the `request`
+  stream it does not use to build phases.
 - `steps` / `decompose` (`critical_path.py`): attribute each training step's wait to the request
   that bound it, the last member of that step's batch to finish.
 - `idle_windows` / `instance_imbalance` (`fleet.py`): whether an idle window was fleet saturation

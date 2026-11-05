@@ -109,6 +109,19 @@ class TestStructuredConfigs:
             with initialize_config_dir(config_dir=config_dir, version_base=None):
                 compose(config_name="simulate", overrides=["policy=psrl", "policy.bogus_knob=1"])
 
+    def test_instance_detail_override_composes(self) -> None:
+        from hydra import compose, initialize_config_dir
+
+        from srl.config import register_configs
+
+        register_configs()
+        config_dir = str(Path(srl.config.__file__).parent / "defaults")
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            default = compose(config_name="simulate")
+            enabled = compose(config_name="simulate", overrides=["log_instance_detail=true"])
+        assert default.log_instance_detail is False
+        assert enabled.log_instance_detail is True
+
     def test_build_policy_reads_its_own_name(self) -> None:
         policy = build_policy(OmegaConf.create({"name": "areal", "max_head_offpolicyness": 0}))
         assert policy.name == "areal"

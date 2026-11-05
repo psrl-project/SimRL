@@ -47,6 +47,7 @@ from srl.policy.psrl import PSRLPolicy
 from srl.simulator.config import SimConfig
 from srl.simulator.runtime import SchedulingRuntime
 from srl.simulator.simulator import Simulator
+from srl.telemetry.store import JsonlStore
 from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
 
@@ -596,7 +597,10 @@ def _medium_workload(regime: MediumRegime, mdt_module) -> GroupedWorkload:
     return GroupedWorkload.from_groups(groups)
 
 
-def _build_medium(regime: MediumRegime, cost_model, mdt_module) -> _MediumSimulator:
+def _build_medium(
+    regime: MediumRegime, cost_model, mdt_module, store: JsonlStore | None = None
+) -> _MediumSimulator:
+    """Build the medium-scale simulator, writing every telemetry stream to `store` when given."""
     kv_blocks = MEDIUM_KV_TOKENS_PER_INSTANCE // MEDIUM_BLOCK_SIZE
     cfg = SimConfig(
         batch_size=regime.batch,
@@ -608,7 +612,8 @@ def _build_medium(regime: MediumRegime, cost_model, mdt_module) -> _MediumSimula
         sync_time=0.5,
         max_concurrent_seqs_per_instance=regime.cap,
         workload=_medium_workload(regime, mdt_module),
-        log_telemetry=False,
+        log_telemetry=store is not None,
+        log_instance_detail=store is not None,
         token_budget=MEDIUM_TOKEN_BUDGET,
         kv_blocks=kv_blocks,
         block_size=MEDIUM_BLOCK_SIZE,
@@ -624,6 +629,7 @@ def _build_medium(regime: MediumRegime, cost_model, mdt_module) -> _MediumSimula
         sync_cost=FixedSyncCost(0.5),
         policy=_MediumObservingPolicy(),
         cfg=cfg,
+        store=store,
         backend="native",
     )
 

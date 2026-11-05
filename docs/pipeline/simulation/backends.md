@@ -162,14 +162,15 @@ undo log, on either backend. Two properties depend on that being unconditional: 
 loop wants to invalidate always has a log to roll back, and no instance's clock can run past the
 alignment target, so alignment never has to tolerate one that did.
 
-**Iteration batching.** When the `instance/<id>` telemetry stream is suppressed
-(`+log_exclude='instance'`), the simulator lets the engine commit consecutive
+**Iteration batching.** When neither `instance/<id>` nor `instance_detail/<id>` is written
+(`+log_exclude='instance'` suffices while `log_instance_detail` is false, its default; with it
+on, exclude `instance_detail` too), the simulator lets the engine commit consecutive
 `ITERATION_DONE` events itself (`advance_iterations`), stopping at the first event that is
 not `ITERATION_DONE`, or does not sort before `_queue_top(queue)`: whatever is
 nearest-pending in the shared queue right now, of any kind (another instance, training, or
 the agent proxy). The order of steps is the same. Every committed state and written row is
-reproduced except the per-event occupancy sample, which is why it is only enabled when that
-stream is not written.
+reproduced except the per-event occupancy samples, which is why it is only enabled when
+neither stream is written.
 
 ## What is exact and what is not
 
