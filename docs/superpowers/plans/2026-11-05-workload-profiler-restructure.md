@@ -2110,7 +2110,9 @@ ruff check \
 ```
 
 Expected: `All checks passed`. Repo-wide `ruff check .` has pre-existing errors in unrelated
-files, so the gate is the changed paths, not the whole tree.
+files, so the gate is the changed paths, not the whole tree. If the moved
+`srl/profiler/adapters/megatron/search_space.py` still carries its pre-existing E501 docstring
+line, wrap that line. It is a docstring-only edit and keeps the scoped gate honest.
 
 - [ ] **Step 7: Run the import smoke tests**
 
