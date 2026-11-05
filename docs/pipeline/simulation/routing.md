@@ -106,10 +106,8 @@ distribution it ranks last. `window_groups` serves groups in consecutive blocks 
 in arrival order and reorders only inside a block. One training batch of groups is the
 natural size. A comparison across orderings should also report tokens per consumed group.
 
-The `LengthPredictor` (`srl/forecast/length.py`) is `oracle`, which reads the trace's
-`target_len`, or `noisy_oracle(sigma, seed)`, which multiplies it by a deterministic
-per-request lognormal error. Both read oracle information, so they bound what a real
-predictor could buy.
+`length_model` and `length_model_args` select the `LengthPredictor`, which
+{doc}`/pipeline/analyze/forecast` documents.
 
 ### `tier_threshold`
 
@@ -298,42 +296,15 @@ is rejected.
 | `forecast/length.py` | `LengthPredictor` (`oracle`, `noisy_oracle`) |
 | `simulator/runtime.py` | `SchedulingRuntime`: the read-only facade a strategy binds to |
 
-**Drain replay.** With nothing queued the replay prices closed-form decode segments with the
-same `decode_segment_time` the engine uses. With a queue it iterates like the engine: a
-decode pass over the running batch, then first-come prefill chunks from the remaining token
-budget, honouring `max_concurrency`, with a prefix hit by prompt identity and whole blocks.
-KV is an upper bound: a prompt shared by siblings is charged once per sibling. Preemption is
-not modelled. The replay reports its peak block use and flags `kv_overflow` when that
-exceeds the pool, after which its finish times are void and the option is infeasible. An
-`Interrupt` models a scheduled publish: every resident is aborted at `time`, the instance
-idles for `resume_delay`, and the aborted set is re-prefilled in request-id order.
+{doc}`/pipeline/analyze/forecast` owns how the drain replay, `Interrupt`, buffer chaining and
+length predictors work. Here, an option whose replay sets `kv_overflow` is infeasible, and the
+rest of this section covers how the strategy prices and ranks the options that remain.
 
-**Pipeline.** `PipelineForecast.evaluate` feeds predicted group ETAs (the latest member
-finish) to psrl's own `forecast_ready_times` to get each buffer's READY time `F_k`, then
-chains `publish_k = max(F_k, E_{k-1}) + cycle` and `E_k = publish_k + weight_load +
-reconfig`. The chain starts at `now` when the trainer is idle, otherwise at the end of the
-step in progress plus its weight load. The cycle
-comes from `SchedulingRuntime.cycle_time`, which is the simulator's own `_train_cycle`
-(training plus sync plus recompute), priced on the per-response lengths of the `batch_size`
-groups predicted to finish first, padded with their mean.
-
-`chain_buffers` projects `horizon_buffers` buffers. Buffer `k`'s READY time depends only on
-finishes at or before its own publish, and every publish is later than its buffer's READY
-time, so an interrupt scheduled at `publish_k` cannot change what was already resolved:
-no fixed point is needed. Hypothetical admissions (`new_groups`) are passed to every
-re-evaluation, since each one replays the snapshot from scratch.
-
-A buffer with an empty slot can never fill from the work already admitted, so its exact
-`F_k` is infinite. `Pipeline.train_end_floor` keeps such buffers comparable: the same chain
-with an infinite READY time replaced by the latest ETA among that buffer's already-reserved
-groups (`-inf` for an empty buffer). The floor ignores `new_groups` on purpose, because
-counting a candidate's own reservation would charge it for filling a buffer.
-
-**Comparison.** `compare(a, b, eps)` walks the two `train_end_floor` vectors left to right
-over their shared prefix and returns the first difference larger than `eps`. Two infinite
-values of the same sign tie. A decision that barely moves the nearest buffer is therefore
-judged on the next one. The tolerance is not transitive. The strategy uses
-`eps = eps_frac * cycle`.
+**Comparison.** `compare(a, b, eps)` walks the two `train_end` vectors left to right over their
+shared prefix and returns the first difference larger than `eps`, so a decision that barely
+moves the nearest buffer is judged on the next one. A buffer that never becomes ready has an
+infinite `train_end`, which loses to any finite value, and two infinite values of the same sign
+tie. The tolerance is not transitive. The strategy uses `eps = eps_frac * cycle`.
 
 ### Decisions
 
