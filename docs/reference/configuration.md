@@ -84,8 +84,9 @@ Notes that the comments do not carry:
 `log_telemetry`, `log_instance_detail` and `log_exclude`
 : With `log_telemetry=false` nothing is written under `logs/` and no plots are drawn.
   `log_instance_detail=true` adds the per-resident `running_len`/`waiting_len` maps to
-  `instance_detail/{id}`; it is off by default because only phase reconstruction reads them.
-  `log_exclude` takes a comma-separated string of stream names or prefixes to skip, for example
+  `instance_detail/{id}`; it is off by default because the per-resident maps are used
+  for phase reconstruction and read by diagnostic tools. `log_exclude` takes a
+  comma-separated string of stream names or prefixes to skip, for example
   `+log_exclude='instance,rollout_step'`.
 
 ---

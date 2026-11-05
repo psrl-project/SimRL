@@ -92,8 +92,9 @@ t, instance_id, running_len, waiting_len
 4. The aggregate dedup key becomes `(t, n_running, n_waiting, kv_used)`. It covers every
    field the record carries except `instance_id` and `tp`, which are constant per instance,
    so the per-request fingerprint adds nothing; two samples at the same `t` with different
-   occupancy (the abort discontinuity the plot relies on) still both survive. The detail stream keeps the richer
-   `(t, n_running, n_waiting, kv_used, gen_fp)` key because it reads the vectors anyway.
+   occupancy (the abort discontinuity the plot relies on) still both survive. The detail
+   stream keeps the richer `(t, n_running, n_waiting, kv_used, gen_fp)` key because it reads
+   the vectors anyway.
 
 When detail is enabled, the single vector read serves both records. The two streams are
 suppressed independently: `log_exclude=instance` with `log_instance_detail=true` writes

@@ -6,7 +6,7 @@ implementation, and they must agree.
 ## Phases
 
 A request's lifetime from `admit_time` to `complete_time` is tiled by phases with no gap and no
-overlap. Reconstructed from `instance/N` (which records each resident's `generated`, `ctx` and
+overlap. Reconstructed from `instance_detail/N` (which records each resident's `generated`, `ctx` and
 `prefilled` at every committed change), with gaps labelled from `train`.
 
 | Kind | Definition |
