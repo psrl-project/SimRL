@@ -64,4 +64,5 @@ profiling/index
 cost-models/index
 workload/index
 simulation/index
+analyze/index
 ```
