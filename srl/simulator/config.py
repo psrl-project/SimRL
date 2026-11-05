@@ -292,6 +292,13 @@ class SimConfig:
     When False, no JSONL files are written even if a `store` is passed to
     `Simulator`. This takes priority over `store`.
     """
+    log_instance_detail: bool = False
+    """Whether to write a per-resident snapshot to `instance_detail/{id}`.
+
+    Off by default. `running_len`/`waiting_len` are read only by
+    `srl/diagnosis/timeline.py`, and building them on every committed event is
+    most of a default run's wall clock.
+    """
     log_agent_turns: bool = False
     """Whether to write a `park`/`resume` request event per tool-call wait.
 

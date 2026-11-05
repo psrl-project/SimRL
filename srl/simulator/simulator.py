@@ -199,7 +199,11 @@ class Simulator:
         # passed in. See `SimTelemetry` for the stream schemas and the
         # commit-only bookkeeping (all the logging logic lives there, not
         # here, so this class only ever calls high-level telemetry methods).
-        self.telemetry = SimTelemetry(store, enabled=cfg.log_telemetry)
+        self.telemetry = SimTelemetry(
+            store,
+            enabled=cfg.log_telemetry,
+            instance_detail=cfg.log_instance_detail,
+        )
 
         # After `self.telemetry`: whether an instance batches its iterations is a
         # property of which streams are written, which only the writer knows.

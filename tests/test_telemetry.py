@@ -13,7 +13,7 @@ from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
 
-def _run_with_store(tmp_path, n_instances=2, n_versions=6):
+def _run_with_store(tmp_path, n_instances=2, n_versions=6, log_instance_detail=False):
     store = JsonlStore(tmp_path / "logs")
     cost = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
     cfg = SimConfig(
@@ -22,6 +22,7 @@ def _run_with_store(tmp_path, n_instances=2, n_versions=6):
         n_versions=n_versions,
         n_instances=n_instances,
         workload=GroupedWorkload.from_lengths([512], uniform(100, 50, 150, seed=0)),
+        log_instance_detail=log_instance_detail,
     )
     sim = Simulator(
         rollout_cost=cost,
@@ -108,21 +109,26 @@ class TestInstanceStream:
             ts = [r["t"] for r in rows]
             assert ts == sorted(ts), "instance samples must be in non-decreasing time order"
             for r in rows:
+                assert set(r) == {
+                    "t",
+                    "instance_id",
+                    "tp",
+                    "num_running_reqs",
+                    "num_waiting_reqs",
+                    "kv_cache_usage",
+                }
                 assert r["num_running_reqs"] >= 0
                 assert r["num_waiting_reqs"] >= 0
                 assert 0.0 <= r["kv_cache_usage"] <= 1.0 + 1e-9
-                assert r["kv_blocks_used"] >= 0
-                assert r["total_ctx"] >= 0
-                assert isinstance(r["running_len"], dict)
-                assert isinstance(r["waiting_len"], dict)
-                assert len(r["running_len"]) == r["num_running_reqs"]
-                assert len(r["waiting_len"]) == r["num_waiting_reqs"]
 
     def test_no_exact_duplicate_consecutive_samples(self, tmp_path):
         store, _, cfg = _run_with_store(tmp_path)
         for iid in range(cfg.n_instances):
             rows = list(store.iter(f"instance/{iid}"))
-            keys = [(r["t"], r["num_running_reqs"], r["num_waiting_reqs"], r["kv_blocks_used"]) for r in rows]
+            keys = [
+                (r["t"], r["num_running_reqs"], r["num_waiting_reqs"], r["kv_cache_usage"])
+                for r in rows
+            ]
             for a, b in zip(keys, keys[1:]):
                 assert a != b, "consecutive instance samples must differ"
 
@@ -328,3 +334,21 @@ class TestDropReasonTelemetry:
         rows = _drop_rows(store)
         assert len(rows) == 1
         assert rows[0]["drop_reason"] == "queue_overflow"
+
+
+class TestInstanceDetailStream:
+    def test_detail_is_absent_by_default(self, tmp_path):
+        store, _, cfg = _run_with_store(tmp_path)
+        for iid in range(cfg.n_instances):
+            assert list(store.iter(f"instance_detail/{iid}")) == []
+
+    def test_detail_rows_appear_when_enabled(self, tmp_path):
+        store, _, cfg = _run_with_store(tmp_path, log_instance_detail=True)
+        for iid in range(cfg.n_instances):
+            rows = list(store.iter(f"instance_detail/{iid}"))
+            assert rows, f"instance {iid} has no detail rows"
+            for row in rows:
+                assert set(row) == {"t", "instance_id", "running_len", "waiting_len"}
+                assert row["instance_id"] == iid
+                assert isinstance(row["running_len"], dict)
+                assert isinstance(row["waiting_len"], dict)

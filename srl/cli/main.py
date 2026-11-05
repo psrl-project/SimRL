@@ -594,6 +594,7 @@ def run_simulate(cfg: DictConfig) -> None:
     router = rollout.get("router", {})
     log_telemetry = cfg.get("log_telemetry", True)
     log_agent_turns = cfg.get("log_agent_turns", False)
+    log_instance_detail = cfg.get("log_instance_detail", False)
 
     output_dir = Path(cfg.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -670,6 +671,7 @@ def run_simulate(cfg: DictConfig) -> None:
         livelock_rounds=rollout.get("livelock_rounds", 50),
         log_telemetry=log_telemetry,
         log_agent_turns=log_agent_turns,
+        log_instance_detail=log_instance_detail,
     )
 
     rollout_cost = build_rollout_cost(cfg.rollout_cost)
@@ -693,7 +695,7 @@ def run_simulate(cfg: DictConfig) -> None:
         f"x group_size={sim_cfg.group_size} = {sim_cfg.responses_per_step} responses/step, "
         f"max_prompt_length={sim_cfg.max_prompt_length!r}, "
         f"max_output_length={sim_cfg.max_output_length!r}, "
-        f"log_telemetry={log_telemetry}."
+        f"log_telemetry={log_telemetry}, log_instance_detail={log_instance_detail}."
     )
 
     # Only create the logs directory / JSONL files at all when telemetry
