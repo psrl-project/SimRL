@@ -52,11 +52,15 @@
 ```bash
 mkdir -p docs/figures/fonts
 cp $SIMRL_BLOG/SimRL_blog/figure-style/style.json docs/figures/style.json
-cp $SIMRL_BLOG/SimRL_blog/figure-style/fonts/Kalam-Regular.ttf docs/figures/fonts/
-cp $SIMRL_BLOG/SimRL_blog/figure-style/fonts/Kalam-Bold.ttf docs/figures/fonts/
+cp $SIMRL_BLOG/SimRL_ppt/scripts/fonts/Kalam-Regular.ttf docs/figures/fonts/
+cp $SIMRL_BLOG/SimRL_ppt/scripts/fonts/Kalam-Bold.ttf docs/figures/fonts/
 ```
 
-上面三条 `cp` 的源路径只在搭建这一步使用，不写进任何提交的文件。
+字体必须取幻灯片目录那一份，不是 `SimRL_blog/figure-style/fonts` 那一份。前者是
+`make_fonts.py` 打过补丁的副本，数字 `1` 画得像文楷，不会读成 `l`。整套幻灯片图都用
+它渲染。`sha256sum` 两份会不同，用幻灯片那份。
+
+上面四条 `cp` 的源路径只在搭建这一步使用，不写进任何提交的文件。
 
 - [ ] **Step 2: 把 `style.json` 的 CJK 字体指向 Kalam**
 
@@ -74,6 +78,10 @@ cp $SIMRL_BLOG/SimRL_blog/figure-style/fonts/Kalam-Bold.ttf docs/figures/fonts/
 ```bash
 cp $SIMRL_BLOG/SimRL_ppt/scripts/canvas.py docs/figures/canvas.py
 ```
+
+复制之后，把文件头 docstring 与注释里提到幻灯片、博客目录、"ported from" 这类历史来源的
+句子改写成仓库视角：这个模块只负责用 `docs/figures/style.json` 与 `docs/figures/fonts/`
+画出 `assets/` 和 `docs/_static/img/` 下的图。不要写它来自哪里。
 
 - [ ] **Step 4: 改掉仓库外的路径**
 
@@ -99,15 +107,31 @@ STYLE = json.loads(STYLE_PATH.read_text(encoding="utf-8"))
 
 ```python
 # The SVG names the font by a relative URL, so the string depends on how deep
-# the published copy sits. Every directory the repository writes to is here.
+# the published copy sits. Every directory this repository writes to is listed,
+# and an unlisted one is an error rather than a guessed path.
 FONT_RELATIVE = {
     ASSETS: "../docs/figures/fonts",
     DOCS_IMG: "../../figures/fonts",
+    DOCS_IMG / "replay": "../../../figures/fonts",
 }
 ```
 
 把 `__init__` 里 `src:url("{FONT_RELATIVE}/{face}")` 改成
-`src:url("{FONT_RELATIVE.get(out_dir, "../../figures/fonts")}/{face}")`。
+`src:url("{FONT_RELATIVE[out_dir]}/{face}")`。查不到就抛 `KeyError`，不要给默认值。
+
+- [ ] **Step 4b: 修掉 `FACES` 的键冲突**
+
+两张图的金色粗体标题会变回常规字重，原因是 Step 2 把 CJK 的 family 也设成了 `Kalam`，
+于是 `FACES` 里 `(Kalam, True)` 先写入拉丁粗体，又被 CJK 条目覆盖成 `BOLD_CJK`，而
+`BOLD_CJK = FONT_CJK`。
+
+把 `BOLD_CJK = FONT_CJK` 改成：
+
+```python
+BOLD_CJK = FONT_DIR / CJK["bold"]
+```
+
+改完 `(Kalam, True)` 仍然指向 `Kalam-Bold.ttf`，粗体恢复。
 
 - [ ] **Step 5: 保持现有 PNG 的像素尺寸**
 
@@ -154,16 +178,29 @@ sed -i 's/^from figure_canvas import/from canvas import/' docs/figures/draw_arch
 
 ```bash
 cd docs/figures && python draw_architecture.py && python draw_capabilities.py
-cd ../.. && git status --short assets docs/_static/img
+cd ../..
+git checkout -- assets/simrl-architecture.png assets/simrl-architecture.svg \
+    assets/simrl-architecture-plain.png assets/simrl-architecture-plain.svg \
+    docs/_static/img/simrl-architecture.png docs/_static/img/simrl-architecture.svg \
+    docs/_static/img/simrl-architecture-plain.png docs/_static/img/simrl-architecture-plain.svg
+git status --short assets docs/_static/img
 ```
 
-期望：`assets/simrl-architecture.png`、`simrl-architecture-plain.png`、
-`simrl-capabilities.png`、`simrl-capabilities-plain.png` 及其 SVG 都没有出现在
-`git status` 的输出里，说明图与提交版本一致。若只有 SVG 因转义方式不同而变化，用
-`git diff --stat` 确认变化行数很小，打开其中一张确认渲染正常，然后接受这次变化。
+架构图这一段被 `git checkout` 还原，因为它在 Task 2 里会被四层图替换，不值得为它多留一次
+改动。这一步真正要证明的是绘图工具链能从仓库内跑起来。
 
-如果 PNG 变了，停下来。原因只可能是 `PNG_SCALE` 或 `SUPERSAMPLE` 与旧值不同，改回
-`3` 与 `4` 再跑。
+期望 `git status` 只列出 `simrl-capabilities` 的 PNG 与 SVG。它们的差异是预期的，原因两条：
+
+- 字体换成幻灯片那套打过补丁的 Kalam，数字 `1` 不再读成 `l`，所以含 `L1` 与 `10+` 的
+  图会变
+- `dashes()` 用的是幻灯片的直虚线版本，虚线端点抗锯齿与旧图不同。这一版必须保留，因为
+  Task 3 的回放帧就是用它画的
+
+SVG 还会出现格式差异：坐标从 `410` 写成 `410.0`，`stroke-width` 从 `1.8` 写成 `2`。
+这些接受，连同 PNG 一起提交。
+
+如果 `simrl-capabilities` 的尺寸变了，停下并报告，说明 `PNG_SCALE` 或 `SUPERSAMPLE`
+没有保持 `3` 与 `4`。
 
 - [ ] **Step 9: 写 `docs/figures/README.md`**
 
