@@ -1,10 +1,12 @@
 # Overview
 
 SimRL replays one asynchronous RL training run on a CPU, to answer what a given configuration
-would do. Changing a policy preset costs a few seconds rather than a cluster. Changing a batch
-size or a parallelism is that cheap only inside what the cost models were fitted on, because a
-fitted model refuses a query outside its fitted range or mesh instead of extrapolating
-({doc}`/pipeline/simulation/domain-gates`).
+would do. Changing a policy preset, a batch size or a parallelism costs a few seconds rather
+than a cluster, as long as every training step stays inside what the training cost model was
+fitted on. That model refuses a query outside its fitted range or mesh instead of extrapolating
+({doc}`/pipeline/simulation/domain-gates`). Fitted rollout models do not check their range at
+prediction, so a batch large enough to put more requests in flight than the profiling sweep
+covered will extrapolate decode latency instead.
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built

@@ -1,9 +1,10 @@
 # The pipeline
 
-SimRL is one pipeline with five stages. Each stage has a single job, and every hand-off but one
-is a file format that is documented rather than implied. That is what lets a backend change
-without touching the simulator, and a cost model change without re-profiling. The exception is
-forecast, which reads a running simulator's live state rather than a file.
+SimRL is one pipeline with five stages. Each stage has a single job, and the profile, fit and
+simulate stages hand each other a file format that is documented rather than implied. That is
+what lets a backend change without touching the simulator, and a cost model change without
+re-profiling. Two hand-offs are not files: the default parametric workload is built in process,
+and forecast reads a running simulator's live state.
 
 ```{mermaid}
 flowchart LR
@@ -36,8 +37,8 @@ selectors that distinguish the configuration, the inputs, and the measured time.
 
 **Models are not measurements.** A fitted cost model reduces many records to a small set of
 coefficients plus the input range those coefficients are valid over. It never runs on a GPU.
-The valid range travels with the artifact and becomes a prediction-time gate: asking outside it
-raises instead of silently extrapolating.
+For a training model the valid range travels with the artifact and becomes a prediction-time
+gate: asking outside it raises instead of silently extrapolating.
 
 **Simulation does not measure anything else.** Every duration and every memory figure in a run
 comes from the two cost models selected in that run's config. This is why a simulated number can
