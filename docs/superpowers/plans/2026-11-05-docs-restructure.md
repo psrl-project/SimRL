@@ -1207,6 +1207,11 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
   在缓存未命中时会起一个真的 vLLM。补一句限定，和正文那句一致。
 - `docs/pipeline/simulation/domain-gates.md:48` 把 `profiled_dp` 列为会被检查的特征，而
   `training_cost/hydraulis.yaml:74-76` 说没有任何地方拿查询去比它。
+- `docs/pipeline/simulation/index.md:130` 与 `docs/pipeline/cost-models/index.md:90` 把"成本模型拒绝
+  越界查询"写成普适规则。只有训练模型会这么做，rollout 模型在预测时不读 `feature_ranges`。把两处
+  限定到训练侧。
+- `docs/pipeline/index.md:3-7` 现在只覆盖 profile / fit / simulate 三段，simulate 到 analyze 的
+  telemetry 这条文件交接没人认领。补一句。
 - `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
   与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
 - `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
