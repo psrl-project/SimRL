@@ -2,11 +2,13 @@
 did, decision by decision.
 
 The keyframes are rendered from these traces, so what they show is what the
-simulator executed rather than a storyboard. Nothing tracked in the checkout is
-modified: the pinned commit is exported into the git-ignored
+simulator executed rather than a storyboard. `srl/` and the simulator sources
+are never modified: the pinned commit is exported into the git-ignored
 `docs/figures/.pinned/`, and the instrumentation is a `Simulator` subclass,
 per-object wrappers on the queue participants, and a forwarding shim around the
-simulator module's `heapq`, all removed afterwards.
+simulator module's `heapq`, all removed afterwards. The script does rewrite
+`traces/`: running it overwrites the four tracked `stage-*.json` files with
+what this run recorded.
 
 Each stage adds exactly one kind of event-queue participant:
 

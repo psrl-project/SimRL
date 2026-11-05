@@ -5,11 +5,13 @@ describes one reviewable state of the code. `pin()` exports that commit's `srl/`
 into `docs/figures/.pinned/<commit>` and puts it first on `sys.path`, which lets
 the replay run the committed code while the checkout carries uncommitted edits.
 
-The C++ engine is a build product, so `git archive` does not carry it. `pin()`
-copies the checkout's built extension into the pinned package, and only after
-checking that it exports every name the pinned `bindings.cc` binds. A copy
-rather than a path to the original: another session rebuilds that file in
-place, and a replay holding the mapped original would crash with it.
+`srl/_engine_cpp*.so` is tracked, so `git archive` carries it and `pin()`'s
+copy step is skipped: the archived file is already in place.
+`_install_extension` still checks that it exports every name the pinned
+`bindings.cc` binds, which catches a binding added, removed, or renamed since
+that build. A copy, when one does happen, copies bytes rather than linking to
+the original: another session rebuilds that file in place, and a replay
+holding the mapped original would crash with it.
 """
 from __future__ import annotations
 
@@ -89,7 +91,7 @@ def _install_extension(root: Path) -> dict:
     exported = _exported_names(root)
     missing = sorted(wanted - exported)
     record = {
-        "source": str(BUILT_EXTENSION),
+        "source": str(BUILT_EXTENSION.relative_to(SIMRL)),
         "md5": hashlib.md5(target.read_bytes()).hexdigest(),
         "bound_names": len(wanted),
         "missing_from_build": missing,

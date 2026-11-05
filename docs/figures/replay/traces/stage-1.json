@@ -5,7 +5,7 @@
   "simrl_commit": "d28b127",
   "simulator_py_sha256": "037d1a88976bae2c",
   "cpp_extension": {
-   "source": "/apdcephfs_zwfy/share_303760348/lhy/SimRL/srl/_engine_cpp.cpython-312-x86_64-linux-gnu.so",
+   "source": "srl/_engine_cpp.cpython-312-x86_64-linux-gnu.so",
    "md5": "22f18ce03039e37ef2ed3e2e5b19f806",
    "bound_names": 100,
    "missing_from_build": [],

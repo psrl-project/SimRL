@@ -56,8 +56,8 @@ def drop_stale(name, count):
 
 
 def main():
-    manifest = {"simrl_commit": common.COMMIT, "canvas_width_px": A.W, "png_scale": 2,
-                "stages": {}}
+    manifest = {"simrl_commit": common.COMMIT, "canvas_width_px": A.W,
+                "png_scale": A.SlideCanvas.PNG_SCALE, "stages": {}}
     for stage in (1, 2, 3, 4):
         trace = A.load(stage)
         meta = trace["meta"]
