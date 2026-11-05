@@ -45,16 +45,20 @@ class RolloutCostModel {
   //   ctxsum: Sum of running-request contexts.
   //   n_reqs: Number of requests in the step.
   //   prefill_ctx: Sum of attention extents of prefilling requests.
+  //   prefill_work: Causal work of the prefilling chunks, chunk * (prefix + chunk / 2).
+  //   prefill_reqs: Requests that ran a context kernel in the step.
   virtual double predict(const std::string& phase, double n_tokens,
                          double sum_l2, double ctxsum, int n_reqs,
-                         double prefill_ctx) = 0;
+                         double prefill_ctx, double prefill_work = 0.0,
+                         int prefill_reqs = 0) = 0;
 
   // Adapt the simulator's compact step arguments to predict.
   //
   // Virtual because a Python model may override it rather than `predict`, and a
   // wrapped model must reach that override. The default forwards to `predict`.
   virtual double step_time(double n_tokens, double t2, double ctxsum,
-                           int n_reqs = 0, double prefill_ctx = 0.0);
+                           int n_reqs = 0, double prefill_ctx = 0.0,
+                           double prefill_work = 0.0, int prefill_reqs = 0);
 
   // Return floor, intercept, and slope for a pure-decode segment.
   virtual std::tuple<double, double, double> decode_coeffs(int n_d,
@@ -86,10 +90,12 @@ class PsrlCostModel : public RolloutCostModel {
                 double prefill_other_floor, double prefill_other_b,
                 double prefill_other_k, double decode_attn_b,
                 double decode_attn_k, double decode_other_floor,
-                double decode_other_b, double decode_other_k);
+                double decode_other_b, double decode_other_k,
+                bool chunk_work_mode = true);
 
   double predict(const std::string& phase, double n_tokens, double sum_l2,
-                 double ctxsum, int n_reqs, double prefill_ctx) override;
+                 double ctxsum, int n_reqs, double prefill_ctx,
+                 double prefill_work, int prefill_reqs) override;
 
   std::tuple<double, double, double> decode_coeffs(int n_d,
                                                    double ctxsum) override;
@@ -113,6 +119,7 @@ class PsrlCostModel : public RolloutCostModel {
   double decode_other_floor_;
   double decode_other_b_;
   double decode_other_k_;
+  bool chunk_work_mode_;
 };
 
 // --- Unified roofline model ---
@@ -120,10 +127,12 @@ class PsrlCostModel : public RolloutCostModel {
 class UnifiedRooflineCostModel : public RolloutCostModel {
  public:
   UnifiedRooflineCostModel(double F, double W = 0, double G = 0,
-                           double A_p = 0, double A_d = 0, int b = 16);
+                           double A_p = 0, double A_d = 0, int b = 16,
+                           bool chunk_work_mode = true);
 
   double predict(const std::string& phase, double n_tokens, double sum_l2,
-                 double ctxsum, int n_reqs, double prefill_ctx) override;
+                 double ctxsum, int n_reqs, double prefill_ctx,
+                 double prefill_work, int prefill_reqs) override;
 
   std::tuple<double, double, double> decode_coeffs(int n_d,
                                                    double ctxsum) override;
@@ -132,7 +141,9 @@ class UnifiedRooflineCostModel : public RolloutCostModel {
                  int n_reqs = 0) override;
 
  private:
-  double raw(const std::string& phase, double n_tokens, double sum_l2,
+  // The third argument is the prefill-attention feature: sum_l2, or twice the
+  // causal chunk work when chunk_work_mode is set.
+  double raw(const std::string& phase, double n_tokens, double prefill_feature,
              double ctxsum) const;
 
   double F_;
@@ -141,6 +152,7 @@ class UnifiedRooflineCostModel : public RolloutCostModel {
   double A_p_;
   double A_d_;
   int b_;
+  bool chunk_work_mode_;
 };
 
 }  // namespace srl::engine

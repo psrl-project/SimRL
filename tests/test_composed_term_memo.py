@@ -16,7 +16,7 @@ from srl.cost.rollout.base import RolloutWorkload
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL_ROOT = ROOT / "outputs/profile/qwen3_8b/kernel_tp1/kernel"
-MODEL = Path("/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B")
+MODEL = Path("/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B")
 
 pytestmark = pytest.mark.skipif(
     not (KERNEL_ROOT.is_dir() and MODEL.is_dir()),
@@ -25,14 +25,22 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="module")
-def model():
+def models():
     from srl.cost.kernel.database import KernelDatabase
     from srl.cost.kernel.model_ops import ModelOps
     from srl.cost.rollout.composed import ComposedRollout
 
     db = KernelDatabase.from_root(str(KERNEL_ROOT), gpu="h20")
     ops = ModelOps.from_checkpoint(str(MODEL), tensor_parallel=1)
-    return ComposedRollout(db, ops, tensor_parallel=1)
+    return {
+        mode: ComposedRollout(db, ops, tensor_parallel=1, prefill_attention=mode)
+        for mode in ("mean_extent", "chunk_work")
+    }
+
+
+@pytest.fixture(params=["mean_extent", "chunk_work"])
+def model(request, models):
+    return models[request.param]
 
 
 def _workloads(seed: int, n: int):
@@ -52,10 +60,17 @@ def _workloads(seed: int, n: int):
             n_pre = rng.choice([1, 2, 3])
             t2 = n_pre * extent * extent
             prefill_ctx = n_pre * extent
+            prefill_work = n_pre * chunk * (extent - chunk + chunk / 2)
             decode_ctx = ctxsum if kind < 0.85 else 0.0
             out.append(
                 RolloutWorkload.from_step(
-                    n_d + n_pre * chunk, t2, decode_ctx, n_d + n_pre, prefill_ctx
+                    n_d + n_pre * chunk,
+                    t2,
+                    decode_ctx,
+                    n_d + n_pre,
+                    prefill_ctx,
+                    prefill_work,
+                    n_pre,
                 )
             )
     return out
@@ -123,7 +138,17 @@ def test_cpp_term_fast_path_is_bit_identical(model):
     assert wrapped.term_fast_path, "ComposedRollout did not enable the C++ term path."
     steps = _edge_steps()
     for w in _workloads(seed=2, n=3000):
-        steps.append((w.n_tokens, w.sum_l2, w.ctxsum, w.request_count, w.prefill_ctx))
+        steps.append(
+            (
+                w.n_tokens,
+                w.sum_l2,
+                w.ctxsum,
+                w.request_count,
+                w.prefill_ctx,
+                w.prefill_work,
+                w.prefill_reqs,
+            )
+        )
     for _ in range(2):  # the second pass is served from the C++ memos
         for args in steps:
             expected = model._predict_uncached(RolloutWorkload.from_step(*args))

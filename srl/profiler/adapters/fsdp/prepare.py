@@ -65,6 +65,7 @@ def build_launch_spec(
             "shard_size": candidate.shard_size,
         },
         "sequence_length": candidate.sequence_length,
+        "sequence_parallel": candidate.sequence_parallel,
         "n_seqs_per_rank": candidate.n_seqs_per_rank,
         "num_microbatches": candidate.num_microbatches,
         "train_iters": config.max_steps,

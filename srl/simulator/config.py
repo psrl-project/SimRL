@@ -231,6 +231,15 @@ class SimConfig:
     """Queued requests a ranking strategy chooses among per placement."""
     max_concurrent_seqs_per_instance: int = 0
     """Router-side cap on requests one instance may hold. 0 disables it."""
+    max_active_trajectories: int = 0
+    """Cap on responses admitted and still unfinished, parked turns included.
+
+    Zero disables the limb. This models a deployment's docker container pool,
+    not the router's per-instance request cap: a trajectory keeps its slot
+    while parked on a tool call, and a staged group that has not been admitted
+    holds none. Admission is atomic per prompt group, so the cap must be at
+    least `group_size`.
+    """
     router_reject_on_waiting: bool = False
     """Whether the router skips an instance that already has its own queue."""
     router_reject_preempted_on_waiting: bool = False
@@ -282,6 +291,13 @@ class SimConfig:
 
     When False, no JSONL files are written even if a `store` is passed to
     `Simulator`. This takes priority over `store`.
+    """
+    log_agent_turns: bool = False
+    """Whether to write a `park`/`resume` request event per tool-call wait.
+
+    Off by default. The agentic timeline plot is the only consumer, and the
+    refactor gate's event trace records every telemetry call, so default-on would
+    change a calibration artifact for every agentic run.
     """
 
     def __post_init__(self) -> None:

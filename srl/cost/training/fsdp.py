@@ -154,6 +154,7 @@ def _selector(
     optimizer_state_dtype: str,
     optimizer_offload: bool,
     reshard_after_forward: bool,
+    sequence_parallel: int,
 ) -> dict[str, Any]:
     """
     Build the discrete cell selector both the fit and the predict side use.
@@ -174,6 +175,7 @@ def _selector(
         "optimizer_state_dtype": optimizer_state_dtype,
         "optimizer_offload": optimizer_offload,
         "reshard_after_forward": reshard_after_forward,
+        "sequence_parallel": sequence_parallel,
     }
 
 
@@ -190,6 +192,7 @@ class _CellKey:
     optimizer_state_dtype: str
     optimizer_offload: bool
     reshard_after_forward: bool
+    sequence_parallel: int
     parameter_count: int
 
     @property
@@ -220,6 +223,7 @@ class _CellKey:
             optimizer_state_dtype=self.optimizer_state_dtype,
             optimizer_offload=self.optimizer_offload,
             reshard_after_forward=self.reshard_after_forward,
+            sequence_parallel=self.sequence_parallel,
         )
 
     def static_bytes(self) -> float:
@@ -258,12 +262,7 @@ def _fsdp_records(
                 f"The FSDP cost model only fits records whose schedule is fsdp, got {schedule!r}. "
                 "Fit Megatron records with the hydraulis model instead."
             )
-        sequence_parallel = record.tags.get("sequence_parallel", "1")
-        if sequence_parallel != "1":
-            raise ValueError(
-                f"FSDP V1 only fits sequence_parallel=1 records, got {sequence_parallel!r}. "
-                "Ulysses changes the per-rank token count and needs its own feature."
-            )
+        sequence_parallel = _tag_int(record.tags, "sequence_parallel")
         if (record.parallelism.tp, record.parallelism.pp, record.parallelism.cp) != (1, 1, 1):
             raise ValueError(
                 "FSDP records must have tp=pp=cp=1. The mesh is expressed by shard_size "
@@ -289,6 +288,7 @@ def _fsdp_records(
             optimizer_state_dtype=payload.optimizer_state_dtype,
             optimizer_offload=_tag_bool(record.tags, "optimizer_offload"),
             reshard_after_forward=_tag_bool(record.tags, "reshard_after_forward"),
+            sequence_parallel=sequence_parallel,
             parameter_count=int(parameter_count),
         )
         groups[key].append(record)
@@ -737,6 +737,7 @@ class _FsdpCellModel:
         recompute: str,
         optimizer_offload: bool,
         reshard_after_forward: bool,
+        sequence_parallel: int,
         parameter_dtype: str,
         gradient_dtype: str,
         optimizer_state_dtype: str,
@@ -749,6 +750,7 @@ class _FsdpCellModel:
         self.recompute = recompute
         self.optimizer_offload = optimizer_offload
         self.reshard_after_forward = reshard_after_forward
+        self.sequence_parallel = sequence_parallel
         self.parameter_dtype = parameter_dtype
         self.gradient_dtype = gradient_dtype
         self.optimizer_state_dtype = optimizer_state_dtype
@@ -799,6 +801,7 @@ class _FsdpCellModel:
                 optimizer_state_dtype=self.optimizer_state_dtype,
                 optimizer_offload=self.optimizer_offload,
                 reshard_after_forward=self.reshard_after_forward,
+                sequence_parallel=self.sequence_parallel,
             ),
         )
 
@@ -813,9 +816,39 @@ class _FsdpCellModel:
         `TrainingWorkload.critical_rank_microbatches` assumes uniform equal-count
         microbatches, which is exactly what RL trajectory lengths are not, and the
         batching mode is worth a measured 1.17x to 4.34x on DAPO-like lengths.
+
+        `parallelism.dp` is the FSDP mesh's world size. With Ulysses that world is
+        the product of the data replicas and the sequence group: verl builds a
+        `(dp, sp)` mesh and `get_data_parallel_size()` returns `world_size // sp`.
+        So the global batch is split across `dp // sequence_parallel` replicas, and
+        then each sequence is split across the `sequence_parallel` ranks of its
+        group. A rank's model body therefore processes `total_tokens / dp`, not
+        `total_tokens / (dp * sp)`: partitioning across `dp` *and* dividing by sp
+        charges the same work sp times over.
+
+        The planner's budget is the rank's *global* token budget,
+        `ppo_max_token_len_per_gpu * sequence_parallel`, because verl packs the
+        rank's full sequences before slicing them. The fitted cell was measured on
+        the local slice, so the division happens here rather than in the caller.
+        The gathered logit tensor stays global and is absorbed by the cell's own
+        coefficients.
         """
-        return self.planner.plan(
-            workload.sequence_lengths, parallelism.dp, micro_batch_size=workload.micro_batch_size
+        replicas = parallelism.dp // self.sequence_parallel
+        if replicas * self.sequence_parallel != parallelism.dp:
+            raise TrainingOutOfDomainError(
+                f"sequence_parallel={self.sequence_parallel} does not divide "
+                f"dp={parallelism.dp}: the FSDP mesh is (dp/sp, sp)."
+            )
+        planned = self.planner.plan(
+            workload.sequence_lengths, replicas, micro_batch_size=workload.micro_batch_size
+        )
+        if self.sequence_parallel == 1:
+            return planned
+        return tuple(
+            SequenceStats.from_lengths(
+                [max(1, length // self.sequence_parallel) for length in stats.lengths]
+            )
+            for stats in planned
         )
 
 
@@ -963,7 +996,9 @@ class FsdpTrainingCost(TrainingCostModel):
             entries=tuple(entries),
             diagnostics={
                 "supported_schedule": [FSDP_SCHEDULE],
-                "supported_sequence_parallel": [1],
+                "supported_sequence_parallel": sorted(
+                    {key.sequence_parallel for key in groups}
+                ),
                 "mesh_axes": ["shard_size", "replicate_size"],
                 "dp_communication": "ignored",
                 "activation_checkpoint_recompute": "discrete-profiled-selector",
@@ -1006,6 +1041,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "recompute",
             "optimizer_offload",
             "reshard_after_forward",
+            "sequence_parallel",
             "parameter_dtype",
             "gradient_dtype",
             "optimizer_state_dtype",
@@ -1043,6 +1079,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "recompute": str(infer("recompute")),
             "optimizer_offload": bool(infer("optimizer_offload")),
             "reshard_after_forward": bool(infer("reshard_after_forward")),
+            "sequence_parallel": int(infer("sequence_parallel")),
             "parameter_dtype": str(infer("parameter_dtype")),
             "gradient_dtype": str(infer("gradient_dtype")),
             "optimizer_state_dtype": str(infer("optimizer_state_dtype")),

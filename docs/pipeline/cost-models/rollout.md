@@ -39,7 +39,7 @@ not a measurement.
 | feature | symbol | phase |
 |---|---|---|
 | tokens in the step | `n_tokens` | all |
-| sum of squared prefill extents | `sum_l2` | prefill, mixed |
+| prefill-attention feature | `sum_l2` or `2 * prefill_work` | prefill, mixed |
 | sum of decode context depths | `ctxsum` | decode, mixed |
 | requests in the step | `request_count` | decode (PSRL), and `ComposedRollout`'s logits shape |
 
@@ -47,6 +47,16 @@ These are filled by the vLLM adapter from the scheduler iteration log, as descri
 {doc}`/pipeline/profiling/vllm`. A pure prefill step has `ctxsum = 0`, a pure decode step has
 `sum_l2 = 0`, and a mixed step has both. The models that distinguish phases zero the term that
 does not belong.
+
+Every rollout model takes `rollout_cost.prefill_attention`, which selects the quadratic prefill
+feature. Under `mean_extent` it is `sum_l2`, the sum of squared extents every fitted artifact was
+regressed against. Under `chunk_work`, the default, it is `2 * prefill_work`, where one prefilling
+request contributes `chunk * (prefilled + chunk / 2)` and `prefilled` includes prefix-cache
+hits. With nothing cached the two are exactly equal, so the switch is an identity on the
+prefix-free traces these artifacts were fitted on, and only changes steps whose prefix was
+served from the cache. A workload that did not separate chunks from cached tokens also falls
+back to `sum_l2`. The formulas below spell the selected feature as `sum_l2`. The real-server
+evidence for the difference is on {doc}`/reference/validation`.
 
 ## Unified roofline (`roofline`)
 

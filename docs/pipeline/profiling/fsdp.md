@@ -44,6 +44,7 @@ about. Use `--index` or `--candidate-id` to run one candidate instead.
 | `num_microbatches` | gradient-accumulation depth. **Must vary. See below.** |
 | `n_seqs_per_rank` | sequences per rank per microbatch, i.e. the micro-batch size |
 | `sequence_lengths` | tokens per sequence, every microbatch a rank runs is this shape |
+| `sequence_parallel` | Ulysses degree. A discrete cell selector, not a swept-continuous axis; `world_size % sequence_parallel` must be zero |
 | `gradient_checkpointing` | pinned `true` in the example, matching the RL recipe |
 | `optimizer_offload` | pinned `false` in the example, see {doc}`/reference/limitations` |
 | `reshard_after_forward` | whether parameters are freed after each block's forward |
@@ -53,8 +54,12 @@ each row and replicated across rows. `shard == world` is pure FSDP. Sharding and
 configuration rather than data partitioning, so every rank still consumes a distinct microbatch
 and the profile topology is pure DP. The mesh travels into the artifact as selectors.
 
-`sequence_parallel` is not implemented at present. Any value other than 1 is rejected rather than
-silently ignored.
+`sequence_parallel` selects Ulysses. With a degree above 1 the launcher shuffles query/key/value
+across each group's ranks (all-to-all over heads for sequence), runs attention on the full
+sequence with `heads/sp` heads per rank, and gathers the hidden states back before `lm_head`,
+which is what makes the logit tensor scale with the global sequence. `sequence_length` keeps its
+meaning as the tokens one rank's model body processes. Linear-attention (GDN) layers are not
+redistributed; see {doc}`/reference/limitations`.
 
 ### Why the microbatch count must vary
 
@@ -104,6 +109,16 @@ Each candidate is one `torchrun` child (`srl.profiler.adapters.fsdp.launch`) dri
 The synthetic batch is one uniform padded microbatch, repeated `num_microbatches` times.
 Profiling measures uniform shapes only. Forming ragged microbatches from real trajectory lengths
 is the simulate-side planner's job (`MicrobatchPlanner`).
+
+**Kernel availability is part of the measurement.** The child runs whatever fused kernels the
+loaded transformers implementation finds. For a hybrid model such as Qwen3.5, the GDN
+(linear-attention) layers use `fla`'s chunked delta-rule and `causal_conv1d` when those packages
+are importable, and transformers' pure-torch fallbacks otherwise. On one H20 at 32,768 tokens the
+backbone fwd+bwd is 11.4 s with `fla` and 67.4 s with the fallback (5.91x, 22.3 vs 34.9 GiB), so a
+cell measured under one backend does not price a deployment running the other. Take the profile in
+the same environment as the training run, and check the child's log for "The fast path is not
+available" before trusting a cell. The backend is not yet a cell selector; until it is, this is a
+manual cross-check between the profiler environment and the trainer's.
 
 `prepare` also records the effective mesh the child built as `observed_mesh`, and `collect`
 compares it with the candidate. A record whose observed mesh disagrees is rejected with a hard
@@ -179,8 +194,8 @@ srl-regress training --latency-model fsdp --memory-model fsdp \
 ```
 
 FSDP latency and memory must be fitted together. The fitter groups records by the full discrete
-cell key including `shard_size` and `replicate_size`, refuses a record whose schedule is not
-`fsdp`, whose `sequence_parallel` is not `1`, or whose `tp`/`pp`/`cp` are not 1, and checks that
+cell key including `shard_size`, `replicate_size` and `sequence_parallel`, refuses a record whose
+schedule is not `fsdp` or whose `tp`/`pp`/`cp` are not 1, and checks that
 `shard_size * replicate_size` agrees with `dp`. `--validation-fraction` defaults to `0.2` and the
 split is by run. Memory fits both peak metrics and selects one per cell. See
 {doc}`/pipeline/cost-models/training-fsdp` for that rule and for what the selected target means at

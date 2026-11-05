@@ -455,7 +455,8 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 14. `component.rollout.router.*` (depends on the engine and `forecast.length`. `strategies/` imports
     `forecast` at module level, and importing the package registers every strategy).
 15. `policy.base`, `policy.ledger`, `policy.rules`, `policy.*`, `policy.registry`.
-16. `workload.grouped`, `workload.agentic`, `workload.fit`, `workload.inference`.
+16. `workload.grouped`, `workload.agentic`, `workload.fit`, `workload.agentic_fit` (depends on
+    both `workload.agentic` and `workload.fit`), `workload.inference`.
 17. `buffer.queue`.
 18. `telemetry.store`, `telemetry.writer` (depends on the engine), `telemetry.psrl_log`,
     `telemetry.verl_log`.
@@ -512,7 +513,9 @@ the simulator's own run input rather than a Hydra node.
 `srl/component/training/` no longer an empty namespace: it holds `TrainingSystem`, the
 shared-event-queue participant. The training cost *models* still live in `srl/cost/training/`, and
 `srl/profiler/adapters/` still holds the training profilers. Do not confuse "the training system
-component" with "a training cost model".
+component" with "a training cost model". The FSDP adapter's `ulysses.py` is profiling-only: it
+reimplements the Ulysses attention all-to-all and the gathered-logits step against torch's own
+collectives, so the profiler never depends on verl.
 
 `srl/diagnosis/` and `srl/forecast/` are mirror images, not duplicates. `forecast` runs inside a
 live simulation and predicts. `diagnosis` runs after a simulation ends and explains, reading only

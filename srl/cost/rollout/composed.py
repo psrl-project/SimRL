@@ -140,6 +140,7 @@ to 79% but cost decode 10.2% -> 21.4%, the wrong trade at a 95:4 time split.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from . import advance
@@ -225,6 +226,7 @@ class ComposedRollout(RolloutCostModel):
         stride: int = DEFAULT_STRIDE,
         attention_backend: str | None = None,
         saturation_step_threshold: int = CLOSED_FORM_DISABLED,
+        prefill_attention: str = "chunk_work",
     ) -> None:
         """
         Bind a perf table and an op list into a cost model.
@@ -242,10 +244,13 @@ class ComposedRollout(RolloutCostModel):
                 which the segment uses the closed-form advance instead of the lattice integrator.
                 At this depth utilities are flat enough that step cost is well-approximated by
                 ``max(F, alpha + beta * k)``. Below it the lattice is used unchanged.
+            prefill_attention (str): `mean_extent` prices the prefilling set as one mean-length request
+                batch and charges the cached prefix. `chunk_work` keeps the prefill
+                request count and prices the work the chunks actually do.
 
         Raises:
             ValueError: If `tensor_parallel` disagrees with the degree `ops` was sharded for,
-                or `stride` is not positive.
+                `stride` is not positive, or `prefill_attention` is unknown.
         """
         if tensor_parallel != ops.tensor_parallel:
             # `ops` is the single source of truth: it decides both the sharded GEMM shapes and
@@ -265,6 +270,7 @@ class ComposedRollout(RolloutCostModel):
         self._ops = ops
         self._stride = stride
         self._saturation_step_threshold = saturation_step_threshold
+        self.prefill_attention = prefill_attention
         self._backend = attention_backend or None
         # Bounded memo on `predict`. Two sources of duplication arise in `advance_to`:
         # (1) `decode_steps_within` and `decode_segment_time` each build a fresh integrator
@@ -290,7 +296,16 @@ class ComposedRollout(RolloutCostModel):
         self._gemm_comm_memo: dict[tuple[int, int], float] = {}
         self._attention_memo: dict[tuple, float] = {}
 
-    def step_time(self, n_tokens, t2, ctxsum, n_reqs: int = 0, prefill_ctx: float = 0.0) -> float:
+    def step_time(
+        self,
+        n_tokens,
+        t2,
+        ctxsum,
+        n_reqs: int = 0,
+        prefill_ctx: float = 0.0,
+        prefill_work: float = 0.0,
+        prefill_reqs: int = 0,
+    ) -> float:
         """
         Adapt the simulator's compact step arguments to `RolloutWorkload`, with caching.
 
@@ -298,7 +313,9 @@ class ComposedRollout(RolloutCostModel):
         `_step_time_estimate` and `_engine_step` in sequence on the same batch
         state, so both resolve to an identical `RolloutWorkload`, and the second call is free.
         """
-        workload = RolloutWorkload.from_step(n_tokens, t2, ctxsum, n_reqs, prefill_ctx)
+        workload = RolloutWorkload.from_step(
+            n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, prefill_reqs
+        )
         return self._cached_predict(workload)
 
     def _cached_predict(self, workload: RolloutWorkload) -> float:
@@ -383,25 +400,42 @@ class ComposedRollout(RolloutCostModel):
         _bounded_put(self._attention_memo, key, seconds)
         return seconds
 
-    @staticmethod
-    def _attention_key(workload: RolloutWorkload, request_count: int) -> tuple:
+    def _attention_key(self, workload: RolloutWorkload, request_count: int) -> tuple:
         """
         Return the integers `_attention_seconds` reads from a workload, and nothing else.
 
         The C++ engine derives the same key in `bindings.cc`, so a change here must be
         mirrored there.
         """
-        context = None
-        if workload.sum_l2 > 0:
-            extent_sum = workload.prefill_ctx or workload.n_tokens
-            context = (
-                max(int(workload.sum_l2 // extent_sum), 1),
-                max(int(round(extent_sum**2 / workload.sum_l2)), 1),
-            )
         generation = None
         if workload.ctxsum > 0:
             generation = max(int(workload.ctxsum // request_count), 1)
-        return (context, generation, request_count)
+        return (self._context_extent(workload), generation, request_count)
+
+    def _context_extent(self, workload: RolloutWorkload) -> tuple[int, int] | None:
+        """
+        Return the `(seq_len, request_count)` pair that prices the prefilling set.
+
+        `mean_extent` reproduces the weighted-mean extent and the equivalent request
+        count from the two moments. `chunk_work` keeps the measured request count and
+        reduces the lengths to the one whose triangle carries the same work. Both are exact when
+        the extents are equal and no key is cached.
+        """
+        if workload.sum_l2 <= 0:
+            return None
+        extent_sum = workload.prefill_ctx or workload.n_tokens
+        if self.prefill_attention == "mean_extent":
+            return (
+                max(int(workload.sum_l2 // extent_sum), 1),
+                max(int(round(extent_sum**2 / workload.sum_l2)), 1),
+            )
+        count = workload.prefill_reqs or max(
+            int(round(extent_sum**2 / workload.sum_l2)), 1
+        )
+        # A missing work figure means the caller could not separate computed tokens
+        # from cached ones, so the extents are the chunks.
+        work = workload.prefill_work or workload.sum_l2 / 2.0
+        return (max(int(round(math.sqrt(2.0 * work / count))), 1), count)
 
     def _attention_from_key(self, context, generation, request_count: int) -> float:
         """Return one layer's attention cost from its key, summed in `_attention_seconds`'s order."""
@@ -432,7 +466,8 @@ class ComposedRollout(RolloutCostModel):
         Describe what the C++ engine needs to assemble `step_time` from its own term memos.
 
         The engine calls `_gemm_comm_sum` and `_attention_from_key` only on a memo miss and
-        sums the terms in `predict`'s order.
+        sums the terms in `predict`'s order. `prefill_attention` selects the reduction the
+        engine's own key derivation must apply.
 
         Returns:
             dict | None: The spec, or None if the model has a gated delta net or routed
@@ -440,7 +475,10 @@ class ComposedRollout(RolloutCostModel):
         """
         if self._ops.gdn_layers or self._ops.num_experts:
             return None
-        return {"attention_layers": int(self._ops.attention_layers)}
+        return {
+            "attention_layers": int(self._ops.attention_layers),
+            "prefill_attention": self.prefill_attention,
+        }
 
     def _clear_term_memo(self) -> None:
         """Drop the term-level memos, for tests that compare against a cold model."""
@@ -471,19 +509,12 @@ class ComposedRollout(RolloutCostModel):
     def _attention_seconds(self, workload: RolloutWorkload, request_count: int) -> float:
         """Return one layer's attention cost, adding both phases for a mixed step."""
         seconds = 0.0
-        if workload.sum_l2 > 0:
-            # `sum_l2` is the sum of squared attention extents, and `prefill_ctx` their plain
-            # sum, so the pair describes the prefilling set without reference to the decoding
-            # one: the weighted mean extent is `sum_l2 / prefill_ctx` and the count is
-            # `prefill_ctx**2 / sum_l2`. Both are exact when the extents are equal.
-            #
-            # Dividing `n_tokens` by `request_count` instead conflated the two, because
-            # `request_count` counts decoders as well. A resume sharing a step with 180
-            # decoders was priced as 180 tiny prompts rather than one long one: 1290 ms
-            # against the 1612 ms a real engine takes on a 12800-token chunk at 11200 context.
-            extent_sum = workload.prefill_ctx or workload.n_tokens
-            seq_len = max(int(workload.sum_l2 // extent_sum), 1)
-            prefill_reqs = max(int(round(extent_sum**2 / workload.sum_l2)), 1)
+        context = self._context_extent(workload)
+        if context is not None:
+            # The pair describes the prefilling set without reference to the decoding
+            # one. Deriving it from `n_tokens / request_count` instead would count
+            # decoders as prompt requests, pricing one long chunk as many prompts.
+            seq_len, prefill_reqs = context
             seconds += self._database.query_attention(
                 self._ops.attention_query(
                     "context", batch_size=prefill_reqs, seq_len=seq_len, backend=self._backend

@@ -74,10 +74,19 @@ def test_round_trips_through_a_dict():
     assert FsdpCandidate.from_dict(candidate.to_dict()) == candidate
 
 
-def test_rejects_sequence_parallelism():
-    """Ulysses needs an all-to-all attention wrapper that does not exist yet."""
+def test_accepts_a_sequence_parallelism_that_divides_the_world():
+    candidate = _candidate(replicate_size=1, shard_size=8, sequence_parallel=4)
+    assert candidate.sequence_parallel == 4
+
+
+def test_rejects_a_sequence_parallelism_that_does_not_divide_the_world():
+    with pytest.raises(ProfileValidationError, match="does not divide"):
+        _candidate(replicate_size=1, shard_size=8, sequence_parallel=3)
+
+
+def test_rejects_non_positive_sequence_parallelism():
     with pytest.raises(ProfileValidationError, match="sequence_parallel"):
-        _candidate(sequence_parallel=2)
+        _candidate(sequence_parallel=0)
 
 
 def test_rejects_non_positive_dimensions():
@@ -245,19 +254,32 @@ def test_enumerate_rejects_non_positive_repeats():
         )
 
 
-def test_enumerate_rejects_sequence_parallelism_before_the_product_loop():
-    """Returning an empty sweep for sp>1 looks like a config typo. Failing fast makes the cause obvious."""
-    with pytest.raises(ProfileValidationError, match="sequence_parallel"):
-        enumerate_fsdp_candidates(
-            world_size=8,
-            shard_sizes=[8],
-            n_seqs_per_rank=[1],
-            sequence_lengths=[512],
-            gradient_checkpointing=[True],
-            optimizer_offload=[False],
-            reshard_after_forward=[True],
-            sequence_parallel_sizes=[2],
-        )
+def test_enumerate_sweeps_the_sequence_parallel_degree():
+    candidates = enumerate_fsdp_candidates(
+        world_size=8,
+        shard_sizes=[8],
+        n_seqs_per_rank=[1],
+        sequence_lengths=[512],
+        gradient_checkpointing=[True],
+        optimizer_offload=[False],
+        reshard_after_forward=[True],
+        sequence_parallel_sizes=[1, 4],
+    )
+    assert sorted(candidate.sequence_parallel for candidate in candidates) == [1, 4]
+
+
+def test_enumerate_skips_a_degree_that_does_not_divide_the_world():
+    candidates = enumerate_fsdp_candidates(
+        world_size=8,
+        shard_sizes=[8],
+        n_seqs_per_rank=[1],
+        sequence_lengths=[512],
+        gradient_checkpointing=[True],
+        optimizer_offload=[False],
+        reshard_after_forward=[True],
+        sequence_parallel_sizes=[3, 4],
+    )
+    assert {candidate.sequence_parallel for candidate in candidates} == {4}
 
 
 def test_enumerate_rejects_non_positive_shard_size():

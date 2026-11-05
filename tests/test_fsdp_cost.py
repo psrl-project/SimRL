@@ -47,6 +47,7 @@ def _record(
     shard_size: int = 8,
     replicate_size: int = 1,
     offload: bool = False,
+    sequence_parallel: int = 1,
     status: str = "success",
     peak_allocated: int | None = None,
     peak_reserved: int | None = None,
@@ -130,7 +131,7 @@ def _record(
             "replicate_size": str(replicate_size),
             "optimizer_offload": str(offload),
             "reshard_after_forward": "True",
-            "sequence_parallel": "1",
+            "sequence_parallel": str(sequence_parallel),
         },
     )
 
@@ -283,6 +284,58 @@ def test_predicts_a_known_step_time():
     estimate = cost.estimate(workload, TrainingParallelism(dp=8))
     expected = PER_STEP + 1.0 * (TOKEN_COST * 1024 + MICROBATCH_OVERHEAD)
     assert estimate.latency_s == pytest.approx(expected, rel=0.05)
+
+
+def _records_with_degree(sequence_parallel: int) -> list[ProfileRecord]:
+    return [
+        _record(
+            n_seqs=1,
+            length=length,
+            num_microbatches=num_microbatches,
+            sequence_parallel=sequence_parallel,
+        )
+        for length in (512, 1024, 2048)
+        for num_microbatches in (1, 2, 4)
+    ]
+
+
+def test_each_sequence_parallel_degree_is_its_own_cell():
+    records = _records_with_degree(1) + _records_with_degree(4)
+    artifact = FsdpTrainingCost.fit(records, validation_fraction=0.0)
+    latency = [e for e in artifact.entries if e.selector["component"] == "latency"]
+    assert sorted({entry.selector["sequence_parallel"] for entry in latency}) == [1, 4]
+    assert artifact.diagnostics["supported_sequence_parallel"] == [1, 4]
+
+
+def test_predict_serves_the_degree_it_was_built_for():
+    artifact = FsdpTrainingCost.fit(
+        _records_with_degree(1) + _records_with_degree(4), validation_fraction=0.0
+    )
+    cost = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=4)
+    workload = TrainingWorkload(
+        # 2048 global divides to 512 per rank, the fitted cell's smallest token count.
+        sequence_lengths=(2048,) * 8,
+        micro_batch_size=1,
+        schedule="fsdp",
+        recompute="full",
+        optimizer="adam",
+    )
+    estimate = cost.estimate(workload, TrainingParallelism(dp=8))
+    assert estimate.latency_s > 0.0
+
+
+def test_predict_refuses_a_degree_the_artifact_does_not_hold():
+    artifact = FsdpTrainingCost.fit(_records_with_degree(1), validation_fraction=0.0)
+    cost = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=4)
+    workload = TrainingWorkload(
+        sequence_lengths=(1024,) * 8,
+        micro_batch_size=1,
+        schedule="fsdp",
+        recompute="full",
+        optimizer="adam",
+    )
+    with pytest.raises(KeyError):
+        cost.estimate(workload, TrainingParallelism(dp=8))
 
 
 def test_memory_uses_the_fsdp_inventory_not_megatron_s():
@@ -1001,3 +1054,47 @@ def test_the_quadratic_term_sums_per_sequence_squares_not_the_packed_square():
         "the fitted quadratic coefficient must match the Sum(s^2) ground truth. A mismatch "
         "means the design row squared the packed total instead"
     )
+
+
+def test_sequence_parallel_splits_a_replica_but_keeps_the_per_rank_total():
+    """`dp` is the world size; the data replicas are `dp // sp`, so local tokens are total / dp.
+
+    With `dp=8, sp=4` verl builds a `(2, 4)` mesh: two data replicas, each sequence split
+    across four ranks. A rank therefore sees all eight sequences' worth of work over two
+    replicas and a quarter of each sequence, which is the same `total / dp` as the unsharded
+    case. Partitioning across `dp` and then dividing by `sp` would charge only a quarter of
+    the real work.
+    """
+    artifact = FsdpTrainingCost.fit(
+        _records_with_degree(1) + _records_with_degree(4), validation_fraction=0.0
+    )
+    workload = TrainingWorkload(
+        sequence_lengths=(8192,) * 8,
+        micro_batch_size=1,
+        schedule="fsdp",
+        recompute="full",
+        optimizer="adam",
+    )
+    base = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=1)
+    divided = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=4)
+    base_tokens = base.latency_model._microbatches(workload, TrainingParallelism(dp=8))
+    divided_tokens = divided.latency_model._microbatches(workload, TrainingParallelism(dp=8))
+    assert sum(s.sum_tokens for s in base_tokens) == 8192
+    assert sum(s.sum_tokens for s in divided_tokens) == 8192
+
+
+def test_a_sequence_parallel_degree_that_does_not_divide_dp_is_refused():
+    """The FSDP mesh is `(dp // sp, sp)`; an indivisible degree has no such mesh."""
+    artifact = FsdpTrainingCost.fit(
+        _records_with_degree(1) + _records_with_degree(4), validation_fraction=0.0
+    )
+    workload = TrainingWorkload(
+        sequence_lengths=(8192,) * 8,
+        micro_batch_size=1,
+        schedule="fsdp",
+        recompute="full",
+        optimizer="adam",
+    )
+    cost = FsdpTrainingCost.from_artifact(artifact, sequence_parallel=4)
+    with pytest.raises(TrainingOutOfDomainError, match="does not divide"):
+        cost.latency_model._microbatches(workload, TrainingParallelism(dp=6))

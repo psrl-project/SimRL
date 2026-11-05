@@ -1,5 +1,6 @@
 # Prompt and output length distributions for examples/simulate.
-# Edit this file, then run simulate_with_fitted_cost.sh.
+# Edit this file, then run simulate.sh with WORKLOAD=normal (its default) --
+# conf/workload.sh reads this path via DIST_FILE and emits it as Hydra overrides.
 # Samples are round(N(mu, sigma)) with a positivity floor of `lo`.
 # Max prompt/output length is a job setting, not a distribution parameter.
 

@@ -48,6 +48,16 @@ Notes that the comments do not carry:
   checkpoint's safetensors index, which is only reliable for dense models. `max_model_len` is
   taken as `job.max_prompt_length + job.max_output_length` and is 32768 when either cap is null.
   The engine's dtype is `rollout_cost.dtype` when that key is appended and `bfloat16` otherwise.
+  A probe also reports the engine's actual page size, and that page replaces `rollout.block_size`:
+  a hybrid model pads its mamba pages to the attention page, so the count and the page must travel
+  together or the token capacity is wrong by their ratio.
+
+`rollout.max_active_trajectories`
+: Cap on responses admitted and not yet finished, tool waits included. Zero disables it. Models an
+  agent deployment's container pool (`sandbox_config.max_parallel_tasks_per_worker` times the
+  agent-node count), not the router's per-instance request cap: a parked trajectory keeps its
+  slot, and a staged group that has not been admitted holds none. Admission is atomic per prompt
+  group, so the cap must be 0 or at least `job.group_size`.
 
 `rollout.router.strategy`
 : One of `request_num_balance`, `round_robin`, `random`, `kv_cache_aware`, `prefix_aware`,

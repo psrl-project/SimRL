@@ -55,9 +55,16 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     "psrl staleness": ("x", 0),
     "ROLL async_generation_ratio": ("x", 0),
     "TRL max_staleness": ("x", 0),
-    # These axes limit outstanding work or KV lifetime rather than a
-    # trajectory's version age, so a cross would mark a ceiling they never impose.
-    "slime group_prefetch_factor": None,
+    # `threshold_groups()` is `per_engine * factor`, and every sweep pins
+    # `server_concurrency` so `per_engine` lands on `batch_size`. The factor is
+    # therefore a prefetch depth measured in whole training batches, which is
+    # the same unit as a version lag: at factor k the worker tops up to k
+    # batches of still-generating groups, so k is the lag the knob implies.
+    # slime never filters by age, so an overshoot is the result worth marking,
+    # as on the other L1-only axes.
+    "slime group_prefetch_factor": ("x", 0),
+    # This one really is not a version cap: it sets how often a publication
+    # aborts in-flight generation, not how old a trajectory may get.
     "slime flush_cache_interval (0 = never abort)": None,
     "OpenRLHF async_queue_size": None,
     "NeMo-RL (windowed) max_staleness_versions": ("x", 0),

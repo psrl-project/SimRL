@@ -473,7 +473,12 @@ def cmd_kernels_validate(args: argparse.Namespace) -> None:
     ops = ModelOps.from_checkpoint(
         args.model_path or config.model.name, tensor_parallel=config.tensor_parallel
     )
-    model = ComposedRollout(database, ops, tensor_parallel=config.tensor_parallel)
+    model = ComposedRollout(
+        database,
+        ops,
+        tensor_parallel=config.tensor_parallel,
+        prefill_attention=args.prefill_attention,
+    )
     results = score_model(model, buckets)
     failed = []
     for result in results:
@@ -588,6 +593,9 @@ def _generate_fsdp_candidates(
         optimizer_offload=[bool(item) for item in search.get("optimizer_offload", [False])],
         reshard_after_forward=[bool(item) for item in search.get("reshard_after_forward", [True])],
         num_microbatches=_as_int_list(search["num_microbatches"]) if "num_microbatches" in search else None,
+        sequence_parallel_sizes=(
+            _as_int_list(search["sequence_parallel"]) if "sequence_parallel" in search else None
+        ),
     )
 
 
@@ -819,6 +827,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate_kernels.add_argument("--model-path", help="Checkpoint path. Defaults to the config's.")
     validate_kernels.add_argument("--surface", default="pchip", choices=["pchip", "shepard"])
+    validate_kernels.add_argument(
+        "--prefill-attention", default="chunk_work", choices=["mean_extent", "chunk_work"]
+    )
     validate_kernels.add_argument("--min-samples", type=int, default=20)
     validate_kernels.add_argument("--gate", type=float, default=6.0)
     validate_kernels.add_argument("--output", help="Validation report JSON path.")

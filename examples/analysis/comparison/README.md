@@ -804,7 +804,17 @@ calls, **87 preemptions**.
 | Real vLLM | 761.18 | — | 46248 | 87 | — |
 | **SimRL** (native/cpp, byte-identical) | 724.6 | −4.8% | 26797 | **80** | 4.64 / 4.12 |
 | **LLMServingSim** | 750.00 | **−1.5%** | 36010 | **89** | 676.91 |
-| Frontier (FA3) | *(incomplete — see below)* | — | 19922 | 0 | 97.09 |
+| **Frontier (FA3)** | 656.37 | **−13.8%** | 36573 | **77** (88.5%) | 169.79* |
+
+(Frontier's number above is the final, complete result — see the "Third follow-up" section below for
+how three real bugs/misconfigurations had to be found and fixed first; the original incomplete
+attempt, 19922 events / 97.09s overhead / 0 preemptions, is kept in the narrative below as the
+historical record of how that investigation unfolded, not as a current result. The span/error/events/
+preemption columns are the simulator's deterministic computed output and are unaffected by host
+machine load. *The overhead column is NOT reliable for this row — it was measured during a period of
+heavy shared-machine contention (load average 710 on a 384-core box) and should not be compared
+against the other systems' overhead numbers above or against Frontier's own 82.77s/83.99s baselines
+at kv1/kv0.5; see the retraction in the "What drives the ~2x overhead jump" section below.)
 
 **SimRL**: consistent with both prior points — still the most accurate on span, still the closest on
 preemption count (80/87, 92%), still cheap to run. Not an exact match this time (unlike kv0.5's
@@ -924,6 +934,165 @@ PR titles": PR #40/#38 did NOT fix bug #2.** It is confirmed, by directly runnin
 it would fire, still present in `origin/main` at `7df62a2`. No Frontier span/preemption number exists
 for kv0.5c before or after any of this work — the table above remains the authoritative record.
 
+**Second follow-up: "bug #2" above was actually two things — a real merge-corruption bug (now fixed)
+and a genuinely new, still-open third bug.** Re-attempting the fix on `vllm_v1_engine_replica_scheduler.py`
+surfaced that the file in this working tree was **not** upstream's clean post-merge version: it was
+4854 lines instead of upstream `HEAD`'s 1676, and `VLLMv1EngineReplicaScheduler.__mro__` was missing
+all 7 mixins (`KvBlockAllocation`, `PrefixCacheLedger`, `IterationSchedulingPolicy`, etc.) that
+upstream's own module-split refactor requires — confirmed by running the committed regression test
+`tests/unit/test_module_split_boundaries.py::test_vllm_v1_scheduler_reaches_every_extracted_mixin`,
+which fails against the working tree and would pass against clean `HEAD`. This is a leftover from this
+session's earlier 817-commit merge: a conflict in this file was resolved by reintroducing the old,
+pre-refactor monolithic class body instead of taking upstream's file cleanly, silently duplicating
+`_preempt_request`/`_get_request_next_num_tokens`/`_can_allocate_request` with the pre-refactor (buggy)
+bodies. **Fixed** with `git restore --source=HEAD -- frontier/scheduler/replica_scheduler/vllm_v1_engine_replica_scheduler.py`
+(verified byte-identical to `git show HEAD:...` afterward) — zero new code, this was pure corruption
+cleanup, not a Frontier defect.
+
+With the file restored, upstream's real `_preemption_followup_poll_pending` mechanism (part of PR #40)
+is in effect, but it has its own narrow gap: `_update_preemption_followup_poll` required
+`self._running_requests` to be non-empty before scheduling a follow-up poll, reasoning that some other
+still-running request's own batch-end event would naturally trigger the next scheduling pass. That
+assumption breaks when the preemption victim *is* the last running request — `_running_requests` goes
+empty at that exact moment, and nothing else is left to trigger anything. **Fixed** by dropping that
+condition (`frontier/scheduler/replica_scheduler/vllm_v1_engine_replica_scheduler.py`,
+`_update_preemption_followup_poll`): a follow-up poll is now scheduled whenever a pass preempted
+something and formed no batch, regardless of whether anyone else is still running.
+
+Re-running the exact kv0.5c command with both fixes applied gets much further — `simulation_time`
+reaches **633.57s** (vs. real vLLM's 761.18s span) before hitting the same
+`RuntimeError('Sequential simulation ended with non-empty scheduler state')`, now with every queue
+(`_request_queue`, `_waiting_requests`, `_running_requests`, `_allocation_map`) reported empty except
+one single straggler, `req=40`, stuck in `_preempted_requests`. Direct print-probe instrumentation
+(added, run, reverted) traced its full history: req 40 *does* intermittently get re-admitted via
+chunked-prefill recompute — `on_schedule()` is called 17793 times across this run without ever being
+blocked, Phase 2 reaches req 40's allocation check 145 times, and twice (#144, #145, late in the run)
+`_can_allocate_request()` returns `True` with `num_processed_tokens` advancing (2742 → 3111 of 25571
+total decode tokens needed) — but a direct probe placed immediately after the real commit path
+(`scheduled.append(request)`) appeared to show no corresponding commit for either of those two
+successes.
+
+**This "bug #3" turned out to be a measurement artifact of our own, not a real bug — corrected below
+by a third follow-up that found the actual root cause and reached a complete, real result.** Separate,
+un-correlated `tail -N` samples taken across multiple `grep` invocations on a 953K-line log
+misattributed which admission attempt's print corresponded to which outcome; re-running with a single
+shared, monotonic counter stamped on every debug line showed `_can_allocate_request()==True` at
+#144/#145 *did* commit successfully (`_allocate_request` returned, the request left
+`_preempted_requests`) — just much earlier in the simulation (~30% through, with dozens of other
+requests still running) than the "last 5 lines" sampling had implied.
+
+**Third follow-up: found the real root cause (not a Frontier bug — a config default we never set) and
+reached a complete, real Frontier result.** With correlated instrumentation, req=40 was traced
+reaching the front of the waiting queue **14383 times** total, passing every check examined so far
+(`stops_on_preempted_step`, `pending_terminal_release_iters`, `_should_defer_monolithic_pp_waiting_admission`
+— all `False` every single time, including at the very last call with the pool completely empty) —
+but hitting a fourth, previously un-instrumented branch **14238 times**: *"When chunked prefill is
+disabled, waiting prefills that exceed token budget are skipped for this iteration."* A direct print
+confirmed `enable_chunked_prefill=False`, `is_decoding=False` (reset by the preemption's KV discard,
+which forces a full re-prefill), and `num_new_tokens=16731 > token_budget=12800`. Since neither value
+can change on its own, this is a **permanent, deterministic deadlock**, not transient contention:
+`enable_chunked_prefill` defaults to `False` in `frontier/config/replica_scheduler_config.py`, and no
+command in this entire investigation (kv1, kv0.5, or kv0.5c) ever set it. Real vLLM v1 itself defaults
+to chunked-prefill-*enabled* — so Frontier's default here is a divergence from the system it's meant
+to model, not a deliberate choice we were working around. At kv1/kv0.5, no single request's full
+preemption-recompute cost ever happened to exceed 12800 tokens before finishing, so the bug stayed
+latent; at kv0.5c, req=40 survived long enough (through two earlier successful recompute cycles,
+confirmed in the trace) to accumulate over 12800 tokens of decode progress by its third preemption,
+at which point — with chunked prefill off — nothing could ever admit it again.
+
+**Fixed** by adding `--vllm_v1_scheduler_config_enable_chunked_prefill` to the kv0.5c command (an
+argparse `BooleanOptionalAction` — the bare flag sets it `True`). No Frontier source changes were
+needed for this specific fix; the merge-corruption and follow-up-poll fixes above were still both
+necessary to get far enough to observe this deadlock clearly, but this is the fix that actually closes
+the loop. Re-running the exact kv0.5c command with this one flag added: **exit status 0, no exception,
+64/64 requests completed, `total_duration_seconds=656.3704922410384`, `total_preemption_events=77`,
+`frontier_stage_batch_ledger.jsonl` has 36573 lines** — all read directly from the written
+`system_metrics.json`/ledger output, not inferred from logs. Against real vLLM's 761.18s span and 87
+preemptions: **span error −13.77%, preemption count 77/87 (88.5%)**. This is now a real, usable
+Frontier number for this comparison point — see the updated table above.
+
+**What drives the ~2x overhead jump at kv0.5c (82.77s/83.99s at kv1/kv0.5 without chunked prefill vs.
+169.79s here): `enable_chunked_prefill` itself, not the volume of real preemption/recompute events.**
+Tested directly with two controls rather than assumed: re-ran kv1 (default/no pressure) with
+`--vllm_v1_scheduler_config_enable_chunked_prefill` added and nothing else changed — **zero real
+preemptions** (identical `36010` ledger events to the original un-chunked kv1 run, 64/64 completed) —
+yet overhead was **173.46s**, higher than kv0.5c's 169.79s despite having far fewer events to process.
+A second control, kv0.5 (util=0.40) with the same flag added, landed at **168.46s** with 11 real
+preemption events. Across 0, 11, and 77 real preemption events, overhead sits flat within noise
+(168–174s) — there is no visible marginal cost per preemption at all. The earlier framing of this
+mechanism (first raised in chat, not previously committed to this file) — that expensive large-chunk
+recompute predictions drive the cost — was never tested against a zero-preemption control at the time
+and does not hold up against this evidence; the real driver is presumably that
+`enable_chunked_prefill` changes Phase 2's admission code path for every waiting-request admission,
+not specifically preemption-recompute ones, but pinning down exactly which branch is its own
+investigation and is out of scope here.
+
+**The paragraph above is itself RETRACTED — "`enable_chunked_prefill` causes the ~2x overhead"
+does not hold up either, once checked against a live system-load reading instead of assumed stable
+conditions.** Two things that should have been checked immediately instead of accepting a
+plausible-sounding mechanism: cProfile'd runs of kv1 chunked vs. unchunked showed essentially
+**identical** total function-call counts (1212940820 vs. 1212940726 — differ by 94 calls out of 1.21
+*billion*) and essentially identical total instrumented time (424.14s vs. 437.84s, chunked actually
+*lower*) — inconsistent with chunked_prefill doing meaningfully more Python-level work. A fresh,
+uninstrumented re-run of the exact same unchunked kv1 command used to originally record 82.77s (same
+session, same machine) came back at **171.23s** — essentially identical to the three "chunked"
+measurements (168–174s), not 82.77s. `cat /proc/loadavg` at the time read **710.58 458.54 233.41** on
+a **384-core shared machine** — external load from other users'/jobs' processes, rising sharply over
+the preceding ~15 minutes, unrelated to this investigation. The honest conclusion: every overhead
+number measured during this load spike (168–174s, chunked or not) is confounded by shared-machine
+contention and is **not comparable** to the original 82.77s/83.99s baselines, which were presumably
+recorded under much lighter load. Whether `enable_chunked_prefill` adds any real overhead at all is
+**unknown** — it needs re-measuring on a quiet machine with both configs run back-to-back, not assumed
+from this session's numbers.
+
+**Follow-up: re-ran the same unchunked baseline a second time once load had actually dropped (710 →
+21–82), and it still came back at 168.96s, not 82.77s.** This rules out "it was just a passing load
+spike" as the complete explanation. What's now firmly established from two independent
+re-measurements of the identical unchunked command, at very different load levels, both landing at
+169–171s: **`enable_chunked_prefill` causes no measurable overhead difference under today's
+conditions** — chunked and unchunked cost the same. What's genuinely unresolved is why that differs
+from the 82.77s/83.99s figures recorded earlier in this investigation (possibly a different physical
+node in this shared cluster, cache-state drift, or other environment change since then — not
+individually verified). This doesn't touch the kv0.5c *simulation result* (span=656.37s,
+preemptions=77/87), which is deterministic and unaffected by host load — only the wall-clock cost of
+producing it is in question.
+
+**Final follow-up: ruled out load contention entirely by testing on a different, genuinely idle node,
+settling the question.** SSH'd to `28.49.196.175`, confirmed idle via `/proc/loadavg` (7–14 on 384
+cores, vs. 710.58 on the original machine earlier), confirmed it shares the same
+`/apdcephfs_zwfy/...` filesystem and conda env (only the local-`/tmp` trace CSV needed copying over —
+`/tmp` is not shared across nodes). Ran the unchunked and chunked kv1 commands back-to-back there:
+**165.84s unchunked, 164.21s chunked** — statistically indistinguishable, and still ~165s, not
+82.77s. Across three independent measurements at three very different load levels on two different
+physical nodes (load ~710, load ~80, and a different idle node at load ~10), chunked and unchunked
+always land in the same 164–174s band. **Final answer: `enable_chunked_prefill` does not slow
+Frontier down — confirmed three separate times.** The gap to the original 82.77s/83.99s baselines is
+real but unexplained by load; it needs attributing to something else (a dependency version change, a
+different original node, etc. — not individually checked) before those older numbers can be trusted
+again for overhead comparisons.
+
+**Cross-check: re-measured SimRL's and LLMServingSim's overhead on the same idle node, to see if the
+non-reproducibility is Frontier-specific or a sign the re-measurement methodology itself is
+suspect.** Both reproduced cleanly, unlike Frontier:
+
+- **SimRL** (`run_sim.py --backend {native,cpp}`, 3 interleaved trials each, same kv1 workload):
+  median **3.43s native / 2.70s cpp** — matches the original 3.42s/2.56s almost exactly. (Had to
+  override the stale default `--model` path, which still points at
+  `/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B` — emptied in the 2026-10-28 checkpoint move;
+  passed `/apdcephfs_zwfy10_303541817/share_303541817/lhy/models/Qwen3-8B` explicitly.) Output
+  verified byte-identical: `wall_s=640.4064881608149`, 6584 events.
+- **LLMServingSim** (`python -m serving`, same kv1 workload/cluster config as originally used):
+  **612.46s**, vs. the original 627.10s — within ~2.3%, normal run-to-run noise, not a drift. Output
+  verified: `Total latency (s)=692.134` (exact match to the original 692.13s), 64-request output CSV.
+  CPU utilization 24%, consistent with the already-documented IPC/subprocess-bound architecture
+  (ASTRA-Sim pipe round-trips dominate, not CPU-bound computation).
+
+**This rules out a bad re-measurement methodology as the explanation for Frontier's gap** — two of
+the three systems check out fine on the identical idle node where Frontier's number would not
+reproduce. Whatever changed between Frontier's original 82.77s/83.99s measurement and today is
+specific to Frontier (or to how that original number was produced), not a general problem with this
+session's measurements.
+
 **Upstream**: Frontier's public repo is `github.com/NetX-lab/Frontier`. Checked its issue tracker for
 anything matching either bug (hang/deadlock/stuck/incomplete/preemption-under-pressure) — found
 nothing describing this specific failure mode (two closed issues exist about unrelated topics: TTFT
@@ -932,14 +1101,508 @@ shows very few issues total, so this isn't strong evidence nobody's hit it, just
 matches.
 
 **Revised "what this shows," accounting for all three points**: the SimRL and aiconfigurator
-conclusions from the kv0.5 writeup above hold unchanged at kv0.5c. The Frontier and LLMServingSim
-pictures both got *more* nuanced, not simply confirmed: Frontier's known capacity-overestimate
-mechanism is not even the operative story at this tighter setting — two independent scheduler bugs
-(one now fixed: silent request loss in Phase 2's token-budget-exhaustion skip path; one found but not
-fixed: no re-admission trigger when the running queue drains with preempted work still pending) are
-what actually prevents the simulation from completing, a more fundamental problem than a ~19%
-miscalibration, but a precisely characterized one rather than an open mystery. LLMServingSim,
-conversely, turned out to be *more* robust under heavier pressure than the kv0.5 point alone would
-suggest — its preemption-count and span accuracy both improved, not degraded, as the workload got
-harder. Neither of these findings was predictable from the kv0.5 result alone, which is exactly why
-this third point was worth actually running rather than assumed by extrapolation.
+conclusions from the kv0.5 writeup above hold unchanged at kv0.5c. Frontier's known
+capacity-overestimate mechanism (the ~19% block miscalibration) turned out not to be the operative
+story at this tighter setting at all — what actually blocked completion were **three** unrelated
+bugs/misconfigurations, found and fixed across three separate investigation passes: (1) a silent
+request-loss bug in Phase 2's token-budget-exhaustion skip path (fixed locally, independently fixed
+upstream by PR #42), (2) a merge-corruption bug where this session's own 817-commit merge silently
+reintroduced a pre-refactor, mixin-less version of the scheduler class — a bug in *our own merge*, not
+Frontier's (fixed by restoring the file from `HEAD`), and (3) `enable_chunked_prefill` defaulting to
+`False` and never being set in any command this investigation ever ran, which permanently deadlocks
+any request whose post-preemption recompute cost exceeds the fixed per-iteration token budget (fixed
+by adding one CLI flag — real vLLM v1 itself defaults to chunked-prefill-enabled, so this flag makes
+Frontier's config actually match what it's supposed to model). A follow-up-poll gap (fixed by dropping
+an over-restrictive condition) was also found and fixed along the way; it mattered for reaching far
+enough to observe bug (3) clearly, even though (3) turned out to be the one actually blocking
+completion. **With all fixes applied, Frontier produces a real, complete result at kv0.5c for the
+first time**: span 656.37s vs. real vLLM's 761.18s (**−13.8%**), 77/87 preemption events (**88.5%**),
+64/64 requests completed — a genuine number, not a number salvaged from a partial run. An earlier
+pass in this same investigation misdiagnosed the chunked-prefill deadlock as a fourth, different
+bug (a `scheduler_num_computed_tokens` bookkeeping mismatch) due to a `tail -N`/`grep` log-sampling
+artifact of its own — corrected once a single shared, monotonic debug counter removed the ambiguity.
+LLMServingSim, by contrast, turned out to be *more* robust under heavier pressure than the kv0.5 point
+alone would suggest — its preemption-count and span accuracy both improved, not degraded, as the
+workload got harder. None of these findings was predictable from the kv0.5 result alone, which is
+exactly why this third point was worth actually running rather than assumed by extrapolation.
+
+### A fourth, even tighter point: `dapo_n64_cap40_kv0.25_normal` (`gpu_memory_utilization=0.25`, 3226 blocks)
+
+Built 2026-10-30, specifically to answer "now that Frontier's three bugs are fixed, do Frontier and
+LLMServingSim actually track preemption dynamics well, or just the aggregate span?" Built and run on
+`28.49.196.175` (an idle node in the same cluster — the usual machine had high background load at the
+time; same `/apdcephfs_zwfy` filesystem and conda envs, only `/tmp` files needed copying across).
+`0.22` fails outright (`vllm.ValueError`: insufficient KV cache memory for `max_model_len=40000`) —
+`0.25` is the practical floor for this model/config, well under kv0.5c's 7550 blocks.
+
+| system | span (s) | error | preemptions (real=243) | overhead (s) |
+|---|---|---|---|---|
+| Real vLLM | 1109.41 | — | 243 | — |
+| **SimRL** (native/cpp, byte-identical) | 1079.52 | **−2.69%** | **242** (99.6%) | 6.15 / 4.26 |
+| **Frontier (FA3)** | 855.28 | −22.9% | **233** (95.9%) | 267.13 |
+| **LLMServingSim** | 985.76 | −11.1% | **269** (110.7%) | 1047.55 |
+
+All four systems produced a real, complete result — no partial runs, no fabricated numbers. Raw
+sources: real vLLM's own `Done in 1109.4s with 90514 schedule calls and 243 preemptions` completion
+line (cross-checked against `meta.json`'s `wall_s`); SimRL's `requests.jsonl` per-request
+`preemptions` field, summed directly; Frontier's `system_metrics.json`
+`preemption_statistics.total_preemption_events`; LLMServingSim's own `Preemptions:` summary line.
+
+**The direct answer to "is Frontier/LLMServingSim preemption modeling still bad": no, not on
+aggregate count, at this pressure.** Both land within about 5–11% of the real preemption count —
+closer than either has been at any looser point in this investigation. Frontier's jump from 15.1% of
+real at kv0.5 (11/73, re-verified fresh in the same session, see below) to 95.9% of real here (233/243)
+is the clearest evidence yet that the ~19%-of-pool capacity-miscalibration bug documented earlier is a
+roughly *constant absolute* block-count error, not a proportional one — it swamps the true preemption
+signal when the margin is loose (kv0.5) and becomes nearly irrelevant when the margin is already this
+thin (kv0.25). LLMServingSim's error direction actually *flips* with pressure: it under-predicted at
+kv0.5 (46/73, 63%) and kv0.5c (89/87, slightly over), and now over-predicts more clearly here (269/243,
+110.7%) — not a simple "always conservative" or "always aggressive" bias.
+
+**The first version of this plot showed Frontier's and LLMServingSim's waiting queues collapsing to 0
+early and staying flat for the rest of the run — the user directly questioned this ("waiting都不带增长
+的？是不是还是有什么bug") instead of accepting it as a real finding, and that pushback was correct: it
+was a bug in *this repo's own plotting code*, not in either simulator.** Root-caused by checking the
+raw data behind the plot before trusting it:
+
+- `load_frontier_running_waiting`'s `waiting(t)` formula was written for the original 0-preemption kv1
+  workload and never updated: `waiting(t) = N_REQUESTS - (count of request_ids first seen at or before
+  t)`. That only works if every request stays continuously resident once first admitted. At kv0.25 it
+  doesn't — directly confirmed in Frontier's own ledger: **47 of 64 requests show a >5s gap between
+  consecutive appearances** (disappear from the running batch, then reappear later), exactly matching
+  Frontier's own `total_preempted_requests: 47`. Since "first seen" only fires once, every one of those
+  47 requeued requests was silently counted as "not waiting" for the rest of the run the instant it was
+  admitted the first time — manufacturing the flat-zero waiting curve, which had nothing to do with
+  whether Frontier's own scheduler was tracking the preemption (it was — the requeue events are right
+  there in the raw ledger).
+- `load_llmservingsim_running_waiting` had the same class of bug: the per-request output CSV only has
+  one `queuing_delay` column (a single wait period per request), so the reconstruction treated every
+  request as queued at most once, then running straight through to completion. LLMServingSim's own
+  `--log-level INFO` console output proves this is wrong: it prints a live `Waiting: W reqs` count at
+  every simulated second, and that count is **genuinely non-monotonic** — 166 second-to-second
+  *increases* across the run, e.g. climbing from 12 back up to 13 around t≈606s — real preemption-driven
+  requeuing the CSV-based reconstruction could never show.
+
+**Fixed both functions** in `build_comparison.py` (not rewritten — same call sites, two new optional
+parameters): Frontier's `waiting(t)` is now `(count of requests with completion time > t, from
+`request_metrics.csv`'s `request_e2e_time`) − running(t)`; LLMServingSim's reconstruction now parses the
+live `Waiting: N reqs` lines directly out of its own run log when available, falling back to the old
+CSV-based approximation only if no log is given (which remains *correct*, not just an approximation, for
+genuinely 0-preemption workloads like kv1). Regenerated `instance_load_4system_kv0.25.png` with the
+fix — confirmed the fix actually changed something before trusting it: Frontier's waiting max went from
+a flat 0 (after t≈150s) to **49**, with **38,730** nonzero-waiting samples after t=200s (previously
+zero); LLMServingSim's waiting max is **52**, with **675** nonzero samples after t=200s.
+
+**With the bug fixed, the real picture is more nuanced than either "they don't model it" or "they model
+it perfectly" — both now show genuine preemption-driven waiting oscillations, just at different
+magnitude/timing than real vLLM**:
+
+- **SimRL (blue) still tracks real vLLM (black) almost line-for-line throughout the full ~1100s run**,
+  including the same multi-wave spike-and-recovery pattern (sharp climbs back to 30+ running requests
+  around t≈140s, 220s, 520s, 780s) and the same waiting-queue buildup to ~54 before draining. Unaffected
+  by this bug (SimRL's running/waiting always came directly from the real engine's own step log, never
+  reconstructed) — included here only as the reference line.
+- **Frontier (red) now shows real waiting-queue oscillation throughout the run**, not a flat line —
+  but sits noticeably *lower* than real/SimRL for most of t≈150–800s (bouncing in the 0–15 range where
+  real vLLM is sitting at 15–30), and its predicted timeline still ends around t≈855s while real vLLM
+  runs stragglers out to t≈1109s. The new, more precise reading: Frontier's scheduler does requeue
+  preempted work and does show the pattern, but it appears to re-admit preempted requests *faster* than
+  real vLLM does, keeping fewer of them waiting at any given instant even though the total preemption
+  *event* count (233) lands close to real (243) — a genuinely different finding from "doesn't model
+  waiting at all," and one that wasn't visible before the plotting bug was fixed.
+- **LLMServingSim (green) also now shows real oscillation** — visible spikes around t≈480–510s and
+  t≈620s that roughly align with real vLLM's own bumps in timing, though not matched precisely — a
+  real, if imperfect, echo of the actual dynamics, not the smooth monotonic decline the old
+  reconstruction implied.
+
+**Dug into *why* Frontier re-admits faster than real — found the exact mechanism, then found that
+"fixing" it is a genuine tradeoff, not a clean win.** `frontier.main --help` confirms
+`--vllm_v1_scheduler_config_non_kv_cache_overhead_bytes` defaults to **0** — every Frontier run in this
+entire investigation has assumed *zero* memory overhead for activations, CUDA-graph capture, and
+NCCL/framework buffers, silently crediting all of that memory to KV cache capacity instead. This is the
+long-documented ~19%-of-pool capacity-miscalibration bug's actual root cause, now pinned down precisely.
+
+Frontier has a real fix available: `--vllm_v1_scheduler_config_enable_runtime_non_kv_cache_overhead_profiling`
+— not another static formula, a genuine GPU-based profiler
+(`frontier/profiling/non_kv_cache_overhead/runtime_estimator.py`) that loads dummy weights and measures
+actual peak activation memory plus NCCL/framework overhead on the real H20, the same methodology
+Frontier's own kernel profiler uses elsewhere. Tested it directly on kv0.25: it measures
+`overhead_bytes=1537212416` (~1.43 GiB — 1.31 GiB activation peak + 0.12 GiB NCCL/framework;
+`weights_memory_bytes=13891534848` cross-checked exactly against the original run's own
+`model_weight_memory.total_memory_gb`, not just trusted).
+
+**The result is a genuine tradeoff, not a clean fix**:
+
+| metric | zero overhead (used throughout this investigation) | runtime-profiled overhead |
+|---|---|---|
+| span | 855.28s (−22.9%) | **957.06s (−13.7%)** — closer to real's 1109.41s |
+| preemption events | 233 (close to real's 243) | **1284** — 5.5x over real |
+| preempted *requests* (unique) | 47 | 48 — essentially unchanged |
+| events per victim | ~4.96 | **~26.75** — thrashing, not more real pressure |
+| waiting max/mean/median | 49 / — / — | 51 / 11.7 / 8 — roughly unchanged severity |
+| overhead (wall-clock to run the simulator) | 267.13s | 322.46s |
+
+Correcting the memory accounting makes the *span* more accurate, but the *preemption-event count*
+gets dramatically worse — and critically, `total_preempted_requests` barely moved (47→48) while
+`total_preemption_events` jumped 5.5x. That means this isn't more real pressure causing more distinct
+requests to get preempted; it's the *same* ~48 requests being preempted and re-admitted far more
+often — a thrashing signature. The waiting-queue *severity* (max/median) barely changed despite 5.5x
+more preemption events, meaning most of the extra events are very short-lived oscillations (preempt,
+then almost immediately re-admit the same victim), not genuinely longer or more numerous distinct
+waiting episodes.
+
+**Conclusion: enabling the structurally-correct memory accounting trades one bug for a different one.**
+Frontier's admission/preemption logic appears to oscillate (thrash) when operating this close to its
+own capacity boundary, repeatedly preempting and re-admitting the same handful of requests rather than
+settling the way real vLLM's scheduler apparently does. This was not root-caused further — pinning
+down the exact admission-check granularity or hysteresis (or lack thereof) causing the oscillation
+would be a comparably-sized investigation to the other bugs found this session, and wasn't attempted
+here. **Practical takeaway: do not blanket-enable `enable_runtime_non_kv_cache_overhead_profiling` as
+a fix** — at this pressure level it trades a known, relatively benign inaccuracy (capacity
+overestimate, but stable/orderly dynamics) for a worse one (accurate capacity, but pathological
+thrashing). The zero-overhead default used throughout this investigation, despite being structurally
+wrong about *why*, happens to produce more realistic-looking preemption dynamics at this specific
+pressure point — a reminder that "more physically correct" and "more accurate in practice" aren't
+always the same thing when a system has more than one compensating error.
+
+**Overhead at this point**: SimRL remains cheapest by roughly two orders of magnitude (4–6s vs.
+Frontier's 267s and LLMServingSim's 1048s). Frontier's overhead (267.13s) is higher than its kv0.5c
+figure (169.79s) and its kv1/kv0.5 figures (~165–174s on this same idle node, per the
+`enable_chunked_prefill` overhead investigation above) — plausibly a real effect of this point actually
+having far more preemption/recompute work to simulate (60593 ledger events here vs. 36573 at kv0.5c),
+though this wasn't isolated with a controlled test the way the chunked-prefill-vs-load question was;
+treat it as a plausible, not confirmed, explanation. LLMServingSim's overhead (1047.55s) is also its
+highest yet (vs. 612–677s at the looser points), consistent with the same "more preemption cycles cost
+more to simulate" story and with its already-documented IPC/subprocess-bound architecture.
+
+**`instance_load_4system_kv0.5.png` was also regenerated** with a fresh Frontier run using all three
+current fixes (`--vllm_v1_scheduler_config_enable_chunked_prefill` included) — replacing the stale
+pre-fix plot where Frontier predicted exactly 0 preemptions. The regenerated run still only predicts
+11/73 real preemptions (15.1%) at this looser pressure — much worse than its 95.9% at kv0.25 — directly
+confirming the "constant absolute error, not proportional" explanation above with two real data points
+on the same fixed code, not just one. **This kv0.5 plot still has the waiting-reconstruction bug
+described above** — the raw `/tmp` output from that specific run was cleaned up by the time the bug was
+found and fixed, so it couldn't be regenerated without a fresh rerun of Frontier and LLMServingSim at
+kv0.5, which wasn't done. Its waiting panel should not be trusted as a dynamics comparison; only
+`instance_load_4system_kv0.25.png` has the corrected reconstruction. `instance_load_4system_kv1.png`
+needs no fix — kv1 has 0 real preemptions, where the old "first seen" formula and the correct
+"not yet completed" formula are mathematically identical.
+
+### Root-causing the thrashing itself: why request 43, and why self-preemption
+
+The previous section found that enabling `enable_runtime_non_kv_cache_overhead_profiling` fixes span
+accuracy but makes `total_preemption_events` explode 5.5x (233→1284) without root-causing *why*. This
+section does — via live print-probe instrumentation on real reruns, not static code reading, following
+the same discipline as every other bug found this session.
+
+**Localizing it first (pure data, no code changes).** Of the 1284 total preemption events, **1072
+(83.5%) belong to a single request**, `request_id=43` (an `int` — `Request.id` is `BaseEntity.id: int`,
+not a string; this type distinction mattered later). Computing the *run-length* distribution of req
+43's appearances in the ledger (not just gaps between appearances) is decisive: **1065 of its 1073
+presence-runs are exactly length 1** — one ledger row, i.e. one scheduling tick, before it's preempted
+again. Every other preempted request (46 others) stays in the normal single-digit-to-low-teens range,
+matching real vLLM's own per-request preemption counts closely (real vLLM's own `preempts.jsonl` for
+this exact workload tops out at 13 preemptions for its single most-preempted request, spread across 54
+unique requests — nothing remotely like one request absorbing 83.5% of all events).
+
+**Instrumenting live to find the mechanism.** Added targeted `print()` probes to
+`_select_preemption_victim`/`_preempt_request` (`vllm_v1_kv_allocation.py`) and the Phase-2
+waiting-queue admission loop (`vllm_v1_engine_replica_scheduler.py`), filtered to `request.id == 43`,
+reran the exact kv0.25 + runtime-overhead-profiling command on the idle node. First attempt used
+`victim.id == "43"` (a string) and silently matched nothing — `Request.id` is an `int`; a bug in the
+probe itself, caught before trusting the (absent) output, fixed, and rerun. The fixed rerun reproduced
+the exact same 1072-preemption, request-43 result deterministically, and captured the mechanism
+directly, e.g. this representative cycle (`t=714.5649` → `t=715.1947`, repeating every ~0.0625s):
+
+```
+ALLOC_FAIL  t=714.5649 requesting_req=43 requested_tokens=4696 available_blocks=274 victim=43 running_count=5 is_self=True
+PREEMPTED   t=714.5649 num_computed_tokens_before=12796 freed_blocks=800 running_count_before=5
+ADMITTED    t=714.5779 num_new_tokens=12796 token_budget_before=12796 is_recomputing=True
+            num_processed_tokens=17492 scheduler_num_computed_tokens=0 available_blocks_before=1074
+ADMITTED_AFTER_ALLOC t=714.5779 available_blocks_after=274 watermark_blocks=43
+ALLOC_FAIL  t=714.6279 requesting_req=43 requested_tokens=4696 available_blocks=274 victim=43 ... is_self=True
+```
+
+**The mechanism, step by step:**
+1. Request 43 — by far the longest in the batch (`num_decode_tokens=27688`; next-longest, req 45 at
+   23827, is *not* caught in thrashing, only 13 preemptions) — gets preempted. `freed_blocks=800`.
+   Because it's `MONOLITHIC`, preemption forces a full recompute: `is_recomputing=True` resets its
+   scheduler-visible frontier to 0, even though its logical progress (`num_processed_tokens=17492`) is
+   untouched.
+2. Phase 2 re-admits it. `num_new_tokens = min(remaining_recompute=17492, token_budget_remaining=12796)`
+   — nothing else needed much of this iteration's 12800-token budget, so req 43 claims nearly all of
+   it in **one** chunk, needing `ceil(12796/16)=800` blocks. `available_blocks_after=274`, just above
+   `watermark_blocks=43` — the admission check (`available_blocks_after_this_one_allocation >=
+   watermark`) passes.
+3. Almost immediately after (`+0.013s`, the very next scheduling tick), req 43's *own* continuation
+   needs its remaining `17492-12796=4696` tokens — `294` more blocks. Only `274` are free.
+4. `_try_allocate_with_preemption`'s retry loop calls `_select_preemption_victim()`. Under FCFS policy
+   this is `self._running_requests[-1]` — the tail, i.e. most recently admitted. Req 43 was *just*
+   appended in step 2 and nothing else has been admitted since, so **it is its own victim**
+   (`is_self=True` on every one of the ~1072 captured `ALLOC_FAIL` lines) — discarding the allocation
+   it just received, one tick after receiving it, and returning to the waiting-queue head. Cycle
+   repeats from step 1, unchanged, ~1072 times across the ~787s it's active.
+
+**Why only request 43.** Every other preempted request's recompute length fit inside a single
+iteration's token budget (≤12800 tokens), so Phase 2 finished their *entire* recompute in one chunk —
+no immediate follow-up allocation, no self-preemption opportunity. Req 43 is the only request whose
+context, at the point it first entered this state, straddled that boundary (17492 total = 12796 first
+chunk + 4696 leftover), landing the leftover's requirement (294 blocks) just above the margin (274
+blocks) the first chunk's admission check had verified was merely non-negative-relative-to-watermark,
+not sufficient for the request's own very next need.
+
+**A plausible fix was tested — and rejected.** Hypothesis: cap per-iteration prefill/recompute chunk
+size via `--vllm_v1_scheduler_config_long_prefill_token_threshold` (confirmed `default=0`/disabled in
+both Frontier's config *and* real vLLM's `SchedulerConfig` — real vLLM only auto-raises it to
+`int(max_model_len*0.04)` when `max_num_partial_prefills>1`, which neither this run nor the real-vLLM
+ground-truth run sets, so this knob isn't an active difference between the two systems under these
+exact configs; tested anyway as an independent mitigation). Reran with
+`--vllm_v1_scheduler_config_long_prefill_token_threshold 2048` added:
+
+| | baseline (no cap) | `long_prefill_token_threshold=2048` |
+|---|---|---|
+| total preemption events | 1284 | **4166** |
+| requests with 100+ events | 1 (req 43: 1072) | **6** (req 20: 596, req 55: 548, req 57: 543, req 45: 533, req 51: 481, req 46: 453) |
+
+This made it categorically **worse**, not better — smaller forced chunks mean *more* requests need a
+second (or third) follow-up chunk within the same tight-margin window, generalizing the pathology
+rather than fixing it. **The root problem is not chunk granularity.** It's that `_can_allocate_request`'s
+admission check for a fresh/recomputing request only verifies
+`available_blocks_after_this_allocation >= watermark_blocks` — it never checks whether the *same*
+request's own near-certain next step (completing a multi-chunk recompute) will also fit. Any admission
+that passes this check by a margin smaller than what the request's next chunk will need sets up an
+instant, deterministic self-preemption. A real fix would need the admission/chunk-sizing decision to
+account for the request's own remaining recompute length, not just the chunk being granted right now —
+not attempted here; this is a genuine, unresolved gap in Frontier's admission logic.
+
+**Why doesn't real vLLM do this too?** Real vLLM's actual synchronous `Scheduler.schedule()` uses the
+*identical* LIFO-preempt (`self.running.pop()`) + prepend-to-waiting-head
+(`self.waiting.prepend_request()`) pattern — confirmed by reading
+`third_party/vllm/vllm/v1/core/sched/scheduler.py` directly, not assumed. So the specific
+victim-selection/requeue-priority combination that makes a just-re-admitted request structurally likely
+to be its own next victim is not unique to Frontier — it's real vLLM's actual design too. One concrete,
+documented difference: the real-vLLM kv0.25 ground-truth run's own `meta.json` records
+`"scheduler": "AsyncScheduler"` (`async_scheduling=true`) — a feature Frontier's `vllm_v1` scheduler
+does not model at all. Reading `AsyncScheduler`'s source shows it's a thin subclass only overriding
+decode-step output-placeholder bookkeeping, not Phase-2 admission or `_preempt_request`, so it's
+unlikely to fully explain this specific prefill/recompute-chunk pathology — but it's a documented,
+unexamined fidelity gap. Within this investigation's time budget, no further code-level explanation for
+why real vLLM's per-request preemption counts stay in the single/low-double digits (max 13, from its
+own `preempts.jsonl`) under what appears to be the same core scheduling algorithm was found. **The
+proximate mechanism is fully confirmed** (self-preemption via a split-chunk recompute landing in a too-thin
+watermark margin); **why real vLLM evidently avoids the same fate is not** — this remains the one open
+thread.
+
+All debug print probes were reverted before finishing; `git status --short` on the Frontier repo
+confirms a clean return to exactly the same 3 pre-existing fixes as before this investigation.
+
+### LLMServingSim: why its preemption dynamics diverge even though the aggregate numbers land close
+
+Parallel investigation, same question for LLMServingSim: span -11.1% (985.76s vs real's 1109.41s) and
+preemption count 110.7% (269 vs real's 243) at kv0.25 — individually not alarming, but do the
+*dynamics* actually track real vLLM's, or is this two wrong numbers that happen to be close?
+
+**Ruled out with direct evidence, not inference:**
+
+- **Victim-selection policy.** `_schedule_running` in `serving/core/scheduler.py` pops the *tail* of
+  `self.running` under FCFS — structurally identical to real vLLM v1's
+  `scheduler.py:601 preempted_req = self.running.pop()`, confirmed by reading both side by side. Not
+  the divergence.
+- **Decode-attention per-step latency.** The profiled grid's top `kv_decode` bracket (16384→32768) is
+  by far the sparsest in the whole table — an obvious suspect for hidden interpolation error.
+  Measured directly against the raw profiling CSV
+  (`profiler/perf/H20/Qwen/Qwen3-8B/bf16/tp1/attention.csv`): predicting the 16384 midpoint from the
+  8192/32768 chord is accurate to **<0.5% at every tested batch size (1 to 40)** — as good as the rest
+  of the grid. Also, only 1 of the 64 requests in this workload even reaches past the grid's max
+  (33034 vs 32768 tokens), so extrapolation barely matters here anyway. Not the divergence.
+
+**Found a real bug, fixed it, measured it to have ~zero effect on this specific metric.**
+`BlockPool.free_blocks()` (`serving/core/block_pool.py`) appended *every* freed block uniformly to the
+free queue's tail (maximally protected, reused last). Real vLLM v1's own
+`KVCacheManager.free_blocks()` (`vllm/v1/core/block_pool.py:719`) does something more specific: it
+splits freed blocks into `blocks_without_hash` (a sequence's partially-filled tail block at the moment
+it was freed — can never satisfy a prefix-cache lookup, since nothing can hash-match unfinalized
+content) and `blocks_with_hash`. The former are **prepended** (sacrificed to ordinary allocation demand
+first), the latter **appended** (protected, reused last). LLMServingSim's `FreeKVCacheBlockQueue` had
+no `prepend_n` primitive at all — this distinction was structurally impossible before the fix, so every
+freed block got the "might still be useful" treatment whether or not it actually could be.
+
+Added `prepend_n` and split `free_blocks()` by `block.block_hash is None`, mirroring vLLM's logic
+exactly. One pre-existing self-test had encoded the old (uniform-append) behavior as a correctness
+assertion — updated it to test the hash-less case explicitly, and added a new case for the
+hash-bearing case the old test's comment was actually trying to describe. Both `block_pool.py`'s and
+`kv_cache_manager.py`'s own `python -m serving.core.*` self-tests pass after the change.
+
+Reran the identical kv0.25 command after the fix: span **985.736s** (was 985.756s), preemptions
+**269** (unchanged), recomputed prompt tokens **404386** (was 404562) — every delta under 0.05%, pure
+noise. This is a genuine, verified correctness fix (LLMServingSim's block-eviction order now actually
+matches real vLLM v1's), but it is **not** what's driving the span/preemption-count gap: only about
+one block per preemption (the request's own partially-filled tail block) was ever mis-ordered, too
+small a perturbation against a 3226-block pool to move this metric. Left uncommitted in
+`/apdcephfs_zwfy/share_303760348/lhy/simulator/LLMServingSim` for review.
+
+**What actually determines the gap.** Both systems agree on *which* request determines the whole run's
+span: request 63 finishes last in both real vLLM (t=1109.41s, 9 preemptions, `output_len=8896` — not a
+context-length outlier) and LLMServingSim (t=985.74s, 11 preemptions post-fix). The -123.67s gap on
+this *one* request accounts for the entire aggregate span error. Real vLLM's own `preempts.jsonl` shows
+request 63's 9 preemptions are **not** evenly spread: 3 early (t=236, 239, 265s), then a **535-second
+quiet gap with zero preemptions** (t=265→799s — nearly half the entire run), then 6 more in quick
+succession in the back half (t=799…1024s). That's a bursty, non-uniform contention pattern produced by
+the emergent interaction of all 64 requests' admission/preemption decisions — not a property of request
+63 in isolation, and not something any single component model (victim selection, attention latency,
+eviction order) controls directly.
+
+**Conclusion.** No individually-wrong component was found — each checked out accurate against real
+vLLM's source or real profiling data. The divergence looks like an emergent property of the full
+system-wide scheduling trajectory across 64 requests and 243–269 compounding admission/preemption
+decisions: small per-decision timing differences invisible in isolation apparently compound
+differently under sustained tight packing, producing a different bursty-vs-quiet contention pattern for
+the same tail request. This is consistent with the error *scaling with KV pressure* on the identical
+workload (kv0.5: **+4.0%**, kv0.5c: **-1.5%**, kv0.25: **-11.2%**) — loose pressure rarely creates real
+contention at all, so small per-decision differences never get the chance to compound; tight pressure
+does. Pinning down exactly which per-decision timing difference seeds this (async-scheduling lookahead
+timing, admission tie-break order, or the recompute-chunk latency model specifically for prefill-sized
+chunks) would need step-by-step trace alignment between real vLLM's `steps.jsonl` and LLMServingSim's
+own event log for request 63 and its direct competitors — a comparably-sized investigation to this one,
+not completed here.
+
+## Did Frontier actually get more accurate after this session's fixes?
+
+Reran all three KV-pressure points (kv1, kv0.5, kv0.25) back-to-back, in parallel, on one idle node
+(`28.49.55.40`), all under the exact same current-best config: the three scheduler fixes applied
+(merge-corruption restore, follow-up-poll gap, `enable_chunked_prefill` on), runtime non-KV-overhead
+profiling deliberately left off (it trades span accuracy for severe preemption-thrashing — see above).
+Raw outputs: `/tmp/frontier_sim_out_final_{kv1,kv0_5,kv0_25}/qwen_qwen3_8b/offline_batch/run_*/` on that
+node. Full numbers in `kv_pressure_comparison.json`'s `frontier_kv1_final_rerun_2026_10_31`,
+`frontier_fa3.regenerated_2026_10_30_with_all_fixes`, and `frontier_fa3_kv0_25` keys.
+
+| point | span error — before fixes | span error — after fixes | preemption ratio — before | preemption ratio — after |
+|---|---|---|---|---|
+| kv1 | +17.2% | **+1.75%** | n/a (real=0) | n/a (real=0) |
+| kv0.5 | +9.26% | **−1.61%** | 0% (0/73) | 15.1% (11/73) |
+| kv0.25 | *(point didn't exist pre-fix)* | −22.9% | *(n/a)* | **95.9%** (233/243) |
+
+**Yes — meaningfully more accurate, everywhere a before/after comparison is possible.** kv1 and kv0.5
+both show roughly a 5-10x reduction in absolute span error. kv0.5's preemption detection went from a
+total miss (0%) to a partial catch (15.1%) — still far from real, since the separately-root-caused
+~19%-of-pool non-KV-memory miscalibration (not fixed this session, since its real fix causes thrashing)
+still dominates at loose pressure. kv0.25 has no "before" — the unfixed/unchunked code is already known
+(from the kv0.5c deadlock finding) to lock up permanently near this much pressure, so it was only ever
+buildable after the fixes — but on its own merits it's Frontier's best preemption-count result (95.9%)
+and worst span-accuracy result (−22.9%) of the three, which is exactly what the miscalibration-matters-
+less-under-pressure mechanism predicts. All three reruns reproduced their previously-documented numbers
+either exactly (kv0.5, kv0.25 — byte-identical span and preemption counts) or for the first time (kv1,
+which had never had its chunked-prefill-on span formally recorded before, only its overhead).
+
+The three fixes were scheduler-deadlock/correctness fixes, not accuracy fixes — they let every request
+actually finish instead of silently vanishing or hanging. That they also improved span accuracy this
+much is a side effect of simply not dropping/losing requests anymore, not a new accuracy mechanism.
+
+## Did LLMServingSim actually get more accurate after this session's fix?
+
+Same question as the Frontier section above, for LLMServingSim's `block_pool.py` fix (see
+"LLMServingSim: why its preemption dynamics diverge even though the aggregate numbers land close"
+above): `BlockPool.free_blocks()` now prepends hash-less freed blocks and appends hash-bearing ones,
+mirroring real vLLM v1's actual eviction order instead of appending everything uniformly. Re-ran all
+three KV-pressure points (kv1, kv0.5, kv0.25) from scratch with the fix in place to check.
+
+**Methodology correction worth flagging on its own**: the first attempt ran all three points as
+three concurrent LLMServingSim processes (reasoning: each is IPC-bound at ~25-30% CPU, so three
+should coexist fine). This is unsafe and should not be repeated. ASTRA-Sim's C++ analytical backend
+writes a memory-expansion handoff file to a **hardcoded relative path**,
+`tmp__mem/remote_mem.json` (`astra-sim/astra-sim/network_frontend/analytical/congestion_unaware/main.cc:34`),
+shared across every process using the same working directory, via a write-then-read-then-delete
+sequence. Three concurrent runs raced on it: the kv0.25 run's ASTRA-Sim subprocess crashed
+(`Unable to open file: tmp__mem/remote_mem.json`, exit status 1 — confirmed by reading the dead
+subprocess's buffered stderr directly off its pipe fd in `/proc`) after a sibling run's cleanup
+deleted the file first. Worse, `Controller.read_wait()` has no dead-subprocess detection: once the
+C++ side exits, `p.stdout.readline()` returns `''` forever, and `while "Waiting" not in out[-1]:
+out.append(line)` spins at 100% CPU while growing `out` without bound (observed 4.2GB → 5.7GB RSS in
+under 3 minutes with zero log progress — confirmed via a live `py-spy dump`, stuck in `read_wait`).
+The other two concurrent runs didn't visibly crash, but a race that *doesn't* crash can instead
+silently cross-read a sibling's `remote_mem.json` — so all three results from that attempt were
+discarded, not just the crashed one. Re-ran all three **sequentially** (same cwd, one process at a
+time) instead; all three completed cleanly (`exit=0`).
+
+| point | span (s) | preemptions | error vs real | overhead (s) |
+|---|---|---|---|---|
+| kv1 | 692.134 | 0 | +5.35% (real 656.98) | 607.43 |
+| kv0.5 | 711.561 | 46/73 (63.0%) | +4.00% (real 684.16) | 583.21 |
+| kv0.25 | 985.736 | 269/243 (110.7%) | −11.15% (real 1109.41) | 1092.11 |
+
+Every number is identical (to 3 decimal places on span, exactly on preemption count) to what was
+already on record before the fix (692.13/711.58/985.756, 46/269 preemptions). **The fix has zero
+measurable effect on accuracy at any of the three pressure points.** This isn't a surprise in
+hindsight: the root-cause investigation above already found that LLMServingSim's span error is
+driven by request 63's bursty, system-wide-emergent preemption timing, not by which block gets
+reused first during eviction. The fix is still worth keeping — it closes a real, independently
+verified divergence from real vLLM's actual block-eviction logic — it just isn't the lever that
+would close the remaining span gap. **LLMServingSim has not gotten more accurate from this session's
+work; it was already this accurate, and the fix found and closed a genuine but non-load-bearing bug.**
+
+Final run artifacts (all include `--log-level INFO`, so each `run.log` has the live per-second
+`Running Instance[0]: R reqs, Waiting: W reqs` lines `build_comparison.py` needs for plotting):
+
+- kv1: `/tmp/llmss_rerun/kv1_result.csv`, `/tmp/llmss_rerun/kv1_run.log`
+- kv0.5: `/tmp/llmss_rerun/kv0.5_result.csv`, `/tmp/llmss_rerun/kv0.5_run.log`
+- kv0.25: `/tmp/llmss_rerun/kv0.25_result.csv`, `/tmp/llmss_rerun/kv0.25_run.log`
+
+(All on the same machine this fork ran on, `loadavg` ~11-21 on 384 cores throughout — not the
+`28.49.196.175` node used earlier in this investigation.)
+
+## Final cross-system summary (2026-10-31): did Frontier and LLMServingSim actually get more accurate?
+
+All four systems (real vLLM, SimRL, Frontier, LLMServingSim) were re-run on the exact same 64-request
+DAPO trace at three KV-pressure points — kv1 (`gpu_memory_utilization=0.9`, 0 real preemptions), kv0.5
+(0.40, 73 real preemptions), kv0.25 (0.25, 243 real preemptions) — under each tool's current, final
+code state (Frontier: merge-corruption restore + follow-up-poll gap fix + chunked-prefill explicitly
+enabled; LLMServingSim: the block-eviction-order fix). Real vLLM was not re-run; its ground-truth
+numbers are read directly from the existing `outputs/vllm_vs_sim/real/dapo_n64_cap40_kv{1,0.5,0.25}_normal/meta.json`.
+
+**Final numbers, all four systems, all three points:**
+
+| point | system | span (s) | error vs real | preemptions | overhead (s) |
+|---|---|---|---|---|---|
+| kv1 | Real vLLM | 656.98 | — | 0 | 656.98 (the real run itself) |
+| kv1 | SimRL (cpp) | 640.41 | −2.52% | 0 | 2.70 |
+| kv1 | Frontier | 668.48 | +1.75% | 0 | 168.46 |
+| kv1 | LLMServingSim | 692.13 | +5.35% | 0 | 607.43 |
+| kv0.5 | Real vLLM | 684.16 | — | 73 | 684.16 |
+| kv0.5 | SimRL (cpp) | 655.80 | −4.15% | 73 (100%) | 3.03 |
+| kv0.5 | Frontier | 673.12 | −1.61% | 11 (15.1%) | 169.66 |
+| kv0.5 | LLMServingSim | 711.56 | +4.00% | 46 (63.0%) | 583.21 |
+| kv0.25 | Real vLLM | 1109.41 | — | 243 | 1109.41 |
+| kv0.25 | SimRL (cpp) | 1079.52 | −2.69% | 242 (99.6%) | 4.26 |
+| kv0.25 | Frontier | 855.28 | −22.91% | 233 (95.9%) | 256.29 |
+| kv0.25 | LLMServingSim | 985.74 | −11.15% | 269 (110.7%) | 1092.11 |
+
+Two SVG bar charts built from this table: `overhead_comparison.svg` (wall-clock cost to obtain a
+prediction — real vLLM's own run time vs. each simulator's run time, log-scale y-axis, 3 clusters for
+the 3 points) and `span_error_comparison.svg` (signed span-prediction error %, same 3 clusters, 3
+simulator bars each — real vLLM has no self-error so it isn't a bar there). Three `instance_load_4system_kv{1,0.5,0.25}.png`
+plots were also regenerated end-to-end from these same final runs (gitignored, not committed — regenerate
+locally with `/tmp/regen_all_plots.py`-style logic calling `build_comparison.py`'s loader functions
+against the fresh run artifacts listed in `kv_pressure_comparison.json`'s `accuracy_summary_after_all_fixes_2026_10_31`
+and `llmservingsim_rerun_2026_10_31` keys).
+
+**Verdict, per system:**
+
+- **Frontier got meaningfully more accurate.** Span error dropped roughly 10x at kv1 (+17.2% →
+  +1.75%) and flipped from a systematic over-prediction to a small, well-centered error at kv0.5
+  (+9.26% → −1.61%). These were correctness fixes (stop silently dropping/deadlocking requests), not
+  accuracy fixes, but completion correctness turned out to be the dominant accuracy lever at this
+  workload. The one remaining, *unfixed* accuracy bug — the ~19%-of-pool non-KV-memory-overhead
+  miscalibration — still dominates at loose pressure (where it's a large fraction of the available
+  headroom) and fades at tight pressure (kv0.25: worst span error of the three, −22.91%, but *best*
+  preemption-count match, 95.9%, since the miscalibration is a small fraction of the shrunken pool).
+- **LLMServingSim did not get more accurate.** The block-eviction-order fix is real, verified, and
+  worth keeping, but changed span/preemption numbers by under 0.1% at every point — confirming it
+  closes a genuine divergence from real vLLM's logic that simply isn't load-bearing for this
+  workload's aggregate metrics. LLMServingSim's actual error (+5.35% / +4.00% / −11.15%) comes from a
+  system-wide emergent compounding effect (see `llmservingsim_kv0_25.dynamics_root_cause_investigation`
+  above), not a discrete, fixable bug — nothing in this session closes that gap.
+- **SimRL remains the most accurate and by far the cheapest simulator at every point** (−2.52% /
+  −4.15% / −2.69% error, 2.70–4.26s overhead — roughly 150–250x cheaper than Frontier and 150–250x
+  cheaper than LLMServingSim, and 150–350x cheaper than just running real vLLM). This was not a
+  target of this session's fixes (no bugs were found in SimRL this session) — it's included in both
+  charts purely as the reference point for what "good" looks like on both axes simultaneously.

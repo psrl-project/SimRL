@@ -40,9 +40,10 @@ def main() -> None:
             "request_timeline",
             "throughput",
             "scg_curve",
+            "agentic_timeline",
         ),
         default=None,
-        help="Render just one plot instead of all six.",
+        help="Render just one plot instead of every plot.",
     )
     parser.add_argument(
         "--time-label",

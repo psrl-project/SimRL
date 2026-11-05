@@ -16,3 +16,4 @@ C4: 0.0
 C5: 1.0e-13
 b: 16
 F: 0.0
+prefill_attention: chunk_work

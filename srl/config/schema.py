@@ -56,6 +56,14 @@ class RolloutCostConfig:
     # the lattice integrator. Defaults to effectively disabled: measured end to end on the
     # DAPO trace the fast path gave 1.2x for 4.6% deviation, which is not a good trade.
     saturation_step_threshold: int = 1 << 62
+    prefill_attention: str = "chunk_work"
+    """mean_extent | chunk_work.
+
+    Selects the feature the quadratic prefill term is priced against. `mean_extent`
+    uses the sum of squared extents, the feature the fitted artifacts were
+    regressed on. `chunk_work` uses twice the causal chunk work, which equals that
+    sum when nothing is cached and drops the cached prefix otherwise.
+    """
 
 
 @dataclass
@@ -81,15 +89,86 @@ class DistributionConfig:
 
 @dataclass
 class JointTraceConfig:
-    """Joint group trace source (see `srl-workload collect-groups`)."""
+    """Joint group trace source (see `srl-workload collect-groups`).
+
+    Also used, as a small real seed trace, by `workload.source=fit` (see `FitConfig`) and by
+    `workload.source=agentic`.
+    """
 
     path: str = ""
     n_groups: int = 0
 
 
 @dataclass
+class FitConfig:
+    """Statistical-fit workload source: sample a larger synthetic trace from a small real one.
+
+    Fits independently on two axes (`prompt_mode`, `group_mode`), each "exact" (bootstrap real
+    data) or "fit" (sample from a fitted continuous family). See `srl/workload/fit.py`.
+    """
+
+    # "exact" bootstraps whole real (prompt_len, group) rows together; "fit" samples fresh
+    # prompt lengths from a fitted continuous family, still correlated to each group's own
+    # center via a fitted regression, so sampled prompts can extrapolate beyond what the
+    # seed trace happened to cover.
+    prompt_mode: str = "exact"
+
+    # "exact" reuses a real group's own residual shape (or, when prompt_mode="fit", a
+    # uniformly random real group's shape); "fit" draws from a pooled residual distribution
+    # fit across every real group's non-capped responses, plus a point mass at the cap.
+    group_mode: str = "exact"
+
+    # Synthetic groups to sample. 0 reads the (possibly trace.n_groups-capped) seed trace's
+    # own group count. Distinct from trace.n_groups, which caps how many real groups are
+    # read FROM the seed trace in the first place.
+    n_groups: int = 0
+
+    # RNG seed for sampling.
+    seed: int = 42
+
+
+@dataclass
+class AgenticFitConfig:
+    """Statistical-fit agentic workload source: sample a larger synthetic AgenticWorkload trace
+    from a small real one. See `srl/workload/agentic_fit.py`.
+
+    Five independent axes, each "exact" (bootstrap/resample real data) or "fit" (sample from a
+    fitted continuous family), any combination.
+    """
+
+    # "exact" bootstraps whole real (prompt_len, group) rows together; "fit" samples fresh
+    # prompt lengths from a fitted continuous family.
+    prompt_mode: str = "exact"
+
+    # "exact" copies a donor trajectory's own turn count; "fit" draws from a distribution fit
+    # across every real trajectory's turn count, correlated to log(prompt_len).
+    turn_count_mode: str = "exact"
+
+    # "exact" resamples from a donor's own first_gen_len plus every turn's next_gen_len (one
+    # pooled axis -- first_gen_len is "turn 0"'s generation length); "fit" draws from a
+    # distribution fit across every real trajectory's pooled generation lengths.
+    next_gen_len_mode: str = "exact"
+
+    # "exact" resamples from a donor's own per-turn tool_tokens (empty for a zero-turn donor,
+    # which falls back to every real trajectory's pooled values); "fit" draws from a
+    # distribution fit across every real trajectory with at least one turn.
+    tool_tokens_mode: str = "exact"
+
+    # Same as tool_tokens_mode, for the tool_latency axis.
+    tool_latency_mode: str = "exact"
+
+    # Synthetic groups to sample. 0 reads the (possibly trace.n_groups-capped) seed trace's
+    # own group count.
+    n_groups: int = 0
+
+    # RNG seed for sampling.
+    seed: int = 42
+
+
+@dataclass
 class WorkloadConfig:
-    """Workload source: synthetic marginal distributions or a joint group trace."""
+    """Workload source: synthetic distributions, a joint group trace, a fit sampled from one,
+    an agentic trace, or a fit sampled from one."""
 
     source: str = "distributions"
     output: DistributionConfig = field(default_factory=DistributionConfig)
@@ -97,6 +176,8 @@ class WorkloadConfig:
         default_factory=lambda: DistributionConfig(name="fixed", lo=512, hi=512)
     )
     trace: JointTraceConfig = field(default_factory=JointTraceConfig)
+    fit: FitConfig = field(default_factory=FitConfig)
+    agentic_fit: AgenticFitConfig = field(default_factory=AgenticFitConfig)
 
 
 @dataclass
@@ -149,6 +230,8 @@ class TrainingCostConfig:
     # Discrete FSDP cell selectors. Must match a profiled cell.
     optimizer_offload: bool = False
     reshard_after_forward: bool = True
+    # Ulysses sequence-parallel degree of the profiled cell. 1 means plain FSDP.
+    sequence_parallel: int = 1
 
 
 @dataclass
@@ -366,6 +449,17 @@ class RolloutConfig:
     max_concurrency: int | None = None
     max_inflight: int | None = None
     """Cap on concurrently generating prompt groups the policy may admit."""
+    max_active_trajectories: int = 0
+    """Cap on responses admitted and still unfinished, tool waits included.
+
+    Zero disables the limb. Models an agent deployment's docker container pool
+    (`sandbox_config.max_parallel_tasks_per_worker` x agent nodes): a parked
+    trajectory keeps its slot, a staged one that has not started holds none.
+    Different from `max_inflight`, which is a policy admission bound, and from
+    `router.max_concurrent_seqs_per_instance`, which caps requests on one
+    instance and ignores tool waits. Must be 0 or at least `job.group_size`,
+    because admission is atomic per prompt group.
+    """
     admission_control: AdmissionControlConfig = field(default_factory=AdmissionControlConfig)
     router: RouterConfig = field(default_factory=RouterConfig)
     livelock_rounds: int = 50
@@ -388,4 +482,9 @@ class SimulateConfig:
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     output_dir: str = "outputs"
     log_telemetry: bool = True
+    # Emit a `park`/`resume` pair on the request stream for every tool-call wait.
+    # Off by default: the event trace the refactor gate compares records every
+    # telemetry call, so an unconditional emission would change that trace for
+    # every agentic run.
+    log_agent_turns: bool = False
     log_level: str = "INFO"

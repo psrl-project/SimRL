@@ -13,6 +13,15 @@ so `token_cost` is identifiable but `microbatch_overhead` and `per_step_overhead
 not separable. Running `nmb` identically-shaped microbatches with gradient accumulation
 is what real FSDP training does anyway, so the axis costs no fidelity. Forming *ragged*
 microbatches from real trajectory lengths remains the simulate-side planner's job.
+
+Sequence parallelism is a discrete cell selector, like `optimizer_offload`, not a
+continuous feature. A Ulysses degree changes the shape of the attention all-to-all and
+the size of the gathered logit tensor, and those are measured per degree rather than
+interpolated: the fitted form never sees the degree, so a degree between two measured
+cells would be a fabrication. `sequence_length` keeps its meaning as the tokens one
+rank's model body processes; the ranks of one group together own `sequence_parallel`
+contiguous slices of a single global row. `world_size % sequence_parallel` must be
+zero, because the degree partitions the data-parallel ranks.
 """
 
 from __future__ import annotations
@@ -51,10 +60,13 @@ class FsdpCandidate:
         ):
             if getattr(self, name) <= 0:
                 raise ProfileValidationError(f"{name} must be positive.")
-        if self.sequence_parallel != 1:
+        if self.sequence_parallel <= 0:
+            raise ProfileValidationError("sequence_parallel must be positive.")
+        if self.world_size % self.sequence_parallel != 0:
             raise ProfileValidationError(
-                "FSDP profiling V1 requires sequence_parallel=1. Ulysses needs an "
-                "all-to-all attention wrapper that is not implemented."
+                f"sequence_parallel {self.sequence_parallel} does not divide the "
+                f"world size {self.world_size}; Ulysses groups a subset of the "
+                "data-parallel ranks."
             )
         if self.repeat < 0:
             raise ProfileValidationError("repeat must be non-negative.")
@@ -139,19 +151,18 @@ def enumerate_fsdp_candidates(
             Defaults to `[1]`, which leaves the latency design at rank two. Pass at
             least two values for the fit to separate the per-microbatch cost from the
             per-step one.
+        sequence_parallel_sizes (list[int] | None): Ulysses degrees to sweep.
+            Defaults to `[1]`. A degree that does not divide the world size
+            describes no runnable topology and is skipped, like an indivisible
+            shard degree.
     """
     if repeats <= 0:
         raise ProfileValidationError("repeats must be positive.")
     if world_size <= 0:
         raise ProfileValidationError("world_size must be positive.")
     sp_values = sequence_parallel_sizes or [1]
-    # Reject Ulysses before touching the product loop so callers get a clear error
-    # rather than an empty sweep that looks like a config typo.
-    if any(sp != 1 for sp in sp_values):
-        raise ProfileValidationError(
-            "FSDP profiling V1 requires sequence_parallel=1. Ulysses needs an "
-            "all-to-all attention wrapper that is not implemented."
-        )
+    if any(sp <= 0 for sp in sp_values):
+        raise ProfileValidationError("sequence_parallel must be positive.")
     # A non-positive shard_size is never a valid topology: surface it immediately
     # instead of silently filtering it out and masking the caller's mistake.
     if any(s <= 0 for s in shard_sizes):
@@ -173,7 +184,7 @@ def enumerate_fsdp_candidates(
     for shard, n_seqs, length, nmb, checkpointing, offload, reshard, sp in dimensions:
         # A shard degree that does not divide the world describes no runnable topology.
         # The caller may intentionally pass a superset of sizes, so skip rather than raise.
-        if world_size % shard != 0:
+        if world_size % shard != 0 or world_size % sp != 0:
             continue
         for repeat in range(repeats):
             candidates.append(

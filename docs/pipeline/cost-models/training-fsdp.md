@@ -161,6 +161,15 @@ deliberately ignored: verl reads it only on the static path (`use_dynamic_bsz=Fa
 here would invent microbatches the engine never runs. The budget is a target, not a guarantee. One
 sequence longer than the budget yields one oversized microbatch, as it does in verl.
 
+With Ulysses, `parallelism.dp` is the mesh **world size**, and the world is
+`(dp // sp) x sp`: verl builds a `(dp, sp)` mesh and its `get_data_parallel_size()` returns
+`world_size // sp` (`third_party/verl/verl/workers/engine/fsdp/transformer_impl.py`). The batch is
+therefore partitioned across `dp // sp` data replicas, and each replica's sequences are split across
+its `sp` ranks. A rank's model body processes `total_tokens / dp`, not
+`total_tokens / (dp * sp)`. The budget is the rank's **global** token budget, because verl packs
+full sequences before slicing: `max_tokens_per_rank = ppo_max_token_len_per_gpu * sp`, the same
+product `verl/workers/engine/utils.py` computes as `max_token_len`.
+
 At `micro_batch_size = 1` the three modes coincide: one sequence per microbatch leaves padding
 nothing to fill. Even above one, the balanced partition groups similar lengths together and
 suppresses the difference. The modes diverge only with `micro_batch_size > 1` **and** a partition
@@ -208,10 +217,10 @@ srl-regress training --latency-model fsdp --memory-model fsdp \
 ```
 
 - FSDP latency and memory must be selected together. Selecting one raises.
-- `_fsdp_records` refuses a record that is not an FSDP record rather than skipping it, rejects
-  `sequence_parallel != 1`, requires `tp = pp = cp = 1`, requires `shard_size * replicate_size` to
-  equal `dp`, and requires a `parameter_count`. Silently dropping a foreign record would hide a
-  mis-pointed input file.
+- `_fsdp_records` refuses a record that is not an FSDP record rather than skipping it, keys each
+  cell on `sequence_parallel` alongside the mesh and dtype selectors, requires `tp = pp = cp = 1`,
+  requires `shard_size * replicate_size` to equal `dp`, and requires a `parameter_count`.
+  Silently dropping a foreign record would hide a mis-pointed input file.
 - Each candidate contributes one row, its step times reduced to a median. The split is by run id at
   `--validation-fraction` (default `0.2`).
 - The solve matches the Megatron model: scaled non-negative soft-L1 with relative residuals, one

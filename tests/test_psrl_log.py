@@ -7,9 +7,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from srl.telemetry.psrl_log import PsrlLogLayout, convert_psrl_logs
+from srl.telemetry.psrl_log import PsrlLogLayout, convert_psrl_logs, extract_agentic_workload_trace
 from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
+from srl.workload.agentic import read_agentic_trace
 
 # The fixture writes UTC into the JSON sinks and this offset into the text logs,
 # exactly as PSRL does, so the converter has a real offset to recover.
@@ -220,6 +221,41 @@ class TestTrainPhases:
         summary, _ = _convert(tmp_path, log_dir)
         assert summary.n_train_steps == _N_STEPS
 
+    def test_a_trailing_train_begin_without_an_end_is_dropped(self, tmp_path):
+        """A run killed mid-optimizer-step leaves a begin with no end behind it."""
+        log_dir = _build_log_dir(tmp_path)
+        _, train_begin, _, _ = _step_offsets(_N_STEPS)
+        for path in log_dir.glob("TrainWorker_R*.log"):
+            with path.open("a", encoding="utf-8") as f:
+                f.write(_local_line(train_begin, "[Begin Event] TRAIN - Train actor"))
+        summary, _ = _convert(tmp_path, log_dir)
+        assert summary.n_train_steps == _N_STEPS
+
+    def test_missing_train_begin_with_a_finished_end_raises(self, tmp_path):
+        log_dir = _build_log_dir(tmp_path)
+        for path in log_dir.glob("TrainWorker_R*.log"):
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            starts = [i for i, line in enumerate(lines) if "[Begin Event] TRAIN" in line]
+            del lines[starts[-1]]
+            path.write_text("".join(lines), encoding="utf-8")
+        with pytest.raises(ValueError, match="train-begin"):
+            _convert(tmp_path, log_dir)
+
+    def test_an_extra_switch_does_not_shift_the_pairing(self, tmp_path):
+        """A trainer switch with no step behind it must not re-pair later blocks."""
+        log_dir = _build_log_dir(tmp_path)
+        phase_path = log_dir / "MainRayTrainer.log"
+        early = _step_offsets(0)[0] - 120.0
+        content = phase_path.read_text(encoding="utf-8")
+        phase_path.write_text(
+            _local_line(early, "[SWITCH] switch_to_trainer_mode called: foo=True") + content,
+            encoding="utf-8",
+        )
+        _, store = _convert(tmp_path, log_dir)
+        rows = list(store.iter("train"))
+        assert rows[0]["recompute_time"] == pytest.approx(_RECOMPUTE_S)
+        assert len(rows) == _N_STEPS
+
     def test_missing_train_worker_logs_raise(self, tmp_path):
         log_dir = _build_log_dir(tmp_path)
         for path in log_dir.glob("TrainWorker_R*.log"):
@@ -269,3 +305,160 @@ class TestBadInput:
         empty.mkdir()
         with pytest.raises(ValueError, match="No stats files matching"):
             _convert(tmp_path, empty)
+
+
+def _route(t: str, rid: int, pid: int, prompt_tokens: int) -> str:
+    return f'{t}  INFO route_trace: route event="route" request_id={rid} prompt_id={pid} prompt_tokens={prompt_tokens}'
+
+
+def _pop(t: str, rid: int, pid: int, prompt_tokens: int, response_tokens: int, status: str = "completed") -> str:
+    return (
+        f'{t}  INFO route_trace: pop event="pop" request_id={rid} prompt_id={pid} '
+        f'prompt_tokens={prompt_tokens} response_tokens={response_tokens} status="{status}" '
+        f'finish_reason="stop" iteration_count=1'
+    )
+
+
+class TestAgenticWorkloadTraceExtraction:
+    """`extract_agentic_workload_trace` pairs route/pop events by request_id.
+
+    Fixtures below write only the fields the extractor reads; a real
+    route_trace.log line carries many more (dst_instance, kv_cache_usage,
+    ...) that are irrelevant here.
+    """
+
+    def test_a_two_turn_trajectory_reconstructs_tool_tokens_and_latency(self, tmp_path):
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+            _route("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=65),
+            _pop("2026-01-01 00:00:05", rid=1, pid=100, prompt_tokens=65, response_tokens=8),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=1)
+        [group] = read_agentic_trace(out)
+        assert group.prompt_len == 50
+        [traj] = group.trajectories
+        assert traj.first_gen_len == 10
+        [turn] = traj.turns
+        # tool_tokens = next route's prompt_tokens (65) - this pop's total (50+10=60).
+        assert turn.tool_tokens == 5
+        assert turn.tool_latency == pytest.approx(2.0)  # 00:00:03 - 00:00:01
+        assert turn.next_gen_len == 8
+
+    def test_only_prompt_ids_with_exactly_group_size_siblings_are_kept(self, tmp_path):
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            # prompt_id=100: 2 siblings, matches group_size=2.
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+            _route("2026-01-01 00:00:00", rid=2, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=2, pid=100, prompt_tokens=50, response_tokens=20),
+            # prompt_id=200: a single sibling, a validation-shaped group that
+            # does not match group_size=2 and must be dropped.
+            _route("2026-01-01 00:00:00", rid=3, pid=200, prompt_tokens=90),
+            _pop("2026-01-01 00:00:01", rid=3, pid=200, prompt_tokens=90, response_tokens=5),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=2)
+        [group] = read_agentic_trace(out)
+        assert group.prompt_len == 50
+        assert {t.first_gen_len for t in group.trajectories} == {10, 20}
+
+    def test_a_turn_boundary_crossing_the_context_limit_floors_at_zero(self, tmp_path):
+        """A later route's prompt_tokens can come back *smaller* than the prior
+        pop's total once the engine truncates context near its length limit.
+        The naive gap would be negative; both fields floor at 0 instead."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+            # Honest next prompt would be >= 60; the engine truncated it to 55.
+            _route("2026-01-01 00:00:02", rid=1, pid=100, prompt_tokens=55),
+            _pop("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=55, response_tokens=7),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=1)
+        [group] = read_agentic_trace(out)
+        [traj] = group.trajectories
+        assert traj.turns[0].tool_tokens == 0
+        assert traj.turns[0].next_gen_len == 7
+
+    def test_a_non_completed_pop_is_not_a_turn_boundary(self, tmp_path):
+        """Mirrors extract_workload_trace's own filter: an engine-level
+        interruption (not status="completed") must not be read as a tool-call
+        turn boundary."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=3, status="interrupted"),
+            _route("2026-01-01 00:00:02", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=1)
+        [group] = read_agentic_trace(out)
+        [traj] = group.trajectories
+        assert traj.first_gen_len == 10
+        assert traj.turns == ()
+
+    def test_a_missing_route_trace_raises(self, tmp_path):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        with pytest.raises(ValueError, match="No route trace"):
+            extract_agentic_workload_trace(empty, tmp_path / "trace.jsonl", group_size=1)
+
+    def test_no_matching_group_size_raises(self, tmp_path):
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+        with pytest.raises(ValueError, match="no agentic group could be built"):
+            extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=2)
+
+
+class TestConvertWritesAgenticTurns:
+    """`include_agentic_turns` writes the park/resume pairs the timeline plot reads."""
+
+    def _log_with_route_trace(self, tmp_path):
+        log_dir = _build_log_dir(tmp_path)
+        stamp = _ORIGIN.strftime("%Y-%m-%d %H:%M:%S")
+        lines = [
+            _route(stamp, rid=1, pid=100, prompt_tokens=50),
+            _pop(stamp, rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+            _route(stamp, rid=1, pid=100, prompt_tokens=65),
+            _pop(stamp, rid=1, pid=100, prompt_tokens=65, response_tokens=8),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return log_dir
+
+    def test_one_park_and_one_resume_per_tool_wait(self, tmp_path):
+        log_dir = self._log_with_route_trace(tmp_path)
+        summary, store = _convert(tmp_path, log_dir, include_agentic_turns=True)
+        assert summary.n_agentic_turn_events == 2
+        rows = list(store.iter("request"))
+        assert sorted(row["event"] for row in rows) == ["park", "resume"]
+        assert {row["rid"] for row in rows} == {1}
+        assert {row["group_id"] for row in rows} == {100}
+        # The route trace is stamped in UTC like the stats sinks, so a turn at the
+        # run's first stats sample rebases to zero rather than shifting by the
+        # host's local offset.
+        assert all(0.0 <= row["t"] < 5.0 for row in rows)
+
+    def test_off_by_default(self, tmp_path):
+        log_dir = self._log_with_route_trace(tmp_path)
+        summary, store = _convert(tmp_path, log_dir)
+        assert summary.n_agentic_turn_events == 0
+        assert list(store.iter("request")) == []

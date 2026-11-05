@@ -416,6 +416,7 @@ class PythonRolloutInstance:
 
         prefill_ctx = 0
         prefill_tokens = 0
+        prefill_work = 0.0
         n_prefill_reqs = 0
         # Blocks and slots promised to admissions made in this step. They hold
         # nothing yet, so `free_blocks()` cannot see them.
@@ -487,6 +488,7 @@ class PythonRolloutInstance:
             # understates a 12800-token step by 18% at an 11k context.
             extent = req.prefilled + chunk
             prefill_ctx += extent
+            prefill_work += chunk * (req.prefilled + chunk / 2)
             req.prefilled += chunk
             prefill_tokens += chunk
             n_prefill_reqs += 1
@@ -498,7 +500,9 @@ class PythonRolloutInstance:
         ctxsum = sum(r.ctx for r in self.running)
         n_tokens = n_decode + prefill_tokens
         n_reqs = n_d + n_prefill_reqs
-        dt = self.cost.step_time(n_tokens, t2, ctxsum, n_reqs, prefill_ctx)
+        dt = self.cost.step_time(
+            n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, n_prefill_reqs
+        )
         assert dt > 0, f"Cost model returned non-positive step time: {dt!r}."
         self.step_stats.append(
             StepStat(
@@ -620,6 +624,7 @@ class PythonRolloutInstance:
         t2 = 0
         prefill_ctx = 0
         prefill_tokens = 0
+        prefill_work = 0.0
         free = self.free_blocks()
         # Replay the decode pass's block demand, so the gates below see the pool and the
         # blocked flag of this step rather than the previous one.
@@ -687,6 +692,7 @@ class PythonRolloutInstance:
             # already written for this request as well as its own.
             extent = eff + chunk
             prefill_ctx += extent
+            prefill_work += chunk * (eff + chunk / 2)
             prefill_tokens += chunk
             n_prefill_reqs += 1
             t2 += extent * extent
@@ -695,7 +701,13 @@ class PythonRolloutInstance:
         ctxsum = sum(r.ctx for r in self.running)
         n_tokens = n_decode + prefill_tokens
         return self.cost.step_time(
-            n_tokens, t2, ctxsum, n_d + n_prefill_reqs, prefill_ctx
+            n_tokens,
+            t2,
+            ctxsum,
+            n_d + n_prefill_reqs,
+            prefill_ctx,
+            prefill_work,
+            n_prefill_reqs,
         )
 
     def _iteration_event(self, version: int) -> EngineEvent:
@@ -849,7 +861,7 @@ class PythonRolloutInstance:
         was measured so: identical completions and preemptions, `t_local`
         within 0.016%, 28x fewer events, and the whole aligned run 10x faster.
 
-        It still moves the fleet. `REQUEST_COMPLETE` drives `_invalidate_fleet`,
+        It still moves the fleet. `REQUEST_COMPLETE` drives `_invalidate_rollout_fleet`,
         which advances every *other* instance to that moment, so a coarser
         event grid relocates those points and the instances interleave
         differently. Span went +2.3% to +5.2% against the matched run, both

@@ -40,12 +40,16 @@ class UnifiedRoofline(RolloutCostModel):
         self.b = b
 
     def _raw(self, workload: RolloutWorkload):
-        prefill_sum_l2 = workload.sum_l2 if workload.phase in {"prefill", "mixed"} else 0
+        prefill_attention = (
+            self.prefill_attention_feature(workload)
+            if workload.phase in {"prefill", "mixed"}
+            else 0
+        )
         decode_ctxsum = workload.ctxsum if workload.phase in {"decode", "mixed"} else 0
         return (
             self.W
             + self.G * workload.n_tokens
-            + self.A_p * prefill_sum_l2 / self.b
+            + self.A_p * prefill_attention / self.b
             + self.A_d * decode_ctxsum
         )
 

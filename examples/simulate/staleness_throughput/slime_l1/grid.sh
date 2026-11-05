@@ -11,7 +11,7 @@
 # 32 versions so the top of the axis is not the run's own length.
 PRESET=slime
 PRIMARY_KNOB=policy.group_prefetch_factor
-PRIMARY_VALUES=(1 2 4 8)
+PRIMARY_VALUES=(1 2 3 4 5)
 PRIMARY_LABEL="slime group_prefetch_factor"
 # server_concurrency is a formula, not a bare constant: threshold_groups()
 # computes per_engine = max(1, server_concurrency * N_INSTANCES // GROUP_SIZE),
@@ -23,7 +23,9 @@ PINS=("policy.server_concurrency=$((BATCH_SIZE * GROUP_SIZE / N_INSTANCES))" "po
 export N_VERSIONS=32
 
 # Threshold formula: max(1, server_concurrency * N_INSTANCES // GROUP_SIZE) * factor
-# = BATCH_SIZE * factor groups, so the axis runs BATCH_SIZE, 2x, 4x, 8x groups
-# against a batch of BATCH_SIZE. The first point is the minimum the run can
-# admit, the second is where the sample slots fill, and the rest
-# over-subscribe the KV pool.
+# = BATCH_SIZE * factor groups, against a batch of BATCH_SIZE. The factor is
+# therefore a prefetch depth counted in whole training batches, which is the
+# same unit as a version lag, so `staleness_sweep`'s cap rule checks the
+# achieved staleness against the factor itself. Consecutive values rather than
+# powers of two: the point of the axis is that relation, and a doubling grid
+# cannot show whether the overshoot grows with the factor or jumps.

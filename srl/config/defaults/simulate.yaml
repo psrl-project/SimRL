@@ -86,6 +86,13 @@ rollout:
   # Cap on concurrently generating prompt groups the policy may admit. null = policy default.
   max_inflight: null
 
+  # Cap on responses admitted and still unfinished, tool waits included. 0
+  # disables. Models an agent deployment's docker container pool
+  # (sandbox_config.max_parallel_tasks_per_worker x agent nodes): a parked
+  # trajectory keeps its slot, a staged one that has not started holds none.
+  # Must be 0 or at least job.group_size, because admission is atomic per group.
+  max_active_trajectories: 0
+
   # Admission gates applied when a request is offered to an instance.
   admission_control:
     # Reject new requests when reserved KV would exceed capacity. Off because
@@ -186,6 +193,11 @@ output_dir: outputs
 # plots are generated for this run. Re-running with the same output_dir
 # replaces the previous logs/ directory rather than appending to it.
 log_telemetry: true
+
+# Emit a park/resume request event per tool-call wait. Off by default: the
+# agentic timeline plot is the only consumer, and the refactor gate's event
+# trace records every telemetry call.
+log_agent_turns: false
 
 # Level for the "srl" logger (DEBUG, INFO, WARNING, ERROR).
 log_level: INFO

@@ -185,6 +185,13 @@ eligibility only.
 because KV capacity is the scheduler's constraint, which the engine already enforces by
 leaving a request that does not fit on its own waiting queue.
 
+`rollout.max_active_trajectories` is a third limit and deliberately not part of this gate. It
+is checked before a group is admitted at all (`Simulator._can_place_from_router`): a trajectory
+keeps its slot while parked on a tool call, and a staged group that has not started holds none.
+That is what lets the engines go idle while the router still holds work. Capping only
+`max_concurrent_seqs_per_instance` can reproduce a peak occupancy, but not that idle: every
+finished turn frees the instance for the next queued request, so the engine never drains.
+
 A request that no candidate can take stays queued. Without `allow_version_bypass`, a blocked
 head stops dispatch for all newer versions. After every successful placement dispatch
 restarts at the oldest version.

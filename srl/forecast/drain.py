@@ -377,6 +377,7 @@ class _Drain:
         joiners: list[_Queued] = []
         overlay: dict[int, int] = {}
         n_chunks = prefill_ctx = t2 = tokens = 0
+        prefill_work = 0.0
         for w in self.waiting:
             if budget <= 0:
                 break
@@ -404,6 +405,7 @@ class _Drain:
             extent = start + chunk
             prefill_ctx += extent
             t2 += extent * extent
+            prefill_work += chunk * (start + chunk / 2)
             tokens += chunk
             n_chunks += 1
             budget -= chunk
@@ -415,7 +417,9 @@ class _Drain:
         if not changed:
             return self._blocked_stretch(cut)
         ctxsum = int(self.ctx.sum()) + n_d
-        dt = self.cost.step_time(n_d + tokens, t2, ctxsum, n_d + n_chunks, prefill_ctx)
+        dt = self.cost.step_time(
+            n_d + tokens, t2, ctxsum, n_d + n_chunks, prefill_ctx, prefill_work, n_chunks
+        )
         if self.t + dt > cut:
             self.t = cut
             return True

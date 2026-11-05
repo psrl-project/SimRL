@@ -23,7 +23,7 @@ from srl.cost.rollout.segment import DEFAULT_STRIDE
 # these are real local artifacts. Absent them the tests skip rather than fail, matching
 # tests/test_hf_model.py's REAL_QWEN convention.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_CHECKPOINT = Path("/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B")
+_CHECKPOINT = Path("/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B")
 _TABLES = _REPO_ROOT / "outputs/profile/qwen3_8b/kernel_tp1/kernel"
 
 pytestmark = pytest.mark.skipif(

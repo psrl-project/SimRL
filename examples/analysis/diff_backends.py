@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -57,9 +58,17 @@ def build_cost(name: str):
             str(root / "outputs/profile/qwen3_8b/kernel_tp1/kernel"), gpu="h20"
         )
         ops = ModelOps.from_checkpoint(
-            "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B", tensor_parallel=1
+            os.environ.get(
+                "MODEL_PATH", "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
+            ),
+            tensor_parallel=1,
         )
-        cost = ComposedRollout(db, ops, tensor_parallel=1)
+        cost = ComposedRollout(
+            db,
+            ops,
+            tensor_parallel=1,
+            prefill_attention=os.environ.get("SIMRL_PREFILL_ATTENTION", "chunk_work"),
+        )
     else:
         raise KeyError(name)
     _COST_CACHE[name] = cost

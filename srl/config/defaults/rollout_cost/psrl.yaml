@@ -6,3 +6,5 @@ parallelism:
   pp: 1
   dp: 1
   cp: 1
+
+prefill_attention: chunk_work

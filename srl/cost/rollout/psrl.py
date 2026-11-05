@@ -57,7 +57,10 @@ class PSRLFitted(RolloutCostModel):
             setattr(self, name, value)
 
     def _prefill_terms(self, workload: RolloutWorkload) -> tuple[float, float]:
-        attention = self.prefill_attn_b + self.prefill_attn_k * workload.sum_l2
+        attention = (
+            self.prefill_attn_b
+            + self.prefill_attn_k * self.prefill_attention_feature(workload)
+        )
         linear = self.prefill_other_b + self.prefill_other_k * workload.n_tokens
         other = max(self.prefill_other_floor, linear)
         return attention, other

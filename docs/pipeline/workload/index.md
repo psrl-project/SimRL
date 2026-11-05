@@ -6,7 +6,7 @@ response turns out to be, and which responses belong to the same prompt. The cod
 ordered, cycling sequence of **groups**, each a prompt length plus the lengths of its
 responses.
 
-## Two sources, and the choice between them
+## Three ways to build a GroupedWorkload, and the choice between them
 
 **Parametric distributions** (`source: distributions`) sample prompt and response lengths from
 analytic families. No GPU, no data, instant. Prompt and response lengths are drawn
@@ -20,6 +20,13 @@ length, all *n* of its response lengths, and the group boundary. Use it to repro
 specific training job, and for anything involving group-relative advantage (GRPO, DAPO), which
 is meaningless without group boundaries. {doc}`/pipeline/workload/trace-collection` covers how one is collected.
 
+**A statistical fit of a joint group trace** (`source: fit`, config group `workload=fitted_trace`)
+samples a LARGER synthetic trace from a model fit on a SMALL real one. Collecting a real trace at
+simulation scale defeats the point of simulating: if you can run the full scale for real, you
+don't need a simulator. Fitting from a small trace and sampling more from it lets you stress-test
+scales and ranges the small collection never reached. See "Fitting a larger synthetic trace from
+a small one" below for how it differs from the two sources above.
+
 The distinction that matters is **correlation and grouping**. Parametric distributions give
 you two independent marginals, so a long prompt is no more likely to produce a long response
 than a short one, and eight responses never share a prompt. A joint trace preserves both. Group
@@ -32,11 +39,29 @@ With a trace, `job.group_size` defaults to the trace's arity and an explicit val
 it, otherwise the run stops with `group_size 4 does not match the workload's 8`. A step then
 consumes `job.batch_size * group_size` responses.
 
-There is deliberately **no distribution-fitting command**. Estimating a lognormal from a
-measured trace and then sampling from it discards the correlation and grouping that made the
-trace worth collecting. If you have a trace, replay it. If you want a parametric shape, the
-next sections show how to choose parameters by hand from the statistics the trace header
-already records.
+A past mechanism, `fit-prompt`/`fit-output`, estimated prompt and response length distributions
+as two independent marginals and sampled fresh values from each independently. That discarded
+the pairing between a prompt and its own responses, and with it the group boundary that DAPO's
+group-relative advantage requires, so it was removed. `source: distributions` still samples
+prompt and response lengths as two independent marginals **on purpose**: it is a sensitivity
+tool for shapes you have no data for, not a replacement for a trace, and makes no claim to
+preserve anything a trace would. If you want a parametric shape for it, the next sections show
+how to choose parameters by hand from the statistics a trace header already records.
+
+`source: fit` is different: it never samples `prompt_len` independently of the group it came
+from. Its "exact" prompt mode bootstraps whole real `(prompt_len, group)` rows together, and
+even its "fit" prompt mode, which samples fresh prompt lengths to extrapolate beyond what the
+small seed trace covered, explicitly fits and replays the prompt-to-response-length correlation
+(a regression from log prompt length to the group's own log-length center) rather than
+discarding it, the way the old mechanism did.
+
+A fourth source, `source: agentic`, builds a different workload type entirely (`AgenticWorkload`,
+not `GroupedWorkload`) for multi-turn trajectories that pause for a simulated tool call. It has
+no parametric path of its own: a measured trace, via
+`srl.workload.agentic_trace.parse_batch_rollout`, or, from a small one, a statistical fit
+(`source: agentic_fit`, config group `workload=agentic_fitted_trace`) -- see "Fitting a larger
+synthetic agentic trace from a small one" below. See {doc}`/development/architecture`
+("Multi-turn agentic trajectories") for how it works.
 
 ## The parametric families
 
@@ -147,6 +172,88 @@ a quick smoke run. The trace is read in file order. Once the run has issued ever
 wraps around to the first group, and because the sequence is group-ordered, wraparound
 restarts on a group boundary. `batch_size=64` with 8 responses per group consumes 64 prompts
 (512 responses) per training step.
+
+## Fitting a larger synthetic trace from a small one
+
+`source: fit` (config group `workload=fitted_trace`) fits a statistical model from a small
+real `workload=dapo_trace`-style seed trace (`workload.trace.path`/`workload.trace.n_groups`,
+read exactly as for `source: trace`) and samples a larger synthetic one from it
+(`workload.fit.n_groups`, `workload.fit.seed`).
+
+Two independent axes, each `workload.fit.prompt_mode`/`workload.fit.group_mode`, either `exact`
+or `fit`:
+
+- the **prompt** axis: the marginal distribution of `prompt_len` across groups.
+- the **group-internal** axis: given a group, the distribution of its responses around that
+  group's own length.
+
+`exact` always bootstraps real data (whole prompt+group rows for the prompt axis; a real
+group's own residual shape for the group-internal axis). `fit` fits a continuous family from
+the real data and samples fresh values, extrapolating beyond what the small seed trace covered
+— but the prompt axis's `fit` mode still fits and replays the correlation between a prompt's
+length and its group's response-length center, so synthetic groups are never generated
+independently of their synthetic prompt.
+
+`group_size` always comes from the seed trace; this source does not change it.
+
+```bash
+srl workload=fitted_trace \
+    workload.trace.path=outputs/workload/qwen3_8b_dapo_tp1/joint.jsonl \
+    workload.fit.prompt_mode=exact workload.fit.group_mode=fit \
+    workload.fit.n_groups=4000 job.n_versions=16 job.batch_size=64
+```
+
+## Fitting a larger synthetic agentic trace from a small one
+
+`source: agentic_fit` (config group `workload=agentic_fitted_trace`) is the same idea as
+`source: fit` above, extended to `AgenticWorkload`'s richer shape: fit a statistical model from
+a small real `workload=agentic_trace`-style seed trace
+(`workload.trace.path`/`workload.trace.n_groups`, read exactly as for `source: agentic`) and
+sample a larger synthetic one from it (`workload.agentic_fit.n_groups`,
+`workload.agentic_fit.seed`). See the section above for why sampling more from a small real
+trace, rather than collecting a real one at simulation scale, is the point.
+
+Five independent axes instead of two, each `exact` or `fit`, any combination:
+
+- **prompt**: the marginal distribution of `prompt_len` across groups, same as `source: fit`.
+- **turn_count**: how many tool turns a trajectory has.
+- **next_gen_len**: how long each generation turn is -- `first_gen_len` (turn 0) and every
+  turn's `next_gen_len` pooled into one axis, since both measure the same thing at different
+  positions in a trajectory.
+- **tool_tokens**: tokens a tool call injects, per turn.
+- **tool_latency**: simulated tool-call wall-clock seconds, per turn.
+
+`exact` bootstraps or resamples real recorded values (a whole real group for the prompt axis;
+one donor trajectory's own real values, resampled with replacement, for the other four, chosen
+once per synthetic trajectory and shared across every axis set to `exact` for it). `fit` fits a
+continuous family to a pooled, per-trajectory-centered residual, correlated to `log(prompt_len)`
+via a regression -- the same mechanism as `source: fit`'s group-internal axis, generalized from
+a fixed `group_size` draws to each axis's own per-trajectory count (always 1 for turn_count;
+`turn_count + 1` for next_gen_len; `turn_count` for tool_tokens/tool_latency, so a trajectory
+with zero turns contributes nothing to the latter two).
+
+When every one of the five axes is `exact`, sampling is a bit-exact bootstrap of whole real
+groups, exactly like `source: fit`'s all-exact combination.
+
+Two disclosed limitations, not worked around:
+
+- Every cap (the truncation point mass `fit` mode samples against) is **inferred** from the
+  small real seed sample itself (the sample's own maximum), not read from trace metadata: an
+  agentic trace carries no recorded generation cap the way a joint trace's header does. A small
+  seed sample that never happened to record its true cap will under- or over-estimate it
+  accordingly.
+- An `exact` content axis does NOT recenter its donor's real values onto a freshly-sampled
+  (extrapolated) prompt length when `prompt_mode=fit` -- recentering would need a regression for
+  that axis, which only exists when the axis is itself `fit`. Set an axis to `fit` if its
+  correlation with an extrapolated prompt length matters for a given use case.
+
+```bash
+srl workload=agentic_fitted_trace \
+    workload.trace.path=outputs/workload/swe_gym_agentic/agentic.jsonl \
+    workload.agentic_fit.prompt_mode=exact workload.agentic_fit.turn_count_mode=fit \
+    workload.agentic_fit.tool_tokens_mode=fit workload.agentic_fit.tool_latency_mode=fit \
+    workload.agentic_fit.n_groups=4000 job.n_versions=16 job.batch_size=64
+```
 
 ## A synthetic joint trace
 

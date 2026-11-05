@@ -12,7 +12,7 @@ from srl.config.schema import RolloutCostConfig
 from srl.cost.rollout.composed import ComposedRollout
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_CHECKPOINT = Path("/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B")
+_CHECKPOINT = Path("/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B")
 _TABLES = _REPO_ROOT / "outputs/profile/qwen3_8b/kernel_tp1/kernel"
 
 pytestmark = pytest.mark.skipif(
@@ -48,6 +48,7 @@ def test_the_schema_carries_the_composed_fields():
     assert config.decode_integration_stride == 1024
     # Disabled by default: the fast path measured 1.20x for 4.62% deviation end to end.
     assert config.saturation_step_threshold == 1 << 62
+    assert config.prefill_attention == "chunk_work"
 
 
 def test_a_composed_model_is_built_from_config():
@@ -75,6 +76,24 @@ def test_the_surface_choice_reaches_the_prediction():
     pchip = build_rollout_cost(_config(utility_surface="pchip")).predict(workload)
     shepard = build_rollout_cost(_config(utility_surface="shepard")).predict(workload)
     assert pchip != pytest.approx(shepard, rel=1e-6)
+
+
+def test_the_prefill_attention_mode_reaches_the_prediction():
+    """A cached prefix must price lower under `work`, or the knob is not wired."""
+    from srl.cost.rollout import RolloutWorkload
+
+    workload = RolloutWorkload.from_step(
+        2000.0,
+        16000.0**2,
+        0.0,
+        1,
+        16000.0,
+        2000.0 * (14000.0 + 2000.0 / 2),
+        1,
+    )
+    fold = build_rollout_cost(_config(prefill_attention="mean_extent")).predict(workload)
+    work = build_rollout_cost(_config(prefill_attention="chunk_work")).predict(workload)
+    assert work < fold
 
 
 def test_tp_above_one_builds_now_that_the_all_reduce_op_exists():

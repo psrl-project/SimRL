@@ -30,7 +30,16 @@ class _SegmentAwareCost(UnifiedRoofline):
     SATURATED_STEPS = 11
     STEP_SECONDS = 0.5
 
-    def step_time(self, n_tokens, t2, ctxsum, n_reqs=0, prefill_ctx=0.0) -> float:
+    def step_time(
+        self,
+        n_tokens,
+        t2,
+        ctxsum,
+        n_reqs=0,
+        prefill_ctx=0.0,
+        prefill_work=0.0,
+        prefill_reqs=0,
+    ) -> float:
         return self.STEP_SECONDS
 
     def decode_segment_time(self, n_d: int, ctxsum: float, k: int) -> float:
@@ -86,3 +95,56 @@ class TestDefaultsStillDeriveFromCoeffs:
             assert cpp_cost.decode_steps_within(
                 n_d, ctxsum, 10.0
             ) == py_cost.decode_steps_within(n_d, ctxsum, 10.0)
+
+
+class TestNativeFittedModelsPriceTheWorkFeature:
+    """The native PSRL and roofline mirrors must apply the same prefill feature."""
+
+    _PSRL = dict(
+        prefill_attn_b=0.001,
+        prefill_attn_k=2e-10,
+        prefill_other_floor=0.01,
+        prefill_other_b=0.002,
+        prefill_other_k=1e-7,
+        decode_attn_b=0.001,
+        decode_attn_k=1e-10,
+        decode_other_floor=0.01,
+        decode_other_b=0.001,
+        decode_other_k=1e-7,
+    )
+    _ROOFLINE = dict(F=0.01, W=0.002, G=1e-6, A_p=2e-6, A_d=1e-7)
+
+    @staticmethod
+    def _args(prefix, chunk):
+        length = prefix + chunk
+        return (
+            float(chunk),
+            float(length * length),
+            0.0,
+            1,
+            float(length),
+            chunk * (prefix + chunk / 2),
+            1,
+        )
+
+    def test_prefix_free_work_is_bit_identical_to_fold(self):
+        from srl._engine_cpp import PsrlCostModel, UnifiedRooflineCostModel
+
+        args = self._args(prefix=0, chunk=4096)
+        fold_roofline = UnifiedRooflineCostModel(**self._ROOFLINE, chunk_work_mode=False)
+        work_roofline = UnifiedRooflineCostModel(**self._ROOFLINE, chunk_work_mode=True)
+        assert work_roofline.step_time(*args) == fold_roofline.step_time(*args)
+        fold_psrl = PsrlCostModel(**self._PSRL, chunk_work_mode=False)
+        work_psrl = PsrlCostModel(**self._PSRL, chunk_work_mode=True)
+        assert work_psrl.step_time(*args) == fold_psrl.step_time(*args)
+
+    def test_a_prefix_lowers_the_native_prediction(self):
+        from srl._engine_cpp import PsrlCostModel, UnifiedRooflineCostModel
+
+        args = self._args(prefix=14336, chunk=2048)
+        fold_roofline = UnifiedRooflineCostModel(**self._ROOFLINE, chunk_work_mode=False)
+        work_roofline = UnifiedRooflineCostModel(**self._ROOFLINE, chunk_work_mode=True)
+        assert work_roofline.step_time(*args) < fold_roofline.step_time(*args)
+        fold_psrl = PsrlCostModel(**self._PSRL, chunk_work_mode=False)
+        work_psrl = PsrlCostModel(**self._PSRL, chunk_work_mode=True)
+        assert work_psrl.step_time(*args) < fold_psrl.step_time(*args)

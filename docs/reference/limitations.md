@@ -55,6 +55,16 @@ GPUs. Simulation and `srl-regress` do not.
   generation attention at the step's batch size, because only the two pure phases are measured. The
   assumption suits near-uniform batches. A chunked-prefill step that spreads one long chunk across a
   large decode batch understates the quadratic context term.
+- Every rollout model prices the quadratic prefill term through one switch.
+  `prefill_attention: mean_extent` uses the sum of squared extents and charges the cached prefix's
+  causal triangle. `chunk_work`, the default, uses twice the causal chunk work, which equals that sum
+  when nothing is cached. The fitted artifacts were regressed on prefix-free traces, so `chunk_work`
+  is an identity on their training distribution and only changes steps whose prefix came from
+  the cache. They have not been refitted on a corpus that contains prefix hits.
+- For `ComposedRollout` the prefilling set is reduced to one uniform `(batch, length)` query,
+  because the table is only measured there. Neither reduction can express a skewed length
+  distribution: one long chunk beside many short ones is priced as a uniform batch carrying the
+  same total work. Measuring a skewed mixed batch directly is not implemented.
 - The model sums per-kernel latencies and has no per-step CPU scheduling or sampling overhead term.
 - Overlap of communication with compute is not modelled. Each collective is timed in isolation.
 - Tensor-parallel degrees above 2 have collective tables but no end-to-end baseline against a real
@@ -88,8 +98,9 @@ GPUs. Simulation and `srl-regress` do not.
   transfer to another, so it is a single named constant (`PLUMBING_LAUNCHES_PER_LAYER`).
 - The fitted Megatron and FSDP models answer only for cells that were profiled. A discrete selector
   without a matching entry (an `optimizer`, `recompute`, dtype, `optimizer_offload` or
-  `reshard_after_forward` that no candidate used) raises `KeyError`. FSDP supports
-  `sequence_parallel=1` only.
+  `reshard_after_forward`, `sequence_parallel` that no candidate used) raises `KeyError`.
+  Sequence parallelism is a discrete selector: a cell is one measurement of one degree, and the
+  degree is never interpolated.
 - A fitted feature range is a hard limit unless the feature is listed in `training_cost.extrapolate`.
   Extrapolation is recorded in the `train` stream and is as accurate as the form is linear in that
   feature. The latency form is linear in token count plus a quadratic term, so a stretched tail is
@@ -152,8 +163,9 @@ GPUs. Simulation and `srl-regress` do not.
 Not implemented, with the condition that would justify building each:
 
 1. Topology-aware communication with explicit overlap.
-2. Ulysses sequence parallelism in the training cost (`sequence_parallel > 1` is refused by the FSDP
-   search space and the FSDP fit).
+2. The Ulysses GDN convolution-prefix exchange. The profiling wrapper redistributes full-attention
+   layers and gathers logits, but linear-attention layers run on the local sequence slice without
+   the cross-rank prefix exchange verl performs.
 3. Per-sample, non-group-atomic training batches.
 4. A second GPU type, to test hardware transfer.
 5. Cross-model DistServe calibration of `C3` and `C4`.

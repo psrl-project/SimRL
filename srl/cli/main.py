@@ -47,9 +47,13 @@ from ..profiler.schema import Parallelism, mib_to_bytes
 from ..simulator import SimConfig, Simulator
 from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
-from ..workload.agentic import AgenticWorkload
+from ..workload.agentic import AgenticWorkload, read_agentic_trace
+from ..workload.agentic_fit import AgenticWorkloadFit
 from ..workload.distributions import bimodal, fixed, lognormal, normal, powerlaw, uniform
+from ..workload.fit import WorkloadFit
 from ..workload.grouped import GroupedWorkload
+from ..workload.sharding import read_trace_header
+from ..workload.trace import read_group_trace
 
 register_configs()
 
@@ -86,6 +90,7 @@ def _build_composed_rollout(cfg: DictConfig, parallelism: Parallelism) -> Rollou
         stride=cfg.get("decode_integration_stride", 1024),
         attention_backend=cfg.get("attention_backend", "") or None,
         saturation_step_threshold=cfg.get("saturation_step_threshold", 1 << 62),
+        prefill_attention=cfg.get("prefill_attention", "chunk_work"),
     )
 
 
@@ -97,10 +102,12 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
     model_type = ROLLOUT_MODEL_REGISTRY.get(name)
     if model_type is None:
         raise ValueError(f"Unknown rollout cost model: {name!r}.")
+    if name == "composed":
+        return _build_composed_rollout(cfg, parallelism)
     if artifact_path:
-        return model_type.from_artifact(artifact_path, parallelism)
-    if name == "roofline":
-        return UnifiedRoofline(
+        model = model_type.from_artifact(artifact_path, parallelism)
+    elif name == "roofline":
+        model = UnifiedRoofline(
             F=cfg.get("F", 0.005),
             W=cfg.get("W", 0.001),
             G=cfg.get("G", 0.0001),
@@ -108,10 +115,10 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
             A_d=cfg.get("A_d", 1e-7),
             b=cfg.get("b", 16),
         )
-    if name == "psrl":
+    elif name == "psrl":
         raise ValueError("rollout_cost.artifact_path is required for psrl.")
-    if name == "distserve":
-        return DistServe(
+    elif name == "distserve":
+        model = DistServe(
             h=cfg.get("h", 4096),
             m=cfg.get("m", 11008),
             C1=cfg.get("C1", 0.0),
@@ -122,9 +129,10 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
             b=cfg.get("b", 16),
             F=cfg.get("F", 0.0),
         )
-    if name == "composed":
-        return _build_composed_rollout(cfg, parallelism)
-    raise AssertionError(f"Unhandled rollout cost registry entry: {name!r}.")
+    else:
+        raise AssertionError(f"Unhandled rollout cost registry entry: {name!r}.")
+    model.prefill_attention = cfg.get("prefill_attention", "chunk_work")
+    return model
 
 
 def build_policy(cfg: DictConfig, max_inflight: int | None = None) -> StalenessPolicy:
@@ -196,6 +204,44 @@ def _trace_path(cfg: DictConfig, source: str) -> str:
     return path
 
 
+def _build_fit_workload(cfg: DictConfig) -> GroupedWorkload:
+    """Fit a statistical model from a small real seed trace and sample a larger one."""
+    path = _trace_path(cfg, "fit")
+    header = read_trace_header(path)
+    if "max_output_tokens" not in header:
+        raise ValueError(
+            f"Trace {path!r} is missing max_output_tokens in its header, required to fit "
+            "workload.source=fit's truncation point mass."
+        )
+    seed_groups = read_group_trace(path, n_groups=cfg.trace.get("n_groups", 0))
+    fitted = WorkloadFit.fit(
+        seed_groups,
+        prompt_mode=cfg.fit.get("prompt_mode", "exact"),
+        group_mode=cfg.fit.get("group_mode", "exact"),
+        max_output_tokens=int(header["max_output_tokens"]),
+    )
+    n_groups = cfg.fit.get("n_groups", 0) or len(seed_groups)
+    sampled = fitted.sample(n_groups=n_groups, seed=cfg.fit.get("seed", 42))
+    return GroupedWorkload.from_groups(sampled)
+
+
+def _build_agentic_fit_workload(cfg: DictConfig) -> AgenticWorkload:
+    """Fit a statistical model from a small real agentic seed trace and sample a larger one."""
+    path = _trace_path(cfg, "agentic_fit")
+    seed_groups = read_agentic_trace(path, n_groups=cfg.trace.get("n_groups", 0))
+    fitted = AgenticWorkloadFit.fit(
+        seed_groups,
+        prompt_mode=cfg.agentic_fit.get("prompt_mode", "exact"),
+        turn_count_mode=cfg.agentic_fit.get("turn_count_mode", "exact"),
+        next_gen_len_mode=cfg.agentic_fit.get("next_gen_len_mode", "exact"),
+        tool_tokens_mode=cfg.agentic_fit.get("tool_tokens_mode", "exact"),
+        tool_latency_mode=cfg.agentic_fit.get("tool_latency_mode", "exact"),
+    )
+    n_groups = cfg.agentic_fit.get("n_groups", 0) or len(seed_groups)
+    sampled = fitted.sample(n_groups=n_groups, seed=cfg.agentic_fit.get("seed", 42))
+    return AgenticWorkload.from_groups(sampled)
+
+
 def build_workload(cfg: DictConfig) -> GroupedWorkload | AgenticWorkload:
     """Build the simulator's workload source from config."""
     source = cfg.get("source", "distributions")
@@ -210,6 +256,10 @@ def build_workload(cfg: DictConfig) -> GroupedWorkload | AgenticWorkload:
     if source == "agentic":
         path = _trace_path(cfg, source)
         return AgenticWorkload.from_trace(path, n_groups=cfg.trace.get("n_groups", 0))
+    if source == "fit":
+        return _build_fit_workload(cfg)
+    if source == "agentic_fit":
+        return _build_agentic_fit_workload(cfg)
     raise ValueError(f"Unknown workload source: {source!r}.")
 
 
@@ -262,7 +312,13 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
         # An FSDP cell is a measurement of ONE mesh, so a multi-mesh artifact cannot infer
         # which one to answer for. These reach `from_artifact` through its **selectors, so
         # they are invisible to the signature check above and are passed by name.
-        for field in ("shard_size", "replicate_size", "optimizer_offload", "reshard_after_forward"):
+        for field in (
+            "shard_size",
+            "replicate_size",
+            "optimizer_offload",
+            "reshard_after_forward",
+            "sequence_parallel",
+        ):
             value = cfg.get(field, None)
             if value is not None and "selectors" in parameters:
                 selectors[field] = value
@@ -430,21 +486,27 @@ def resolve_kv_blocks(
     rollout: DictConfig,
     job: DictConfig | None = None,
     rollout_cost: DictConfig | None = None,
-) -> int:
-    """Return the KV capacity in blocks, computed from the model when configured.
+) -> tuple[int, int]:
+    """Return the KV capacity as `(blocks, tokens_per_block)`.
 
     `rollout.kv_blocks` is a literal placeholder by default. Naming a
     `kv_cache_sizing.model_path` derives the capacity the way vLLM would, from
     the model's KV geometry and the memory budget, which is what lets a
     configuration be simulated before anyone has run it.
+
+    The pair travels together because a block count is meaningless without the
+    page it was measured with. vLLM may answer with a different page size than
+    the one it was asked for -- a hybrid model pads its mamba pages to the
+    attention page -- so applying the measured count to the configured block
+    size would understate the cache by the ratio of the two.
     """
     sizing = rollout.get("kv_cache_sizing", None)
     if sizing is None:
-        return int(rollout.kv_blocks)
+        return int(rollout.kv_blocks), int(rollout.block_size)
 
     model_path = sizing.get("model_path", None)
     if not model_path:
-        return int(rollout.kv_blocks)
+        return int(rollout.kv_blocks), int(rollout.block_size)
 
     # Ask a real engine and cache the answer. The arithmetic below cannot derive
     # vLLM's measured peak-activation and non-torch memory, nor a hybrid model's
@@ -472,7 +534,15 @@ def resolve_kv_blocks(
             capacity.total_tokens,
             int(sizing.get("tp_size", 1)),
         )
-        return capacity.num_gpu_blocks
+        configured_block_size = int(rollout.get("block_size", 16))
+        if capacity.block_size != configured_block_size:
+            srl_logger.info(
+                "The engine uses %d-token KV pages, not the configured %d; adopting the "
+                "measured page size so the token capacity matches.",
+                capacity.block_size,
+                configured_block_size,
+            )
+        return capacity.num_gpu_blocks, capacity.block_size
 
     geometry = KvCacheGeometry.from_hf_config(model_path)
     # The checkpoint is authoritative for the weight footprint: a configured
@@ -499,15 +569,18 @@ def resolve_kv_blocks(
                 configured / 1024**3,
                 weight_bytes_total / 1024**3,
             )
-    return kv_blocks_from_memory(
-        geometry,
-        gpu_memory_mib=int(sizing.get("gpu_memory_mib", 97_871)),
-        gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
-        parameter_count=int(parameter_count) if parameter_count else None,
-        weight_bytes_total=weight_bytes_total,
-        block_size=int(rollout.block_size),
-        tp_size=int(sizing.get("tp_size", 1)),
-        non_kv_overhead_bytes=int(sizing.get("non_kv_overhead_bytes", 0)),
+    return (
+        kv_blocks_from_memory(
+            geometry,
+            gpu_memory_mib=int(sizing.get("gpu_memory_mib", 97_871)),
+            gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
+            parameter_count=int(parameter_count) if parameter_count else None,
+            weight_bytes_total=weight_bytes_total,
+            block_size=int(rollout.block_size),
+            tp_size=int(sizing.get("tp_size", 1)),
+            non_kv_overhead_bytes=int(sizing.get("non_kv_overhead_bytes", 0)),
+        ),
+        int(rollout.block_size),
     )
 
 
@@ -520,6 +593,7 @@ def run_simulate(cfg: DictConfig) -> None:
     admit = rollout.admission_control
     router = rollout.get("router", {})
     log_telemetry = cfg.get("log_telemetry", True)
+    log_agent_turns = cfg.get("log_agent_turns", False)
 
     output_dir = Path(cfg.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -543,6 +617,7 @@ def run_simulate(cfg: DictConfig) -> None:
         group_size=group_size,
         n_instances=rollout.n_instances,
     )
+    kv_blocks, kv_block_size = resolve_kv_blocks(rollout, cfg.job, cfg.rollout_cost)
     sim_cfg = SimConfig(
         batch_size=job.batch_size,
         group_size=group_size,
@@ -567,10 +642,11 @@ def run_simulate(cfg: DictConfig) -> None:
         training_optimizer=training.get("optimizer", "adam"),
         training_gpu_memory_bytes=None if memory_mib is None else mib_to_bytes(int(memory_mib)),
         token_budget=rollout.token_budget,
-        kv_blocks=resolve_kv_blocks(rollout, cfg.job, cfg.rollout_cost),
-        block_size=rollout.block_size,
+        kv_blocks=kv_blocks,
+        block_size=kv_block_size,
         enable_prefix_caching=rollout.get("enable_prefix_caching", True),
         max_concurrency=rollout.get("max_concurrency", None),
+        max_active_trajectories=rollout.get("max_active_trajectories", 0),
         reject_if_kv_full=admit.get("reject_if_kv_full", False),
         reject_if_waiting=admit.get("reject_if_waiting", False),
         reject_if_running_full=admit.get("reject_if_running_full", False),
@@ -593,6 +669,7 @@ def run_simulate(cfg: DictConfig) -> None:
         max_output_length=_length_cap(job.get("max_output_length", None)),
         livelock_rounds=rollout.get("livelock_rounds", 50),
         log_telemetry=log_telemetry,
+        log_agent_turns=log_agent_turns,
     )
 
     rollout_cost = build_rollout_cost(cfg.rollout_cost)

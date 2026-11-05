@@ -28,11 +28,14 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .._logging import srl_logger
+from ..workload.agentic import AgenticGroup, AgenticTrajectory, ToolTurn, write_agentic_trace
 from ..workload.trace import RequestGroup, write_group_trace
 from .store import JsonlStore
 
@@ -119,6 +122,7 @@ class ConversionSummary:
     mean_recompute_s: float = 0.0
     mean_train_s: float = 0.0
     mean_sync_s: float = 0.0
+    n_agentic_turn_events: int = 0
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -261,6 +265,57 @@ def _select_instances(
     return selected, dropped
 
 
+def _write_agentic_turns(store: JsonlStore, route_trace: Path, origin: float) -> int:
+    """
+    Write one `park`/`resume` request event per tool-call wait.
+
+    On the real side a trajectory's tool wait is the gap between a turn's `pop`
+    and the next turn's `route`, so that pair of events is the exact analogue of
+    the simulator's park/resume calls. Rows carry only what the timeline plot
+    reads (`t`, `event`, `rid`, `group_id`, `prompt_len`) rather than the full
+    request schema, which describes a single engine-level request.
+
+    Args:
+        store: Destination store.
+        route_trace: The run's `route_trace.log`.
+        origin: Epoch seconds the other streams are rebased against.
+
+    Returns:
+        int: Number of rows written.
+    """
+    if not route_trace.is_file():
+        raise ValueError(f"No route trace at {route_trace!s}, so agentic turns cannot be read.")
+    events_by_rid, prompt_id_by_rid = _parse_route_events(route_trace)
+    written = 0
+    for rid, events in events_by_rid.items():
+        ordered = sorted(events, key=lambda event: (event[0], event[1] == "pop"))
+        if len(ordered) < 2:
+            continue
+        prompt_len = ordered[0][2]
+        group_id = prompt_id_by_rid[rid]
+        for index, (t, kind, _, _) in enumerate(ordered):
+            if kind != "pop" or index + 1 >= len(ordered):
+                continue
+            store.write(
+                "request",
+                t=t - origin,
+                event="park",
+                rid=rid,
+                group_id=group_id,
+                prompt_len=prompt_len,
+            )
+            store.write(
+                "request",
+                t=ordered[index + 1][0] - origin,
+                event="resume",
+                rid=rid,
+                group_id=group_id,
+                prompt_len=prompt_len,
+            )
+            written += 2
+    return written
+
+
 def _train_phases(
     log_dir: Path,
     layout: PsrlLogLayout,
@@ -317,22 +372,25 @@ def _train_phases(
         )
 
     n_begin, n_end, n_sync = distinct.pop()
-    if not n_begin or n_begin != n_end or n_begin != n_sync:
+    if not n_end or n_end != n_sync or not 0 <= n_begin - n_end <= 1:
         raise ValueError(
             f"Train worker logs hold {n_begin} train-begin, {n_end} train-end and {n_sync} sync-end "
-            f"markers. All three must be present and equal to pair them into steps."
+            f"markers. Every completed step needs both an end and a push, and at most one trailing "
+            f"begin may lack them."
         )
 
-    # A run interrupted mid-step leaves a trailing recompute start with no
-    # optimizer step behind it, so pair from the front and drop the remainder.
-    n_steps = min(len(recompute_starts), n_begin)
-    if len(recompute_starts) != n_begin:
+    # A run interrupted mid-step leaves trailing markers with no completed step
+    # behind them (a train-begin whose step never ended), so pair the step
+    # markers from the front and drop the remainder.
+    n_steps = min(n_begin, n_end, n_sync)
+    if n_begin != n_steps:
         srl_logger.warning(
-            "Found %d recompute markers but %d training steps, so the last %d block(s) are incomplete "
-            "and were dropped.",
-            len(recompute_starts),
+            "Found %d train-begin, %d train-end and %d sync-end markers, so only %d complete "
+            "training step(s) can be paired; the trailing begin is dropped.",
             n_begin,
-            abs(len(recompute_starts) - n_begin),
+            n_end,
+            n_sync,
+            n_steps,
         )
 
     train_begins = [min(per_rank[name][0][i] for name in per_rank) for i in range(n_steps)]
@@ -341,8 +399,20 @@ def _train_phases(
 
     phases = []
     for i in range(n_steps):
-        start = recompute_starts[i] - offset_s
-        recompute_s = train_begins[i] - recompute_starts[i]
+        # The step's recompute begins at the latest trainer switch before its
+        # optimizer step, not the i-th switch: a run can switch into trainer
+        # mode without producing a step (an aborted batch, a warmup pass), and
+        # index-wise pairing then attributes the wrong interval to every later
+        # step.
+        preceding = bisect_right(recompute_starts, train_begins[i])
+        if preceding == 0:
+            raise ValueError(
+                f"Training block {i} begins before any recompute marker, so the marker "
+                f"patterns are probably matching the wrong lines."
+            )
+        recompute_start = recompute_starts[preceding - 1]
+        start = recompute_start - offset_s
+        recompute_s = train_begins[i] - recompute_start
         train_s = train_ends[i] - train_begins[i]
         sync_s = sync_ends[i] - train_ends[i]
         if min(recompute_s, train_s, sync_s) < 0.0:
@@ -398,6 +468,7 @@ def convert_psrl_logs(
     layout: PsrlLogLayout | None = None,
     instance_ids: list[int] | None = None,
     utc_offset_hours: float | None = None,
+    include_agentic_turns: bool = False,
 ) -> ConversionSummary:
     """Rewrite a PSRL log directory into simulator-shaped telemetry streams.
 
@@ -415,6 +486,10 @@ def convert_psrl_logs(
             from the collector logs matching `layout.role`.
         utc_offset_hours: Offset the text logs were written in. When None, it
             is inferred from the two clocks.
+        include_agentic_turns: Parse `route_trace.log` and write a `park`/`resume`
+            pair on the `request` stream for every tool-call wait. Off by default
+            because it is the agentic timeline plot's input, not part of the
+            occupancy comparison.
 
     Returns:
         A summary of what was converted, for the caller to report.
@@ -443,6 +518,11 @@ def convert_psrl_logs(
 
     n_instance_rows = _write_instances(store, stats_rows, origin)
     n_gateway_rows = _write_gateway(store, log_dir / layout.gateway_stats, origin)
+    n_agentic_turn_events = (
+        _write_agentic_turns(store, log_dir / layout.route_trace, origin)
+        if include_agentic_turns
+        else 0
+    )
 
     phases = _train_phases(log_dir, layout, utc_offset_hours)
     recompute_total = train_total = sync_total = 0.0
@@ -478,6 +558,7 @@ def convert_psrl_logs(
         mean_recompute_s=recompute_total / n_steps if n_steps else 0.0,
         mean_train_s=train_total / n_steps if n_steps else 0.0,
         mean_sync_s=sync_total / n_steps if n_steps else 0.0,
+        n_agentic_turn_events=n_agentic_turn_events,
     )
 
 
@@ -579,6 +660,214 @@ def extract_workload_trace(
             "max_output_tokens": cap,
             "group_size": group_size,
             "provenance": "psrl-trajectory-dump",
+        },
+    )
+
+
+# route_trace.log's own timestamp, e.g. "2026-10-21 09:42:09  INFO route_trace: ...".
+# Second resolution only -- no finer-grained clock is available in this file.
+_ROUTE_TRACE_TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+_ROUTE_TRACE_FIELDS = re.compile(r'(\w+)=("[^"]*"|\S+)')
+
+
+def _parse_route_events(
+    route_trace: Path,
+) -> tuple[dict[int, list[tuple[float, str, int, int | None]]], dict[int, int]]:
+    """
+    Parse `route_trace.log` into per-request event lists.
+
+    Returns `(events_by_rid, prompt_id_by_rid)`. Each event is
+    `(t, kind, prompt_tokens, response_tokens)`; `response_tokens` is None for a
+    route event and only `status="completed"` pops are kept, the same filter
+    `extract_workload_trace` uses to skip an engine-level interruption rather
+    than a real turn boundary.
+    """
+    events_by_rid: dict[int, list[tuple[float, str, int, int | None]]] = defaultdict(list)
+    prompt_id_by_rid: dict[int, int] = {}
+    for line in route_trace.read_text(encoding="utf-8", errors="replace").splitlines():
+        if 'event="route"' in line:
+            kind = "route"
+        elif 'event="pop"' in line:
+            kind = "pop"
+        else:
+            continue
+        stamp = _ROUTE_TRACE_TIMESTAMP.match(line)
+        if stamp is None:
+            continue
+        row = dict(_ROUTE_TRACE_FIELDS.findall(line))
+        try:
+            rid = int(row["request_id"])
+            pid = int(row["prompt_id"])
+            prompt_tokens = int(row["prompt_tokens"])
+        except (KeyError, ValueError):
+            continue
+        if kind == "pop":
+            if row.get("status", "").strip('"') != "completed":
+                continue
+            try:
+                response_tokens: int | None = int(row["response_tokens"])
+            except (KeyError, ValueError):
+                continue
+        else:
+            response_tokens = None
+        # UTC, not local: the gateway's Rust router stamps route_trace in UTC, the
+        # same clock the stats JSONL sinks use. Parsing it as naive local time
+        # still gives the right *differences* (tool latency) but shifts every
+        # rebased turn event by the host's offset.
+        t = datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=timezone.utc
+        ).timestamp()
+        events_by_rid[rid].append((t, kind, prompt_tokens, response_tokens))
+        prompt_id_by_rid.setdefault(rid, pid)
+    return events_by_rid, prompt_id_by_rid
+
+
+def extract_agentic_workload_trace(
+    log_dir: str | Path,
+    output_path: str | Path,
+    group_size: int,
+    layout: PsrlLogLayout | None = None,
+) -> Path:
+    """Reconstruct multi-turn agentic trajectories from route_trace.log.
+
+    A session's `request_id` persists across every turn of that trajectory,
+    unlike the single-turn case `extract_workload_trace` reads. Each turn is
+    a `route` event (admission; `prompt_tokens` is the full context so far)
+    followed by a `pop` event (`response_tokens` generated that turn,
+    `status="completed"` once the model stops on its own -- the same filter
+    `extract_workload_trace` uses to skip an engine-level interruption
+    rather than a real turn boundary). The gap between one turn's pop and
+    the next turn's route is exactly a `srl.workload.agentic.ToolTurn`:
+    `tool_tokens` is the next route's `prompt_tokens` minus this pop's
+    `prompt_tokens + response_tokens`, and `tool_latency` is the wall-clock
+    gap between the two timestamps.
+
+    `prompt_id` groups a session with its GRPO siblings: a prompt the recipe
+    samples `group_size` responses for shows up as exactly `group_size`
+    distinct `request_id`s sharing one `prompt_id`. A run that also logs
+    validation sampling (a different, smaller `rollout_n`) produces the same
+    shape with a different sibling count, which is how validation groups are
+    excluded here -- by sibling count, not by a separate validation marker.
+
+    A trajectory nearing the model's context limit can have its prompt
+    silently truncated on admission, which can make the arithmetic above go
+    negative (the truncated prompt is shorter than the honest
+    pre-truncation context the tool tokens were computed against). Both
+    `tool_tokens` and `tool_latency` are floored at 0 when this happens; the
+    count of floored turns is logged. This is the serving engine's own
+    truncation showing up in the data, not a reconstruction bug -- on the
+    one real run this was built against, it affected 0.7% of turn
+    boundaries.
+
+    Args:
+        log_dir: A PSRL run's log directory. Opened read-only.
+        output_path: Destination JSONL trace (srl.workload.agentic format).
+        group_size: Responses per prompt (the recipe's `rollout_n`). Only
+            `prompt_id`s with exactly this many distinct, fully-reconstructed
+            `request_id`s are kept.
+        layout: Which files to read.
+
+    Returns:
+        The path written.
+
+    Raises:
+        ValueError: If no route trace exists, or no `prompt_id` has exactly
+            `group_size` completed siblings.
+    """
+    log_dir = Path(log_dir)
+    layout = layout or PsrlLogLayout()
+    route_trace = log_dir / layout.route_trace
+    if not route_trace.is_file():
+        raise ValueError(f"No route trace at {route_trace!s}, so no agentic trace can be extracted.")
+
+    events_by_rid, prompt_id_by_rid = _parse_route_events(route_trace)
+    if not events_by_rid:
+        raise ValueError(f"No route/pop events in {route_trace!s}, so no agentic trace could be reconstructed.")
+
+    floored_turns = 0
+
+    def build_trajectory(events: list[tuple[float, str, int, int | None]]) -> tuple[int, AgenticTrajectory]:
+        nonlocal floored_turns
+        ordered = sorted(events, key=lambda e: (e[0], e[1] == "pop"))
+        prompt_len = ordered[0][2]
+        first_gen_len: int | None = None
+        turns: list[ToolTurn] = []
+        last_pop: tuple[float, int, int] | None = None  # (t, prompt_tokens, response_tokens)
+        pending: tuple[int, float] | None = None  # (tool_tokens, tool_latency), set once per turn
+        for t, kind, prompt_tokens, response_tokens in ordered:
+            if kind == "route":
+                if last_pop is None or pending is not None:
+                    continue  # the opening admission, or a retry of a turn already captured
+                last_t, last_prompt, last_resp = last_pop
+                tool_tokens = prompt_tokens - (last_prompt + last_resp)
+                tool_latency = t - last_t
+                if tool_tokens < 0 or tool_latency < 0:
+                    floored_turns += 1
+                pending = (max(0, tool_tokens), max(0.0, tool_latency))
+            else:
+                if last_pop is None:
+                    first_gen_len = response_tokens
+                else:
+                    tool_tokens, tool_latency = pending if pending is not None else (0, 0.0)
+                    turns.append(
+                        ToolTurn(
+                            tool_tokens=tool_tokens,
+                            tool_latency=tool_latency,
+                            next_gen_len=response_tokens,
+                        )
+                    )
+                last_pop = (t, prompt_tokens, response_tokens)
+                pending = None
+        if first_gen_len is None:
+            raise ValueError("no completed pop")
+        return prompt_len, AgenticTrajectory(first_gen_len=first_gen_len, turns=tuple(turns))
+
+    rids_by_pid: dict[int, list[int]] = defaultdict(list)
+    for rid, pid in prompt_id_by_rid.items():
+        rids_by_pid[pid].append(rid)
+
+    built: list[tuple[float, int, tuple[AgenticTrajectory, ...]]] = []
+    for pid, rids in rids_by_pid.items():
+        if len(rids) != group_size:
+            continue
+        try:
+            reconstructed = [build_trajectory(events_by_rid[rid]) for rid in rids]
+        except ValueError:
+            continue
+        prompt_lens = {prompt_len for prompt_len, _ in reconstructed}
+        if len(prompt_lens) != 1:
+            continue
+        first_t = min(e[0] for rid in rids for e in events_by_rid[rid])
+        built.append((first_t, next(iter(prompt_lens)), tuple(traj for _, traj in reconstructed)))
+
+    if not built:
+        raise ValueError(
+            f"No prompt_id in {route_trace!s} has exactly {group_size} completed siblings, "
+            f"so no agentic group could be built. Pass the group_size this run was launched with."
+        )
+
+    built.sort(key=lambda item: item[0])
+    groups = [
+        AgenticGroup(group_id=index, prompt_len=prompt_len, trajectories=trajectories)
+        for index, (_, prompt_len, trajectories) in enumerate(built)
+    ]
+
+    srl_logger.info(
+        "Extracted %d agentic trajectories into %d groups of %d from %s "
+        "(%d turn boundaries floored to 0 by context truncation near the model's length limit).",
+        sum(len(g.trajectories) for g in groups),
+        len(groups),
+        group_size,
+        str(log_dir),
+        floored_turns,
+    )
+    return write_agentic_trace(
+        groups,
+        output_path,
+        metadata={
+            "source": str(log_dir),
+            "group_size": group_size,
+            "provenance": "psrl-route-trace-agentic",
         },
     )
 

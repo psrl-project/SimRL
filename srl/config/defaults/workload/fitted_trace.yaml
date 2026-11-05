@@ -1,0 +1,29 @@
+# A larger synthetic workload sampled from a model fit on a small real group trace.
+# Collect the seed trace the same way as workload=dapo_trace, then fit and sample from it
+# instead of replaying it directly.
+source: fit
+
+trace:
+  # Path to the SMALL real seed trace (joint group trace artifact).
+  path: ""
+
+  # Cap on groups read from the seed trace. 0 = all groups.
+  n_groups: 0
+
+fit:
+  # How to sample the prompt-length marginal: "exact" bootstraps whole real (prompt_len,
+  # group) rows; "fit" samples fresh prompt lengths from a fitted continuous family,
+  # extrapolating beyond the seed trace's observed range, while still correlating them to
+  # each group's center via a fitted regression.
+  prompt_mode: exact
+
+  # How to sample a group's internal response-length shape: "exact" reuses a real group's
+  # own residual shape; "fit" draws from a pooled residual distribution fit across every
+  # real group, plus a point mass at the cap.
+  group_mode: fit
+
+  # Synthetic groups to sample. 0 = same count as the (possibly trace.n_groups-capped) seed.
+  n_groups: 0
+
+  # RNG seed for sampling.
+  seed: 42

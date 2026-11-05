@@ -130,6 +130,40 @@ Pinned in the same test. `pchip` surface, `--min-samples 1`, baseline
 
 The mixed phase rests on five buckets and is indicative only.
 
+### Prefill attention under prefix hits, TP=1
+
+Measured against a real vLLM server on 2026-11-03, Qwen3-8B, H20, TP=1, vLLM
+0.26.1.dev0. Each hit step sends prompts whose first `P` tokens were warmed into the
+prefix cache by an earlier request, so vLLM schedules only the `C = L - P` new tokens
+per request and the iteration pair records `(P, C)` with its measured `elapsed_ms`.
+Reproduce with `examples/analysis/vllm_prefix_bench.py`, then
+`examples/analysis/score_prefill_prefix.py`. Two independent single-request runs agree
+within 1%.
+
+The clean statistic is the hit/cold ratio: the cold step for the same `L` and batch
+size is predicted identically by both modes, so the ratio cancels calibration and
+isolates the prefix term. Sixteen cases, `B=1` and `B=4` pooled:
+
+| Model | mean absolute ratio error, `mean_extent` | `chunk_work` |
+|---|---|---|
+| `composed` | 62.6% | 2.2% |
+| `psrl` | 56.8% | 2.1% |
+| `roofline` | 61.9% | 2.2% |
+| `distserve` | 61.9% | 2.2% |
+
+Eight `(L, P)` cases per batch size, `L` in 4096/8192/16384, `C` from 1024 to `L/2`,
+five repeats. `ComposedRollout` breaks down as 64.6% against 3.5% at `B=1` and 60.6%
+against 0.9% at `B=4`; the measured ratio moves by less than 2% between the two batch
+sizes, so the prefix term does not interact with batch size. The worst case,
+`L=16384, P=15360, C=1024`, is +288% under `mean_extent` and +2.4% under `chunk_work`.
+
+Cold-step MRE is unchanged by the switch for every model, which is the expected
+identity: with nothing cached `2 * prefill_work == sum_l2` exactly, and the fitted
+artifacts were regressed on prefix-free traces. It is 0.8% for `composed` at `B=1`
+(5.6% across both batch sizes), 5.4% for `psrl`, and 6.0% for `roofline` and
+`distserve`. The residual few percent on `chunk_work` is the unmodelled CPU cost of hashing
+the full prompt for the cache lookup.
+
 ### Kernel holdout and composed rollout, TP=2 tree
 
 Pinned in `tests/test_collective_baseline_regression.py`. The holdout rows use `--fraction 1.0`.

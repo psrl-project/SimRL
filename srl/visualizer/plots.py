@@ -10,6 +10,7 @@ the simulator or the store are required.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
@@ -575,6 +576,87 @@ class SimPlotter:
         plt.close(fig)
         return path
 
+    def _running_total_series(self) -> tuple[list[float], list[int]]:
+        """Sum `num_running_reqs` across instances on the union of their sample times.
+
+        Instances log on their own commit events, so their timestamps differ;
+        carrying each instance's last value forward is what makes the sum an
+        honest step function rather than a sum of unaligned samples.
+        """
+        series = []
+        for instance_id in self._instance_ids():
+            rows = list(self.store.iter(f"instance/{instance_id}"))
+            if rows:
+                series.append(
+                    ([row["t"] for row in rows], [row["num_running_reqs"] for row in rows])
+                )
+        if not series:
+            return [], []
+        times = sorted({t for ts, _ in series for t in ts})
+        totals = []
+        for t in times:
+            total = 0
+            for ts, values in series:
+                index = bisect_right(ts, t) - 1
+                if index >= 0:
+                    total += values[index]
+            totals.append(total)
+        return times, totals
+
+    def plot_agentic_timeline(self) -> Path:
+        """Parked-on-tool trajectories and running requests over time.
+
+        The agentic-specific curve: a trajectory waiting for its tool call holds
+        no engine slot and no KV, so occupancy alone cannot show it. Both sides
+        write this the same way, as a `park` request event when a turn ends and a
+        `resume` when the call returns: the simulator emits them under
+        `log_agent_turns`, and the real-run converter under
+        `--include-agentic-turns`. A store without them gets a placeholder rather
+        than an empty-looking figure.
+        """
+        path = self.output_dir / "agentic_timeline.png"
+        events = [
+            (row["t"], row["event"])
+            for row in self.store.iter("request")
+            if row.get("event") in ("park", "resume")
+        ]
+        if not events:
+            return self._empty_placeholder(
+                path,
+                "No agentic turn telemetry (set log_agent_turns, or convert with --include-agentic-turns)",
+            )
+        events.sort()
+        times: list[float] = []
+        parked: list[int] = []
+        count = 0
+        for t, event in events:
+            count += 1 if event == "park" else -1
+            times.append(t)
+            parked.append(count)
+        running_times, running = self._running_total_series()
+
+        fig, (parked_ax, running_ax) = plt.subplots(
+            2, 1, figsize=(10, 5.2), sharex=True, gridspec_kw={"height_ratios": [1, 1]}
+        )
+        for ax in (parked_ax, running_ax):
+            for start, end in self._train_intervals():
+                ax.axvspan(start, end, color=_TRAIN_WINDOW_SHADE, alpha=0.35, zorder=0)
+        parked_ax.step(times, parked, where="post", color=_ORANGE, zorder=2)
+        parked_ax.fill_between(times, parked, step="post", color=_ORANGE, alpha=0.25, zorder=1)
+        parked_ax.set_ylabel("parked on\ntool call")
+        if running_times:
+            running_ax.step(running_times, running, where="post", color=_AQUA, zorder=2)
+            running_ax.fill_between(
+                running_times, running, step="post", color=_AQUA, alpha=0.2, zorder=1
+            )
+        running_ax.set_ylabel("running\nrequests")
+        running_ax.set_xlabel(self.time_label)
+        fig.suptitle("Agentic Timeline")
+        fig.tight_layout()
+        fig.savefig(path, dpi=_FIG_DPI)
+        plt.close(fig)
+        return path
+
     def plot_all(self) -> list[Path]:
         return [
             self.plot_instance_load(),
@@ -583,4 +665,5 @@ class SimPlotter:
             self.plot_request_timeline(),
             self.plot_throughput(),
             self.plot_scg_curve(),
+            self.plot_agentic_timeline(),
         ]

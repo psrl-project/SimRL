@@ -107,6 +107,9 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
       if (!spec.is_none()) {
         term_fast_path_ = true;
         attention_layers_ = spec["attention_layers"].cast<int64_t>();
+        std::string mode =
+            spec.attr("get")("prefill_attention", "mean_extent").cast<std::string>();
+        chunk_work_mode_ = (mode == "chunk_work");
         gemm_fn_ = py_cost_.attr("_gemm_comm_sum");
         attention_fn_ = py_cost_.attr("_attention_from_key");
       }
@@ -118,10 +121,12 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   // `phase` is unused because the Python model derives it from the step
   // arguments itself, and passing ours would let the two disagree.
   double predict(const std::string& /*phase*/, double n_tokens, double sum_l2,
-                 double ctxsum, int n_reqs, double prefill_ctx) override {
+                 double ctxsum, int n_reqs, double prefill_ctx,
+                 double prefill_work, int prefill_reqs) override {
     py::gil_scoped_acquire gil;
     return py_cost_
-        .attr("step_time")(n_tokens, sum_l2, ctxsum, n_reqs, prefill_ctx)
+        .attr("step_time")(n_tokens, sum_l2, ctxsum, n_reqs, prefill_ctx,
+                           prefill_work, prefill_reqs)
         .cast<double>();
   }
 
@@ -144,19 +149,23 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   // `decode_coeffs`, a secant approximation of what the Python model integrates.
 
   double step_time(double n_tokens, double t2, double ctxsum, int n_reqs,
-                   double prefill_ctx) override {
+                   double prefill_ctx, double prefill_work,
+                   int prefill_reqs) override {
     if (term_fast_path_) {
       double extent_sum = (prefill_ctx != 0.0) ? prefill_ctx : n_tokens;
       // Inputs Python would reject or divide by zero on go to Python, so it raises.
       bool invalid = n_tokens < 0 || t2 < 0 || ctxsum < 0 || n_reqs < 0 ||
-                     prefill_ctx < 0 || (t2 > 0 && extent_sum == 0.0);
+                     prefill_ctx < 0 || prefill_work < 0 || prefill_reqs < 0 ||
+                     (t2 > 0 && extent_sum == 0.0);
       if (!invalid) {
-        return step_time_from_terms(n_tokens, t2, ctxsum, n_reqs, extent_sum);
+        return step_time_from_terms(n_tokens, t2, ctxsum, n_reqs, extent_sum,
+                                    prefill_work, prefill_reqs);
       }
     }
     py::gil_scoped_acquire gil;
     return py_cost_
-        .attr("step_time")(n_tokens, t2, ctxsum, n_reqs, prefill_ctx)
+        .attr("step_time")(n_tokens, t2, ctxsum, n_reqs, prefill_ctx,
+                           prefill_work, prefill_reqs)
         .cast<double>();
   }
 
@@ -178,16 +187,30 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
  private:
   // `ComposedRollout.predict` for a dense model, whose expert term is zero.
   double step_time_from_terms(double n_tokens, double t2, double ctxsum,
-                              int n_reqs, double extent_sum) {
+                              int n_reqs, double extent_sum, double prefill_work,
+                              int prefill_reqs) {
     int64_t requests = std::max<int64_t>(n_reqs, 1);
     int64_t tokens = std::max<int64_t>(py_int(py_round(n_tokens)), 1);
 
     AttentionKey akey{false, 0, 0, false, 0, requests};
     if (t2 > 0) {
       akey.has_context = true;
-      akey.seq_len = std::max<int64_t>(py_int(py_floordiv(t2, extent_sum)), 1);
-      akey.prefill_reqs = std::max<int64_t>(
-          py_int(py_round(std::pow(extent_sum, 2.0) / t2)), 1);
+      if (chunk_work_mode_) {
+        // Mirrors `ComposedRollout._context_extent` in work mode: keep the measured
+        // request count and reduce the lengths to the work-preserving length.
+        int64_t count = prefill_reqs > 0
+                            ? prefill_reqs
+                            : std::max<int64_t>(
+                                  py_int(py_round(std::pow(extent_sum, 2.0) / t2)), 1);
+        double work = prefill_work > 0.0 ? prefill_work : t2 / 2.0;
+        akey.seq_len = std::max<int64_t>(
+            py_int(py_round(std::sqrt(2.0 * work / static_cast<double>(count)))), 1);
+        akey.prefill_reqs = count;
+      } else {
+        akey.seq_len = std::max<int64_t>(py_int(py_floordiv(t2, extent_sum)), 1);
+        akey.prefill_reqs = std::max<int64_t>(
+            py_int(py_round(std::pow(extent_sum, 2.0) / t2)), 1);
+      }
     }
     if (ctxsum > 0) {
       akey.has_generation = true;
@@ -233,6 +256,7 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
 
   py::object py_cost_;
   bool term_fast_path_ = false;
+  bool chunk_work_mode_ = false;
   int64_t attention_layers_ = 0;
   py::object gemm_fn_;
   py::object attention_fn_;
@@ -389,7 +413,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
       m, "CppRolloutCostModel")
       .def("step_time", &srl::engine::RolloutCostModel::step_time,
            py::arg("n_tokens"), py::arg("t2"), py::arg("ctxsum"),
-           py::arg("n_reqs") = 0, py::arg("prefill_ctx") = 0.0)
+           py::arg("n_reqs") = 0, py::arg("prefill_ctx") = 0.0,
+           py::arg("prefill_work") = 0.0, py::arg("prefill_reqs") = 0)
       .def("decode_segment_time",
            &srl::engine::RolloutCostModel::decode_segment_time)
       .def("decode_steps_within",
@@ -409,20 +434,22 @@ PYBIND11_MODULE(_engine_cpp, m) {
              std::shared_ptr<srl::engine::PsrlCostModel>>(
       m, "PsrlCostModel")
       .def(py::init<double, double, double, double, double, double, double,
-                    double, double, double>(),
+                    double, double, double, bool>(),
            py::arg("prefill_attn_b"), py::arg("prefill_attn_k"),
            py::arg("prefill_other_floor"), py::arg("prefill_other_b"),
            py::arg("prefill_other_k"), py::arg("decode_attn_b"),
            py::arg("decode_attn_k"), py::arg("decode_other_floor"),
-           py::arg("decode_other_b"), py::arg("decode_other_k"));
+           py::arg("decode_other_b"), py::arg("decode_other_k"),
+           py::arg("chunk_work_mode") = true);
 
   py::class_<srl::engine::UnifiedRooflineCostModel,
              srl::engine::RolloutCostModel,
              std::shared_ptr<srl::engine::UnifiedRooflineCostModel>>(
       m, "UnifiedRooflineCostModel")
-      .def(py::init<double, double, double, double, double, int>(),
+      .def(py::init<double, double, double, double, double, int, bool>(),
            py::arg("F"), py::arg("W") = 0.0, py::arg("G") = 0.0,
-           py::arg("A_p") = 0.0, py::arg("A_d") = 0.0, py::arg("b") = 16);
+           py::arg("A_p") = 0.0, py::arg("A_d") = 0.0, py::arg("b") = 16,
+           py::arg("chunk_work_mode") = true);
 
   // --- Advance module functions ---
 

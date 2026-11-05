@@ -259,3 +259,47 @@ class TestHybridLayerCount:
             )
         )
         assert KvCacheGeometry.from_hf_config(tmp_path).num_layers == 32
+
+
+class TestSimulatorCapacityWiring:
+    """The simulator must be sized with the page the engine reported, not the one we asked for.
+
+    A hybrid model pads its mamba pages to the attention page, so vLLM can answer
+    a request for 16-token blocks with 528-token ones. Keeping the block count but
+    the configured page understates the cache by 33x on this model.
+    """
+
+    def test_the_probe_page_size_replaces_the_configured_one(self, monkeypatch):
+        from omegaconf import OmegaConf
+
+        from srl.cli import main as cli
+        from srl.cost.rollout.kv_probe import KvCapacity
+
+        monkeypatch.setattr(
+            cli,
+            "probe_kv_capacity",
+            lambda *a, **k: KvCapacity(
+                num_gpu_blocks=8166,
+                block_size=528,
+                total_tokens=8166 * 528,
+                source="probe",
+            ),
+        )
+        rollout = OmegaConf.create(
+            {
+                "kv_blocks": 100_000,
+                "block_size": 16,
+                "kv_cache_sizing": {"model_path": "/nonexistent", "probe": True},
+            }
+        )
+        blocks, block_size = cli.resolve_kv_blocks(rollout)
+        assert (blocks, block_size) == (8166, 528)
+        assert blocks * block_size == 4_311_648
+
+    def test_the_literal_path_keeps_the_configured_page(self):
+        from omegaconf import OmegaConf
+
+        from srl.cli import main as cli
+
+        rollout = OmegaConf.create({"kv_blocks": 4096, "block_size": 64})
+        assert cli.resolve_kv_blocks(rollout) == (4096, 64)

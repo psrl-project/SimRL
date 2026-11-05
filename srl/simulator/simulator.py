@@ -94,6 +94,11 @@ class Simulator:
         self.rollout_cost = rollout_cost
         self.policy = policy
         self.policy.validate(cfg.batch_size, cfg.group_size, cfg.n_instances)
+        if cfg.max_active_trajectories and cfg.max_active_trajectories < cfg.group_size:
+            raise ValueError(
+                f"max_active_trajectories={cfg.max_active_trajectories} admits no complete "
+                f"group: admission is atomic per group of {cfg.group_size} responses."
+            )
         self.workload = cfg.workload
         self.agentic_workload = cfg.agentic_workload
         self.cfg = cfg
@@ -465,6 +470,12 @@ class Simulator:
         """Whether placement may atomically admit `req`'s staged group."""
         if self.inv.is_admitted(req.group_id):
             return True
+        # A group is admitted whole, so the slot check is for the whole group.
+        # `inflight` is exactly the set that holds a container: admitted, not
+        # yet finished, and a parked turn stays in it.
+        cap = self.cfg.max_active_trajectories
+        if cap > 0 and len(self.inv.inflight) + self.cfg.group_size > cap:
+            return False
         return self.policy.admit_quota(self._state()) >= self.cfg.group_size
 
     def _commit_router_placement(self, req: Request, instance_id: int) -> None:
@@ -726,6 +737,8 @@ class Simulator:
             return False
         traj.begin_tool_call(self.t)
         self.agent_proxy.accept(traj)
+        if self.cfg.log_agent_turns:
+            self.telemetry.write_request("park", self.t, req)
         return True
 
     def _resume_from_tool_call(self) -> None:
@@ -743,6 +756,8 @@ class Simulator:
         request's KV with its hashes kept, when the turn ended.
         """
         resumed = self.agent_proxy.commit()
+        if self.cfg.log_agent_turns:
+            self.telemetry.write_request("resume", self.t, resumed)
         self.router.enqueue([resumed], self.t)
 
     def _invalidate_agent_proxy(self, queue: list[QueueEntry]) -> None:

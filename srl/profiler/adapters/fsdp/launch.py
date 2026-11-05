@@ -80,6 +80,30 @@ def observed_mesh(mesh: DeviceMesh) -> dict[str, int]:
     }
 
 
+def decoder_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
+    """
+    Return the decoder block list for either model shape.
+
+    A text-only checkpoint keeps the blocks under `model.model.layers`; a
+    multimodal checkpoint (Qwen3.5-VL style) nests its language backbone at
+    `model.model.language_model.layers`. Wrapping the wrong module would shard
+    parameters the forward never touches and leave the real blocks unsharded.
+    """
+    inner = getattr(model, "model", None)
+    if inner is None:
+        raise ValueError(f"{type(model).__name__} exposes no `model` attribute to walk.")
+    layers = getattr(inner, "layers", None)
+    if layers is None:
+        text = getattr(inner, "language_model", None)
+        layers = getattr(text, "layers", None)
+    if layers is None:
+        raise ValueError(
+            f"Cannot locate the decoder block list under {type(model).__name__}; "
+            "the FSDP wrapping would have no blocks to shard."
+        )
+    return layers
+
+
 def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     """
     Construct the model from its HuggingFace config, with no weights loaded.
@@ -87,15 +111,24 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     Weights are irrelevant to a timing and memory measurement, and loading eight
     billion parameters per candidate would dominate the sweep. The architecture is
     what determines both, so the config alone is faithful.
+
+    A multimodal checkpoint names a ConditionalGeneration architecture whose outer
+    config carries no `vocab_size` or `hidden_size`; the language backbone lives in
+    its `text_config`. The real trainer builds that same conditional-generation
+    class and optimizes the vision tower's parameters alongside the text ones, so
+    the profiling launcher must build it too rather than the text-only class.
     """
+    import transformers
     from transformers import AutoConfig, AutoModelForCausalLM
 
     config = AutoConfig.from_pretrained(spec["model_path"])
     override = spec.get("num_layers_override")
+    text_config = getattr(config, "text_config", None)
+    target_config = text_config if text_config is not None else config
     if override is not None:
-        config.num_hidden_layers = int(override)
+        target_config.num_hidden_layers = int(override)
     # Caching is a decode-time concern and would only add allocator noise here.
-    config.use_cache = False
+    target_config.use_cache = False
     # The module dtype is the master-weight dtype: the storage the optimizer operates on
     # and from which the static inventory is sized. AdamW inherits its moment dtype from
     # the parameter dtype it is handed: verified experimentally: a bf16 module produces
@@ -105,11 +138,25 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     # not part of the static pool at all. The analytic inventory (`16p/world_size`) was fitted
     # on a module built in fp32 (4p params + 4p grads + 8p Adam moments, all sharded), so
     # building in any other dtype would make the measured pool disagree with that formula.
-    model = AutoModelForCausalLM.from_config(
-        config,
-        dtype=_torch_dtype(spec["optimizer_state_dtype"]),
-        attn_implementation=spec["attn_implementation"],
-    )
+    if text_config is not None:
+        architecture = (config.architectures or [None])[0]
+        model_class = getattr(transformers, architecture or "", None)
+        if model_class is None:
+            raise ValueError(
+                f"The multimodal config names architecture {architecture!r}, which this "
+                "transformers build does not export at the top level."
+            )
+        model = model_class._from_config(
+            config,
+            dtype=_torch_dtype(spec["optimizer_state_dtype"]),
+            attn_implementation=spec["attn_implementation"],
+        )
+    else:
+        model = AutoModelForCausalLM.from_config(
+            config,
+            dtype=_torch_dtype(spec["optimizer_state_dtype"]),
+            attn_implementation=spec["attn_implementation"],
+        )
     if spec["gradient_checkpointing"]:
         # Non-reentrant checkpointing is what composes with FSDP2's per-layer hooks.
         model.gradient_checkpointing_enable(
@@ -145,7 +192,7 @@ def apply_fsdp(model: torch.nn.Module, spec: dict[str, Any], mesh: DeviceMesh):
     kwargs: dict[str, Any] = {"mesh": mesh, "mp_policy": policy}
     if spec["optimizer_offload"]:
         kwargs["offload_policy"] = CPUOffloadPolicy(pin_memory=True)
-    for block in model.model.layers:
+    for block in decoder_layers(model):
         fully_shard(block, reshard_after_forward=bool(spec["reshard_after_forward"]), **kwargs)
     # The root is always `False`, whatever the candidate asks for. Torch's own guidance
     # is that resharding the root is wasted work: its parameters are needed immediately
@@ -157,7 +204,14 @@ def apply_fsdp(model: torch.nn.Module, spec: dict[str, Any], mesh: DeviceMesh):
     return model
 
 
-def synthetic_batch(spec: dict[str, Any], device: str) -> dict[str, torch.Tensor]:
+def synthetic_batch(
+    spec: dict[str, Any],
+    device: str,
+    *,
+    sequence_parallel: int = 1,
+    sequence_parallel_rank: int = 0,
+    group_index: int = 0,
+) -> dict[str, torch.Tensor]:
     """
     Build one uniform padded microbatch.
 
@@ -166,16 +220,25 @@ def synthetic_batch(spec: dict[str, Any], device: str) -> dict[str, torch.Tensor
     microbatches from real trajectory lengths is the simulate-side planner's job.
     `position_ids` therefore runs straight through each row rather than restarting, which
     is what would signal a packed batch to the attention kernel.
+
+    With sequence parallelism, `sequence_length` is the slice one rank's model body
+    sees, and the ranks of one group together own `sequence_parallel` contiguous
+    slices of a single global row. The generator is seeded per group so those slices
+    are pieces of the same sequence rather than unrelated samples, and positions run
+    through the global row so rotary embeddings line up.
     """
     import torch
 
     n_seqs = int(spec["n_seqs_per_rank"])
-    length = int(spec["sequence_length"])
-    generator = torch.Generator(device="cpu").manual_seed(1234)
-    input_ids = torch.randint(
-        0, int(spec["vocab_size"]), (n_seqs, length), generator=generator
-    ).to(device)
-    position_ids = torch.arange(length, device=device).unsqueeze(0).expand(n_seqs, length)
+    local = int(spec["sequence_length"])
+    total = local * sequence_parallel
+    generator = torch.Generator(device="cpu").manual_seed(1234 + group_index)
+    full_ids = torch.randint(0, int(spec["vocab_size"]), (n_seqs, total), generator=generator)
+    start = sequence_parallel_rank * local
+    input_ids = full_ids[:, start : start + local].to(device)
+    position_ids = (
+        torch.arange(start, start + local, device=device).unsqueeze(0).expand(n_seqs, local)
+    )
     return {
         "input_ids": input_ids,
         "labels": input_ids.clone(),
@@ -297,13 +360,35 @@ def main() -> None:
     # global rank would collide as soon as a node hosts an unequal share of the ranks.
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
     measurement = FsdpMeasurement(run_dir=run_dir, spec=spec)
+    sequence_parallel = int(spec.get("sequence_parallel", 1))
+    sp_group = None
+    sp_rank = 0
+    group_index = 0
+    if sequence_parallel > 1:
+        # Imported here, not at module scope: this module must stay importable without
+        # torch so the adapter package can describe a sweep on a CPU-only machine.
+        from .ulysses import build_sequence_parallel_group, enable_attention
+
+        sp_group, sp_rank = build_sequence_parallel_group(sequence_parallel)
+        enable_attention(sp_group, sequence_parallel, spec["attn_implementation"])
+        group_index = dist.get_rank() // sequence_parallel
     try:
         model = build_model(spec).cuda()
+        if sp_group is not None:
+            from .ulysses import enable_gathered_logits
+
+            enable_gathered_logits(model, sp_group, sequence_parallel)
         parameter_count = sum(p.numel() for p in model.parameters())
         mesh = build_mesh(spec)
         model = apply_fsdp(model, spec, mesh)
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5)
-        batch = synthetic_batch(spec, device="cuda")
+        batch = synthetic_batch(
+            spec,
+            device="cuda",
+            sequence_parallel=sequence_parallel,
+            sequence_parallel_rank=sp_rank,
+            group_index=group_index,
+        )
         built = observed_mesh(mesh)
         measurement.record_topology(
             replicate_size=built["replicate_size"],

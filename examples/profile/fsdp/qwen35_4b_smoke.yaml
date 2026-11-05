@@ -1,0 +1,43 @@
+# Two-layer smoke candidate for the Qwen3.5-4B FSDP recipe.
+# Its job is to prove the multimodal build path, the flash-attention dispatch, and
+# the Ulysses wrapper run at all before any hours-long sweep. Shapes here say
+# nothing about cost.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 8
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_4b_smoke/fsdp
+
+training:
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  max_steps: 4
+  warmup_steps: 1
+  num_layers_override: 2
+  attn_implementation: flash_attention_2
+
+profiling:
+  allow_incomplete: false
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  world_size: 8
+  shard_sizes: [8]
+  num_microbatches: [1, 2]
+  n_seqs_per_rank: [1]
+  sequence_lengths: [512, 1024, 2048, 4096]
+  sequence_parallel: [1, 4]
+  gradient_checkpointing: [true]
+  optimizer_offload: [true]
+  reshard_after_forward: [true]

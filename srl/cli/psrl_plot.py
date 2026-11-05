@@ -9,7 +9,9 @@ The converted streams are written to `<output_dir>/logs` in the standard run
 layout, so the result is inspectable as JSONL and can be re-rendered later with
 `srl-plot <output_dir>`.
 
-Only `instance_load` is rendered: the other plots need per-request and
+`instance_load` is the default figure. `agentic_timeline` is opt-in twice: the
+conversion must read `route_trace.log` (`--include-agentic-turns`) and the plot
+must be selected (`--only agentic_timeline`). The remaining plots need
 per-engine-step streams that a PSRL run does not record, and would come out as
 empty placeholders.
 """
@@ -70,6 +72,18 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--plots-subdir", default="plots", help="Name of the plots subdirectory to write under output_dir."
     )
+    parser.add_argument(
+        "--only",
+        choices=("instance_load", "agentic_timeline"),
+        default="instance_load",
+        help="Which figure to render. agentic_timeline additionally requires "
+        "--include-agentic-turns.",
+    )
+    parser.add_argument(
+        "--include-agentic-turns",
+        action="store_true",
+        help="Parse route_trace.log and write a park/resume pair per tool-call wait.",
+    )
 
     # Every field of the layout is exposed, so a run that names its files
     # differently is retargeted from the command line rather than by editing
@@ -102,6 +116,7 @@ def main() -> None:
             layout=layout,
             instance_ids=_parse_instances(args.instances),
             utc_offset_hours=args.utc_offset_hours,
+            include_agentic_turns=args.include_agentic_turns,
         )
     finally:
         store.close()
@@ -111,7 +126,11 @@ def main() -> None:
         output_dir / args.plots_subdir,
         time_label=args.time_label,
     )
-    path = plotter.plot_instance_load()
+    path = (
+        plotter.plot_agentic_timeline()
+        if args.only == "agentic_timeline"
+        else plotter.plot_instance_load()
+    )
 
     print(f"Converted {args.log_dir}")
     print(f"  instances plotted : {summary.instance_ids}")
@@ -119,6 +138,8 @@ def main() -> None:
     print(f"  occupancy samples : {summary.n_instance_rows}")
     print(f"  router samples    : {summary.n_gateway_rows}")
     print(f"  training steps    : {summary.n_train_steps}")
+    if args.include_agentic_turns:
+        print(f"  agentic turn rows : {summary.n_agentic_turn_events}")
     print(f"  time span         : {summary.duration_s:.1f} s")
     print(f"  utc offset        : {summary.utc_offset_hours:+.2f} h")
     print(

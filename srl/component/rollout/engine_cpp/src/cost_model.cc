@@ -93,7 +93,8 @@ std::pair<int, int> next_completion(const std::vector<int>& remaining) {
 // --- RolloutCostModel base ---
 
 double RolloutCostModel::step_time(double n_tokens, double t2, double ctxsum,
-                                   int n_reqs, double prefill_ctx) {
+                                   int n_reqs, double prefill_ctx,
+                                   double prefill_work, int prefill_reqs) {
   // Infer phase from arguments, matching RolloutWorkload.from_step.
   std::string phase;
   if (t2 > 0 && ctxsum > 0) {
@@ -103,7 +104,8 @@ double RolloutCostModel::step_time(double n_tokens, double t2, double ctxsum,
   } else {
     phase = "decode";
   }
-  return predict(phase, n_tokens, t2, ctxsum, n_reqs, prefill_ctx);
+  return predict(phase, n_tokens, t2, ctxsum, n_reqs, prefill_ctx,
+                 prefill_work, prefill_reqs);
 }
 
 bool RolloutCostModel::saturated(double /*n_tokens*/, double /*t2*/,
@@ -134,7 +136,7 @@ PsrlCostModel::PsrlCostModel(double prefill_attn_b, double prefill_attn_k,
                              double prefill_other_b, double prefill_other_k,
                              double decode_attn_b, double decode_attn_k,
                              double decode_other_floor, double decode_other_b,
-                             double decode_other_k)
+                             double decode_other_k, bool chunk_work_mode)
     : prefill_attn_b_(prefill_attn_b),
       prefill_attn_k_(prefill_attn_k),
       prefill_other_floor_(prefill_other_floor),
@@ -144,7 +146,8 @@ PsrlCostModel::PsrlCostModel(double prefill_attn_b, double prefill_attn_k,
       decode_attn_k_(decode_attn_k),
       decode_other_floor_(decode_other_floor),
       decode_other_b_(decode_other_b),
-      decode_other_k_(decode_other_k) {
+      decode_other_k_(decode_other_k),
+      chunk_work_mode_(chunk_work_mode) {
   if (prefill_attn_b < 0 || prefill_attn_k < 0 || prefill_other_floor < 0 ||
       prefill_other_b < 0 || prefill_other_k < 0 || decode_attn_b < 0 ||
       decode_attn_k < 0 || decode_other_floor < 0 || decode_other_b < 0 ||
@@ -155,10 +158,13 @@ PsrlCostModel::PsrlCostModel(double prefill_attn_b, double prefill_attn_k,
 
 double PsrlCostModel::predict(const std::string& phase, double n_tokens,
                               double sum_l2, double ctxsum, int n_reqs,
-                              double /*prefill_ctx*/) {
+                              double /*prefill_ctx*/, double prefill_work,
+                              int /*prefill_reqs*/) {
+  // Twice the causal chunk work equals sum_l2 when nothing is cached.
+  double feature = chunk_work_mode_ && prefill_work > 0.0 ? 2.0 * prefill_work : sum_l2;
   double latency;
   if (phase == "prefill") {
-    double attention = prefill_attn_b_ + prefill_attn_k_ * sum_l2;
+    double attention = prefill_attn_b_ + prefill_attn_k_ * feature;
     double linear = prefill_other_b_ + prefill_other_k_ * n_tokens;
     double other = std::max(prefill_other_floor_, linear);
     latency = attention + other;
@@ -170,7 +176,7 @@ double PsrlCostModel::predict(const std::string& phase, double n_tokens,
   } else {
     // Mixed step: prefill_attention + decode_attention + max(prefill_other,
     // decode_other).
-    double prefill_attention = prefill_attn_b_ + prefill_attn_k_ * sum_l2;
+    double prefill_attention = prefill_attn_b_ + prefill_attn_k_ * feature;
     double prefill_linear =
         prefill_other_b_ + prefill_other_k_ * n_tokens;
     double prefill_other = std::max(prefill_other_floor_, prefill_linear);
@@ -226,8 +232,9 @@ bool PsrlCostModel::saturated(double n_tokens, double t2, double ctxsum,
 
 UnifiedRooflineCostModel::UnifiedRooflineCostModel(double F, double W,
                                                    double G, double A_p,
-                                                   double A_d, int b)
-    : F_(F), W_(W), G_(G), A_p_(A_p), A_d_(A_d), b_(b) {
+                                                   double A_d, int b,
+                                                   bool chunk_work_mode)
+    : F_(F), W_(W), G_(G), A_p_(A_p), A_d_(A_d), b_(b), chunk_work_mode_(chunk_work_mode) {
   if (b <= 0) {
     throw std::invalid_argument("b must be positive.");
   }
@@ -238,19 +245,24 @@ UnifiedRooflineCostModel::UnifiedRooflineCostModel(double F, double W,
 }
 
 double UnifiedRooflineCostModel::raw(const std::string& phase, double n_tokens,
-                                     double sum_l2, double ctxsum) const {
-  double prefill_sum_l2 =
-      (phase == "prefill" || phase == "mixed") ? sum_l2 : 0.0;
+                                     double prefill_feature,
+                                     double ctxsum) const {
+  double prefill_attention =
+      (phase == "prefill" || phase == "mixed") ? prefill_feature : 0.0;
   double decode_ctxsum =
       (phase == "decode" || phase == "mixed") ? ctxsum : 0.0;
-  return W_ + G_ * n_tokens + A_p_ * prefill_sum_l2 / b_ + A_d_ * decode_ctxsum;
+  return W_ + G_ * n_tokens + A_p_ * prefill_attention / b_ + A_d_ * decode_ctxsum;
 }
 
 double UnifiedRooflineCostModel::predict(const std::string& phase,
                                          double n_tokens, double sum_l2,
                                          double ctxsum, int /*n_reqs*/,
-                                         double /*prefill_ctx*/) {
-  double r = raw(phase, n_tokens, sum_l2, ctxsum);
+                                         double /*prefill_ctx*/,
+                                         double prefill_work,
+                                         int /*prefill_reqs*/) {
+  // Twice the causal chunk work equals sum_l2 when nothing is cached.
+  double feature = chunk_work_mode_ && prefill_work > 0.0 ? 2.0 * prefill_work : sum_l2;
+  double r = raw(phase, n_tokens, feature, ctxsum);
   double latency = (r < F_) ? F_ : r;
   if (latency <= 0) {
     throw std::runtime_error(

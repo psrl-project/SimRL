@@ -20,7 +20,7 @@ import pytest
 _REPO = Path(__file__).resolve().parents[1]
 _TP2_TABLES = _REPO / "outputs" / "profile" / "qwen3_8b" / "kernel_tp2" / "kernel"
 _TP1_TABLES = _REPO / "outputs" / "profile" / "qwen3_8b" / "kernel_tp1" / "kernel"
-_CHECKPOINT = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
+_CHECKPOINT = "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B"
 
 pytestmark = pytest.mark.skipif(
     not (_TP2_TABLES / "h20" / "collective").is_dir()

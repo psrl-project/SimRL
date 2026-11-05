@@ -33,11 +33,11 @@ def _simulate_into_store(tmp_path, n_instances=2):
 
 
 class TestPlotAllFromRealRun:
-    def test_plot_all_produces_six_pngs(self, tmp_path):
+    def test_plot_all_produces_one_png_per_plot(self, tmp_path):
         store = _simulate_into_store(tmp_path)
         plotter = SimPlotter(store, tmp_path / "plots")
         paths = plotter.plot_all()
-        assert len(paths) == 6
+        assert len(paths) == 7
         for p in paths:
             assert p.exists()
             assert p.stat().st_size > 0
@@ -113,7 +113,7 @@ class TestPlotAllFromFixtureStore:
         store = self._build_fixture(tmp_path)
         plotter = SimPlotter(store, tmp_path / "plots")
         paths = plotter.plot_all()
-        assert len(paths) == 6
+        assert len(paths) == 7
         for p in paths:
             assert p.exists()
             assert p.stat().st_size > 0
@@ -136,7 +136,7 @@ class TestEmptyStore:
         store = JsonlStore(tmp_path / "logs")
         plotter = SimPlotter(store, tmp_path / "plots")
         paths = plotter.plot_all()
-        assert len(paths) == 6
+        assert len(paths) == 7
         for p in paths:
             assert p.exists()
 
@@ -306,3 +306,39 @@ class TestSCGCurve:
         assert path.exists()
         assert path.name == "scg_curve.png"
 
+
+
+class TestAgenticTimeline:
+    def _store_with_turn_events(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        for instance_id in (0, 1):
+            for step, running in enumerate((2, 4, 3, 5)):
+                store.write(
+                    f"instance/{instance_id}",
+                    t=float(step),
+                    instance_id=instance_id,
+                    num_running_reqs=running,
+                    num_waiting_reqs=0,
+                    kv_cache_usage=0.5,
+                )
+        for t, event in ((0.5, "park"), (1.5, "resume"), (2.5, "park"), (3.5, "resume")):
+            store.write("request", t=t, event=event, rid=1, group_id=0, prompt_len=32)
+        store.close()
+        return JsonlStore(tmp_path / "logs")
+
+    def test_renders_when_park_and_resume_events_exist(self, tmp_path):
+        plotter = SimPlotter(self._store_with_turn_events(tmp_path), tmp_path / "plots")
+        path = plotter.plot_agentic_timeline()
+        assert path.exists() and path.stat().st_size > 0
+
+    def test_running_total_sums_the_instances(self, tmp_path):
+        plotter = SimPlotter(self._store_with_turn_events(tmp_path), tmp_path / "plots")
+        _, totals = plotter._running_total_series()
+        assert totals[0] == 4, "two instances running 2 each"
+        assert totals[-1] == 10
+
+    def test_placeholder_without_turn_events(self, tmp_path):
+        store = _simulate_into_store(tmp_path)
+        plotter = SimPlotter(store, tmp_path / "plots")
+        path = plotter.plot_agentic_timeline()
+        assert path.exists()

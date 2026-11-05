@@ -8,7 +8,12 @@ bash examples/regress/regress_rollout_roofline.sh
 bash examples/regress/regress_rollout_psrl.sh
 bash examples/regress/regress_rollout_distserve.sh
 bash examples/regress/regress_training_hydraulis.sh
+bash examples/regress/regress_training_fsdp.sh
 ```
+
+The FSDP wrapper fits `training_fsdp.json` from an FSDP profile JSONL; both `--latency-model` and
+`--memory-model` must be `fsdp`, and every record's `sequence_parallel` tag becomes part of its
+discrete cell.
 
 Load exact entries programmatically:
 

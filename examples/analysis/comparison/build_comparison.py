@@ -52,11 +52,32 @@ SIM_DIR_KV05 = Path(
     "/apdcephfs_zwfy/share_303760348/lhy/SimRL/outputs/vllm_vs_sim/sim/dapo_n64_cap40_kv0.5_normal"
 )
 FRONTIER_FA3_LEDGER_KV05 = Path(
-    "/tmp/frontier_sim_out_kv05_fa3/qwen_qwen3_8b/offline_batch/run_2026_10_27_11_25_24_425849/"
-    "frontier_stage_batch_ledger.jsonl"
+    "/tmp/frontier_sim_out_kv05_fixed_run/frontier_stage_batch_ledger.jsonl"
 )
 LLMSERVINGSIM_CSV_KV1 = Path("/tmp/llmss_dapo_kv1_result.csv")
 LLMSERVINGSIM_CSV_KV05 = Path("/tmp/llmss_dapo_kv05_result.csv")
+
+# KV-pressure (kv0.25) workload -- the same 64 requests at gpu_memory_utilization=0.25, the
+# tightest point run in this investigation (243 real preemptions, vs. kv0.5c's 87 and kv0.5's 73).
+# Generated 2026-10-30 on node 28.49.196.175 (idle at the time) after three real bugs/
+# misconfigurations in Frontier were fixed (merge-corruption restore, follow-up-poll gap,
+# enable_chunked_prefill default) -- see README's kv0.5c section for that history. All four
+# systems completed a real, usable run at this point (see README's "An even tighter point"
+# section for the full writeup).
+REAL_DIR_KV025 = Path(
+    "/apdcephfs_zwfy/share_303760348/lhy/SimRL/outputs/vllm_vs_sim/real/dapo_n64_cap40_kv0.25_normal"
+)
+SIM_DIR_KV025 = Path("/tmp/simrl_remote_kv025_native_1")
+FRONTIER_FA3_LEDGER_KV025 = Path(
+    "/tmp/frontier_sim_out_kv025/qwen_qwen3_8b/offline_batch/run_2026_10_30_18_41_25_952556/"
+    "frontier_stage_batch_ledger.jsonl"
+)
+FRONTIER_FA3_METRICS_KV025 = Path(
+    "/tmp/frontier_sim_out_kv025/qwen_qwen3_8b/offline_batch/run_2026_10_30_18_41_25_952556/"
+    "request_metrics.csv"
+)
+LLMSERVINGSIM_CSV_KV025 = Path("/tmp/llmss_remote_kv025_result.csv")
+LLMSERVINGSIM_LOG_KV025 = Path("/tmp/llmss_remote_kv025_run.log")
 
 N_REQUESTS = 64
 
@@ -107,15 +128,35 @@ def load_real_sim_steps(path: Path) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def load_frontier_running_waiting(ledger_path: Path) -> tuple[pd.DataFrame, int]:
+def load_frontier_running_waiting(
+    ledger_path: Path, request_metrics_path: Path | None = None, n_requests: int = N_REQUESTS
+) -> tuple[pd.DataFrame, int]:
     """Reconstruct (t, running, waiting) from the per-event ledger.
 
-    Frontier's ledger has no direct "waiting" column, only which request_ids are in the batch
-    at each event. Reconstructed under the same "0 preemptions for this workload" fact already
-    confirmed for the real and SimRL runs this session: once a request first appears in the
-    ledger it stays continuously resident until it finishes, so:
-      running(t) = size of the request_ids set active at the event covering t
-      waiting(t) = N_REQUESTS - (count of distinct request_ids first seen at or before t)
+    `running(t)` is exact: `len(request_ids)` of the ledger row active at t.
+
+    `waiting(t)` is harder and this function got it WRONG for any workload with real preemptions
+    until 2026-10-30. The original formula assumed "0 preemptions for this workload -- once a
+    request first appears in the ledger it stays continuously resident until it finishes" and
+    computed `waiting(t) = N_REQUESTS - (count of request_ids first seen at or before t)`. That
+    assumption held at kv1 (0 preemptions) but silently broke at every later KV-pressure point: a
+    preempted request disappears from `request_ids` and later reappears (confirmed directly in the
+    kv0.25 ledger -- 47/64 requests show a >5s gap between consecutive appearances, exactly
+    matching Frontier's own reported `total_preempted_requests: 47`), but "first seen" only fires
+    once, so the old formula silently counted every preempted-and-requeued request as "not
+    waiting" for the rest of the run. This produced a "waiting" curve that collapsed to 0 the
+    moment every request had been admitted at least once and never showed the real secondary
+    buildup from requeued preemption victims -- a plotting bug, not a sign that Frontier's own
+    simulation wasn't tracking preemption (it was: the raw ledger has the requeue events right
+    there, this function just wasn't reading them that way).
+
+    Correct approach: `request_metrics.csv` (sibling file to the ledger, written by the same run)
+    has one row per request with `request_e2e_time` (completion time in ms, since every request in
+    this workload has `arrival=0`). A request is waiting at time t iff it has not yet completed
+    (`t < completion_time_s`) and is not in the running set at t:
+      waiting(t) = (count of requests with completion_time_s > t) - running(t)
+    If `request_metrics_path` is not given (or missing), falls back to the old first-seen formula
+    and the returned dataframe is tagged accordingly -- only correct for 0-preemption workloads.
     """
     rows = []
     first_seen: dict[str, float] = {}
@@ -133,26 +174,83 @@ def load_frontier_running_waiting(ledger_path: Path) -> tuple[pd.DataFrame, int]
             rows.append({"t": t, "running": running})
 
     df = pd.DataFrame(rows).sort_values("t").reset_index(drop=True)
-    sorted_first_seen = sorted(first_seen.values())
 
-    def admitted_by(t: float) -> int:
-        import bisect
+    if request_metrics_path is not None and request_metrics_path.exists():
+        metrics = pd.read_csv(request_metrics_path)
+        completion_s = (metrics["request_e2e_time"] / 1000.0).to_numpy()
+        completion_s.sort()
 
-        return bisect.bisect_right(sorted_first_seen, t)
+        def not_yet_completed(t: float) -> int:
+            import bisect
 
-    df["waiting"] = N_REQUESTS - df["t"].apply(admitted_by)
+            # count of completion times > t
+            return n_requests - bisect.bisect_right(completion_s.tolist(), t)
+
+        not_completed = df["t"].apply(not_yet_completed)
+        df["waiting"] = (not_completed - df["running"]).clip(lower=0)
+    else:
+        sorted_first_seen = sorted(first_seen.values())
+
+        def admitted_by(t: float) -> int:
+            import bisect
+
+            return bisect.bisect_right(sorted_first_seen, t)
+
+        df["waiting"] = n_requests - df["t"].apply(admitted_by)
     return df, n_events
 
 
-def load_llmservingsim_running_waiting(csv_path: Path, n_requests: int) -> pd.DataFrame:
-    """Reconstruct (t, running, waiting) from LLMServingSim's per-request CSV.
+def load_llmservingsim_running_waiting(
+    csv_path: Path, n_requests: int, run_log_path: Path | None = None
+) -> pd.DataFrame:
+    """Reconstruct (t, running, waiting) for LLMServingSim.
 
-    Columns are `arrival`/`end_time`/`queuing_delay` in nanoseconds (not a per-step ledger like
-    Frontier's). A request is "waiting" from `arrival` until `arrival + queuing_delay` (confirmed
-    nonzero and request-specific -- 24/64 requests here have queuing_delay > 1ms, the other 40
-    ~0, matching this workload's max_num_seqs=40 cap exactly), then "running" until `end_time`.
-    Sampled onto a 1-second grid for a directly comparable step-function curve.
+    The per-request output CSV (`arrival`/`end_time`/`queuing_delay` in ns) only has ONE row per
+    request with a single `queuing_delay` value -- structurally a request-level summary, not a
+    timeline. Treating "waiting from arrival until arrival+queuing_delay, then running straight
+    through to end_time" (the original approach here) silently assumes each request is queued
+    *at most once* and never re-queued. That's wrong for any workload with real preemptions: a
+    preempted request goes back to waiting and gets a second (or third...) queuing period the CSV
+    has no column for at all, so this reconstruction collapsed "waiting" to 0 as soon as every
+    request had been admitted once and never showed it rise again -- a plotting bug, not evidence
+    LLMServingSim's own scheduler loses track of preempted requests (its own run log prints
+    "Preemptions: N" and literally the correct live "Waiting: W reqs" count at every timestep --
+    confirmed non-monotonic, e.g. kv0.25's log shows waiting go 18->12->13 around t=606s, real
+    requeue dynamics the CSV-based reconstruction could never show).
+
+    Correct approach, if `run_log_path` is given: parse LLMServingSim's own `--log-level INFO`
+    console output directly. Each second prints a block like:
+      [606.0s] Avg prompt throughput: ...
+               |-Running Instance[0]: R reqs, Waiting: W reqs, ...
+    `R`/`W` are the simulator's own ground-truth counts at that exact timestep -- no reconstruction
+    needed. Falls back to the old CSV-based two-phase approximation (tagged as such by the caller)
+    if no log is given -- only correct for workloads with ~0 real preemptions.
     """
+    if run_log_path is not None and run_log_path.exists():
+        import re
+
+        t_pattern = re.compile(r"^\[(\d+(?:\.\d+)?)s\]")
+        rw_pattern = re.compile(r"Running Instance\[\d+\]:\s*(\d+)\s*reqs,\s*Waiting:\s*(\d+)\s*reqs")
+        rows = []
+        current_t = None
+        with run_log_path.open(errors="replace") as f:
+            for line in f:
+                m = t_pattern.match(line.strip())
+                if m:
+                    current_t = float(m.group(1))
+                    continue
+                m2 = rw_pattern.search(line)
+                if m2 is not None and current_t is not None:
+                    rows.append(
+                        {"t": current_t, "running": int(m2.group(1)), "waiting": int(m2.group(2))}
+                    )
+        if rows:
+            out = pd.DataFrame(rows).drop_duplicates(subset="t", keep="last").sort_values("t")
+            out = out.reset_index(drop=True)
+            assert (out["running"] + out["waiting"]).max() <= n_requests
+            return out
+        # Log given but no matching lines found (e.g. wrong log level) -- fall through to CSV.
+
     df = pd.read_csv(csv_path)
     arrival_s = df["arrival"] / 1e9
     start_run_s = (df["arrival"] + df["queuing_delay"]) / 1e9
@@ -411,6 +509,27 @@ steady-state point, not a trace.
             real_kv05_df, sim_kv05_df, frontier_kv05_df, llmss_kv05_df,
         )
         wrote_4system.append("instance_load_4system_kv0.5.png")
+
+    if (
+        LLMSERVINGSIM_CSV_KV025.exists()
+        and REAL_DIR_KV025.exists()
+        and SIM_DIR_KV025.exists()
+        and FRONTIER_FA3_LEDGER_KV025.exists()
+    ):
+        real_kv025_df = load_real_sim_steps(REAL_DIR_KV025 / "steps.jsonl")
+        sim_kv025_df = load_real_sim_steps(SIM_DIR_KV025 / "steps.jsonl")
+        frontier_kv025_df, _ = load_frontier_running_waiting(
+            FRONTIER_FA3_LEDGER_KV025, FRONTIER_FA3_METRICS_KV025
+        )
+        llmss_kv025_df = load_llmservingsim_running_waiting(
+            LLMSERVINGSIM_CSV_KV025, N_REQUESTS, LLMSERVINGSIM_LOG_KV025
+        )
+        _plot_4system_instance_load(
+            HERE / "instance_load_4system_kv0.25.png",
+            "kv0.25, tightest point (243 real preemptions)",
+            real_kv025_df, sim_kv025_df, frontier_kv025_df, llmss_kv025_df,
+        )
+        wrote_4system.append("instance_load_4system_kv0.25.png")
 
     print("Wrote comparison.json, comparison_table.md, instance_load.png, " + ", ".join(wrote_4system))
     print(json.dumps(comparison, indent=2, ensure_ascii=False))

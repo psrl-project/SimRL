@@ -226,6 +226,7 @@ plot draw both.
 | `request_timeline.png` | generation duration against admission time for consumed responses, coloured by output length |
 | `throughput.png` | completions per 5 s window of simulated time |
 | `scg_curve.png` | SCG(S) as a step curve over `S = 0 .. max staleness` in tokens per second |
+| `agentic_timeline.png` | trajectories parked on a tool call (count over time) above running requests, with training intervals shaded. Parked time is invisible in occupancy: a parked trajectory holds no engine slot and no KV. Both sides write it from `park`/`resume` request events — the simulator under `log_agent_turns`, a converted real run under `--include-agentic-turns` |
 
 A plot whose stream is empty is drawn as a titled placeholder rather than skipped.
 
@@ -233,12 +234,12 @@ A plot whose stream is empty is drawn as a titled placeholder rather than skippe
 
 ```bash
 srl-plot <output_dir> [--logs-subdir logs] [--plots-subdir plots] \
-    [--only instance_load|rollout_step|staleness_distribution|request_timeline|throughput|scg_curve] \
+    [--only instance_load|rollout_step|staleness_distribution|request_timeline|throughput|scg_curve|agentic_timeline] \
     [--time-label "Simulation Time (s)"]
 ```
 
 It never touches the logs and exits with an error if `logs/` is missing, for example after
-a `log_telemetry=false` run. Without `--only` all six plots are written.
+a `log_telemetry=false` run. Without `--only` every plot is written.
 
 (plotting-a-real-psrl-run)=
 ## Plotting a real PSRL run with `srl-psrl-plot`
@@ -252,11 +253,16 @@ srl-psrl-plot /path/to/megatron_psrl_log/<experiment> --output-dir outputs/visua
 ```
 
 It reads the PSRL directory read-only, writes `<output_dir>/logs/` in the standard layout and
-`<output_dir>/plots/instance_load.png`. Only `instance_load` is rendered, because the other
-plots need per-request and per-engine-step streams that a PSRL run does not record. The
-wrappers `examples/visualize/plot_psrl_run.sh` (set `PSRL_LOG_DIR`) and
+`<output_dir>/plots/instance_load.png`. The remaining plots need per-request and per-engine-step
+streams a PSRL run does not record, so they come out as placeholders — with one exception:
+`--only agentic_timeline --include-agentic-turns` parses `route_trace.log` and writes a
+`park`/`resume` pair per tool-call wait, which is the same input the simulator's
+`log_agent_turns` produces, so both timelines are drawn by the same code. The wrappers
+`examples/visualize/plot_psrl_run.sh` (set `PSRL_LOG_DIR`) and
 `examples/visualize/plot_simulate_run.sh` (set `SIM_RUN_DIR`) draw both sides with the same
-label and copy the figure beside themselves.
+label and copy the figure beside themselves. `examples/visualize/plot_agentic_run.sh` is the
+one-shot for an agentic run: it converts the real logs once and renders `instance_load` and
+`agentic_timeline` for both sides in a single invocation.
 
 | Stream | Source in the PSRL log directory (defaults of `PsrlLogLayout`) |
 |---|---|

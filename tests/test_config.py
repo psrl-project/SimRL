@@ -54,6 +54,7 @@ class TestStructuredConfigs:
         assert cfg.job.max_prompt_length is None
         assert cfg.job.max_output_length is None
         assert cfg.rollout.n_instances == 1
+        assert cfg.rollout.max_active_trajectories == 0
         assert cfg.rollout.admission_control.reject_if_kv_full is False
         assert cfg.rollout.admission_control.reject_if_waiting is False
         assert cfg.rollout.admission_control.reject_if_running_full is False
@@ -429,6 +430,94 @@ class TestWorkloadSource:
         with pytest.raises(ValueError, match="workload.source is agentic"):
             build_workload(cfg)
 
+    def test_fit_source_builds_a_sampled_workload(self, tmp_path):
+        from srl.workload.trace import RequestGroup, write_group_trace
+
+        real_groups = [
+            RequestGroup(group_id=i, prompt_len=100 + 10 * i, output_lens=(50 + i, 60 + i))
+            for i in range(6)
+        ]
+        path = write_group_trace(real_groups, tmp_path / "seed.jsonl", metadata={"max_output_tokens": 1000})
+        cfg = OmegaConf.create({
+            "source": "fit",
+            "trace": {"path": str(path), "n_groups": 0},
+            "fit": {"prompt_mode": "exact", "group_mode": "exact", "n_groups": 10, "seed": 0},
+        })
+        workload = build_workload(cfg)
+        assert workload.n_groups == 10
+        assert workload.group_size == 2
+        real_prompt_lens = {g.prompt_len for g in real_groups}
+        assert all(group.prompt_len in real_prompt_lens for group in workload.groups)
+
+    def test_fit_source_requires_a_path(self):
+        cfg = OmegaConf.create({"source": "fit", "trace": {"path": "", "n_groups": 0}})
+        with pytest.raises(ValueError, match="workload.trace.path is required"):
+            build_workload(cfg)
+
+    def test_fit_source_requires_max_output_tokens_in_the_trace_header(self, tmp_path):
+        import json
+
+        path = tmp_path / "no_cap.jsonl"
+        with path.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"_meta": True, "n_groups": 1, "group_size": 1}) + "\n")
+            fh.write(json.dumps({"group_id": 0, "prompt_len": 100, "output_lens": [50]}) + "\n")
+        cfg = OmegaConf.create({
+            "source": "fit",
+            "trace": {"path": str(path), "n_groups": 0},
+            "fit": {"prompt_mode": "exact", "group_mode": "exact", "n_groups": 5, "seed": 0},
+        })
+        with pytest.raises(ValueError, match="max_output_tokens"):
+            build_workload(cfg)
+
+    def test_agentic_fit_source_builds_a_sampled_workload(self, tmp_path):
+        from srl.workload.agentic import (
+            AgenticGroup,
+            AgenticTrajectory,
+            AgenticWorkload,
+            ToolTurn,
+            write_agentic_trace,
+        )
+
+        real_groups = [
+            AgenticGroup(
+                group_id=i,
+                prompt_len=100 + 10 * i,
+                trajectories=(
+                    AgenticTrajectory(first_gen_len=20 + i),
+                    AgenticTrajectory(
+                        first_gen_len=21 + i,
+                        turns=(ToolTurn(tool_tokens=5, tool_latency=0.5, next_gen_len=10),),
+                    ),
+                ),
+            )
+            for i in range(6)
+        ]
+        path = write_agentic_trace(real_groups, tmp_path / "seed.jsonl", metadata={})
+        cfg = OmegaConf.create({
+            "source": "agentic_fit",
+            "trace": {"path": str(path), "n_groups": 0},
+            "agentic_fit": {
+                "prompt_mode": "exact",
+                "turn_count_mode": "exact",
+                "next_gen_len_mode": "exact",
+                "tool_tokens_mode": "exact",
+                "tool_latency_mode": "exact",
+                "n_groups": 10,
+                "seed": 0,
+            },
+        })
+        workload = build_workload(cfg)
+        assert isinstance(workload, AgenticWorkload)
+        assert workload.n_groups == 10
+        assert workload.group_size == 2
+        real_prompt_lens = {g.prompt_len for g in real_groups}
+        assert all(group.prompt_len in real_prompt_lens for group in workload.groups)
+
+    def test_agentic_fit_source_requires_a_path(self):
+        cfg = OmegaConf.create({"source": "agentic_fit", "trace": {"path": "", "n_groups": 0}})
+        with pytest.raises(ValueError, match="workload.trace.path is required"):
+            build_workload(cfg)
+
 
 class TestWorkloadConfigGroups:
     def test_dapo_trace_group_selects_the_trace_source(self):
@@ -452,3 +541,25 @@ class TestWorkloadConfigGroups:
         with initialize_config_dir(config_dir=config_dir, version_base=None):
             cfg = compose(config_name="simulate", overrides=["workload=agentic_trace"])
         assert cfg.workload.source == "agentic"
+
+    def test_fitted_trace_group_selects_the_fit_source(self):
+        from hydra import compose, initialize_config_dir
+
+        from srl.config import register_configs
+
+        register_configs()
+        config_dir = str(Path(srl.config.__file__).parent / "defaults")
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            cfg = compose(config_name="simulate", overrides=["workload=fitted_trace"])
+        assert cfg.workload.source == "fit"
+
+    def test_agentic_fitted_trace_group_selects_the_agentic_fit_source(self):
+        from hydra import compose, initialize_config_dir
+
+        from srl.config import register_configs
+
+        register_configs()
+        config_dir = str(Path(srl.config.__file__).parent / "defaults")
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            cfg = compose(config_name="simulate", overrides=["workload=agentic_fitted_trace"])
+        assert cfg.workload.source == "agentic_fit"

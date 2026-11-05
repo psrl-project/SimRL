@@ -662,18 +662,35 @@ class TestTheEstimateMatchesTheStep:
     """
 
     @staticmethod
-    def _priced(inst) -> int:
-        """Tokens each path hands the cost model for the current state."""
-        captured: list[int] = []
+    def _priced(inst) -> tuple:
+        """The step arguments each path hands the cost model for the current state."""
+        captured: list[tuple] = []
         inner = inst.cost
 
         class Spy:
             def __getattr__(self, name):
                 return getattr(inner, name)
 
-            def step_time(self, n_tokens, t2, ctxsum, n_reqs=0, prefill_ctx=0.0):
-                captured.append(n_tokens)
-                return inner.step_time(n_tokens, t2, ctxsum, n_reqs, prefill_ctx)
+            def step_time(
+                self,
+                n_tokens,
+                t2,
+                ctxsum,
+                n_reqs=0,
+                prefill_ctx=0.0,
+                prefill_work=0.0,
+                prefill_reqs=0,
+            ):
+                captured.append((n_tokens, prefill_work, prefill_reqs))
+                return inner.step_time(
+                    n_tokens,
+                    t2,
+                    ctxsum,
+                    n_reqs,
+                    prefill_ctx,
+                    prefill_work,
+                    prefill_reqs,
+                )
 
         inst.cost = Spy()
         try:
@@ -686,7 +703,7 @@ class TestTheEstimateMatchesTheStep:
         return captured[0], captured[1]
 
     @pytest.mark.parametrize("kv_blocks", [500, 2000, 31_294])
-    def test_the_twin_prices_the_same_tokens(self, kv_blocks):
+    def test_the_twin_prices_the_same_step(self, kv_blocks):
         """Swept rather than spot-checked: the gates drifted apart silently.
 
         Prefix caching is off because `peek_hit_tokens` deliberately does not
@@ -714,7 +731,7 @@ class TestTheEstimateMatchesTheStep:
             if inst.waiting:
                 twin, real = self._priced(inst)
                 assert twin == real, (
-                    f"twin priced {twin} tokens, the step did {real}, with "
+                    f"twin priced {twin}, the step did {real}, with "
                     f"running={len(inst.running)} waiting={len(inst.waiting)} "
                     f"free={inst.free_blocks()}"
                 )

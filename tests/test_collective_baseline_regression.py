@@ -31,7 +31,7 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[1]
 _TABLES = _REPO / "outputs" / "profile" / "qwen3_8b" / "kernel_tp2" / "kernel"
-_CHECKPOINT = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
+_CHECKPOINT = "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B"
 
 # The tp=2 serial baseline with its prefill `request_count == 1` records replaced by the
 # `num-prompts: 8` re-measurement. The substitution is not cosmetic: the original points

@@ -236,6 +236,7 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
   double t2 = 0;
 
   double prefill_ctx_sum = 0;
+  double prefill_work = 0;
   int prefill_tokens = 0;
   int n_prefill_reqs = 0;
   int admitted_blocks = 0;
@@ -292,6 +293,9 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
     free -= blocks_for(req->prefilled + chunk, block_size_) - have;
     double extent = static_cast<double>(req->prefilled + chunk);
     prefill_ctx_sum += extent;
+    prefill_work +=
+        static_cast<double>(chunk) *
+        (static_cast<double>(req->prefilled) + static_cast<double>(chunk) / 2.0);
     req->prefilled += chunk;
     prefill_tokens += chunk;
     n_prefill_reqs += 1;
@@ -306,7 +310,8 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
   for (const auto& r : running_) ctxsum += r->ctx();
   int n_tokens = n_decode + prefill_tokens;
   int n_reqs = n_d + n_prefill_reqs;
-  double dt = cost_->step_time(n_tokens, t2, ctxsum, n_reqs, prefill_ctx_sum);
+  double dt = cost_->step_time(n_tokens, t2, ctxsum, n_reqs, prefill_ctx_sum,
+                               prefill_work, n_prefill_reqs);
   if (dt <= 0) {
     throw std::runtime_error("Cost model returned non-positive step time.");
   }
@@ -377,6 +382,7 @@ double RolloutInstance::step_time_estimate() const {
   int budget = M_ - n_decode;
   double t2 = 0;
   double prefill_ctx_sum = 0;
+  double prefill_work = 0;
   int prefill_tokens = 0;
   int free = free_blocks();
   // Replay the decode pass's block demand, so the gates below see the pool and the
@@ -432,6 +438,9 @@ double RolloutInstance::step_time_estimate() const {
     effective[key] = eff + chunk;
     double extent = static_cast<double>(eff + chunk);
     prefill_ctx_sum += extent;
+    prefill_work +=
+        static_cast<double>(chunk) *
+        (static_cast<double>(eff) + static_cast<double>(chunk) / 2.0);
     prefill_tokens += chunk;
     n_prefill_reqs += 1;
     t2 += extent * extent;
@@ -442,7 +451,7 @@ double RolloutInstance::step_time_estimate() const {
   for (const auto& r : running_) ctxsum += r->ctx();
   int n_tokens = n_decode + prefill_tokens;
   return cost_->step_time(n_tokens, t2, ctxsum, n_d + n_prefill_reqs,
-                          prefill_ctx_sum);
+                          prefill_ctx_sum, prefill_work, n_prefill_reqs);
 }
 
 EngineEvent RolloutInstance::iteration_event(int version) {

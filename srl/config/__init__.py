@@ -22,7 +22,9 @@ from .policies import (
 )
 from .schema import (
     AdmissionControlConfig,
+    AgenticFitConfig,
     DistributionConfig,
+    FitConfig,
     JobConfig,
     JointTraceConfig,
     ParallelismConfig,
@@ -37,9 +39,11 @@ from .schema import (
 
 __all__ = [
     "AdmissionControlConfig",
+    "AgenticFitConfig",
     "ArealPolicyConfig",
     "DistributionConfig",
     "DressagePolicyConfig",
+    "FitConfig",
     "JobConfig",
     "JointTraceConfig",
     "NeMoRLPolicyConfig",

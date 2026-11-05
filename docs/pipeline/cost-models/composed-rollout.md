@@ -38,6 +38,7 @@ rollout_cost:
   utility_surface: pchip
   decode_integration_stride: 1024
   saturation_step_threshold: 4611686018427387904
+  prefill_attention: chunk_work
 ```
 
 | field | meaning |
@@ -50,6 +51,7 @@ rollout_cost:
 | `utility_surface` | `pchip` (default) or `shepard`. |
 | `decode_integration_stride` | Steps between lattice nodes in the decode segment integrator. |
 | `saturation_step_threshold` | Per-request KV depth at which the closed-form decode advance is enabled. The default disables it. See below. |
+| `prefill_attention` | `chunk_work` (default) or `mean_extent`. Selects how the prefilling set becomes one context-attention query. Every fitted rollout model takes the same switch. See "Prefill attention pricing". |
 
 `kernel_table_root`, `gpu` and `model_path` are required. The example script wires this from
 `ROLLOUT_MODEL=composed`, `KERNEL_ROOT`, `GPU` and `MODEL_PATH`.
@@ -80,10 +82,10 @@ step = sum over projections   (layers * gemm latency)              # plus the lo
   - for decode: `batch_size = request_count`, `step = ctxsum / request_count`.
   - for a mixed step: both terms, summed.
 - **Mean-extent rule.** `sum_l2` is the sum of squared attention extents and `prefill_ctx` their
-  plain sum, so the prefilling set's weighted mean extent is `sum_l2 / prefill_ctx` and its count
-  is `prefill_ctx^2 / sum_l2`. When `prefill_ctx` is zero the caller did not separate the two and
-  `n_tokens` stands in. Dividing `n_tokens` by `request_count` instead would count decoders as
-  prompt requests and price one long chunk as many tiny prompts.
+  plain sum, so under `prefill_attention: mean_extent` the prefilling set's weighted mean extent is
+  `sum_l2 / prefill_ctx` and its count is `prefill_ctx^2 / sum_l2`. When `prefill_ctx` is zero the
+  caller did not separate the two and `n_tokens` stands in. Dividing `n_tokens` by `request_count`
+  instead would count decoders as prompt requests and price one long chunk as many tiny prompts.
 - **Collectives.** At `tp > 1`, `ModelOps.comm_queries` adds two all-reduces per layer, after the
   attention output projection and after the MLP down projection, with the message sized
   `tokens * hidden * dtype bytes`. They are priced from the `vllm` table, which times vLLM's own
@@ -110,6 +112,40 @@ double-count it. The table exists for `ComposedTraining`, which runs without CUD
 therefore pays the cost genuinely. A test pins the omission, and the fuzzier argument for it is
 that adding the term has been observed to move every phase's error and every median ratio away
 from 1 rather than toward it. Re-measure before wiring it in.
+
+### Prefill attention pricing
+
+The kernel table holds context attention at uniform `(batch_size, seq_len)`, so a batch of
+unequal prompts must be reduced to one shape. `prefill_attention` selects the reduction.
+
+- `mean_extent` prices the weighted mean extent over the equivalent request count. It is exact when
+  every prefilling request has the same extent and no key comes from the cache.
+- `chunk_work` (default) prices the causal work the chunks actually perform. Each request contributes
+  `chunk * (prefilled + chunk / 2)`, where `prefilled` counts both tokens written in an earlier
+  step and tokens served by the prefix cache. The step keeps its real prefilling request count
+  `B` and queries the length `L = sqrt(2 * W / B)` whose triangle over `B` requests carries the
+  same work `W`.
+
+`chunk_work` removes two biases of `mean_extent`. A cached prefix is not computed, so charging its causal
+triangle overstates a resume that computes a short chunk on a long prefix. And attention work is
+convex in length, so one mean-length request understates a batch of unequal prompts.
+
+Neither reduction can express a skewed length distribution. One long chunk beside many short ones
+is priced as a uniform batch carrying the same total work. Measuring a skewed mixed batch directly
+is the remaining fix and is not implemented.
+
+On a real vLLM server, a prompt whose first `P` tokens are served by the prefix cache and whose
+`C` new tokens are computed is the discriminating case: across eight `(P, C)` cases the mean
+absolute hit/cold ratio error is 65% under `mean_extent` and 3.5% under `chunk_work` at batch 1, and 61%
+against 0.9% at batch 4. Reproduce with `examples/analysis/vllm_prefix_bench.py` and
+`score_prefill_prefix.py`. The figures are on {doc}`/reference/validation`.
+
+The Python and C++ engines accumulate the work term identically, so a simulation gives the same
+answer on either backend.
+
+```bash
+srl rollout_cost=composed rollout_cost.prefill_attention=chunk_work ...
+```
 
 ## Decode segments and the lattice integrator
 

@@ -1,0 +1,55 @@
+# FSDP2 training-cost profile for Qwen3.5-4B, at the mesh the SWE-gym run trains on.
+#
+# The real run (`psrl/examples/mini_swe/fsdp_qwen_4b_swe_gym.sh`) trains on one
+# 8-GPU node with `fsdp_size=8` and Ulysses `sequence_parallel=4`, gradient
+# checkpointing on, and optimizer offload on. Those four choices are the cell this
+# artifact must answer for.
+#
+# `optimizer_offload: [true]` rather than [false]: the selector keys cells, and a
+# cell profiled at false cannot answer a query at true. The Qwen3-8B sweep pinned
+# false and never covered the offloaded configuration.
+#
+# `sequence_lengths` reaches 16384 because the run's packed microbatch budget is
+# 32048 tokens per rank; 32768 is included to find the OOM ceiling that the memory
+# fit uses as a one-sided constraint. OOM candidates are data, not failures.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 8
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_4b/fsdp
+
+training:
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  max_steps: 12
+  warmup_steps: 4
+  attn_implementation: flash_attention_2
+
+profiling:
+  allow_incomplete: false
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  world_size: 8
+  # The run's mesh, and only it: a cell is a measurement of one mesh.
+  shard_sizes: [8]
+  # Two microbatch counts are the minimum that keeps the latency design full rank.
+  num_microbatches: [1, 2, 4]
+  n_seqs_per_rank: [1, 2, 4]
+  sequence_lengths: [2048, 8192, 16384, 32768]
+  # 1 proves the wrapper costs nothing when disabled; 4 is the deployment's degree.
+  sequence_parallel: [1, 4]
+  gradient_checkpointing: [true]
+  optimizer_offload: [true]
+  reshard_after_forward: [true]

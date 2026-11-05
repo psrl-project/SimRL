@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import tempfile
 
+import pytest
+
 from srl.component.agent import PendingToolCall
 from srl.cost.rollout import UnifiedRoofline
 from srl.cost.training import FixedTrainingLatency, FixedTrainingMemory, TrainingCostModel
@@ -134,3 +136,103 @@ def test_a_tool_return_coinciding_with_another_instances_event_is_consistent():
     cpp = run("cpp")
     assert sorted(r.generated for r in native.consumed) == sorted(r.generated for r in cpp.consumed)
     assert native.sim_time == cpp.sim_time
+
+
+def test_park_and_resume_events_are_written_when_the_knob_is_on():
+    traj = AgenticTrajectory(
+        first_gen_len=40,
+        turns=(
+            ToolTurn(tool_tokens=8, tool_latency=1.0, next_gen_len=30),
+            ToolTurn(tool_tokens=5, tool_latency=0.5, next_gen_len=20),
+        ),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        store = JsonlStore(tmp, overwrite=True, exclude=("instance", "rollout_step"))
+        sim = _agentic_sim([traj], store=store, log_agent_turns=True)
+        sim.run()
+        store.close()
+        rows = list(JsonlStore(tmp).iter("request"))
+    events = [row["event"] for row in rows]
+    assert events.count("park") == 2, "one park per tool call in the plan"
+    assert events.count("resume") == 2
+    parks = [row["t"] for row in rows if row["event"] == "park"]
+    resumes = [row["t"] for row in rows if row["event"] == "resume"]
+    assert parks == sorted(parks) and resumes == sorted(resumes)
+    assert all(resume > park for park, resume in zip(parks, resumes))
+
+
+def test_park_and_resume_events_are_absent_by_default():
+    traj = AgenticTrajectory(
+        first_gen_len=40, turns=(ToolTurn(tool_tokens=8, tool_latency=1.0, next_gen_len=30),)
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        store = JsonlStore(tmp, overwrite=True, exclude=("instance", "rollout_step"))
+        sim = _agentic_sim([traj], store=store)
+        sim.run()
+        store.close()
+        events = [row["event"] for row in JsonlStore(tmp).iter("request")]
+    assert "park" not in events and "resume" not in events
+
+
+def _max_concurrent_admissions(rows):
+    """Largest number of admissions outstanding at one instant.
+
+    Completions sort before admissions at the same timestamp: a slot freed and
+    reused by the same event must not look like two residents.
+    """
+    events = [row for row in rows if row["event"] in ("admit", "complete")]
+    events.sort(key=lambda row: (row["t"], 0 if row["event"] == "complete" else 1))
+    live = peak = 0
+    for row in events:
+        live += 1 if row["event"] == "admit" else -1
+        peak = max(peak, live)
+    return peak
+
+
+class TestActiveTrajectoryCap:
+    """The docker / agent-worker slot pool, `max_active_trajectories`."""
+
+    def test_cap_holds_a_group_until_a_slot_frees(self):
+        traj = AgenticTrajectory(
+            first_gen_len=10,
+            turns=(ToolTurn(tool_tokens=2, tool_latency=1.0, next_gen_len=5),),
+        )
+        groups = [
+            AgenticGroup(group_id=i, prompt_len=32, trajectories=(traj, traj)) for i in range(2)
+        ]
+        workload = AgenticWorkload.from_groups(groups)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JsonlStore(tmp, overwrite=True, exclude=("instance", "rollout_step"))
+            cfg = SimConfig(
+                batch_size=2,
+                group_size=2,
+                n_versions=1,
+                agentic_workload=workload,
+                workload=GroupedWorkload.from_lengths([32], [1]),
+                ingress_window_groups=2,
+                kv_blocks=1000,
+                token_budget=1024,
+                n_instances=1,
+                max_active_trajectories=2,
+            )
+            sim = Simulator(
+                rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
+                training_cost=TrainingCostModel(
+                    FixedTrainingLatency(0.1), FixedTrainingMemory(0)
+                ),
+                policy=VerlPolicy(staleness_threshold=2.0),
+                cfg=cfg,
+                backend="native",
+                store=store,
+            )
+            result = sim.run()
+            store.close()
+            rows = list(JsonlStore(tmp).iter("request"))
+
+        assert len(result.consumed) == 4, "the held group must still be trained, only later"
+        assert _max_concurrent_admissions(rows) == 2
+
+    def test_cap_below_one_group_is_refused(self):
+        traj = AgenticTrajectory(first_gen_len=10, turns=())
+        with pytest.raises(ValueError, match="admits no complete group"):
+            _agentic_sim([traj, traj], max_active_trajectories=1)

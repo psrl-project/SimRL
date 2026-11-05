@@ -23,7 +23,10 @@ schedule: fsdp
 # tokens. Measured spread between the extremes is 1.17x to 4.34x with the fill ratio.
 batching_mode: pad_to_max
 
-# Token budget per rank for the token_budget mode. verl's DAPO scripts use 10240.
+# Token budget per rank for the token_budget mode: the rank's *global* count, before
+# Ulysses slices each sequence. verl packs at `ppo_max_token_len_per_gpu * sp`
+# (`workers/engine/utils.py`), so pass that product; verl's DAPO scripts use 10240.
+# `parallelism.dp` is the mesh world size, and the data replicas are `dp / sp`.
 max_tokens_per_rank: null
 
 # Activation checkpoint policy. Must match a profiled discrete cell.
@@ -47,6 +50,12 @@ replicate_size: null
 # Discrete cell selectors. Must match a profiled cell.
 optimizer_offload: false
 reshard_after_forward: true
+
+# Ulysses sequence-parallel degree of the profiled cell. A Ulysses degree changes
+# the attention all-to-all and the gathered logit tensor, and the fitted form never
+# sees it, so it is a cell selector rather than an interpolated feature. 1 is plain
+# FSDP with no sequence parallelism.
+sequence_parallel: 1
 
 # Feature names for which out-of-domain queries are permitted instead of rejected.
 # Empty (the default) means strict: any query outside the fitted range raises immediately.
