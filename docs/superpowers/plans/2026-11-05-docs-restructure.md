@@ -1202,6 +1202,10 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
 - `docs/development/architecture.md:28-30` 把 telemetry 流说成模拟器与 Analyze 之间唯一的接缝。forecast
   读的是活的 runtime，不是日志，这一句要收窄。
 - `docs/development/docs.md` 的 site layout 描述里还写着 "The four stages"，改成五个。
+- `docs/index.md:11-14` 的 hero 说 "replay any configuration on CPU ... without a GPU"，但 KV 容量探测
+  在缓存未命中时会起一个真的 vLLM。补一句限定，和正文那句一致。
+- `docs/pipeline/simulation/domain-gates.md:48` 把 `profiled_dp` 列为会被检查的特征，而
+  `training_cost/hydraulis.yaml:74-76` 说没有任何地方拿查询去比它。
 - `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
   与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
 - `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
