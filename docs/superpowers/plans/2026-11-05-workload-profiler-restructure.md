@@ -1988,6 +1988,7 @@ git commit -m "refactor(profiler): colocate each search space with its adapter"
 **Files:**
 - Modify: `.claude/codebase-map.md`
 - Modify: `docs/development/architecture.md`
+- Modify: `docs/development/adapters-and-cost-models.md`
 - Modify: `docs/pipeline/workload/index.md`
 - Modify: `docs/pipeline/workload/trace-collection.md`
 - Modify: `docs/development/testing.md`
@@ -1998,12 +1999,23 @@ git commit -m "refactor(profiler): colocate each search space with its adapter"
 - Modify: `srl/workload/agentic/source.py`
 - Modify: `srl/workload/agentic/fit.py`
 - Modify: `examples/workload/collect_joint_trace.sh`
+- Modify: `tests/conftest.py`
 
 **Interfaces:**
 - Consumes: every previous task.
-- Produces: documentation that matches the new tree, and a full green verification.
+- Produces: documentation that matches the new tree, and a full verification.
 
-- [ ] **Step 1: Update the codebase map**
+- [ ] **Step 1: Remove the stale psrl stub**
+
+The real `psrl.workers.ps.staleness` module is installed. `tests/conftest.py` unconditionally
+shadows it with hand-built stub classes, which leaves six test files unable to collect and
+fails 15 e2e tests. Replace the whole file with:
+
+```python
+"""Shared test fixtures."""
+```
+
+- [ ] **Step 2: Update the codebase map**
 
 In `.claude/codebase-map.md`, update the workload tree and the profiler tree:
 
@@ -2014,11 +2026,23 @@ In `.claude/codebase-map.md`, update the workload tree and the profiler tree:
 - `profiler/adapters/vllm/` gains `prefix_cache/`.
 - The `srl/` tree gains `_vllm_server.py`.
 
-- [ ] **Step 2: Update the architecture and workload docs**
+Also retarget these stale lines:
 
-In `docs/development/architecture.md`, update the multi-turn agentic section's paths:
-`srl/workload/agentic.py` stays the package path, but `agentic_fit` becomes
-`srl/workload/agentic/fit.py`, and the trace I/O lives in `srl/workload/agentic/trace.py`.
+- `:205-206`, `:474`: the agentic search-space and profiler references.
+- `:257-258`, `:432`, `:459-460`: replace the old `inference` and `sharding` names with
+  `collect.vllm` and `collect.sharding`, change the `workload.agentic_fit` dependency to
+  `workload.agentic.fit`/`workload.fit_core`, and add `_vllm_server.py` to the dependency
+  order.
+
+- [ ] **Step 3: Update the architecture and workload docs**
+
+In `docs/development/architecture.md`, update the multi-turn agentic section's paths
+(`:77-78` and the section body): `srl/workload/agentic.py` stays the package path, but
+`agentic_fit` becomes `srl/workload/agentic/fit.py`, and the trace I/O lives in
+`srl/workload/agentic/trace.py`.
+
+In `docs/development/adapters-and-cost-models.md:27-28`, replace the old
+`srl.profiler.search_space` references with the two adapter-local paths.
 
 In `docs/pipeline/workload/index.md`, replace the sentence that names
 `srl.workload.agentic_trace.parse_batch_rollout` with
@@ -2033,8 +2057,7 @@ Fix the stale path references left by the moves:
 - `srl/workload/fit.py:29`: point the agentic-trace reference at
   `srl/workload/agentic/source.py`.
 - `srl/simulator/config.py:276`: same retarget.
-- `srl/config/schema.py:133`: same retarget. Stage only this file's docstring hunk and do
-  not include the unrelated uncommitted edits another session may have in it.
+- `srl/config/schema.py:133`: same retarget.
 - `srl/config/defaults/workload/agentic_trace.yaml:3`: replace
   `srl.workload.agentic_trace.parse_batch_rollout` with
   `srl.workload.agentic.collect.parse_batch_rollout`.
@@ -2044,35 +2067,52 @@ Fix the stale path references left by the moves:
   where the text refers to the single-turn module.
 - `examples/workload/collect_joint_trace.sh:67`: replace `_VLLMServer._command` with
   `VLLMServer._command`.
-- `.claude/codebase-map.md:257-258`, `:432`, and `:459-460`: replace the old `inference` and
-  `sharding` names with `collect.vllm` and `collect.sharding`, change the
-  `workload.agentic_fit` dependency to `workload.agentic.fit`/`workload.fit_core`, and add
-  `_vllm_server.py` to the dependency order.
 
-- [ ] **Step 3: Update the testing doc**
+- [ ] **Step 4: Update the testing doc**
 
 In `docs/development/testing.md`, change the final table row from
 `test_workload_*`, `test_prefix_probe.py` to `test_workload_*`, `test_prefix_cache.py`,
 and add `test_profiler_import_boundaries.py` to the row that covers import boundaries.
 Also update the sentence that names `srl/workload/prefix_probe_run.py` if it appears.
 
-- [ ] **Step 4: Run the full suite**
+- [ ] **Step 5: Run the full suite**
 
 ```bash
 pytest -q
 ```
 
-Expected: all passed.
+Expected: all passed. If `tests/test_training_cost.py::test_fitted_training_cost_integrates_with_simulator`
+still fails with a simulator livelock, confirm it fails identically on a clean export of the
+branch's base commit (`dcf1874`). Record it as a pre-existing failure in the report, not a
+regression from this refactor.
 
-- [ ] **Step 5: Run ruff**
+- [ ] **Step 6: Run ruff on every changed path**
 
 ```bash
-ruff check .
+ruff check \
+  srl/workload/stats.py srl/workload/trace_io.py srl/workload/sequence.py \
+  srl/workload/fit_core.py srl/workload/trace.py srl/workload/grouped.py \
+  srl/workload/agentic srl/workload/collect srl/workload/fit.py \
+  srl/_vllm_server.py srl/profiler/adapters/vllm/prefix_cache \
+  srl/profiler/adapters/fsdp/search_space.py srl/profiler/adapters/megatron/search_space.py \
+  srl/profiler/__init__.py srl/profiler/adapters/fsdp/__init__.py \
+  srl/profiler/adapters/megatron/__init__.py srl/cli/main.py srl/cli/workload.py \
+  srl/cli/profile.py srl/simulator/config.py srl/config/schema.py \
+  tests/test_workload_stats.py tests/test_workload_trace_io.py \
+  tests/test_workload_sequence.py tests/test_workload_fit_core.py \
+  tests/test_workload_group_driver.py tests/test_workload_group_collection.py \
+  tests/test_workload_sharding.py tests/test_prefix_cache.py \
+  tests/test_kv_scenarios.py tests/test_workload_agentic_fit.py \
+  tests/test_workload_agentic_trace.py tests/test_profiler_import_boundaries.py \
+  tests/test_fsdp_prepare.py tests/test_fsdp_collect.py tests/test_fsdp_search_space.py \
+  tests/test_hf_model.py tests/test_megatron_launch.py tests/test_profile_adapters.py \
+  tests/test_profiling_cli.py
 ```
 
-Expected: no errors.
+Expected: `All checks passed`. Repo-wide `ruff check .` has pre-existing errors in unrelated
+files, so the gate is the changed paths, not the whole tree.
 
-- [ ] **Step 6: Run the import smoke tests**
+- [ ] **Step 7: Run the import smoke tests**
 
 ```bash
 python -c "import srl.workload, srl.workload.agentic"
@@ -2084,7 +2124,7 @@ python -m srl.profiler.adapters.vllm.prefix_cache.probe --help
 
 Expected: every command exits 0.
 
-- [ ] **Step 7: Run the Hydra composition smoke tests**
+- [ ] **Step 8: Run the Hydra composition smoke tests**
 
 ```bash
 srl --cfg job workload=agentic_trace >/dev/null
@@ -2094,15 +2134,16 @@ srl --cfg job workload=agentic_fitted_trace >/dev/null
 
 Expected: every command exits 0.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add .claude/codebase-map.md docs/development/architecture.md \
+    docs/development/adapters-and-cost-models.md \
     docs/pipeline/workload/index.md docs/pipeline/workload/trace-collection.md \
     docs/development/testing.md srl/workload/fit.py srl/simulator/config.py \
     srl/config/schema.py srl/config/defaults/workload/agentic_trace.yaml \
     srl/workload/agentic/source.py srl/workload/agentic/fit.py \
-    examples/workload/collect_joint_trace.sh
+    examples/workload/collect_joint_trace.sh tests/conftest.py
 git commit -m "docs: update workload and profiler paths after the restructure"
 ```
 
