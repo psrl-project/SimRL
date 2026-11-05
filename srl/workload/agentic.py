@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .sequence import GroupedSequence
 from .trace_io import iter_trace_records, write_jsonl_trace
 
 
@@ -60,29 +61,12 @@ class AgenticWorkload:
     """An ordered, cycling sequence of agentic trajectories grouped by shared prompt."""
 
     def __init__(self, groups: list[AgenticGroup]):
-        if not groups:
-            raise ValueError("An agentic workload needs at least one group.")
-        group_size = len(groups[0].trajectories)
-        if group_size == 0:
-            raise ValueError(
-                f"Every group must hold the same number of trajectories, expected {group_size}."
-            )
-        if any(len(group.trajectories) != group_size for group in groups):
-            offending = next(
-                len(g.trajectories) for g in groups if len(g.trajectories) != group_size
-            )
-            raise ValueError(
-                f"Every group must hold the same number of trajectories, expected {group_size}, "
-                f"got {offending}."
-            )
-        self.groups = groups
-        # Flatten once so `request()` is a list index rather than a scan, and so
-        # wraparound is modulo the whole group-ordered sequence.
-        self._requests: list[tuple[int, int, AgenticTrajectory]] = [
-            (group.group_id, group.prompt_len, trajectory)
-            for group in groups
-            for trajectory in group.trajectories
-        ]
+        self._sequence = GroupedSequence(
+            groups,
+            payload_attr="trajectories",
+            unit_noun="trajectories",
+            owner_label="An agentic workload",
+        )
 
     @classmethod
     def from_groups(cls, groups: list[AgenticGroup]) -> "AgenticWorkload":
@@ -112,21 +96,25 @@ class AgenticWorkload:
         return cls(read_agentic_trace(path, n_groups=n_groups))
 
     @property
+    def groups(self) -> list[AgenticGroup]:
+        return self._sequence.groups
+
+    @property
     def n_groups(self) -> int:
-        return len(self.groups)
+        return self._sequence.n_groups
 
     @property
     def n_requests(self) -> int:
-        return len(self._requests)
+        return self._sequence.n_requests
 
     @property
     def group_size(self) -> int:
-        return len(self.groups[0].trajectories)
+        return self._sequence.group_size
 
     @property
     def mean_prompt_len(self) -> float:
         """Mean prompt length per request, so larger groups weigh more."""
-        return sum(prompt_len for _, prompt_len, _ in self._requests) / len(self._requests)
+        return self._sequence.mean_prompt_len
 
     def request(self, index: int) -> tuple[int, int, AgenticTrajectory]:
         """
@@ -142,7 +130,7 @@ class AgenticWorkload:
             tuple[int, int, AgenticTrajectory]: The group id, the prompt
             length, and the trajectory's turn plan.
         """
-        return self._requests[index % len(self._requests)]
+        return self._sequence.request(index)
 
 
 def turn_to_dict(turn: ToolTurn) -> dict[str, Any]:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .sequence import GroupedSequence
 from .trace import RequestGroup, read_group_trace
 
 
@@ -18,27 +19,12 @@ class GroupedWorkload:
     """An ordered, cycling sequence of requests grouped by shared prompt."""
 
     def __init__(self, groups: list[RequestGroup]):
-        if not groups:
-            raise ValueError("A grouped workload needs at least one group.")
-        group_size = len(groups[0].output_lens)
-        if group_size == 0:
-            raise ValueError(
-                f"Every group must hold the same number of responses, expected {group_size}."
-            )
-        if any(len(group.output_lens) != group_size for group in groups):
-            offending = next(len(g.output_lens) for g in groups if len(g.output_lens) != group_size)
-            raise ValueError(
-                f"Every group must hold the same number of responses, expected {group_size}, "
-                f"got {offending}."
-            )
-        self.groups = groups
-        # Flatten once so `request()` is a list index rather than a scan, and so
-        # wraparound is modulo the whole group-ordered sequence.
-        self._requests: list[tuple[int, int, int]] = [
-            (group.group_id, group.prompt_len, output_len)
-            for group in groups
-            for output_len in group.output_lens
-        ]
+        self._sequence = GroupedSequence(
+            groups,
+            payload_attr="output_lens",
+            unit_noun="responses",
+            owner_label="A grouped workload",
+        )
 
     @classmethod
     def from_groups(cls, groups: list[RequestGroup]) -> "GroupedWorkload":
@@ -103,21 +89,25 @@ class GroupedWorkload:
         return cls(read_group_trace(path, n_groups=n_groups))
 
     @property
+    def groups(self) -> list[RequestGroup]:
+        return self._sequence.groups
+
+    @property
     def n_groups(self) -> int:
-        return len(self.groups)
+        return self._sequence.n_groups
 
     @property
     def n_requests(self) -> int:
-        return len(self._requests)
+        return self._sequence.n_requests
 
     @property
     def group_size(self) -> int:
-        return len(self.groups[0].output_lens)
+        return self._sequence.group_size
 
     @property
     def mean_prompt_len(self) -> float:
         """Mean prompt length per request, so larger groups weigh more."""
-        return sum(prompt_len for _, prompt_len, _ in self._requests) / len(self._requests)
+        return self._sequence.mean_prompt_len
 
     def request(self, index: int) -> tuple[int, int, int]:
         """
@@ -132,4 +122,4 @@ class GroupedWorkload:
         Returns:
             tuple[int, int, int]: The group id and the paired lengths.
         """
-        return self._requests[index % len(self._requests)]
+        return self._sequence.request(index)
