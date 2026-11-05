@@ -636,7 +636,8 @@ git commit -m "docs(figures): redraw the replay frames from the vendored traces"
 - Create: `docs/pipeline/simulation/how-it-works/index.md`
 - Modify: `docs/pipeline/simulation/index.md`（toctree 增加 `how-it-works/index`，并入事件循环的两条细节）
 - Modify: `docs/development/architecture.md`（删掉 `## The event loop` 与
-  `### Three kinds of component share the event queue` 两节）
+  `### Three kinds of component share the event queue` 两节，并把开头的 "three stages" 与
+  `## The three layers` 标题改成四层，否则和 Task 2 换上的四层图对不上）
 
 **Interfaces:**
 - Produces: `how-it-works/index.md` 的 toctree 目前只含自身，后续四个页面各自追加。
@@ -985,7 +986,7 @@ git commit -m "docs(analyze): document diagnosis and forecast"
 标题 `# Overview`。结构：
 
 1. 一段定位：SimRL 在 CPU 上回放一次异步 RL 训练，回答"这个配置会怎样"。
-2. 四层图 `/_static/img/simrl-architecture-plain.png`。
+2. 四层图 `/_static/img/simrl-layers.png`。
 3. 四段，每段一句 Goal 加一句它不做什么：
    - Profile：`A few cheap measurements, taken once, so we can predict large runs we never
      execute.` 它不建模。
@@ -1014,8 +1015,8 @@ git commit -m "docs(analyze): document diagnosis and forecast"
 
 - [ ] **Step 4: 改 `docs/index.md`**
 
-`Architecture` 一节换成四层图 `/_static/img/simrl-architecture-plain.png`（图不变，但正文
-从三段改成四层），并加一句指向 `{doc}`/getting-started/overview``。
+`Architecture` 一节换成四层图（路径已在 Task 2 改成 `/_static/img/simrl-layers.png`），
+正文从三段改成四层，并加一句指向 `{doc}`/getting-started/overview``。
 
 - [ ] **Step 5: 接进 toctree 并构建**
 
