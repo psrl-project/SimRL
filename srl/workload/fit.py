@@ -39,105 +39,22 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeAlias
+from typing import Any
 
 import numpy as np
 
+from .fit_core import (
+    AxisMode,
+    ContinuousFit,
+    capped_fraction,
+    fit_continuous_family,
+    round_length,
+    sample_continuous_family,
+)
 from .trace import RequestGroup, group_from_dict, group_to_dict
-
-AxisMode: TypeAlias = Literal["exact", "fit"]
 
 _KIND = "workload_fit"
 _ARTIFACT_VERSION = "1.0"
-_SKEW_THRESHOLD = 0.5  # Bulmer's rule of thumb magnitude for "skewed."
-
-
-@dataclass(frozen=True)
-class _ContinuousFit:
-    """One fitted 1-D continuous family: lognormal (possibly reflected) or normal.
-
-    A lognormal cannot fit data that includes non-positive values, so whenever
-    `family == "lognormal"`, the data was first mapped onto a strictly positive series `y` by
-    one affine transform, and the lognormal was fit to `y`, not to the original values:
-
-        y = anchor - values   if reflected else   values - anchor
-
-    `anchor` and `reflected` together record that transform so `sample()` can invert it exactly.
-    For a `family == "normal"` fit, `anchor` is unused (always 0.0) and `reflected` is always
-    False: no transform was needed.
-    """
-
-    family: Literal["lognormal", "normal"]
-    params: tuple[float, float]  # lognormal: (shape, scale), loc fixed at 0. normal: (mu, sigma).
-    anchor: float
-    reflected: bool
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "family": self.family,
-            "params": [float(p) for p in self.params],
-            "anchor": float(self.anchor),
-            "reflected": bool(self.reflected),
-        }
-
-    @classmethod
-    def from_dict(cls, value: dict[str, Any]) -> "_ContinuousFit":
-        return cls(
-            family=value["family"],
-            params=(float(value["params"][0]), float(value["params"][1])),
-            anchor=float(value["anchor"]),
-            reflected=bool(value["reflected"]),
-        )
-
-
-def _fit_continuous_family(values: np.ndarray) -> _ContinuousFit:
-    """
-    Select and fit one of {lognormal, reflected lognormal, normal} by skewness.
-
-    `values` may be signed (pooled log-residuals, centered near zero) or strictly positive
-    (prompt lengths); see `_ContinuousFit` for how a signed series is made positive before a
-    lognormal fit. A near-zero-variance `values` (e.g. every residual is exactly 0, which
-    happens when `group_size == 1`) makes `scipy.stats.skew` return `nan`; both comparisons
-    below are then False, so this naturally and correctly falls through to the normal branch,
-    which fits `(mu, sigma=0)` and samples the constant exactly.
-
-    Args:
-        values (np.ndarray): A 1-D sample with at least one element.
-
-    Returns:
-        _ContinuousFit: the selected family and its parameters.
-    """
-    # Deferred because only workload.source=fit needs scipy, and every other workload source
-    # should not pay its import via srl.cli.main's unconditional `from ..workload.fit import ...`.
-    from scipy import stats  # noqa: PLC0415
-
-    values = np.asarray(values, dtype=np.float64)
-    skewness = float(stats.skew(values))
-    if skewness < -_SKEW_THRESHOLD:
-        anchor = float(np.max(values)) + 1.0
-        y = anchor - values
-        shape, _loc, scale = stats.lognorm.fit(y, floc=0)
-        return _ContinuousFit(family="lognormal", params=(float(shape), float(scale)), anchor=anchor, reflected=True)
-    if skewness > _SKEW_THRESHOLD:
-        anchor = min(0.0, float(np.min(values)) - 1.0)
-        y = values - anchor
-        shape, _loc, scale = stats.lognorm.fit(y, floc=0)
-        return _ContinuousFit(family="lognormal", params=(float(shape), float(scale)), anchor=anchor, reflected=False)
-    mu, sigma = stats.norm.fit(values)
-    return _ContinuousFit(family="normal", params=(float(mu), float(sigma)), anchor=0.0, reflected=False)
-
-
-def _sample_continuous_family(fit: _ContinuousFit, n: int, rng: np.random.Generator) -> np.ndarray:
-    """Draw `n` samples from a `_ContinuousFit`, inverting its fit-time transform."""
-    # Deferred: see _fit_continuous_family.
-    from scipy import stats  # noqa: PLC0415
-
-    if fit.family == "normal":
-        mu, sigma = fit.params
-        return stats.norm.rvs(loc=mu, scale=sigma, size=n, random_state=rng)
-    shape, scale = fit.params
-    y = stats.lognorm.rvs(shape, loc=0, scale=scale, size=n, random_state=rng)
-    return (fit.anchor - y) if fit.reflected else (y + fit.anchor)
 
 
 def _group_center(output_lens: tuple[int, ...]) -> float:
@@ -145,23 +62,8 @@ def _group_center(output_lens: tuple[int, ...]) -> float:
     return float(np.mean(np.log(np.asarray(output_lens, dtype=np.float64))))
 
 
-def _capped_fraction(lengths: list[int], max_output_tokens: int) -> float:
-    """Fraction of `lengths` at or above `max_output_tokens` (`p_cap`)."""
-    lengths = list(lengths)
-    if not lengths:
-        raise ValueError("_capped_fraction needs at least one length.")
-    return sum(1 for value in lengths if value >= max_output_tokens) / len(lengths)
-
-
-def _round_len(value: float, *, cap: int | None = None) -> int:
-    """Round a continuous length to a valid positive integer token count."""
-    rounded = max(1, int(round(value)))
-    if cap is not None:
-        rounded = min(cap, rounded)
-    return rounded
-
-
 def _validate_groups(groups: list[RequestGroup]) -> int:
+
     """Check non-empty, uniform group_size; return that group_size."""
     if not groups:
         raise ValueError("WorkloadFit needs at least one real group.")
@@ -190,12 +92,12 @@ class WorkloadFit:
     group_size: int
     max_output_tokens: int
     real_groups: tuple[RequestGroup, ...]
-    prompt_family: _ContinuousFit | None
+    prompt_family: ContinuousFit | None
     regression_a: float | None
     regression_b: float | None
     regression_sigma: float | None
     p_cap: float | None
-    residual_family: _ContinuousFit | None
+    residual_family: ContinuousFit | None
 
     def __post_init__(self) -> None:
         if self.prompt_mode not in ("exact", "fit"):
@@ -260,7 +162,7 @@ class WorkloadFit:
             raise ValueError(f"max_output_tokens must be positive, got {max_output_tokens!r}.")
         group_size = _validate_groups(groups)
 
-        prompt_family: _ContinuousFit | None = None
+        prompt_family: ContinuousFit | None = None
         regression_a = regression_b = regression_sigma = None
         if prompt_mode == "fit":
             if len(groups) < 2:
@@ -269,7 +171,7 @@ class WorkloadFit:
                     f"distribution and a prompt-to-center regression, got {len(groups)}."
                 )
             prompt_lengths = np.asarray([g.prompt_len for g in groups], dtype=np.float64)
-            prompt_family = _fit_continuous_family(prompt_lengths)
+            prompt_family = fit_continuous_family(prompt_lengths)
             log_prompt = np.log(prompt_lengths)
             centers = np.asarray([_group_center(g.output_lens) for g in groups], dtype=np.float64)
             slope, intercept = np.polyfit(log_prompt, centers, deg=1)
@@ -279,10 +181,10 @@ class WorkloadFit:
             regression_sigma = float(np.sqrt(np.mean((centers - predicted) ** 2)))
 
         p_cap: float | None = None
-        residual_family: _ContinuousFit | None = None
+        residual_family: ContinuousFit | None = None
         if group_mode == "fit":
             all_lengths = [length for g in groups for length in g.output_lens]
-            p_cap = _capped_fraction(all_lengths, max_output_tokens)
+            p_cap = capped_fraction(all_lengths, max_output_tokens)
             pooled_residuals = [
                 math.log(length) - _group_center(g.output_lens)
                 for g in groups
@@ -294,7 +196,7 @@ class WorkloadFit:
                     "group_mode='fit' needs at least one non-capped response to fit the "
                     f"residual distribution, but every response met max_output_tokens={max_output_tokens}."
                 )
-            residual_family = _fit_continuous_family(np.asarray(pooled_residuals, dtype=np.float64))
+            residual_family = fit_continuous_family(np.asarray(pooled_residuals, dtype=np.float64))
 
         return cls(
             prompt_mode=prompt_mode,
@@ -364,16 +266,16 @@ class WorkloadFit:
 
     def _sample_fit_exact(self, n_groups: int, rng: np.random.Generator) -> list[RequestGroup]:
         """Combo 3: fit the prompt and its center; borrow a random real group's shape."""
-        prompt_lengths = _sample_continuous_family(self.prompt_family, n_groups, rng)
+        prompt_lengths = sample_continuous_family(self.prompt_family, n_groups, rng)
         donor_indices = rng.integers(0, len(self.real_groups), size=n_groups)
         groups = []
         for i in range(n_groups):
-            prompt_len = _round_len(prompt_lengths[i])
+            prompt_len = round_length(prompt_lengths[i])
             center = self._sample_center(prompt_len, rng)
             donor = self.real_groups[donor_indices[i]]
             donor_center = _group_center(donor.output_lens)
             output_lens = tuple(
-                _round_len(math.exp(center + (math.log(v) - donor_center)), cap=self.max_output_tokens)
+                round_length(math.exp(center + (math.log(v) - donor_center)), cap=self.max_output_tokens)
                 for v in donor.output_lens
             )
             groups.append(RequestGroup(group_id=i, prompt_len=prompt_len, output_lens=output_lens))
@@ -381,10 +283,10 @@ class WorkloadFit:
 
     def _sample_fit_fit(self, n_groups: int, rng: np.random.Generator) -> list[RequestGroup]:
         """Combo 4: fit the prompt, its center, and the group-internal shape."""
-        prompt_lengths = _sample_continuous_family(self.prompt_family, n_groups, rng)
+        prompt_lengths = sample_continuous_family(self.prompt_family, n_groups, rng)
         groups = []
         for i in range(n_groups):
-            prompt_len = _round_len(prompt_lengths[i])
+            prompt_len = round_length(prompt_lengths[i])
             center = self._sample_center(prompt_len, rng)
             groups.append(
                 RequestGroup(group_id=i, prompt_len=prompt_len, output_lens=self._sample_group_fit(center, rng))
@@ -399,9 +301,9 @@ class WorkloadFit:
     def _sample_group_fit(self, center: float, rng: np.random.Generator) -> tuple[int, ...]:
         """Bernoulli(p_cap) point mass plus the fitted residual family, per slot (combos 2, 4)."""
         hits = rng.random(self.group_size) < self.p_cap
-        residuals = _sample_continuous_family(self.residual_family, self.group_size, rng)
+        residuals = sample_continuous_family(self.residual_family, self.group_size, rng)
         return tuple(
-            self.max_output_tokens if hit else _round_len(math.exp(center + r), cap=self.max_output_tokens)
+            self.max_output_tokens if hit else round_length(math.exp(center + r), cap=self.max_output_tokens)
             for hit, r in zip(hits, residuals)
         )
 
@@ -454,12 +356,12 @@ class WorkloadFit:
             group_size=int(value["group_size"]),
             max_output_tokens=int(value["max_output_tokens"]),
             real_groups=tuple(group_from_dict(g) for g in value["real_groups"]),
-            prompt_family=_ContinuousFit.from_dict(prompt_family) if prompt_family is not None else None,
+            prompt_family=ContinuousFit.from_dict(prompt_family) if prompt_family is not None else None,
             regression_a=value.get("regression_a"),
             regression_b=value.get("regression_b"),
             regression_sigma=value.get("regression_sigma"),
             p_cap=value.get("p_cap"),
-            residual_family=_ContinuousFit.from_dict(residual_family) if residual_family is not None else None,
+            residual_family=ContinuousFit.from_dict(residual_family) if residual_family is not None else None,
         )
 
     @classmethod

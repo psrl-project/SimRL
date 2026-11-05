@@ -9,7 +9,7 @@ import pytest
 
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, ToolTurn
 from srl.workload.agentic_fit import AgenticWorkloadFit, _AxisFit, _fit_axis, _sample_axis
-from srl.workload.fit import _ContinuousFit
+from srl.workload.fit_core import ContinuousFit
 
 
 def _trajectory(prompt_center: float, turn_count: int, rng: np.random.Generator) -> AgenticTrajectory:
@@ -197,7 +197,7 @@ class TestSampleAxisRespectsCapOnlyViaTheCaller:
             regression_a=2.0,
             regression_b=0.3,
             regression_sigma=0.1,
-            residual_family=_ContinuousFit(family="normal", params=(0.0, 0.2), anchor=0.0, reflected=False),
+            residual_family=ContinuousFit(family="normal", params=(0.0, 0.2), anchor=0.0, reflected=False),
         )
         values = _sample_axis(axis, prompt_len=150, n=2000, rng=np.random.default_rng(0))
         assert np.mean(values == 50.0) == pytest.approx(0.9, abs=0.05)

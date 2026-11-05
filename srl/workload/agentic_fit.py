@@ -89,13 +89,13 @@ from .agentic import (
     group_from_dict,
     group_to_dict,
 )
-from .fit import (
+from .fit_core import (
     AxisMode,
-    _capped_fraction,
-    _ContinuousFit,
-    _fit_continuous_family,
-    _round_len,
-    _sample_continuous_family,
+    ContinuousFit,
+    capped_fraction,
+    fit_continuous_family,
+    round_length,
+    sample_continuous_family,
 )
 
 _KIND = "agentic_workload_fit"
@@ -150,7 +150,7 @@ class _AxisFit:
     regression_a: float
     regression_b: float
     regression_sigma: float
-    residual_family: _ContinuousFit
+    residual_family: ContinuousFit
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -172,7 +172,7 @@ class _AxisFit:
             regression_a=float(value["regression_a"]),
             regression_b=float(value["regression_b"]),
             regression_sigma=float(value["regression_sigma"]),
-            residual_family=_ContinuousFit.from_dict(value["residual_family"]),
+            residual_family=ContinuousFit.from_dict(value["residual_family"]),
         )
 
 
@@ -227,21 +227,21 @@ def _fit_axis(
 
     raw_values = [v for _, values in qualifying for v in values]
     cap = float(max(raw_values))
-    p_cap = _capped_fraction(raw_values, cap)
+    p_cap = capped_fraction(raw_values, cap)
     pooled_residuals = [
         log_fn(v) - center for (_, values), center in zip(qualifying, centers) for v in values if v < cap
     ]
     if pooled_residuals:
-        residual_family = _fit_continuous_family(np.asarray(pooled_residuals, dtype=np.float64))
+        residual_family = fit_continuous_family(np.asarray(pooled_residuals, dtype=np.float64))
     else:
         # Every pooled raw value for this axis is identical (cap == every value), so every
         # within-trajectory residual is 0 and p_cap == 1.0 by construction: the Bernoulli(p_cap)
         # branch in `_sample_axis` always fires (numpy's Generator.random() is strictly < 1.0,
         # verified empirically), so this family is provably never sampled from. A placeholder
-        # avoids calling `_fit_continuous_family` on an empty array, which does not raise but
+        # avoids calling `fit_continuous_family` on an empty array, which does not raise but
         # silently returns normal(nan, nan) (verified against the installed scipy) -- a NaN
         # artifact that would otherwise persist into this fit's saved JSON for no reason.
-        residual_family = _ContinuousFit(family="normal", params=(0.0, 0.0), anchor=0.0, reflected=False)
+        residual_family = ContinuousFit(family="normal", params=(0.0, 0.0), anchor=0.0, reflected=False)
 
     return _AxisFit(
         log_mode=log_mode,
@@ -281,7 +281,7 @@ def _sample_axis(axis: _AxisFit, prompt_len: int, n: int, rng: np.random.Generat
     noise = float(rng.normal(0.0, axis.regression_sigma))
     center = axis.regression_a + axis.regression_b * math.log(prompt_len) + noise
     hits = rng.random(n) < axis.p_cap
-    residuals = _sample_continuous_family(axis.residual_family, n, rng)
+    residuals = sample_continuous_family(axis.residual_family, n, rng)
     return np.array([axis.cap if hit else exp_fn(center + r) for hit, r in zip(hits, residuals)])
 
 
@@ -289,11 +289,11 @@ def _round_count(value: float, *, cap: int | None = None) -> int:
     """
     Round a continuous value to a valid non-negative integer count (turn_count, tool_tokens).
 
-    Floored at 0, not 1: unlike a generation length (`_round_len`, imported from `.fit`, floored
-    at 1), a turn count or a per-turn tool-tokens value is a legitimate, common real value at
-    exactly 0 -- a trajectory that never calls a tool (`AgenticTrajectory.turns == ()`), or a
-    tool turn whose injected-token count was floored to 0 by `agentic_trace.py`'s
-    context-truncation handling. Reusing `_round_len`'s floor of 1 here would make both
+    Floored at 0, not 1: unlike a generation length (`round_length`, imported from `.fit_core`,
+    floored at 1), a turn count or a per-turn tool-tokens value is a legitimate, common real
+    value at exactly 0 -- a trajectory that never calls a tool (`AgenticTrajectory.turns == ()`),
+    or a tool turn whose injected-token count was floored to 0 by `agentic_trace.py`'s
+    context-truncation handling. Reusing `round_length`'s floor of 1 here would make both
     unreachable by sampling even though real data routinely contains them.
     """
     rounded = max(0, int(round(value)))
@@ -397,7 +397,7 @@ class AgenticWorkloadFit:
     tool_latency_mode: AxisMode
     group_size: int
     real_groups: tuple[AgenticGroup, ...]
-    prompt_family: _ContinuousFit | None
+    prompt_family: ContinuousFit | None
     turn_count_fit: _AxisFit | None
     next_gen_len_fit: _AxisFit | None
     tool_tokens_fit: _AxisFit | None
@@ -480,7 +480,7 @@ class AgenticWorkloadFit:
                 raise ValueError(f"Unknown {name} {mode!r}, expected 'exact' or 'fit'.")
         group_size = _validate_agentic_groups(groups)
 
-        prompt_family: _ContinuousFit | None = None
+        prompt_family: ContinuousFit | None = None
         if prompt_mode == "fit":
             if len(groups) < 2:
                 raise ValueError(
@@ -488,7 +488,7 @@ class AgenticWorkloadFit:
                     f"distribution, got {len(groups)}."
                 )
             prompt_lengths = np.asarray([g.prompt_len for g in groups], dtype=np.float64)
-            prompt_family = _fit_continuous_family(prompt_lengths)
+            prompt_family = fit_continuous_family(prompt_lengths)
 
         flat_trajectories = _flatten_trajectories(groups)
         flat_prompt_lens = _flatten_prompt_lens(groups)
@@ -602,7 +602,7 @@ class AgenticWorkloadFit:
 
         prompt_lengths: np.ndarray | None = None
         if self.prompt_mode == "fit":
-            prompt_lengths = _sample_continuous_family(self.prompt_family, n_groups, rng)
+            prompt_lengths = sample_continuous_family(self.prompt_family, n_groups, rng)
 
         groups = []
         for i in range(n_groups):
@@ -611,7 +611,7 @@ class AgenticWorkloadFit:
                 prompt_len = anchor.prompt_len
                 slot_donors: list[AgenticTrajectory] | None = list(anchor.trajectories)
             else:
-                prompt_len = _round_len(float(prompt_lengths[i]))
+                prompt_len = round_length(float(prompt_lengths[i]))
                 slot_donors = None
 
             trajectories = []
@@ -661,7 +661,7 @@ class AgenticWorkloadFit:
         else:
             raw_gen = _sample_axis(self.next_gen_len_fit, prompt_len, n_gen, rng)
             cap_gen = int(self.next_gen_len_fit.cap)
-        gen_values = [_round_len(v, cap=cap_gen) for v in raw_gen]
+        gen_values = [round_length(v, cap=cap_gen) for v in raw_gen]
         first_gen_len, next_gen_lens = gen_values[0], gen_values[1:]
 
         if self.tool_tokens_mode == "exact":
@@ -741,7 +741,7 @@ class AgenticWorkloadFit:
             tool_latency_mode=value["tool_latency_mode"],
             group_size=int(value["group_size"]),
             real_groups=tuple(group_from_dict(g) for g in value["real_groups"]),
-            prompt_family=_ContinuousFit.from_dict(prompt_family) if prompt_family is not None else None,
+            prompt_family=ContinuousFit.from_dict(prompt_family) if prompt_family is not None else None,
             turn_count_fit=_AxisFit.from_dict(turn_count_fit) if turn_count_fit is not None else None,
             next_gen_len_fit=_AxisFit.from_dict(next_gen_len_fit) if next_gen_len_fit is not None else None,
             tool_tokens_fit=_AxisFit.from_dict(tool_tokens_fit) if tool_tokens_fit is not None else None,

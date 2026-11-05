@@ -7,11 +7,11 @@ import math
 import numpy as np
 import pytest
 
-from srl.workload.fit import (
-    WorkloadFit,
-    _capped_fraction,
-    _fit_continuous_family,
-    _sample_continuous_family,
+from srl.workload.fit import WorkloadFit
+from srl.workload.fit_core import (
+    capped_fraction,
+    fit_continuous_family,
+    sample_continuous_family,
 )
 from srl.workload.trace import RequestGroup
 
@@ -33,7 +33,7 @@ class TestFitContinuousFamily:
         """Prompt-length-shaped input: already positive, so the shift must be a no-op."""
         rng = np.random.default_rng(0)
         values = rng.lognormal(mean=4.0, sigma=1.0, size=300)
-        fit = _fit_continuous_family(values)
+        fit = fit_continuous_family(values)
         assert fit.family == "lognormal"
         assert fit.reflected is False
         assert fit.anchor == 0.0
@@ -41,46 +41,46 @@ class TestFitContinuousFamily:
     def test_left_skewed_data_picks_reflected_lognormal(self):
         rng = np.random.default_rng(0)
         values = -rng.lognormal(mean=4.0, sigma=1.0, size=300)  # negate: flips the skew sign
-        fit = _fit_continuous_family(values)
+        fit = fit_continuous_family(values)
         assert fit.family == "lognormal"
         assert fit.reflected is True
 
     def test_symmetric_data_picks_normal(self):
         rng = np.random.default_rng(0)
         values = rng.normal(loc=0.0, scale=1.0, size=300)
-        fit = _fit_continuous_family(values)
+        fit = fit_continuous_family(values)
         assert fit.family == "normal"
 
     def test_signed_right_skewed_data_is_shifted_before_fitting(self):
         """Residual-shaped input: right-skewed but includes negative values."""
         rng = np.random.default_rng(0)
         values = rng.lognormal(mean=1.0, sigma=0.5, size=300) - 10.0
-        fit = _fit_continuous_family(values)
+        fit = fit_continuous_family(values)
         assert fit.family == "lognormal"
         assert fit.reflected is False
         assert fit.anchor < 0.0  # a real shift was applied, unlike the already-positive case
-        samples = _sample_continuous_family(fit, 20_000, np.random.default_rng(1))
+        samples = sample_continuous_family(fit, 20_000, np.random.default_rng(1))
         assert np.mean(samples) == pytest.approx(np.mean(values), rel=0.1)
 
     def test_a_constant_array_degenerates_to_a_zero_variance_normal(self):
         """group_size=1 makes every residual exactly 0; skew(constant) is nan, not an error."""
-        fit = _fit_continuous_family(np.zeros(20))
+        fit = fit_continuous_family(np.zeros(20))
         assert fit.family == "normal"
         assert fit.params == (0.0, 0.0)
-        samples = _sample_continuous_family(fit, 5, np.random.default_rng(0))
+        samples = sample_continuous_family(fit, 5, np.random.default_rng(0))
         assert np.all(samples == 0.0)
 
 
 class TestCappedFraction:
     def test_recovers_a_known_truncation_fraction(self):
         lengths = [100] * 90 + [2000] * 10  # exactly 10% at the cap
-        assert _capped_fraction(lengths, max_output_tokens=2000) == pytest.approx(0.10)
+        assert capped_fraction(lengths, max_output_tokens=2000) == pytest.approx(0.10)
 
     def test_a_value_exactly_at_the_cap_counts_as_capped(self):
-        assert _capped_fraction([2000], max_output_tokens=2000) == pytest.approx(1.0)
+        assert capped_fraction([2000], max_output_tokens=2000) == pytest.approx(1.0)
 
     def test_values_above_the_cap_count_as_capped_too(self):
-        assert _capped_fraction([100, 100, 2500], max_output_tokens=2000) == pytest.approx(1 / 3)
+        assert capped_fraction([100, 100, 2500], max_output_tokens=2000) == pytest.approx(1 / 3)
 
 
 class TestFitValidation:
