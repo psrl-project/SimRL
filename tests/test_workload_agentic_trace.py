@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from srl.workload.agentic_trace import compute_agentic_stats, parse_batch_rollout
+from srl.workload.agentic.collect import compute_agentic_stats, parse_batch_rollout
 
 
 def _usage(prompt_tokens: int, completion_tokens: int) -> dict:

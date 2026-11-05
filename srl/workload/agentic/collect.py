@@ -2,8 +2,9 @@
 
 Mirrors `srl/workload/trace.py`'s role for the non-agentic case: this module
 is the bridge between a real collection and the already-existing
-`AgenticGroup`/`AgenticTrajectory`/`ToolTurn` dataclasses and trace I/O in
-`srl/workload/agentic.py`, which this module never modifies.
+`AgenticGroup`/`AgenticTrajectory`/`ToolTurn` dataclasses in
+`srl/workload/agentic/source.py` and their trace I/O in
+`srl/workload/agentic/trace.py`, which this module never modifies.
 
 The source is `session_turns/*.jsonl` (one file per TITO session, written by
 psrl's `TurnOutputWriter` when `psrl.agentic_rl.turn_output.enable` is set),
@@ -45,10 +46,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from srl.workload.agentic import AgenticGroup, AgenticTrajectory, ToolTurn
-
-from .._logging import srl_logger
-from .stats import summary_stats
+from ..._logging import srl_logger
+from ..stats import summary_stats
+from .source import AgenticGroup, AgenticTrajectory, ToolTurn
 
 
 def _read_jsonl(path: str | Path) -> list[dict[str, Any]]:

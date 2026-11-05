@@ -48,7 +48,7 @@ from ..simulator import SimConfig, Simulator
 from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
 from ..workload.agentic import AgenticWorkload, read_agentic_trace
-from ..workload.agentic_fit import AgenticWorkloadFit
+from ..workload.agentic.fit import AgenticWorkloadFit
 from ..workload.distributions import bimodal, fixed, lognormal, normal, powerlaw, uniform
 from ..workload.fit import WorkloadFit
 from ..workload.grouped import GroupedWorkload

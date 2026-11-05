@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, ToolTurn
-from srl.workload.agentic_fit import AgenticWorkloadFit, _AxisFit, _fit_axis, _sample_axis
+from srl.workload.agentic.fit import AgenticWorkloadFit, _AxisFit, _fit_axis, _sample_axis
 from srl.workload.fit_core import ContinuousFit
 
 

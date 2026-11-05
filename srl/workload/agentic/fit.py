@@ -1,7 +1,7 @@
 """Fit a sampleable agentic workload model from a small real trace, for larger synthetic sampling.
 
-Parallel to `fit.py`, not a modification of it: `srl/workload/agentic.py`'s own module docstring
-already frames this module's relationship to it the same way `agentic.py` itself relates to
+Parallel to `fit.py`, not a modification of it: `srl/workload/agentic/source.py`'s own module docstring
+already frames this module's relationship to it the same way `source.py` itself relates to
 `grouped.py`/`trace.py` -- "Parallel to `grouped.py`/`trace.py`, not a modification of either."
 `fit.py`'s own docstring explicitly anticipated this file: "An agentic trace... has more
 candidate axes -- turn count, per-turn generation length, tool-injected tokens, tool latency --
@@ -12,7 +12,7 @@ the same reason it does for the non-agentic case (see `fit.py`'s own docstring):
 the full scale for real, you don't need to simulate it.
 
 Five independent axes, each toggleable between "exact" and "fit" (`AxisMode`, imported from
-`.fit_core`), any combination valid:
+`..fit_core`), any combination valid:
 
 * `prompt`: the marginal distribution of `prompt_len` across groups -- identical in spirit to
   `fit.py`'s own prompt axis.
@@ -35,7 +35,7 @@ applies. `next_gen_len` always uses plain `log`/`exp`, exactly like `fit.py`'s o
 `_group_center` (a generation turn always produces at least one token, so its domain never
 touches 0). `turn_count`, `tool_tokens`, and `tool_latency` use `log1p`/`expm1` instead: all
 three can legitimately be exactly 0 in real data (an ordinary single-turn trajectory has
-`turns == ()`; `srl/workload/agentic_trace.py` floors a negative `tool_tokens`/`tool_latency` to
+`turns == ()`, and `srl/workload/agentic/collect.py` floors a negative `tool_tokens`/`tool_latency` to
 exactly 0 rather than discarding it), and a plain `log(0)` is undefined.
 
 Every cap (the Bernoulli point mass `fit` mode samples against) is INFERRED from the small real
@@ -82,14 +82,7 @@ from typing import Any, Literal, TypeAlias
 
 import numpy as np
 
-from .agentic import (
-    AgenticGroup,
-    AgenticTrajectory,
-    ToolTurn,
-    group_from_dict,
-    group_to_dict,
-)
-from .fit_core import (
+from ..fit_core import (
     AxisMode,
     ContinuousFit,
     capped_fraction,
@@ -97,6 +90,8 @@ from .fit_core import (
     round_length,
     sample_continuous_family,
 )
+from .source import AgenticGroup, AgenticTrajectory, ToolTurn
+from .trace import group_from_dict, group_to_dict
 
 _KIND = "agentic_workload_fit"
 _ARTIFACT_VERSION = "1.0"
@@ -289,10 +284,10 @@ def _round_count(value: float, *, cap: int | None = None) -> int:
     """
     Round a continuous value to a valid non-negative integer count (turn_count, tool_tokens).
 
-    Floored at 0, not 1: unlike a generation length (`round_length`, imported from `.fit_core`,
+    Floored at 0, not 1: unlike a generation length (`round_length`, imported from `..fit_core`,
     floored at 1), a turn count or a per-turn tool-tokens value is a legitimate, common real
     value at exactly 0 -- a trajectory that never calls a tool (`AgenticTrajectory.turns == ()`),
-    or a tool turn whose injected-token count was floored to 0 by `agentic_trace.py`'s
+    or a tool turn whose injected-token count was floored to 0 by `collect.py`'s
     context-truncation handling. Reusing `round_length`'s floor of 1 here would make both
     unreachable by sampling even though real data routinely contains them.
     """
