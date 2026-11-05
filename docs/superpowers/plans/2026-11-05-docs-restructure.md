@@ -325,10 +325,13 @@ def draw(only=None, bg="#ffffff"):
 换成
 
 ```python
-def draw(out_dir, only=None, bg="#ffffff"):
-    c = Canvas("simrl-layers", W, H, "How SimRL is built",
-               out_dir=out_dir, bg=bg, only=only)
+def draw(out_dir):
+    c = Canvas("simrl-layers", W, H, "How SimRL is built", out_dir=out_dir)
+    ...
 ```
+
+另外把脚本里每个 `c.layer(...)` 调用和 `# 0:` 到 `# 11:` 这类分层编号注释删掉。这套逐击脚手架
+的消费者 `layers.save_stack` 没有搬进来，留着就是空操作。
 
 文件末尾
 
@@ -362,10 +365,12 @@ def draw(only=None, bg="#ffffff"):
 换成
 
 ```python
-def draw(out_dir, only=None, bg="#ffffff"):
-    c = Canvas("simrl-system-map", W, H, "The SimRL system map",
-               out_dir=out_dir, bg=bg, only=only)
+def draw(out_dir):
+    c = Canvas("simrl-system-map", W, H, "The SimRL system map", out_dir=out_dir)
+    ...
 ```
+
+同样删掉每个 `c.layer(...)` 调用和分层编号注释。
 
 文件末尾换成与 Step 2 相同的 `build` 结构，`print` 一行可以删掉。
 
