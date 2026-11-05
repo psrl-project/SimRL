@@ -45,7 +45,6 @@ import numpy as np
 
 from .trace import RequestGroup, group_from_dict, group_to_dict
 
-
 AxisMode: TypeAlias = Literal["exact", "fit"]
 
 _KIND = "workload_fit"

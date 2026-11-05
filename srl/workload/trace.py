@@ -9,7 +9,6 @@ prompt is paired with `n` independently sampled responses.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,7 +61,6 @@ def group_from_dict(record: dict[str, Any]) -> RequestGroup:
         prompt_len=int(record["prompt_len"]),
         output_lens=tuple(int(value) for value in record["output_lens"]),
     )
-
 
 
 def compute_group_stats(

@@ -88,7 +88,6 @@ from .agentic import (
     ToolTurn,
     group_from_dict,
     group_to_dict,
-    trajectory_to_dict,
 )
 from .fit import (
     AxisMode,
