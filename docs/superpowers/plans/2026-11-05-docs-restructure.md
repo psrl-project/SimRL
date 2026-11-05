@@ -1094,8 +1094,9 @@ Four layers, each with one job, and a documented seam between each pair:
 One clock, one priority queue, three kinds of participant. Each rollout instance,
 the single training system, and the single agent proxy all propose their next
 event by really executing it, tentatively. The earliest proposal is committed,
-and anyone whose proposal the committed event contradicts is rolled back and
-aligned. No GPU is touched: every duration comes from a cost model.
+and every proposal still open is taken back and aligned to that instant. Every
+duration comes from a cost model, so a run needs no GPU except when a KV-capacity
+probe has to happen.
 
 The full sequence, with a worked example, is in
 [docs/getting-started/workflow.md](docs/getting-started/workflow.md).
