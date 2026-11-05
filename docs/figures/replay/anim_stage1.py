@@ -90,9 +90,7 @@ def preempt_lines(records, i):
         if before is not None and now["generated"] > before["generated"]:
             n = now["generated"] - before["generated"]
             lines.append((f"decode r{rid}:  {n} tokens", BLUE))
-    # How many blocks the victim held at the instant it was evicted is not in
-    # the trace (the segment ran inside one speculation), so only what the
-    # committed state shows is stated: which freed blocks still carry its hashes.
+    # Only a full block is hashed, so this can be fewer than the blocks the victim held.
     owners = A.last_owners(records, i)
     cached = sum(1 for b in rec["state"]["instances"][0]["blocks"]
                  if b["ref"] == 0 and b["cached"] and owners.get((0, b["id"])) == victim)

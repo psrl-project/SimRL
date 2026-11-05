@@ -81,8 +81,8 @@ closed forms in `srl/cost/rollout/advance.py`. `elapsed` sums the first `k` step
 overtakes the floor, which splits the steps into those on the floor and those above it.
 {doc}`/pipeline/cost-models/rollout` has the coefficients of each model.
 
-The composed model has no closed form, because a sum of measured kernels is not a floor and a
-line. `LatticeIntegrator` (`srl/cost/rollout/segment.py`) integrates it numerically. At the
+The composed model integrates numerically by default, because a sum of measured kernels is not a
+floor and a line. The integrator is `LatticeIntegrator` (`srl/cost/rollout/segment.py`). At the
 default stride, its lattice nodes sit 0, 1024, 2048 and so on steps from the start of the jump,
 and it samples the per-step cost once at each node a jump needs. The trapezoid average of the two
 nodes around an interval is that interval's rate, and a jump that ends inside an interval pays
@@ -149,7 +149,7 @@ finished and nothing was evicted. One more iteration completes r1's prompt, whic
 :width: 100%
 :align: center
 
-At t = 16 decoding runs out of the pool's 10 KV blocks, so r2 is preempted: it goes back to the head of the waiting queue and its blocks are freed, 3 of them keeping their hashes.
+At t = 16 decoding runs out of the pool's 10 KV blocks, so r2 is preempted: it goes back to the head of the waiting queue and its blocks are freed, 4 of them keeping their hashes.
 :::
 
 r2 has just finished prefilling at t = 12, so `waiting` is empty and the instance jumps. The pool
@@ -163,4 +163,4 @@ first, so its event was a `REQUEST_COMPLETE`.
 
 ## Common misconceptions
 
-- A jump is not an approximation of the same steps. It is the same steps, integrated. Only the integral can be inexact.
+- A jump is not an approximation of the same steps. It is the same steps, integrated.

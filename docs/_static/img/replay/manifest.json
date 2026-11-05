@@ -56,7 +56,7 @@
           "trace_index": 40,
           "trace_op": "commit",
           "clock": 16.0,
-          "caption": "At t = 16 decoding runs out of the pool's 10 KV blocks, so r2 is preempted: it goes back to the head of the waiting queue and its blocks are freed, 3 of them keeping their hashes."
+          "caption": "At t = 16 decoding runs out of the pool's 10 KV blocks, so r2 is preempted: it goes back to the head of the waiting queue and its blocks are freed, 4 of them keeping their hashes."
         },
         {
           "file": "engine-k3.png",

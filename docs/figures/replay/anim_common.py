@@ -218,6 +218,12 @@ def last_owners(records, upto):
 
     A freed block keeps its hash but no owner. That is what lets a cached block
     still be labelled with the request whose content it holds.
+
+    A block taken and freed inside one speculated event is never recorded as
+    held, so the walk can name an older holder whose content is gone. A response
+    hash is keyed by rid, so it names its holder outright and overrides a
+    recorded holder that disagrees. A prompt hash is keyed by source group,
+    which siblings share, so it cannot.
     """
     owners = {}
     for rec in records[:upto + 1]:
@@ -227,6 +233,10 @@ def last_owners(records, upto):
                     owners[(i, b["id"])] = b["owner"]
                 elif not b["cached"] and b["ref"] == 0:
                     owners.pop((i, b["id"]), None)
+    for i, inst in enumerate(records[upto]["state"]["instances"]):
+        for b in inst["blocks"]:
+            if (i, b["id"]) in owners and b["hash"] and b["hash"][0] == "r":
+                owners[(i, b["id"])] = b["hash"][1]
     return owners
 
 

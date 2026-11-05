@@ -153,7 +153,7 @@
 <line x1="40.0" y1="529.0" x2="40.0" y2="524.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="40.0" y1="520.0" x2="40.0" y2="515.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="40.0" y1="511.0" x2="40.0" y2="506.0" stroke="#387F70" stroke-width="1.8"/>
-<text x="62.61" y="547.50" font-size="26" font-weight="400" fill="#387F70"><tspan x="62.61" font-family="SimRL Figure">r0</tspan></text>
+<text x="62.61" y="547.50" font-size="26" font-weight="400" fill="#387F70"><tspan x="62.61" font-family="SimRL Figure">r2</tspan></text>
 <rect x="122.0" y="502.0" width="72.0" height="72.0" rx="2.7" fill="#c7dbd7" stroke="#387F70" stroke-width="2"/>
 <text x="144.61" y="547.50" font-size="26" font-weight="700" fill="#387F70"><tspan x="144.61" font-family="SimRL Figure" stroke="#387F70" stroke-width="0.65">r1</tspan></text>
 <rect x="204.0" y="502.0" width="72.0" height="72.0" rx="7.2" fill="#EAF4EF"/>
@@ -363,7 +363,7 @@
 <text x="1030.00" y="276.00" font-size="28" font-weight="400" fill="#436B9E"><tspan x="1030.00" font-family="Kalam">decode </tspan><tspan x="1119.50" font-family="SimRL Figure">r1:  4 </tspan><tspan x="1204.33" font-family="Kalam">tokens</tspan></text>
 <text x="1030.00" y="314.00" font-size="28" font-weight="400" fill="#436B9E"><tspan x="1030.00" font-family="Kalam">decode </tspan><tspan x="1119.50" font-family="SimRL Figure">r2:  4 </tspan><tspan x="1204.33" font-family="Kalam">tokens</tspan></text>
 <text x="1030.00" y="352.00" font-size="28" font-weight="400" fill="#B75348"><tspan x="1030.00" font-family="Kalam">out of KV blocks:  </tspan><tspan x="1256.47" font-family="SimRL Figure">r2 </tspan><tspan x="1295.11" font-family="Kalam">preempted</tspan></text>
-<text x="1030.00" y="390.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="1030.00" font-family="Kalam">its blocks freed, </tspan><tspan x="1230.22" font-family="SimRL Figure">3 </tspan><tspan x="1256.81" font-family="Kalam">keep their hashes</tspan></text>
+<text x="1030.00" y="390.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="1030.00" font-family="Kalam">its blocks freed, </tspan><tspan x="1230.22" font-family="SimRL Figure">4 </tspan><tspan x="1256.81" font-family="Kalam">keep their hashes</tspan></text>
 <rect x="1010.0" y="460.0" width="550.0" height="182.0" rx="5.0" fill="#FFF1DA"/>
 <text x="1030.00" y="495.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="1030.00" font-family="Kalam">router</tspan></text>
 <rect x="1030.0" y="516.0" width="48.0" height="40.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="2"/>
