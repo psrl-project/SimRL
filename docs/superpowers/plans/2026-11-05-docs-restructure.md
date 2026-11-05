@@ -1186,6 +1186,10 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
 - `training.md` 引用 `training-k1` 时留意：那张图的队列面板画在实例 1 投机之后、推入之前，所以没有
   t=16 那条，并把 t=17 的训练条目标成 "next"。图本身的问题归 `docs/figures/replay`，页面不要复述
   面板内容。
+- `how-it-works/index.md`、`fleet.md`、`training.md` 里提到 agent proxy 与 tool call 的地方，加一句
+  指向 `agent.md`，这一页最后才出现。
+- `.claude/codebase-map.md:30` 说 agentic 运行会强制走 native 引擎。实测 cpp 跑同样的配置结果一致，
+  这句要改。
 
 - [ ] **Step 3a: 修掉搬移后仍指向旧位置的句子**
 
