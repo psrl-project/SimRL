@@ -140,21 +140,9 @@ Two rules hold the layering together:
 ---
 
 What one iteration of `Simulator.run` does, and when the router places requests, is
-described in {doc}`/pipeline/simulation/index`.
-
----
-
-## Speculative events and undo
-
-The engine loop must be able to stop in the middle of an event, because a training deadline or a
-ready batch can land between two events. Rather than recompute from a snapshot, an event is
-executed against the instance, and its mutations are recorded in an undo log. If the loop stops,
-`undo_last_event` reverses it. If the loop continues, `commit_last_event` drops the log.
-
-Every event is produced with an open undo log. There is no configuration that turns this off,
-which is what makes two properties guarantees rather than defaults: an instance the loop wants to
-invalidate always has a log to roll back, and no instance's clock can run past the alignment
-target.
+described in {doc}`/pipeline/simulation/index`. How the rollout instances share one clock, by
+running ahead and taking back what the next committed event contradicts, is described in
+{doc}`/pipeline/simulation/how-it-works/fleet`.
 
 ---
 

@@ -108,4 +108,5 @@ points ({doc}`/pipeline/simulation/routing`). The times shown are schematic.
 :maxdepth: 1
 
 single-instance
+fleet
 ```
