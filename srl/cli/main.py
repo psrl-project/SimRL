@@ -319,6 +319,7 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
             "reshard_after_forward",
             "sequence_parallel",
             "gdn_impl",
+            "packing",
         ):
             value = cfg.get(field, None)
             if value is not None and "selectors" in parameters:
