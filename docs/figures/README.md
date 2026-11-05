@@ -14,6 +14,7 @@ an embed and its source cannot drift apart.
 | `draw_layers.py` | the four-layer pipeline |
 | `draw_system_map.py` | one clock, one queue, three kinds of participant |
 | `draw_capabilities.py` | the four things you can do with SimRL |
+| `replay/render_demo.py` | the keyframe sequences used by the simulator pages |
 
 ## Style and fonts
 

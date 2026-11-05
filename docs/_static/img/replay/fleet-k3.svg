@@ -1,12 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="704" viewBox="0 0 1600 704" role="img"><title>SimRL stage 2: fleet-k3</title>
-<style>@font-face{font-family:"Kalam";src:url("../scripts/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../scripts/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"LXGW WenKai";src:url("../scripts/fonts/LXGWWenKai-Regular.ttf");font-weight:400}@font-face{font-family:"LXGW WenKai";src:url("../scripts/fonts/LXGWWenKai-Regular.ttf");font-weight:700}</style>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="704" viewBox="0 0 1600 704" role="img"><title>SimRL stage 2: fleet-k3</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
 <rect width="1600" height="704" fill="#FFFFFF"/>
-<text x="40.00" y="124.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="40.00" font-family="Kalam">instance </tspan><tspan x="156.44" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">0</tspan></text>
+<text x="40.00" y="124.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="40.00" font-family="Kalam">instance </tspan><tspan x="156.44" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">0</tspan></text>
 <line x1="214.0" y1="118.0" x2="1120.0" y2="118.0" stroke="#D1D8DD" stroke-width="1.8"/>
 <rect x="214.0" y="110.0" width="453.0" height="16.0" rx="3.6" fill="#E8F1FC" stroke="#436B9E" stroke-width="2"/>
 <circle cx="667.0" cy="118.0" r="14.0" fill="#387F70" stroke="#387F70" stroke-width="2.6"/>
 <rect x="30.0" y="170.0" width="1110.0" height="60.0" rx="4.5" fill="#FFF1DA"/>
-<text x="40.00" y="206.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="40.00" font-family="Kalam">instance </tspan><tspan x="156.44" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">1</tspan></text>
+<text x="40.00" y="206.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="40.00" font-family="Kalam">instance </tspan><tspan x="156.44" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">1</tspan></text>
 <line x1="214.0" y1="200.0" x2="1120.0" y2="200.0" stroke="#D1D8DD" stroke-width="1.8"/>
 <rect x="214.0" y="192.0" width="453.0" height="16.0" rx="3.6" fill="#E8F1FC" stroke="#436B9E" stroke-width="2"/>
 <line x1="667.0" y1="200.0" x2="676.0" y2="200.0" stroke="#B75348" stroke-width="2.6"/>
@@ -27,22 +27,22 @@
 <polygon points="893.5,185.0 907.5,210.0 879.5,210.0" fill="#FFFFFF" stroke="#B75348" stroke-width="2.4"/>
 <polyline points="884.5,191.0 902.5,209.0" fill="none" stroke="#B75348" stroke-width="3.0"/>
 <polyline points="902.5,191.0 884.5,209.0" fill="none" stroke="#B75348" stroke-width="3.0"/>
-<text x="798.59" y="238.00" font-size="26" font-weight="400" fill="#B75348"><tspan x="798.59" font-family="Kalam">t = </tspan><tspan x="845.90" font-family="LXGW WenKai">9 </tspan><tspan x="870.59" font-family="Kalam">rolled back</tspan></text>
+<text x="798.59" y="238.00" font-size="26" font-weight="400" fill="#B75348"><tspan x="798.59" font-family="Kalam">t = </tspan><tspan x="845.90" font-family="SimRL Figure">9 </tspan><tspan x="870.59" font-family="Kalam">rolled back</tspan></text>
 <line x1="214.0" y1="262.0" x2="1120.0" y2="262.0" stroke="#D1D8DD" stroke-width="1.8"/>
 <line x1="214.0" y1="262.0" x2="214.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="206.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="206.20" font-family="LXGW WenKai">0</tspan></text>
+<text x="206.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="206.20" font-family="SimRL Figure">0</tspan></text>
 <line x1="365.0" y1="262.0" x2="365.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="357.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="357.20" font-family="LXGW WenKai">2</tspan></text>
+<text x="357.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="357.20" font-family="SimRL Figure">2</tspan></text>
 <line x1="516.0" y1="262.0" x2="516.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="508.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="508.20" font-family="LXGW WenKai">4</tspan></text>
+<text x="508.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="508.20" font-family="SimRL Figure">4</tspan></text>
 <line x1="667.0" y1="262.0" x2="667.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="659.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="659.20" font-family="LXGW WenKai">6</tspan></text>
+<text x="659.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="659.20" font-family="SimRL Figure">6</tspan></text>
 <line x1="818.0" y1="262.0" x2="818.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="810.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="810.20" font-family="LXGW WenKai">8</tspan></text>
+<text x="810.20" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="810.20" font-family="SimRL Figure">8</tspan></text>
 <line x1="969.0" y1="262.0" x2="969.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="953.41" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="953.41" font-family="LXGW WenKai">10</tspan></text>
+<text x="953.41" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="953.41" font-family="SimRL Figure">10</tspan></text>
 <line x1="1120.0" y1="262.0" x2="1120.0" y2="271.0" stroke="#D1D8DD" stroke-width="1.6"/>
-<text x="1104.41" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1104.41" font-family="LXGW WenKai">12</tspan></text>
+<text x="1104.41" y="295.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1104.41" font-family="SimRL Figure">12</tspan></text>
 <text x="40.00" y="292.00" font-size="26" font-weight="400" fill="#657079"><tspan x="40.00" font-family="Kalam">time</tspan></text>
 <line x1="667.0" y1="60.0" x2="667.0" y2="70.0" stroke="#387F70" stroke-width="3.0"/>
 <line x1="667.0" y1="77.0" x2="667.0" y2="87.0" stroke="#387F70" stroke-width="3.0"/>
@@ -57,11 +57,11 @@
 <line x1="667.0" y1="230.0" x2="667.0" y2="240.0" stroke="#387F70" stroke-width="3.0"/>
 <line x1="667.0" y1="247.0" x2="667.0" y2="257.0" stroke="#387F70" stroke-width="3.0"/>
 <rect x="571.2" y="14.0" width="187.7" height="48.0" rx="21.6" fill="#EAF4EF"/>
-<text x="583.16" y="50.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="583.16" font-family="Kalam">clock  t = </tspan><tspan x="728.84" font-family="LXGW WenKai" stroke="#387F70" stroke-width="0.75">6</tspan></text>
+<text x="583.16" y="50.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="583.16" font-family="Kalam">clock  t = </tspan><tspan x="728.84" font-family="SimRL Figure" stroke="#387F70" stroke-width="0.75">6</tspan></text>
 <rect x="40.0" y="326.0" width="535.0" height="306.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
-<text x="60.00" y="363.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">instance </tspan><tspan x="184.75" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.75">0</tspan></text>
-<text x="434.48" y="366.00" font-size="28" font-weight="400" fill="#657079"><tspan x="434.48" font-family="Kalam">KV </tspan><tspan x="477.16" font-family="LXGW WenKai">0 </tspan><tspan x="503.75" font-family="Kalam">of </tspan><tspan x="538.20" font-family="LXGW WenKai">8</tspan></text>
-<text x="60.00" y="412.00" font-size="28" font-weight="400" fill="#657079"><tspan x="60.00" font-family="LXGW WenKai">r0, r2 </tspan><tspan x="147.08" font-family="Kalam">completed at t = </tspan><tspan x="362.17" font-family="LXGW WenKai">6</tspan></text>
+<text x="60.00" y="363.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">instance </tspan><tspan x="184.75" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.75">0</tspan></text>
+<text x="434.48" y="366.00" font-size="28" font-weight="400" fill="#657079"><tspan x="434.48" font-family="Kalam">KV </tspan><tspan x="477.16" font-family="SimRL Figure">0 </tspan><tspan x="503.75" font-family="Kalam">of </tspan><tspan x="538.20" font-family="SimRL Figure">8</tspan></text>
+<text x="60.00" y="412.00" font-size="28" font-weight="400" fill="#657079"><tspan x="60.00" font-family="SimRL Figure">r0, r2 </tspan><tspan x="147.08" font-family="Kalam">completed at t = </tspan><tspan x="362.17" font-family="SimRL Figure">6</tspan></text>
 <rect x="60.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="116.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="172.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
@@ -71,9 +71,9 @@
 <rect x="396.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="452.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="605.0" y="326.0" width="535.0" height="306.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
-<text x="625.00" y="363.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="625.00" font-family="Kalam">instance </tspan><tspan x="749.75" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.75">1</tspan></text>
-<text x="999.48" y="366.00" font-size="28" font-weight="400" fill="#657079"><tspan x="999.48" font-family="Kalam">KV </tspan><tspan x="1042.16" font-family="LXGW WenKai">7 </tspan><tspan x="1068.75" font-family="Kalam">of </tspan><tspan x="1103.20" font-family="LXGW WenKai">8</tspan></text>
-<text x="625.00" y="411.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="625.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r1</tspan></text>
+<text x="625.00" y="363.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="625.00" font-family="Kalam">instance </tspan><tspan x="749.75" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.75">1</tspan></text>
+<text x="999.48" y="366.00" font-size="28" font-weight="400" fill="#657079"><tspan x="999.48" font-family="Kalam">KV </tspan><tspan x="1042.16" font-family="SimRL Figure">7 </tspan><tspan x="1068.75" font-family="Kalam">of </tspan><tspan x="1103.20" font-family="SimRL Figure">8</tspan></text>
+<text x="625.00" y="411.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="625.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r1</tspan></text>
 <rect x="673.0" y="396.0" width="15.0" height="24.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
 <rect x="691.0" y="396.0" width="15.0" height="24.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
 <rect x="709.0" y="396.0" width="15.0" height="24.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
@@ -86,8 +86,8 @@
 <rect x="835.0" y="396.0" width="15.0" height="24.0" rx="1.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="853.0" y="396.0" width="15.0" height="24.0" rx="1.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="871.0" y="396.0" width="15.0" height="24.0" rx="1.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
-<text x="673.00" y="443.00" font-size="26" font-weight="400" fill="#657079"><tspan x="673.00" font-family="Kalam">prompt </tspan><tspan x="759.42" font-family="LXGW WenKai">8</tspan></text>
-<text x="625.00" y="477.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="625.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r3</tspan></text>
+<text x="673.00" y="443.00" font-size="26" font-weight="400" fill="#657079"><tspan x="673.00" font-family="Kalam">prompt </tspan><tspan x="759.42" font-family="SimRL Figure">8</tspan></text>
+<text x="625.00" y="477.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="625.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r3</tspan></text>
 <rect x="673.0" y="462.0" width="15.0" height="24.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
 <rect x="691.0" y="462.0" width="15.0" height="24.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
 <rect x="709.0" y="462.0" width="15.0" height="24.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
@@ -98,7 +98,7 @@
 <rect x="799.0" y="462.0" width="15.0" height="24.0" rx="1.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="817.0" y="462.0" width="15.0" height="24.0" rx="1.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="835.0" y="462.0" width="15.0" height="24.0" rx="1.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
-<text x="673.00" y="509.00" font-size="26" font-weight="400" fill="#657079"><tspan x="673.00" font-family="Kalam">prompt </tspan><tspan x="759.42" font-family="LXGW WenKai">6</tspan></text>
+<text x="673.00" y="509.00" font-size="26" font-weight="400" fill="#657079"><tspan x="673.00" font-family="Kalam">prompt </tspan><tspan x="759.42" font-family="SimRL Figure">6</tspan></text>
 <rect x="625.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="681.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="737.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
@@ -108,19 +108,19 @@
 <rect x="961.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="1017.0" y="532.0" width="50.0" height="44.0" rx="1.8" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
 <rect x="625.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="636.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="636.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
+<text x="636.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="636.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
 <rect x="681.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="692.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="692.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
+<text x="692.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="692.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
 <rect x="737.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="748.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="748.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
+<text x="748.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="748.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
 <rect x="793.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="804.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="804.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
+<text x="804.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="804.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r1</tspan></text>
 <rect x="849.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="860.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="860.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r3</tspan></text>
+<text x="860.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="860.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r3</tspan></text>
 <rect x="905.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="916.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="916.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r3</tspan></text>
+<text x="916.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="916.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r3</tspan></text>
 <rect x="961.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
-<text x="972.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="972.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">r3</tspan></text>
+<text x="972.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="972.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r3</tspan></text>
 <rect x="1160.0" y="14.0" width="415.0" height="162.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
 <text x="1180.00" y="49.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="Kalam">event queue</tspan></text>
 <text x="1349.64" y="54.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1349.64" font-family="Kalam">(t, kind, id)</tspan></text>
@@ -188,22 +188,22 @@
 <line x1="1174.0" y1="116.0" x2="1174.0" y2="108.0" stroke="#387F70" stroke-width="2.2"/>
 <line x1="1174.0" y1="102.0" x2="1174.0" y2="94.0" stroke="#387F70" stroke-width="2.2"/>
 <line x1="1174.0" y1="88.0" x2="1174.0" y2="80.0" stroke="#387F70" stroke-width="2.2"/>
-<text x="1190.00" y="102.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1190.00" font-family="Kalam">t = </tspan><tspan x="1243.00" font-family="LXGW WenKai" stroke="#387F70" stroke-width="0.70">6 </tspan><tspan x="1269.59" font-family="Kalam">· instance </tspan><tspan x="1403.45" font-family="LXGW WenKai" stroke="#387F70" stroke-width="0.70">0</tspan></text>
+<text x="1190.00" y="102.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1190.00" font-family="Kalam">t = </tspan><tspan x="1243.00" font-family="SimRL Figure" stroke="#387F70" stroke-width="0.70">6 </tspan><tspan x="1269.59" font-family="Kalam">· instance </tspan><tspan x="1403.45" font-family="SimRL Figure" stroke="#387F70" stroke-width="0.70">0</tspan></text>
 <text x="1473.28" y="105.00" font-size="26" font-weight="400" fill="#387F70"><tspan x="1473.28" font-family="Kalam">popped</tspan></text>
 <rect x="1160.0" y="192.0" width="415.0" height="194.0" rx="5.0" fill="#FFF1DA"/>
 <text x="1180.00" y="227.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="1180.00" font-family="Kalam">router</tspan></text>
 <rect x="1180.0" y="248.0" width="48.0" height="40.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="2"/>
-<text x="1190.61" y="277.50" font-size="26" font-weight="700" fill="#A2662D"><tspan x="1190.61" font-family="LXGW WenKai" stroke="#A2662D" stroke-width="0.65">r4</tspan></text>
-<text x="1180.00" y="366.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">ready </tspan><tspan x="1248.08" font-family="LXGW WenKai">2  </tspan><tspan x="1281.86" font-family="Kalam">·  consumed </tspan><tspan x="1425.44" font-family="LXGW WenKai">0</tspan></text>
+<text x="1190.61" y="277.50" font-size="26" font-weight="700" fill="#A2662D"><tspan x="1190.61" font-family="SimRL Figure" stroke="#A2662D" stroke-width="0.65">r4</tspan></text>
+<text x="1180.00" y="366.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">ready </tspan><tspan x="1248.08" font-family="SimRL Figure">2  </tspan><tspan x="1281.86" font-family="Kalam">·  consumed </tspan><tspan x="1425.44" font-family="SimRL Figure">0</tspan></text>
 <rect x="1160.0" y="402.0" width="415.0" height="230.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
 <text x="1180.00" y="430.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">prompt + target tokens</tspan></text>
-<text x="1180.00" y="467.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r0  8 </tspan><tspan x="1255.03" font-family="Kalam">+ </tspan><tspan x="1282.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">5</tspan></text>
-<text x="1180.00" y="503.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r1  8 </tspan><tspan x="1255.03" font-family="Kalam">+ </tspan><tspan x="1282.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">12</tspan></text>
-<text x="1180.00" y="539.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r2  4 </tspan><tspan x="1255.03" font-family="Kalam">+ </tspan><tspan x="1282.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">5</tspan></text>
-<text x="1370.00" y="467.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1370.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r3  6 </tspan><tspan x="1445.03" font-family="Kalam">+ </tspan><tspan x="1472.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">10</tspan></text>
-<text x="1370.00" y="503.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1370.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">r4  8 </tspan><tspan x="1445.03" font-family="Kalam">+ </tspan><tspan x="1472.61" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.70">3</tspan></text>
-<text x="1180.00" y="577.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">1 </tspan><tspan x="1204.69" font-family="Kalam">block = </tspan><tspan x="1301.23" font-family="LXGW WenKai" stroke="#252B31" stroke-width="0.65">4 </tspan><tspan x="1325.92" font-family="Kalam">tokens</tspan></text>
-<text x="1180.00" y="610.00" font-size="26" font-weight="400" fill="#252B31"><tspan x="1180.00" font-family="Kalam">pool = </tspan><tspan x="1259.61" font-family="LXGW WenKai">8 </tspan><tspan x="1284.30" font-family="Kalam">blocks per instance</tspan></text>
+<text x="1180.00" y="467.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r0  8 </tspan><tspan x="1255.03" font-family="Kalam">+ </tspan><tspan x="1282.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">5</tspan></text>
+<text x="1180.00" y="503.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r1  8 </tspan><tspan x="1255.03" font-family="Kalam">+ </tspan><tspan x="1282.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">12</tspan></text>
+<text x="1180.00" y="539.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r2  4 </tspan><tspan x="1255.03" font-family="Kalam">+ </tspan><tspan x="1282.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">5</tspan></text>
+<text x="1370.00" y="467.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1370.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r3  6 </tspan><tspan x="1445.03" font-family="Kalam">+ </tspan><tspan x="1472.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">10</tspan></text>
+<text x="1370.00" y="503.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1370.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">r4  8 </tspan><tspan x="1445.03" font-family="Kalam">+ </tspan><tspan x="1472.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">3</tspan></text>
+<text x="1180.00" y="577.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">1 </tspan><tspan x="1204.69" font-family="Kalam">block = </tspan><tspan x="1301.23" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">4 </tspan><tspan x="1325.92" font-family="Kalam">tokens</tspan></text>
+<text x="1180.00" y="610.00" font-size="26" font-weight="400" fill="#252B31"><tspan x="1180.00" font-family="Kalam">pool = </tspan><tspan x="1259.61" font-family="SimRL Figure">8 </tspan><tspan x="1284.30" font-family="Kalam">blocks per instance</tspan></text>
 <rect x="40.0" y="656.0" width="40.0" height="16.0" rx="3.6" fill="#E8F1FC" stroke="#436B9E" stroke-width="2"/>
 <text x="92.00" y="669.00" font-size="26" font-weight="400" fill="#436B9E"><tspan x="92.00" font-family="Kalam">committed</tspan></text>
 <line x1="245.7" y1="664.0" x2="254.7" y2="664.0" stroke="#A2662D" stroke-width="2.6"/>

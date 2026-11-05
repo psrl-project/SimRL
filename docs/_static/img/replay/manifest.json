@@ -1,0 +1,357 @@
+{
+  "simrl_commit": "d28b127",
+  "canvas_width_px": 1600,
+  "png_scale": 2,
+  "stages": {
+    "1": {
+      "title": "one rollout instance",
+      "simrl_commit": "d28b127",
+      "simulator_py_sha256": "037d1a88976bae2c",
+      "config": {
+        "n_instances": 1,
+        "batch_size": 3,
+        "group_size": 1,
+        "n_versions": 1,
+        "token_budget": 8,
+        "kv_blocks": 10,
+        "block_size": 4,
+        "max_concurrent_seqs_per_instance": 2,
+        "enable_prefix_caching": true,
+        "ingress_window_groups": 5
+      },
+      "span": 28.0,
+      "versions_done": 1,
+      "consumed": 3,
+      "train_timestamps": [
+        [
+          24.0,
+          28.0
+        ]
+      ],
+      "preemptions": 1,
+      "prefix_hit_tokens": 12,
+      "parks": 0,
+      "tool_returns": 0,
+      "fingerprints": {
+        "traced": "0fd8b1f5f9488a4c",
+        "native": "0fd8b1f5f9488a4c",
+        "cpp": "0fd8b1f5f9488a4c"
+      },
+      "tracing_is_invisible": true,
+      "backends_agree": true,
+      "trace": "docs/figures/replay/traces/stage-1.json",
+      "records": 102,
+      "keyframes": [
+        {
+          "file": "engine-k1.png",
+          "svg": "engine-k1.svg",
+          "trace_index": 14,
+          "trace_op": "commit",
+          "clock": 3.0,
+          "caption": "With a budget of 8 tokens per iteration, the iteration ending at t = 3 first decodes 1 token for r0, then spends the remaining 7 on r1's prompt, which reaches 11 of 12 tokens: a prompt longer than the budget is prefilled in chunks."
+        },
+        {
+          "file": "engine-k2.png",
+          "svg": "engine-k2.svg",
+          "trace_index": 40,
+          "trace_op": "commit",
+          "clock": 16.0,
+          "caption": "At t = 16 decoding runs out of the pool's 10 KV blocks, so r2 is preempted: it goes back to the head of the waiting queue and its blocks are freed, 3 of them keeping their hashes."
+        },
+        {
+          "file": "engine-k3.png",
+          "svg": "engine-k3.svg",
+          "trace_index": 58,
+          "trace_op": "commit",
+          "clock": 19.0,
+          "caption": "When r2 is admitted again, its 16-token context hits 12 tokens in the blocks it left cached, so the iteration ending at t = 19 recomputes only 4 of them."
+        }
+      ]
+    },
+    "2": {
+      "title": "two instances and the router",
+      "simrl_commit": "d28b127",
+      "simulator_py_sha256": "037d1a88976bae2c",
+      "config": {
+        "n_instances": 2,
+        "batch_size": 3,
+        "group_size": 1,
+        "n_versions": 1,
+        "token_budget": 64,
+        "kv_blocks": 8,
+        "block_size": 4,
+        "max_concurrent_seqs_per_instance": 2,
+        "enable_prefix_caching": false,
+        "ingress_window_groups": 5,
+        "max_waiting_after_preempt": 0,
+        "enable_trajectory_sticky": false
+      },
+      "span": 14.0,
+      "versions_done": 1,
+      "consumed": 3,
+      "train_timestamps": [
+        [
+          10.0,
+          14.0
+        ]
+      ],
+      "preemptions": 1,
+      "prefix_hit_tokens": 0,
+      "parks": 0,
+      "tool_returns": 0,
+      "fingerprints": {
+        "traced": "8f4ce0c81189584e",
+        "native": "8f4ce0c81189584e",
+        "cpp": "8f4ce0c81189584e"
+      },
+      "tracing_is_invisible": true,
+      "backends_agree": true,
+      "trace": "docs/figures/replay/traces/stage-2.json",
+      "records": 75,
+      "keyframes": [
+        {
+          "file": "fleet-k1.png",
+          "svg": "fleet-k1.svg",
+          "trace_index": 14,
+          "trace_op": "push",
+          "clock": 1.0,
+          "caption": "At t = 1 both instances have speculated: instance 0 to t = 6 where r0, r2 complete, and instance 1 to t = 9 where its full pool preempts r3."
+        },
+        {
+          "file": "fleet-k2.png",
+          "svg": "fleet-k2.svg",
+          "trace_index": 16,
+          "trace_op": "commit",
+          "clock": 6.0,
+          "caption": "The earliest entry, t = 6 on instance 0, pops and commits: r0, r2 complete and free 7 blocks."
+        },
+        {
+          "file": "fleet-k3.png",
+          "svg": "fleet-k3.svg",
+          "trace_index": 20,
+          "trace_op": "align",
+          "clock": 6.0,
+          "caption": "The router can now place work, so instance 1's speculation to t = 9 is rolled back and instance 1 is aligned to t = 6, holding 7 of 8 blocks."
+        },
+        {
+          "file": "fleet-k4.png",
+          "svg": "fleet-k4.svg",
+          "trace_index": 21,
+          "trace_op": "dispatch",
+          "clock": 6.0,
+          "caption": "The router places r4 on instance 0, which instance 1's rolled back speculation could not have known about."
+        },
+        {
+          "file": "fleet-k5.png",
+          "svg": "fleet-k5.svg",
+          "trace_index": 29,
+          "trace_op": "speculate",
+          "clock": 7.0,
+          "caption": "Both speculate again: instance 0 commits the prefill iteration of r4 at t = 7 and speculates to t = 10 where r4 completes, and instance 1 to t = 9 where r3 is preempted."
+        },
+        {
+          "file": "fleet-k6.png",
+          "svg": "fleet-k6.svg",
+          "trace_index": 33,
+          "trace_op": "commit",
+          "clock": 9.0,
+          "caption": "At t = 9 the preempt on instance 1 pops and commits: r3 loses its 4 blocks and keeps its 8 generated tokens."
+        },
+        {
+          "file": "fleet-k7.png",
+          "svg": "fleet-k7.svg",
+          "trace_index": 36,
+          "trace_op": "align",
+          "clock": 9.0,
+          "caption": "A preempt can hand work to another instance, so instance 0's speculation to t = 10 is rolled back and the fleet is aligned to t = 9."
+        },
+        {
+          "file": "fleet-k8.png",
+          "svg": "fleet-k8.svg",
+          "trace_index": 37,
+          "trace_op": "reclaim",
+          "clock": 9.0,
+          "caption": "The router takes r3 back from instance 1 and may place it elsewhere, because the replay sets max_waiting_after_preempt to 0 and turns trajectory stickiness off."
+        },
+        {
+          "file": "fleet-k9.png",
+          "svg": "fleet-k9.svg",
+          "trace_index": 38,
+          "trace_op": "dispatch",
+          "clock": 9.0,
+          "caption": "The router places r3 on instance 0, where it must prefill its 14 tokens again."
+        }
+      ]
+    },
+    "3": {
+      "title": "plus the training system",
+      "simrl_commit": "d28b127",
+      "simulator_py_sha256": "037d1a88976bae2c",
+      "config": {
+        "n_instances": 2,
+        "batch_size": 3,
+        "group_size": 1,
+        "n_versions": 2,
+        "token_budget": 64,
+        "kv_blocks": 8,
+        "block_size": 4,
+        "max_concurrent_seqs_per_instance": 2,
+        "enable_prefix_caching": false,
+        "ingress_window_groups": 9
+      },
+      "span": 23.0,
+      "versions_done": 2,
+      "consumed": 6,
+      "train_timestamps": [
+        [
+          13.0,
+          17.0
+        ],
+        [
+          19.0,
+          23.0
+        ]
+      ],
+      "preemptions": 1,
+      "prefix_hit_tokens": 0,
+      "parks": 0,
+      "tool_returns": 0,
+      "fingerprints": {
+        "traced": "7fd0f52587287839",
+        "native": "7fd0f52587287839",
+        "cpp": "7fd0f52587287839"
+      },
+      "tracing_is_invisible": true,
+      "backends_agree": true,
+      "trace": "docs/figures/replay/traces/stage-3.json",
+      "records": 175,
+      "keyframes": [
+        {
+          "file": "training-k1.png",
+          "svg": "training-k1.svg",
+          "trace_index": 88,
+          "trace_op": "speculate",
+          "clock": 14.0,
+          "caption": "At t = 13 a batch of 3 (r0, r2, r4) is consumed and training starts, its deadline enters the queue as t = 17 · training, and by t = 14 both instances speculate to t = 16 and t = 18."
+        },
+        {
+          "file": "training-k2.png",
+          "svg": "training-k2.svg",
+          "trace_index": 103,
+          "trace_op": "pop",
+          "clock": 16.0,
+          "caption": "Training is in flight at t = 16 and the instances keep generating, r3 completed, r8 runs on instance 1, the queue has t = 17 · training next."
+        },
+        {
+          "file": "training-k3.png",
+          "svg": "training-k3.svg",
+          "trace_index": 110,
+          "trace_op": "align",
+          "clock": 17.0,
+          "caption": "The entry t = 17 · training pops, instance 0's speculation to t = 18 and instance 1's speculation to t = 22 are rolled back, and the fleet is aligned to t = 17."
+        },
+        {
+          "file": "training-k4.png",
+          "svg": "training-k4.svg",
+          "trace_index": 115,
+          "trace_op": "publish",
+          "clock": 17.0,
+          "caption": "Weights publish from v0 to v1 with the abort pause mode, so r5, r6, r7, r8 lose their KV but keep their tokens and are placed again, while r9, r10, r11 wait in the router queue."
+        },
+        {
+          "file": "training-k5.png",
+          "svg": "training-k5.svg",
+          "trace_index": 122,
+          "trace_op": "pop",
+          "clock": 17.0,
+          "caption": "The next round seeds the queue at t = 17, both instances prefill the aborted requests again, and by t = 17 they speculate to their next completion at t = 19 and t = 23 with no training entry queued yet."
+        }
+      ]
+    },
+    "4": {
+      "title": "plus the agent proxy",
+      "simrl_commit": "d28b127",
+      "simulator_py_sha256": "037d1a88976bae2c",
+      "config": {
+        "n_instances": 2,
+        "batch_size": 2,
+        "group_size": 2,
+        "n_versions": 2,
+        "token_budget": 64,
+        "kv_blocks": 8,
+        "block_size": 4,
+        "max_concurrent_seqs_per_instance": 2,
+        "enable_prefix_caching": true,
+        "ingress_window_groups": 2
+      },
+      "span": 30.0,
+      "versions_done": 2,
+      "consumed": 8,
+      "train_timestamps": [
+        [
+          11.0,
+          15.0
+        ],
+        [
+          26.0,
+          30.0
+        ]
+      ],
+      "preemptions": 0,
+      "prefix_hit_tokens": 48,
+      "parks": 4,
+      "tool_returns": 4,
+      "fingerprints": {
+        "traced": "a6d595fd13a2d1dd",
+        "native": "a6d595fd13a2d1dd",
+        "cpp": "a6d595fd13a2d1dd"
+      },
+      "tracing_is_invisible": true,
+      "backends_agree": true,
+      "trace": "docs/figures/replay/traces/stage-4.json",
+      "records": 140,
+      "keyframes": [
+        {
+          "file": "agent-k1.png",
+          "svg": "agent-k1.svg",
+          "trace_index": 20,
+          "trace_op": "agent_invalidate",
+          "clock": 5.0,
+          "caption": "At t = 5 instance 0 finishes the first turn of r0, r2 and both park for a tool call returning at t = 8, their blocks are freed with their hashes kept, and the queue gains only t = 8 · agent proxy."
+        },
+        {
+          "file": "agent-k2.png",
+          "svg": "agent-k2.svg",
+          "trace_index": 22,
+          "trace_op": "commit",
+          "clock": 8.0,
+          "caption": "Instance 1's speculation was never touched by the parks, it pops ahead of the agent proxy's entry at the same time and commits as speculated, so r1, r3 complete."
+        },
+        {
+          "file": "agent-k3.png",
+          "svg": "agent-k3.svg",
+          "trace_index": 39,
+          "trace_op": "align",
+          "clock": 8.0,
+          "caption": "r2's tool return at t = 8 pops, instance 0's speculation to t = 9 is rolled back, and the fleet is aligned to t = 8."
+        },
+        {
+          "file": "agent-k4.png",
+          "svg": "agent-k4.svg",
+          "trace_index": 47,
+          "trace_op": "speculate",
+          "clock": 9.0,
+          "caption": "At t = 9 r2 has prefilled its context of 14 tokens from its cached blocks, 12 tokens hit and only 2 are recomputed, and instance 0 speculates to t = 11 where r0, r2 finish."
+        },
+        {
+          "file": "agent-k5.png",
+          "svg": "agent-k5.svg",
+          "trace_index": 51,
+          "trace_op": "collect",
+          "clock": 11.0,
+          "caption": "At t = 11 r2 finishes its second turn together with r0, and 4 responses are now ready for training."
+        }
+      ]
+    }
+  }
+}

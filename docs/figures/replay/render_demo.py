@@ -42,7 +42,7 @@ def stage_summary(trace):
         "fingerprints": meta["fingerprints"],
         "tracing_is_invisible": meta["tracing_is_invisible"],
         "backends_agree": meta["backends_agree"],
-        "trace": f"scripts/replay/traces/stage-{meta['stage']}.json",
+        "trace": f"docs/figures/replay/traces/stage-{meta['stage']}.json",
         "records": len(trace["records"]),
     }
 
@@ -56,8 +56,8 @@ def drop_stale(name, count):
 
 
 def main():
-    manifest = {"simrl_commit": common.COMMIT, "canvas_width_px": A.W,
-                "png_scale": A.SlideCanvas.PNG_SCALE, "stages": {}}
+    manifest = {"simrl_commit": common.COMMIT, "canvas_width_px": A.W, "png_scale": 2,
+                "stages": {}}
     for stage in (1, 2, 3, 4):
         trace = A.load(stage)
         meta = trace["meta"]
