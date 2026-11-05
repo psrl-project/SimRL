@@ -2,7 +2,8 @@
 
 Parallel to `srl/workload/fit.py`, not a modification of it: `srl/workload/agentic/source.py`'s own module docstring
 already frames this module's relationship to it the same way `source.py` itself relates to
-`grouped.py`/`trace.py` -- "Parallel to `grouped.py`/`trace.py`, not a modification of either."
+`grouped.py`/`trace.py` -- "Parallel to `srl/workload/grouped.py`/`srl/workload/trace.py`, not a
+modification of either."
 `srl/workload/fit.py`'s own docstring explicitly anticipated this file: "An agentic trace... has more
 candidate axes -- turn count, per-turn generation length, tool-injected tokens, tool latency --
 and the same exact/fit-per-axis pattern could extend to them later."
@@ -60,7 +61,7 @@ is instead a literal, unmodified bootstrap of a whole real group (`_sample_all_e
 
 KNOWN LIMITATION, confirmed accepted rather than worked around: an "exact" content axis does
 NOT recenter its donor's absolute values onto a freshly-sampled prompt length when
-`prompt_mode="fit"`. The non-agentic `fit.py`'s `group_mode="exact"` recenters in this situation
+`prompt_mode="fit"`. The non-agentic `srl/workload/fit.py`'s `group_mode="exact"` recenters in this situation
 because it has one shared regression (gated on `prompt_mode`) available regardless of
 `group_mode`. Here, each content axis's regression is gated on THAT AXIS's own mode -- there is
 no regression to recenter against unless the axis is itself "fit," which would contradict

@@ -52,7 +52,7 @@ directory this file used to describe.
 ## Directory Tree
 
 ```
-├── srl/
+srl/
 ├── __init__.py
 ├── _logging.py              # srl_logger, SIMRL_LOG_LEVEL
 ├── _vllm_server.py          # VLLMServer: shared workload collection server
@@ -211,9 +211,9 @@ directory this file used to describe.
 │   │   │   └── prefix_cache/  # probe.py (vLLM prefix-cache measurement), counters.py
 │   │   ├── megatron/
 │   │   │   ├── config.py, prepare.py, execute.py, launch.py, measure.py, collect.py
-│   │   │   └── search_space.py  # MegatronCandidate, enumerate_megatron_candidates
+│   │   │   └── search_space.py  # ModelConstraints, TrainingCandidate, enumerate_training_candidates
 │   │   └── fsdp/
-│   │       ├── config.py, prepare.py, execute.py, launch.py, measure.py, collect.py
+│   │       ├── config.py, prepare.py, execute.py, launch.py, measure.py, collect.py, ulysses.py
 │   │       └── search_space.py  # FsdpCandidate, enumerate_fsdp_candidates
 │   └── kernel/
 │       ├── config.py        # KernelProfileConfig, MeasurementConfig (torch-free)
@@ -254,17 +254,17 @@ directory this file used to describe.
 │   └── staleness_sweep.py      # (new) stacked-bar staleness-throughput sweep figure
 └── workload/
     ├── distributions.py     # uniform, fixed, bimodal, lognormal, normal, powerlaw
-    ├── sequence.py          # RequestSequence, ComposedSequence (new)
-    ├── trace_io.py          # read_trace, write_trace (new)
-    ├── stats.py             # TraceStatistics (new)
+    ├── sequence.py          # GroupedSequence (new)
+    ├── trace_io.py          # write_jsonl_trace, iter_trace_records (new)
+    ├── stats.py             # summary_stats (new)
     ├── fit_core.py          # ContinuousFit, fit_continuous_family, sample_continuous_family (new)
     ├── trace.py             # RequestGroup trace read/write
     ├── grouped.py           # GroupedWorkload, the simulator's single-turn request source
     ├── fit.py               # Single-turn trace fitting
-    ├── fitting.py           # Dataset prompt deduplication and rendering
     ├── agentic/             # (new) Multi-turn agentic trajectory and collection
     │   ├── __init__.py
     │   ├── source.py         # AgenticTrajectory, AgenticWorkload, ToolTurn
+    │   ├── trace.py         # Agentic trace I/O and serialization
     │   ├── fit.py            # Multi-turn trace fitting
     │   └── collect.py        # Parses psrl batch-rollout output into agentic source.py's dataclasses
     └── collect/             # (new) Shared workload collection
@@ -441,7 +441,7 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 ## Import Dependency Order
 
 1. `_logging` (no internal deps)
-2. `profiler.schema`, `profiler.io` (import `_logging`). `cost.kernel.hardware`, `sol`, `interp`,
+2. `_vllm_server` (imports `_logging`). `profiler.schema`, `profiler.io` (import `_logging`). `cost.kernel.hardware`, `sol`, `interp`,
    `surface`. `workload.distributions`, `workload.trace`, `workload.collect.sharding`
 3. `profiler.kernel.utils.{model_dims,validators}`, `profiler.kernel.sweep.*`,
    `profiler.kernel.grid.*` (depend on `profiler.schema`, and `grid.gemm` dispatches through
@@ -469,8 +469,10 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 14. `component.rollout.router.*` (depends on the engine and `forecast.length`. `strategies/` imports
     `forecast` at module level, and importing the package registers every strategy).
 15. `policy.base`, `policy.ledger`, `policy.rules`, `policy.*`, `policy.registry`.
-16. `workload.grouped`, `workload.fit`, `workload.fit_core`, `workload.agentic`, 
-    `workload.agentic.fit`, `workload.collect.vllm`.
+16. `workload.sequence`, `workload.stats`, `workload.trace_io`, `workload.trace`,
+    `workload.grouped`, `workload.fit_core`, `workload.fit`, `workload.agentic.source`,
+    `workload.agentic.trace`, `workload.agentic.fit`, `workload.agentic.collect`,
+    `workload.collect.vllm`, `workload.collect.sharding`.
 17. `buffer.queue`.
 18. `telemetry.store`, `telemetry.writer` (depends on the engine), `telemetry.psrl_log`,
     `telemetry.verl_log`.

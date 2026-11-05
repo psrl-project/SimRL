@@ -77,7 +77,8 @@ srl/
 ├── policy/                      StalenessPolicy ABC, twelve presets, shared rule primitives
 ├── profiler/
 │   ├── schema.py, io.py, hf.py  ProfileRecord and its validated I/O
-│   ├── adapters/                vllm, megatron, fsdp, each with search_space.py and kernel/vllm has prefix_cache/
+│   ├── adapters/                per-framework profilers (vllm, megatron, fsdp) and the shared base
+│   │                            fsdp/ and megatron/ carry search_space.py, vllm/ carries prefix_cache/
 │   └── kernel/                  Kernel sweeps: config, grid, runner, sweep, measurements
 ├── simulator/                   SimConfig, SimResult, Simulator, SchedulingRuntime
 │   └── dynamic_parallel/        SlotTable, SlotFleet, ReshapePlanner: a mixed-TP fleet shape,
@@ -182,8 +183,9 @@ change to it:
 - `ToolTurn(tool_tokens, tool_latency, next_gen_len)`: one tool round's effect. The context tokens
   it injects, the simulated wall-clock delay, and the length of the turn that follows.
 - `AgenticTrajectory(first_gen_len, turns=(...))`: one group member's full multi-turn plan.
-- `AgenticGroup` and `AgenticWorkload` (`.from_groups`, `.from_trace`), with
-  `write_agentic_trace`/`read_agentic_trace` for the JSONL round trip.
+- `AgenticGroup` and `AgenticWorkload` (`.from_groups`, `.from_trace`).
+- `write_agentic_trace`/`read_agentic_trace` and the serialization helpers live in
+  `srl/workload/agentic/trace.py`.
 
 ### Running one
 

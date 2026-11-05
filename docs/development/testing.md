@@ -127,7 +127,7 @@ comments say which is which.
 
 ## Import-boundary tests
 
-Two tests protect the cost path from the GPU stack. Both work by importing a module in a fresh
+Four tests protect the cost path from the GPU stack. Both work by importing a module in a fresh
 subprocess, because in-process `sys.modules` already holds `torch` from whichever test ran first.
 
 `tests/test_kernel_package_imports.py`
@@ -147,8 +147,13 @@ subprocess, because in-process `sys.modules` already holds `torch` from whicheve
   in a fresh process.
 
 `tests/test_profiler_import_boundaries.py`
-: Verifies that the profiler adapters' search-space modules do not import `torch` or vLLM at the
-  module level, ensuring the profiler adapters can be imported without activating the GPU stack.
+: Imports `srl.profiler` and `srl.cli.main` in a fresh subprocess and asserts that `torch`,
+  `vllm`, `transformer_engine` and `flashinfer` stay out of `sys.modules`. It also checks that
+  `srl.profiler` no longer exports the Megatron training-search names, which live under
+  `srl.profiler.adapters.megatron`.
+
+These tests exist because a torch import on the cost path does not produce a wrong number. It
+produces a slow start, which nobody notices until they profile the simulator.
 
 ---
 
