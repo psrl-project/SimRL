@@ -30,7 +30,7 @@ def _store(tmp_path: Path) -> JsonlStore:
     return JsonlStore(tmp_path / "logs", overwrite=True)
 
 
-def run_single_request(tmp_path: Path) -> JsonlStore:
+def run_single_request(tmp_path: Path, instance_detail: bool = True) -> JsonlStore:
     """One request, one instance, one version. No contention by construction."""
     store = _store(tmp_path)
     cfg = SimConfig(
@@ -44,6 +44,7 @@ def run_single_request(tmp_path: Path) -> JsonlStore:
         token_budget=TOKEN_BUDGET,
         workload=GroupedWorkload.from_lengths([400], [1]),
         log_telemetry=True,
+        log_instance_detail=instance_detail,
     )
     sim = Simulator(
         rollout_cost=_cost_model(),
@@ -84,6 +85,7 @@ def run_mixed(tmp_path: Path) -> JsonlStore:
         token_budget=TOKEN_BUDGET,
         workload=GroupedWorkload.from_groups(groups),
         log_telemetry=True,
+        log_instance_detail=True,
     )
     sim = Simulator(
         rollout_cost=_cost_model(),

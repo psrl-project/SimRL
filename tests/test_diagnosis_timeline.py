@@ -93,3 +93,9 @@ def test_a_preempted_request_reconstructs_without_losing_time(tmp_path):
             )
     for name in ("decode_tokens_match", "completion_time_match", "abort_count_match", "reprefill_present"):
         assert by_name[name].ok, by_name[name].detail
+
+
+def test_missing_instance_detail_is_a_loud_error(tmp_path):
+    store = run_single_request(tmp_path, instance_detail=False)
+    with pytest.raises(ValueError, match="log_instance_detail=true"):
+        request_phases(store)

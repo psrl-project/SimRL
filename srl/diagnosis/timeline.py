@@ -1,8 +1,10 @@
 """Reconstruct each request's phase timeline from the telemetry streams.
 
-The `instance/N` stream records a resident's `generated`, `ctx` and `prefilled`
-at every committed change on that instance, so consecutive records bracket an
-interval whose kind is decided by the state at its start. `prefilled < ctx`
+The `instance_detail/N` stream records a resident's `generated`, `ctx` and
+`prefilled` at every committed change on that instance, so consecutive records
+bracket an interval whose kind is decided by the state at its start. A run
+without per-resident detail (`log_instance_detail=false`, the default) cannot
+be reconstructed and says so. `prefilled < ctx`
 means context is still being computed, `prefilled >= ctx` with `generated`
 rising means decoding, and a drop of `prefilled` back below `ctx` after tokens
 already existed means an abort or a preemption discarded the cache.
@@ -15,6 +17,7 @@ rather than a plausible-looking number.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 PHASE_KINDS = (
     "router_queue",
@@ -105,8 +108,11 @@ def _consume_requests(store) -> dict[int, RequestTimeline]:
     return out
 
 
-def _instance_streams(store) -> list[str]:
-    return [name for name in store.list_streams() if name.startswith("instance/")]
+_DETAIL_PREFIX = "instance_detail/"
+
+
+def _detail_streams(store) -> list[str]:
+    return [name for name in store.list_streams() if name.startswith(_DETAIL_PREFIX)]
 
 
 def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, list[Phase]]:
@@ -129,9 +135,15 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
     prefill_done: dict[int, bool] = dict.fromkeys(wanted, False)
     in_reprefill: dict[int, bool] = dict.fromkeys(wanted, False)
 
-    for stream in _instance_streams(store):
-        records = list(store.iter(stream))
-        for earlier, later in zip(records, records[1:]):
+    streams = _detail_streams(store)
+    if not streams:
+        raise ValueError(
+            "Phase reconstruction reads `instance_detail/*`, but this run wrote none. "
+            "Re-run with `log_instance_detail=true`, and do not exclude "
+            "`instance_detail` from `log_exclude`."
+        )
+    for stream in streams:
+        for earlier, later in pairwise(store.iter(stream)):
             t0, t1 = earlier["t"], later["t"]
             if t1 <= t0:
                 continue
