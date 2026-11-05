@@ -985,7 +985,8 @@ git commit -m "docs(simulation): document tool calls and multiple turns"
    `F_k`，再串成 `E_k = max(F_k, E_{k-1}) + tau`。
 5. `length` 模块：`OracleLength` 与 `NoisyOracleLength`，后者用确定性的 lognormal 误差
    问策略能承受多大的预测误差。
-6. 消费者：`inventory_deadline` 路由策略用它的 `evaluate_placement` 比较候选放置。
+6. 消费者：`inventory_deadline` 路由策略在实际路径上走 `PlanSession` 比较候选放置。`evaluate_placement`
+   只有一个离线计时脚本在用，别写成策略的入口。
 7. 不保证什么：预测只在该策略自己的模型内自洽，不保证和真实系统一致。
 
 - [ ] **Step 4: 接进 toctree 并构建**
