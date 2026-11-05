@@ -46,8 +46,7 @@ import anim_common as A  # noqa: E402
 import trace_query as Q  # noqa: E402
 from anim_common import num, rids  # noqa: E402
 from anim_fleet import describe, stamp  # noqa: E402
-from canvas import (BLUE, GOLD, INK, LINE, MUTED, PALE_BLUE, PALE_GOLD, RED, TEAL,  # noqa: E402
-                    WHITE, mix)
+from canvas import BLUE, GOLD, INK, LINE, MUTED, PALE_BLUE, PALE_GOLD, RED, TEAL, WHITE, mix  # noqa: E402
 
 NAME = "fleet"
 
@@ -91,7 +90,7 @@ def story_frames(trace):
     s = Q.fleet_story(records)
     assert s is not None
     a, b, v = s["a"], s["b"], s["victim"]
-    cap, bs = cfg["kv_blocks"], cfg["block_size"]
+    cap = cfg["kv_blocks"]
     pop = records[s["pop"]]["state"]
     spec_a, spec_b = pop["instances"][a]["speculation"], pop["instances"][b]["speculation"]
     ta, tb = spec_a["t"], spec_b["t"]

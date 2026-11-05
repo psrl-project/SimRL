@@ -35,8 +35,7 @@ sys.dont_write_bytecode = True
 import anim_common as A  # noqa: E402
 import trace_query as Q  # noqa: E402
 from anim_common import PALE_VIOLET, VIOLET, num, rids  # noqa: E402
-from canvas import (BLUE, GOLD, INK, LINE, MUTED, PALE_BLUE, PALE_GOLD, PALE_TEAL,  # noqa: E402
-                    RED, TEAL, WHITE, mix)
+from canvas import BLUE, GOLD, INK, LINE, MUTED, PALE_BLUE, PALE_GOLD, PALE_TEAL, RED, TEAL, WHITE, mix  # noqa: E402
 
 NAMES = {3: "training", 4: "agent"}
 

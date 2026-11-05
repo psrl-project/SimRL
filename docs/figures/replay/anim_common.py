@@ -26,9 +26,27 @@ sys.dont_write_bytecode = True
 
 # `common` puts `docs/figures` on `sys.path`, which is where `canvas` lives.
 import common  # noqa: E402
-from canvas import (BLUE, CJK, GOLD, INK, LATIN, LINE, MUTED, PALE_BLUE, PALE_GOLD,  # noqa: E402
-                    PALE_GRAY, PALE_RED, PALE_TEAL, RED, TEAL, WHITE, Canvas, _escape,
-                    font_of, is_latin, mix)
+from canvas import (  # noqa: E402
+    BLUE,
+    CJK,
+    GOLD,
+    INK,
+    LATIN,
+    LINE,
+    MUTED,
+    PALE_BLUE,
+    PALE_GOLD,
+    PALE_RED,
+    PALE_TEAL,
+    RED,
+    TEAL,
+    WHITE,
+    Canvas,
+    _escape,
+    font_of,
+    is_latin,
+    mix,
+)
 
 VIOLET = "#6E5A8E"
 PALE_VIOLET = "#EFEAF5"

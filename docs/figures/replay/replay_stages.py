@@ -39,8 +39,7 @@ from srl.cost.training.base import TrainingCostModel  # noqa: E402
 from srl.cost.training.fixed import FixedTrainingLatency, FixedTrainingMemory  # noqa: E402
 from srl.policy.verl import VerlPolicy  # noqa: E402
 from srl.simulator.config import SimConfig  # noqa: E402
-from srl.workload.agentic import (AgenticGroup, AgenticTrajectory,  # noqa: E402
-                                  AgenticWorkload, ToolTurn)
+from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn  # noqa: E402
 from srl.workload.grouped import GroupedWorkload  # noqa: E402
 
 # Every scenario below was chosen by probing for the phenomenon it has to teach,

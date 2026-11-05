@@ -19,8 +19,21 @@ sys.dont_write_bytecode = True
 
 import anim_common as A  # noqa: E402
 import trace_query as Q  # noqa: E402
-from canvas import (BLUE, GOLD, INK, LINE, MUTED, PALE_BLUE, PALE_GOLD, PALE_RED,  # noqa: E402
-                    PALE_TEAL, RED, TEAL, WHITE, mix)
+from canvas import (  # noqa: E402
+    BLUE,
+    GOLD,
+    INK,
+    LINE,
+    MUTED,
+    PALE_BLUE,
+    PALE_GOLD,
+    PALE_RED,
+    PALE_TEAL,
+    RED,
+    TEAL,
+    WHITE,
+    mix,
+)
 
 STAGE = 1
 HEIGHT = 712
