@@ -1192,6 +1192,10 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
   指向 `agent.md`，这一页最后才出现。
 - `.claude/codebase-map.md:30` 说 agentic 运行会强制走 native 引擎。实测 cpp 跑同样的配置结果一致，
   这句要改。
+- `docs/pipeline/simulation/backends.md:52-55` 说 `inventory_deadline` 与 `slack_lane` 共用
+  `srl/forecast/lanes.py`。实际只有 `slack_lane` 用它。
+- `docs/development/architecture.md:126-129` 与 `:244-246` 只把 `length_aware` 与
+  `inventory_deadline` 列为 `srl.forecast` 的使用者。实际有五个策略导入它，两个绑定 runtime。
 - `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
   与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
 - `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
