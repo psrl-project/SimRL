@@ -1212,6 +1212,10 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
   限定到训练侧。
 - `docs/pipeline/index.md:3-7` 现在只覆盖 profile / fit / simulate 三段，simulate 到 analyze 的
   telemetry 这条文件交接没人认领。补一句。
+- README 的 `How SimRL is built` 表格表头还是 `Stage`、首行还叫 `Measure`，与四层叙事里的
+  `Profile` 不一致；`Simulate` 行也漏了 `srl/workload/`。三处对齐到 `overview.md`。
+- 设计文档 `2026-11-05-docs-restructure-design.md:238` 的 Analyze 行还写着 `srl-compare` 而漏了
+  `srl/telemetry/`，与 `overview.md` 和 README 对齐。
 - `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
   与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
 - `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
