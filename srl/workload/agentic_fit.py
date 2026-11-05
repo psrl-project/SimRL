@@ -12,7 +12,7 @@ the same reason it does for the non-agentic case (see `fit.py`'s own docstring):
 the full scale for real, you don't need to simulate it.
 
 Five independent axes, each toggleable between "exact" and "fit" (`AxisMode`, imported from
-`.fit`), any combination valid:
+`.fit_core`), any combination valid:
 
 * `prompt`: the marginal distribution of `prompt_len` across groups -- identical in spirit to
   `fit.py`'s own prompt axis.
@@ -263,8 +263,8 @@ def _sample_axis(axis: _AxisFit, prompt_len: int, n: int, rng: np.random.Generat
     transform to a per-axis inferred `cap`/`log_mode`. The Bernoulli-hit branch returns
     `axis.cap` exactly; the family branch is deliberately NOT pre-clipped at `cap` here -- the
     caller applies the final rounding AND the safety clip together via
-    `_round_len`/`_round_count`/`_clip_value`'s own `cap=`, exactly as
-    `WorkloadFit._sample_group_fit` itself defers to `_round_len(..., cap=self.max_output_tokens)`
+    `round_length`/`_round_count`/`_clip_value`'s own `cap=`, exactly as
+    `WorkloadFit._sample_group_fit` itself defers to `round_length(..., cap=self.max_output_tokens)`
     rather than clipping internally first. Callers MUST pass `cap=` through, or sampled values
     can exceed it (verified empirically against an unclipped call).
 
@@ -306,7 +306,7 @@ def _clip_value(value: float, *, cap: float | None = None) -> float:
     """
     Clip a continuous measurement (tool_latency) to a valid non-negative float.
 
-    Mirrors `_round_len`/`_round_count`'s floor-and-cap shape for a quantity that must stay a
+    Mirrors `round_length`/`_round_count`'s floor-and-cap shape for a quantity that must stay a
     float rather than be rounded to an integer.
     """
     clipped = max(0.0, value)
