@@ -1079,7 +1079,7 @@ Four layers, each with one job, and a documented seam between each pair:
 表格加第四行：
 
 ```markdown
-| Analyze | `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Replays a finished run's telemetry into a diagnosis, a forecast, or a figure. Analysis reads. It never changes what the run did. |
+| Analyze | `srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Turns what a run wrote down into plots and a diagnosis, and predicts a live run's near future. Forecast reads the simulator's state, not its logs. Analysis never rewrites what a run recorded. |
 ```
 
 - [ ] **Step 2: 加 workflow 小节**
@@ -1199,6 +1199,9 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
 - `docs/development/architecture.md:23` 说 Analyze 层"never changes the run"，与事实不符：两个路由策略
   在运行中用 forecast 做放置决策。改成"不改写运行记录下来的东西"。
 - 同一页的包映射漏了 `srl/telemetry/`，而四层图与 `analyze/index.md` 都把它算进 Analyze。
+- `docs/development/architecture.md:28-30` 把 telemetry 流说成模拟器与 Analyze 之间唯一的接缝。forecast
+  读的是活的 runtime，不是日志，这一句要收窄。
+- `docs/development/docs.md` 的 site layout 描述里还写着 "The four stages"，改成五个。
 - `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
   与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
 - `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
