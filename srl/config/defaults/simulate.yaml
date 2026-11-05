@@ -194,6 +194,11 @@ output_dir: outputs
 # replaces the previous logs/ directory rather than appending to it.
 log_telemetry: true
 
+# Also write instance_detail/{id}: the per-resident running_len/waiting_len
+# maps that phase reconstruction reads. Off by default because building them
+# on every committed instance change dominates a default run's wall clock.
+log_instance_detail: false
+
 # Emit a park/resume request event per tool-call wait. Off by default: the
 # agentic timeline plot is the only consumer, and the refactor gate's event
 # trace records every telemetry call.
