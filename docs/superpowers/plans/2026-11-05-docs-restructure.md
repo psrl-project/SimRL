@@ -1196,6 +1196,9 @@ Task 5 与 Task 6 复审留下的措辞问题，一次改完：
   `srl/forecast/lanes.py`。实际只有 `slack_lane` 用它。
 - `docs/development/architecture.md:126-129` 与 `:244-246` 只把 `length_aware` 与
   `inventory_deadline` 列为 `srl.forecast` 的使用者。实际有五个策略导入它，两个绑定 runtime。
+- `docs/development/architecture.md:23` 说 Analyze 层"never changes the run"，与事实不符：两个路由策略
+  在运行中用 forecast 做放置决策。改成"不改写运行记录下来的东西"。
+- 同一页的包映射漏了 `srl/telemetry/`，而四层图与 `analyze/index.md` 都把它算进 Analyze。
 - `docs/pipeline/simulation/prefix-cache.md:84-91` 把 agentic 轮次边界的三个 KV 事实整段写了一遍，
   与 `agent.md` 的 KV 一节重复。缩成一句加链接，事实留给 `agent.md`。
 - `docs/development/architecture.md:48` 的包树那一行以 "see below" 结尾，而下面只剩一句指针。改成
