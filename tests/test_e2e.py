@@ -455,11 +455,13 @@ def _is_partial_abort(row: dict) -> bool:
     Keyed on `num_aborts > 0` rather than on `generated > 0`. A weight update
     discards the generated tokens (smg re-dispatches from the original prompt
     instead of continuing the sequence), so a just-aborted waiter is otherwise
-    indistinguishable from a freshly admitted one.
+    indistinguishable from a freshly admitted one. Takes an `instance_detail`
+    row: the maps are the only place an abort is visible, because the aggregate
+    `instance` record carries counts only.
     """
-    if row["num_running_reqs"] != 0:
+    if row["running_len"]:
         return False
-    waiting = row.get("waiting_len") or {}
+    waiting = row["waiting_len"]
     if not waiting:
         return False
     return all(info["prefilled"] == 0 for info in waiting.values()) and any(
@@ -483,6 +485,7 @@ class TestPartialRolloutPublish:
             n_versions=4,
             n_instances=1,
             sync_time=0.25,
+            log_instance_detail=True,
             workload=GroupedWorkload.from_lengths([512], uniform(80, 200, 400, seed=0)),
         )
         sim = Simulator(
@@ -498,11 +501,13 @@ class TestPartialRolloutPublish:
         assert not result.livelocked
         trains = list(store.iter("train"))
         inst_rows = list(store.iter("instance/0"))
+        detail_rows = list(store.iter("instance_detail/0"))
         assert trains
         assert inst_rows
+        assert detail_rows
 
         train_ends = [train["end"] for train in trains]
-        for row in inst_rows:
+        for row in detail_rows:
             if _is_partial_abort(row):
                 assert any(abs(row["t"] - end) < 1e-9 for end in train_ends), (
                     "Partial abort should only occur after train+sync."
@@ -522,7 +527,7 @@ class TestPartialRolloutPublish:
                 assert any(r["num_running_reqs"] > 0 for r in during), (
                     "Rollout should keep generating during training and sync."
                 )
-            at_end = [r for r in inst_rows if abs(r["t"] - end) < 1e-9]
+            at_end = [r for r in detail_rows if abs(r["t"] - end) < 1e-9]
             if any(_is_partial_abort(r) for r in at_end):
                 saw_abort = True
         assert saw_abort, "Expected at least one partial abort after train+sync."

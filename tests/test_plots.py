@@ -68,15 +68,15 @@ class TestPlotAllFromFixtureStore:
 
         store.write(
             "instance/0", t=0.0, instance_id=0, num_running_reqs=0, num_waiting_reqs=2,
-            kv_cache_usage=0.0, kv_blocks_used=0, total_ctx=0,
+            kv_cache_usage=0.0,
         )
         store.write(
             "instance/0", t=0.5, instance_id=0, num_running_reqs=2, num_waiting_reqs=0,
-            kv_cache_usage=0.2, kv_blocks_used=20, total_ctx=1024,
+            kv_cache_usage=0.2,
         )
         store.write(
             "instance/0", t=1.5, instance_id=0, num_running_reqs=1, num_waiting_reqs=0,
-            kv_cache_usage=0.15, kv_blocks_used=15, total_ctx=600,
+            kv_cache_usage=0.15,
         )
 
         store.write(
