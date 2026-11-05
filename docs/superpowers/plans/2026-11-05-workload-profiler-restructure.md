@@ -1997,6 +1997,7 @@ git commit -m "refactor(profiler): colocate each search space with its adapter"
 - Modify: `srl/config/defaults/workload/agentic_trace.yaml`
 - Modify: `srl/workload/agentic/source.py`
 - Modify: `srl/workload/agentic/fit.py`
+- Modify: `examples/workload/collect_joint_trace.sh`
 
 **Interfaces:**
 - Consumes: every previous task.
@@ -2041,6 +2042,12 @@ Fix the stale path references left by the moves:
   `srl/workload/trace.py` instead of bare `grouped.py`/`trace.py`.
 - `srl/workload/agentic/fit.py:3-34`: write `srl/workload/fit.py` instead of bare `fit.py`
   where the text refers to the single-turn module.
+- `examples/workload/collect_joint_trace.sh:67`: replace `_VLLMServer._command` with
+  `VLLMServer._command`.
+- `.claude/codebase-map.md:257-258`, `:432`, and `:459-460`: replace the old `inference` and
+  `sharding` names with `collect.vllm` and `collect.sharding`, change the
+  `workload.agentic_fit` dependency to `workload.agentic.fit`/`workload.fit_core`, and add
+  `_vllm_server.py` to the dependency order.
 
 - [ ] **Step 3: Update the testing doc**
 
@@ -2094,7 +2101,8 @@ git add .claude/codebase-map.md docs/development/architecture.md \
     docs/pipeline/workload/index.md docs/pipeline/workload/trace-collection.md \
     docs/development/testing.md srl/workload/fit.py srl/simulator/config.py \
     srl/config/schema.py srl/config/defaults/workload/agentic_trace.yaml \
-    srl/workload/agentic/source.py srl/workload/agentic/fit.py
+    srl/workload/agentic/source.py srl/workload/agentic/fit.py \
+    examples/workload/collect_joint_trace.sh
 git commit -m "docs: update workload and profiler paths after the restructure"
 ```
 
