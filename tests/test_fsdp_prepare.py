@@ -15,7 +15,7 @@ from srl.profiler.adapters.fsdp import (
     read_candidate_manifest,
     write_candidate_manifest,
 )
-from srl.profiler.fsdp_search_space import FsdpCandidate
+from srl.profiler.adapters.fsdp.search_space import FsdpCandidate
 from srl.profiler.schema import HardwareDescriptor, ModelDescriptor, ProfileValidationError
 
 

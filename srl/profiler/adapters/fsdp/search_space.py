@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass
 from itertools import product
 from typing import Any
 
-from .schema import Parallelism, ProfileValidationError
+from ...schema import Parallelism, ProfileValidationError
 
 
 @dataclass(frozen=True)

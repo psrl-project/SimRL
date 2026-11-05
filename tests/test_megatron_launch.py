@@ -25,13 +25,13 @@ from srl.profiler.adapters.megatron.config import (
     RECOMPUTE_NUM_LAYERS,
 )
 from srl.profiler.adapters.megatron.prepare import LAUNCH_MODULE
+from srl.profiler.adapters.megatron.search_space import TrainingCandidate
 from srl.profiler.schema import (
     HardwareDescriptor,
     ModelDescriptor,
     Parallelism,
     ProfileValidationError,
 )
-from srl.profiler.search_space import TrainingCandidate
 
 MODEL_PATH = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
 

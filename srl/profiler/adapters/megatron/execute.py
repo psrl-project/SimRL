@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ...search_space import TrainingCandidate
 from ..base import OOM_EXIT_CODE, oom_marker_paths, run_candidate
 from .config import MegatronBridgeConfig
 from .prepare import prepare_bridge_candidate
+from .search_space import TrainingCandidate
 
 __all__ = ["OOM_EXIT_CODE", "oom_marker_paths", "run_bridge_candidate"]
 

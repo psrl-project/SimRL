@@ -17,7 +17,6 @@ from ...schema import (
     SoftwareDescriptor,
     TrainingPayload,
 )
-from ...search_space import TrainingCandidate
 from ..base import (
     iter_candidate_dirs,
     load_sidecar_metrics,
@@ -26,6 +25,7 @@ from ..base import (
     slice_warmup,
 )
 from .config import MegatronBridgeConfig
+from .search_space import TrainingCandidate
 
 
 def _validate_resolved_config(

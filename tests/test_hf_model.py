@@ -13,6 +13,11 @@ from srl.profiler.adapters.megatron import (
     infer_bridge_recipe,
     prepare_bridge_candidate,
 )
+from srl.profiler.adapters.megatron.search_space import (
+    ModelConstraints,
+    TrainingCandidate,
+    enumerate_training_candidates,
+)
 from srl.profiler.adapters.vllm import VLLMSweepConfig
 from srl.profiler.hf import load_hf_model_descriptor, model_descriptor_from_yaml
 from srl.profiler.schema import (
@@ -21,7 +26,6 @@ from srl.profiler.schema import (
     Parallelism,
     ProfileValidationError,
 )
-from srl.profiler.search_space import ModelConstraints, TrainingCandidate, enumerate_training_candidates
 
 FIXTURES = Path(__file__).parent / "fixtures"
 HF_QWEN = FIXTURES / "hf" / "qwen3_8b"

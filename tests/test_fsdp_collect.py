@@ -13,7 +13,7 @@ from srl.profiler.adapters.fsdp import (
     collect_fsdp_records,
     prepare_fsdp_candidate,
 )
-from srl.profiler.fsdp_search_space import FsdpCandidate
+from srl.profiler.adapters.fsdp.search_space import FsdpCandidate
 from srl.profiler.schema import (
     HardwareDescriptor,
     ModelDescriptor,

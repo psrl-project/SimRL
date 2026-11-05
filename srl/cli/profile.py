@@ -39,14 +39,14 @@ from ..profiler.adapters.fsdp import (
 from ..profiler.adapters.fsdp import (
     write_candidate_manifest as write_fsdp_manifest,
 )
-from ..profiler.fsdp_search_space import enumerate_fsdp_candidates
-from ..profiler.io import write_records
-from ..profiler.kernel import KernelProfileConfig
-from ..profiler.search_space import (
+from ..profiler.adapters.fsdp.search_space import enumerate_fsdp_candidates
+from ..profiler.adapters.megatron.search_space import (
     ModelConstraints,
     TrainingCandidate,
     enumerate_training_candidates,
 )
+from ..profiler.io import write_records
+from ..profiler.kernel import KernelProfileConfig
 
 
 def _load_config(path: str | Path) -> tuple[dict[str, Any], Path]:

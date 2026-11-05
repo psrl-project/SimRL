@@ -15,14 +15,17 @@ from .prepare import (
     read_candidate_manifest,
     write_candidate_manifest,
 )
+from .search_space import FsdpCandidate, enumerate_fsdp_candidates
 
 __all__ = [
+    "FsdpCandidate",
     "FsdpProfileConfig",
     "OOM_EXIT_CODE",
     "build_launch_command",
     "build_launch_spec",
     "collect_fsdp_record",
     "collect_fsdp_records",
+    "enumerate_fsdp_candidates",
     "oom_marker_paths",
     "prepare_fsdp_candidate",
     "read_candidate_manifest",

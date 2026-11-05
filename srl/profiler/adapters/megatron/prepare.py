@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from ...schema import ProfileValidationError
-from ...search_space import TrainingCandidate
 from .config import (
     RECOMPUTE_METHOD,
     RECOMPUTE_NUM_LAYERS,
     MegatronBridgeConfig,
 )
+from .search_space import TrainingCandidate
 
 # The torchrun child entry point. Referenced by module path rather than imported
 # so that nothing on the CLI import path pulls in torch or megatron.

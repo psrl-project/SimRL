@@ -16,6 +16,7 @@ from srl.profiler.adapters.megatron import (
     prepare_bridge_candidate,
 )
 from srl.profiler.adapters.megatron.prepare import LAUNCH_MODULE
+from srl.profiler.adapters.megatron.search_space import TrainingCandidate
 from srl.profiler.adapters.vllm import (
     VLLMSweepConfig,
     format_vllm_job_command,
@@ -23,7 +24,6 @@ from srl.profiler.adapters.vllm import (
     prepare_vllm_sweep,
 )
 from srl.profiler.schema import HardwareDescriptor, ModelDescriptor, Parallelism
-from srl.profiler.search_space import TrainingCandidate
 
 
 def test_profile_cli_exposes_generate_run_collect():

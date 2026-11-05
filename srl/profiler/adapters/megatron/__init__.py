@@ -21,14 +21,22 @@ from .prepare import (
     read_candidate_manifest,
     write_candidate_manifest,
 )
+from .search_space import (
+    ModelConstraints,
+    TrainingCandidate,
+    enumerate_training_candidates,
+)
 
 __all__ = [
     "MegatronBridgeConfig",
+    "ModelConstraints",
     "OOM_EXIT_CODE",
+    "TrainingCandidate",
     "build_launch_command",
     "build_launch_spec",
     "collect_bridge_record",
     "collect_bridge_records",
+    "enumerate_training_candidates",
     "infer_bridge_recipe",
     "oom_marker_paths",
     "prepare_bridge_candidate",

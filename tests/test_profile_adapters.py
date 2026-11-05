@@ -14,6 +14,11 @@ from srl.profiler.adapters.megatron import (
     collect_bridge_record,
     prepare_bridge_candidate,
 )
+from srl.profiler.adapters.megatron.search_space import (
+    ModelConstraints,
+    TrainingCandidate,
+    enumerate_training_candidates,
+)
 from srl.profiler.adapters.vllm import VLLMSweepConfig, collect_vllm_records
 from srl.profiler.adapters.vllm.execute import (
     _prefix_console_bytes,
@@ -34,11 +39,6 @@ from srl.profiler.schema import (
     Parallelism,
     ProfileValidationError,
     TrainingPayload,
-)
-from srl.profiler.search_space import (
-    ModelConstraints,
-    TrainingCandidate,
-    enumerate_training_candidates,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"

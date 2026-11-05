@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from srl.profiler.fsdp_search_space import FsdpCandidate, enumerate_fsdp_candidates
+from srl.profiler.adapters.fsdp.search_space import FsdpCandidate, enumerate_fsdp_candidates
 from srl.profiler.schema import ProfileValidationError
 
 

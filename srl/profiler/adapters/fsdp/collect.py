@@ -7,7 +7,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ...fsdp_search_space import FsdpCandidate
 from ...schema import (
     ModelDescriptor,
     ProfileRecord,
@@ -26,6 +25,7 @@ from ..base import (
     slice_warmup,
 )
 from .config import FsdpProfileConfig
+from .search_space import FsdpCandidate
 
 # The schedule identifier for a backend with no pipeline. The schedule axis degenerates
 # here rather than taking another value, and Hydraulis filters on it to keep Megatron

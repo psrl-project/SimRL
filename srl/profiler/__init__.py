@@ -15,15 +15,9 @@ from .schema import (
     SoftwareDescriptor,
     TrainingPayload,
 )
-from .search_space import (
-    ModelConstraints,
-    TrainingCandidate,
-    enumerate_training_candidates,
-)
 
 __all__ = [
     "HardwareDescriptor",
-    "ModelConstraints",
     "ModelDescriptor",
     "Parallelism",
     "ProfileRecord",
@@ -33,9 +27,7 @@ __all__ = [
     "RunDescriptor",
     "SequenceStats",
     "SoftwareDescriptor",
-    "TrainingCandidate",
     "TrainingPayload",
-    "enumerate_training_candidates",
     "iter_records",
     "load_hf_model_descriptor",
     "model_descriptor_from_yaml",

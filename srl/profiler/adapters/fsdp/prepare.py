@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ...fsdp_search_space import FsdpCandidate
 from ...schema import ProfileValidationError
 from .config import FsdpProfileConfig
+from .search_space import FsdpCandidate
 
 # The torchrun child entry point. Referenced by module path rather than imported so
 # that nothing on the CLI import path pulls in the FSDP training APIs.
