@@ -1,12 +1,12 @@
 # Architecture
 
 SimRL answers questions about a running asynchronous RL system without running it. The answer is
-assembled in three stages, each a separate package group with a documented seam to the next:
-measurement, modelling, and simulation.
+assembled in four layers, each a separate package group with a documented seam to the next:
+measurement, modelling, simulation, and analysis.
 
 ---
 
-## The three layers
+## The four layers
 
 **Profiler adapters** (`srl/profiler/`) drive real systems, a vLLM server, Megatron-Bridge, an
 FSDP2 launcher or individual CUDA kernels, and normalise what they observe into versioned
@@ -20,9 +20,14 @@ measured kernels. Either way, a cost model interpolates and never measures.
 rollout and training loop over simulated time, asking the cost models for every engine step and
 training step. It never touches a GPU.
 
-The seams are on-disk and versioned: `ProfileRecord` JSONL between adapters and fitters, and
-`CostArtifact` JSON or kernel parquet between fitters and the simulator. {doc}`/reference/schemas`
-defines all of them.
+**Analysis** (`srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/`) answers questions about a run
+and never changes it. Diagnosis explains where a finished run's time went, from its telemetry
+alone. Forecast predicts when the work in flight will finish, from a read-only view of the
+instances. The visualizer draws plots from telemetry.
+
+The seams are on-disk files: `ProfileRecord` JSONL between adapters and fitters, `CostArtifact`
+JSON or kernel parquet between fitters and the simulator, and the telemetry streams between the
+simulator and analysis. {doc}`/reference/schemas` defines all of them.
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built
@@ -136,60 +141,8 @@ Two rules hold the layering together:
 
 ---
 
-## The event loop
-
-`Simulator.run` repeats one training version at a time:
-
-```text
-stage -> dispatch -> generate (event queue) -> complete -> select batch
-      -> recompute + train + sync -> publish -> repeat
-```
-
-`stage`
-: `_stage` admits prompt groups from the dataset into the router, up to the ingress window
-  (`ingress_window_groups`, derived from the policy preset). Each weight publish opens one more
-  `batch_size` of groups. Ingress is a flow limit, separate from the policy's staleness rule.
-
-`dispatch`
-: `Router.dispatch` places queued requests onto instances that can take them. Placement runs only
-  after a committed capacity release, meaning a completion, a preemption or a weight publish, and
-  never in the middle of a decode segment. The router holds requests that no instance can accept
-  yet, so a busy fleet produces queue depth rather than a rejected admission. `Simulator` treats a
-  group as admitted when its first response is placed, and calls `policy.on_admit` with the whole
-  group.
-
-`generate`
-: `_run_engine` drives one priority queue ordered by event time. Three kinds of component share
-  it: a `RolloutInstance` per fleet member, the single training system, and the single agent proxy
-  that owns every trajectory currently parked for a simulated tool call (see "Multi-turn agentic
-  trajectories" below). Each instance event advances it by a decode step, a prefill chunk, a
-  preemption or a completion. The loop stops when the training deadline fires (the end of the
-  training step, when training runs concurrently) or as soon as the policy reports a batch.
-
-`complete`
-: A finished request leaves `inflight`. Its group enters `ready_groups` only when every response
-  has finished. `policy.on_group_complete` may keep or drop the group.
-
-`select batch`
-: `_next_batch` asks the policy's `can_sample`, then `take_batch`, which returns `batch_size`
-  complete groups. Selecting by group and never by response count is what keeps a batch trainable
-  under GRPO.
-
-`recompute + train + sync`
-: `_train_cycle` prices the batch once: a `TrainingWorkload` built from the batch's sequence
-  lengths, the `TrainingCostModel` for latency and peak memory, `RecomputeCostModel` for the
-  log-prob pass, and `SyncCostModel` when the policy says the step ends with a weight sync. Peak
-  memory above `training.gpu_memory_mib` raises immediately. Rollout then keeps generating for the
-  whole duration, with `rollout_version` unchanged until the publish.
-
-`publish`
-: `_publish_weights` advances `train_version`, applies the policy's cancels, asks
-  `rollout_version_after_train` and `pause_mode`. Under `abort`, in-flight requests are interrupted
-  and re-enqueued, unstarted staged groups rebase to the new version, and `weight_load_time` is
-  charged before generation resumes. Under `in_place`, requests keep running on their existing KV.
-
-The `SimResult` reports `throughput` (tokens per simulated second over consumed requests) and
-`scg(s)` (tokens per second from trajectories whose true staleness is at most `s`).
+What one iteration of `Simulator.run` does, and when the router places requests, is
+described in {doc}`/pipeline/simulation/index`.
 
 ---
 
@@ -232,43 +185,8 @@ generating its whole output in one pass. `workload.source=agentic` (config group
 Hydra/CLI path, the same way `workload.source=trace` builds a `GroupedWorkload`; see "Running
 one" below for the one place it differs, the config key it is bound to.
 
-### Three kinds of component share the event queue
-
-A component's id in `_run_engine`'s shared priority queue says which kind it is:
-
-- `id < len(self.instances)`: one `PythonRolloutInstance` (native backend) or `CppRolloutInstance`
-  (cpp backend) per fleet member, as before.
-- `id == len(self.instances)`: the single `TrainingSystem` (`srl/component/training/system.py`,
-  class `TrainingSystem` plus `TrainEvent`). The training deadline is a queue entry like
-  everything else, rather than a float compared against every popped event.
-- `id == len(self.instances) + 1`: the single `AgentProxy` (`srl/component/agent/proxy.py`, class
-  `AgentProxy` plus `AgentEvent`). It owns `self.pending: dict[int, Trajectory]`, every trajectory
-  currently parked for a simulated tool call.
-
-All three expose the same `advance_one_event`/`commit_last_event`/`undo_last_event` shape, so the
-loop always commits whichever component has the earliest pending event and asks it, or every
-instance in the broadcast cases below, for its next one.
-
-Only a rollout instance has `advance_to`. Its state is indexed by time, so a speculative event
-leaves its clock ahead and a rollback puts it behind, and alignment has to fast-forward it to the
-committed instant. The other two have no clock at all: the agent proxy holds an absolute fire time
-per pending tool call, and the training system's deadline is priced once when the batch is taken.
-Alignment is therefore a fleet operation.
-
-Undo scope is not uniform across the three kinds:
-
-- An ordinary instance completion with nothing dispatchable touches nobody else.
-- A completion that parks a trajectory (`Simulator._park_for_tool_call`, called from `_collect`)
-  invalidates `agent_proxy` alone (`_invalidate_agent_proxy`). Parking never reaches the router, so
-  it cannot make any instance's own speculation wrong, and the proxy mutated nothing to produce its
-  answer, so there is no clock to realign -- just a pointer to drop and a dict to rescan.
-- A completion that makes something dispatchable, or `agent_proxy`'s own event firing (a tool call
-  actually returning, which does reach the router), invalidates and realigns the whole fleet
-  (`_invalidate_rollout_fleet`).
-- `training_system` firing invalidates and realigns the fleet, drops `agent_proxy`'s pointer, and
-  then publishes and reports the step itself (`_finish_training`) before the loop returns. The step
-  it needs for that is held on the component as a `TrainingStep`, which is what lets the event do
-  its own work rather than breaking out to reach the driver's locals.
+The three kinds of participant that share the event queue, and the contract they
+implement, are described in {doc}`/pipeline/simulation/how-it-works/index`.
 
 ### Trajectory and AgentProxy
 

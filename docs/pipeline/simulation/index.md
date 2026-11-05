@@ -7,9 +7,10 @@ are published at the end of the step. No GPU is used: every duration comes from 
 model, and every scheduling decision is made by the same Python components that define the
 system being studied.
 
-This section covers how a run is wired, the per-system policy presets, routing, the KV
-cache, the guards that stop a cost model from answering outside its fitted range, the two
-engine backends, and what a run writes.
+This section covers how the clock and the event queue work
+({doc}`/pipeline/simulation/how-it-works/index`), how a run is wired, the per-system policy
+presets, routing, the KV cache, the guards that stop a cost model from answering outside its
+fitted range, the two engine backends, and what a run writes.
 
 ## The loop
 
@@ -31,16 +32,25 @@ flowchart LR
 One iteration of `Simulator.run` does the following.
 
 1. **Stage.** `_stage` turns ingress credits into whole prompt groups and enqueues them in
-   the router. Staging does not admit anything. Credits are granted at publish time and are
-   capped cumulatively at `n_versions * batch_size`, so staging stops once the run has staged
-   everything training will ever consume ({doc}`/pipeline/simulation/policies`).
+   the router. Staging does not admit anything. The preset's `ingress_window_groups` limits
+   how many groups may be staged before the first publish, and each publish releases more
+   (step 6). The window and its optional lifetime cap are described in
+   {doc}`/pipeline/simulation/policies`.
 2. **Admit.** Router dispatch places a group's first response on an instance only if
    `policy.admit_quota(state)` covers a whole group. That placement commits the admission
    of the entire group (`on_admit`, ledger entry, `v_traj` stamped). Siblings may still
-   wait in the router.
+   wait in the router. Dispatch happens only at committed points, never inside a
+   speculative event. The points that free room for waiting requests are a completion, a
+   preemption and a weight publish, and a decode segment only uses KV blocks up, so nothing
+   becomes placeable in the middle of one. {doc}`/pipeline/simulation/routing` lists every
+   point where dispatch runs.
 3. **Generate.** `_run_engine` advances every instance in global time order and collects
-   finished responses. A group is released to the policy only when all of its responses
-   are done (`on_group_complete` returns `KEEP` or `DROP`).
+   finished responses. It returns as soon as a batch is worth taking, when a running
+   training step reaches its deadline, or when the queue is empty because every participant
+   is idle. How it orders the three kinds of participant that share its event queue is
+   described in {doc}`/pipeline/simulation/how-it-works/index`. A group is released to the
+   policy only when all of its responses are done (`on_group_complete` returns `KEEP` or
+   `DROP`).
 4. **Consume.** When `policy.can_sample` is open, `on_batch_attempt` runs live,
    immediately before the batch is actually taken, giving the policy one more chance to
    cancel (and backfill) a ready group the sampling pool itself tracks as stale -- the same
@@ -160,6 +170,7 @@ Hydra's `+log_exclude='instance,rollout_step'` drops telemetry streams at the so
 ```{toctree}
 :maxdepth: 2
 
+how-it-works/index
 policies
 routing
 prefix-cache
