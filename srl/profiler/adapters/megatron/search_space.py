@@ -152,8 +152,9 @@ def enumerate_training_candidates(
             of the data-parallel dimension), so it never changes `mesh_size`. It does
             change the experts each rank owns and the all-to-all volume, which is why it
             is a cell key rather than a free dimension. Megatron requires `ep * pp` to
-            divide the mesh (the launcher pins expert tensor parallelism to 1), and a combination that does not is dropped here rather
-            than raising minutes into distributed init.
+            divide the mesh (the launcher pins expert tensor parallelism to 1), and a
+            combination that does not is dropped here rather than raising minutes into
+            distributed init.
     """
     if repeats <= 0:
         raise ProfileValidationError("repeats must be positive.")

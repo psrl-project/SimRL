@@ -64,7 +64,7 @@ _cleanup() {
     for _host in "${_HOSTS[@]+"${_HOSTS[@]}"}"; do
         # Kill one pattern per port this script owns, so a vLLM server serving the
         # same model on any other port (the user may run unrelated work on these
-        # hosts) is left alone.  `_VLLMServer._command` always emits
+        # hosts) is left alone.  `VLLMServer._command` always emits
         # `vllm serve <model> --port <N>`, so the port is reliably in argv.
         _kill_cmd=""
         for _port in $(seq "${BASE_PORT}" $((BASE_PORT + 7))); do

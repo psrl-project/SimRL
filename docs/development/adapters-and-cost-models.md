@@ -24,8 +24,8 @@ Every training adapter exposes three verbs, wired in `srl/cli/profile.py`:
 
 `generate`
 : Enumerate candidates under the search space's constraints and write a manifest. No process is
-  started. `search_space.py` derives training candidates from a model's shape and an
-  interconnect budget. `fsdp_search_space.py` enumerates FSDP meshes.
+  started. `srl/profiler/adapters/megatron/search_space.py` derives training candidates from a model's shape and an
+  interconnect budget. `srl/profiler/adapters/fsdp/search_space.py` enumerates FSDP meshes.
 
 `run`
 : Execute candidates, one independent process each, a `torchrun` child for the training backends.

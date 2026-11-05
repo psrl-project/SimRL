@@ -26,7 +26,7 @@ and this module never changes it.
 Forward-compatibility note (not built here): the per-axis exact/fit toggle and the generic
 `fit_continuous_family`/`sample_continuous_family`/`capped_fraction` helpers (in `srl/workload/fit_core.py`)
 take plain arrays and make no assumption that there are only two axes. An agentic trace
-(`srl/workload/agentic.py`) has more candidate axes -- turn count, per-turn generation length,
+(`srl/workload/agentic/source.py`) has more candidate axes -- turn count, per-turn generation length,
 tool-injected tokens, tool latency -- and the same exact/fit-per-axis pattern could extend to
 them later. That extension is out of scope here; nothing below references
 `AgenticGroup`/`AgenticTrajectory`.

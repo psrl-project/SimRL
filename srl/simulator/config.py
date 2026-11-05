@@ -273,7 +273,7 @@ class SimConfig:
 
     A trajectory from this source pauses for a simulated tool call between
     turns rather than generating its whole response in one pass. See
-    `srl/workload/agentic.py`.
+    `srl/workload/agentic/source.py`.
     """
     max_prompt_length: int | None = None
     max_output_length: int | None = None

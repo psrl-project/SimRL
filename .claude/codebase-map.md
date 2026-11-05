@@ -52,9 +52,10 @@ directory this file used to describe.
 ## Directory Tree
 
 ```
-srl/
+├── srl/
 ├── __init__.py
 ├── _logging.py              # srl_logger, SIMRL_LOG_LEVEL
+├── _vllm_server.py          # VLLMServer: shared workload collection server
 ├── _engine_cpp*.so          # Committed build of engine_cpp (CPython 3.12, linux x86_64)
 ├── buffer/
 │   └── queue.py             # CompletionBuffer and friends, between pipeline stages
@@ -202,14 +203,18 @@ srl/
 │   ├── schema.py            # ProfileRecord and its descriptors
 │   ├── io.py                # read_records, write_records, profile_digest
 │   ├── hf.py                # model descriptors from a checkpoint or YAML
-│   ├── search_space.py      # ModelConstraints, TrainingCandidate, enumerate_training_candidates
-│   ├── fsdp_search_space.py # FsdpCandidate, enumerate_fsdp_candidates
 │   ├── adapters/
 │   │   ├── __init__.py      # Re-exports the CLI-safe surface of all three adapters
 │   │   ├── base/            # run.py (run_candidate, read_status, OOM markers), sidecar.py
-│   │   ├── vllm/             # config, prepare, execute, parse, collect
-│   │   ├── megatron/          # config, prepare, execute, launch, measure, collect
-│   │   └── fsdp/              # config, prepare, execute, launch, measure, collect
+│   │   ├── vllm/
+│   │   │   ├── config.py, prepare.py, execute.py, parse.py, collect.py
+│   │   │   └── prefix_cache/  # probe.py (vLLM prefix-cache measurement), counters.py
+│   │   ├── megatron/
+│   │   │   ├── config.py, prepare.py, execute.py, launch.py, measure.py, collect.py
+│   │   │   └── search_space.py  # MegatronCandidate, enumerate_megatron_candidates
+│   │   └── fsdp/
+│   │       ├── config.py, prepare.py, execute.py, launch.py, measure.py, collect.py
+│   │       └── search_space.py  # FsdpCandidate, enumerate_fsdp_candidates
 │   └── kernel/
 │       ├── config.py        # KernelProfileConfig, MeasurementConfig (torch-free)
 │       ├── measurements.py  # PerfTableWriter (atomic parquet, columns from the op)
@@ -249,15 +254,23 @@ srl/
 │   └── staleness_sweep.py      # (new) stacked-bar staleness-throughput sweep figure
 └── workload/
     ├── distributions.py     # uniform, fixed, bimodal, lognormal, normal, powerlaw
-    ├── grouped.py           # GroupedWorkload, the simulator's single-turn request source
-    ├── agentic.py           # (new) AgenticTrajectory, AgenticWorkload, ToolTurn: multi-turn request source
-    ├── agentic_trace.py     # (new) Parses psrl batch-rollout output into agentic.py's dataclasses
+    ├── sequence.py          # RequestSequence, ComposedSequence (new)
+    ├── trace_io.py          # read_trace, write_trace (new)
+    ├── stats.py             # TraceStatistics (new)
+    ├── fit_core.py          # ContinuousFit, fit_continuous_family, sample_continuous_family (new)
     ├── trace.py             # RequestGroup trace read/write
+    ├── grouped.py           # GroupedWorkload, the simulator's single-turn request source
+    ├── fit.py               # Single-turn trace fitting
     ├── fitting.py           # Dataset prompt deduplication and rendering
-    ├── inference.py         # Joint group collection against a served engine
-    ├── sharding.py          # Worker topology, shard merge, collection validation
-    ├── prefix_probe.py      # vLLM prefix-cache counters
-    └── prefix_probe_run.py  # Controlled prefix-cache scenarios
+    ├── agentic/             # (new) Multi-turn agentic trajectory and collection
+    │   ├── __init__.py
+    │   ├── source.py         # AgenticTrajectory, AgenticWorkload, ToolTurn
+    │   ├── fit.py            # Multi-turn trace fitting
+    │   └── collect.py        # Parses psrl batch-rollout output into agentic source.py's dataclasses
+    └── collect/             # (new) Shared workload collection
+        ├── __init__.py
+        ├── vllm.py          # Joint group collection against a served vLLM engine
+        └── sharding.py      # Worker topology, shard merge, collection validation
 deprecated/                  # Archive. Not packaged, not collected, not importable
 workflow/                    # Agent-oriented workflow units
 ├── README.md                 # Conventions, the validate/analysis handoff contract
@@ -429,7 +442,7 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 
 1. `_logging` (no internal deps)
 2. `profiler.schema`, `profiler.io` (import `_logging`). `cost.kernel.hardware`, `sol`, `interp`,
-   `surface`. `workload.distributions`, `workload.trace`, `workload.sharding`
+   `surface`. `workload.distributions`, `workload.trace`, `workload.collect.sharding`
 3. `profiler.kernel.utils.{model_dims,validators}`, `profiler.kernel.sweep.*`,
    `profiler.kernel.grid.*` (depend on `profiler.schema`, and `grid.gemm` dispatches through
    `grid.families`, whose tail imports every `families_*` module). All must stay torch-free.
@@ -456,8 +469,8 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 14. `component.rollout.router.*` (depends on the engine and `forecast.length`. `strategies/` imports
     `forecast` at module level, and importing the package registers every strategy).
 15. `policy.base`, `policy.ledger`, `policy.rules`, `policy.*`, `policy.registry`.
-16. `workload.grouped`, `workload.agentic`, `workload.fit`, `workload.agentic_fit` (depends on
-    both `workload.agentic` and `workload.fit`), `workload.inference`.
+16. `workload.grouped`, `workload.fit`, `workload.fit_core`, `workload.agentic`, 
+    `workload.agentic.fit`, `workload.collect.vllm`.
 17. `buffer.queue`.
 18. `telemetry.store`, `telemetry.writer` (depends on the engine), `telemetry.psrl_log`,
     `telemetry.verl_log`.
@@ -471,9 +484,9 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
     `diagnosis.bounds`, then `diagnosis.__init__`. Depends only on `telemetry.store` and stdlib,
     never on `simulator` or `component`.
 22. `config.policies.*` (import the policy classes). `config.schema`. `config.__init__`.
-23. `profiler.hf`, `profiler.search_space`, `profiler.fsdp_search_space`.
-    `profiler.adapters.base`. `profiler.adapters.{vllm,megatron,fsdp}`.
-    `profiler.adapters.__init__`.
+23. `profiler.hf`, `profiler.adapters.base`.
+    `profiler.adapters.fsdp.search_space`, `profiler.adapters.megatron.search_space`.
+    `profiler.adapters.{vllm,megatron,fsdp}`. `profiler.adapters.__init__`.
 24. `cli.*`, with `cli.main` on top of almost everything.
 
 Two cycles are deliberate and confined to torch-free modules:

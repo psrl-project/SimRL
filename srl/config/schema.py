@@ -130,7 +130,7 @@ class FitConfig:
 @dataclass
 class AgenticFitConfig:
     """Statistical-fit agentic workload source: sample a larger synthetic AgenticWorkload trace
-    from a small real one. See `srl/workload/agentic_fit.py`.
+    from a small real one. See `srl/workload/agentic/fit.py`.
 
     Five independent axes, each "exact" (bootstrap/resample real data) or "fit" (sample from a
     fitted continuous family), any combination.

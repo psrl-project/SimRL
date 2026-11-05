@@ -1,21 +1,21 @@
 """Fit a sampleable agentic workload model from a small real trace, for larger synthetic sampling.
 
-Parallel to `fit.py`, not a modification of it: `srl/workload/agentic/source.py`'s own module docstring
+Parallel to `srl/workload/fit.py`, not a modification of it: `srl/workload/agentic/source.py`'s own module docstring
 already frames this module's relationship to it the same way `source.py` itself relates to
 `grouped.py`/`trace.py` -- "Parallel to `grouped.py`/`trace.py`, not a modification of either."
-`fit.py`'s own docstring explicitly anticipated this file: "An agentic trace... has more
+`srl/workload/fit.py`'s own docstring explicitly anticipated this file: "An agentic trace... has more
 candidate axes -- turn count, per-turn generation length, tool-injected tokens, tool latency --
 and the same exact/fit-per-axis pattern could extend to them later."
 
 Collecting a real agentic trace at simulation scale defeats the simulator's purpose for exactly
-the same reason it does for the non-agentic case (see `fit.py`'s own docstring): if you can run
+the same reason it does for the non-agentic case (see `srl/workload/fit.py`'s own docstring): if you can run
 the full scale for real, you don't need to simulate it.
 
 Five independent axes, each toggleable between "exact" and "fit" (`AxisMode`, imported from
 `..fit_core`), any combination valid:
 
 * `prompt`: the marginal distribution of `prompt_len` across groups -- identical in spirit to
-  `fit.py`'s own prompt axis.
+  `srl/workload/fit.py`'s own prompt axis.
 * `turn_count`: how many tool turns a trajectory has. Always exactly one value per trajectory.
 * `next_gen_len`: how long each generation turn is. `first_gen_len` (on `AgenticTrajectory`, not
   `ToolTurn`) is "turn 0"'s generation length and is folded into the SAME pool as every turn's
@@ -26,12 +26,12 @@ Five independent axes, each toggleable between "exact" and "fit" (`AxisMode`, im
 * `tool_latency`: simulated tool-call wall-clock seconds, per turn. Same shape as `tool_tokens`.
 
 `group_size` is read from the real seed trace and carried through unchanged, exactly as in
-`fit.py`; it is not an axis.
+`srl/workload/fit.py`; it is not an axis.
 
 All four of {`turn_count`, `next_gen_len`, `tool_tokens`, `tool_latency`} reduce to ONE shared
 mechanism (`_AxisFit`/`_fit_axis`/`_sample_axis`), parameterized only by how to extract a
 trajectory's own raw per-unit value list for that axis, and by which log-domain transform
-applies. `next_gen_len` always uses plain `log`/`exp`, exactly like `fit.py`'s own
+applies. `next_gen_len` always uses plain `log`/`exp`, exactly like `srl/workload/fit.py`'s own
 `_group_center` (a generation turn always produces at least one token, so its domain never
 touches 0). `turn_count`, `tool_tokens`, and `tool_latency` use `log1p`/`expm1` instead: all
 three can legitimately be exactly 0 in real data (an ordinary single-turn trajectory has

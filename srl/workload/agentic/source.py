@@ -1,6 +1,6 @@
 """The simulator's workload source for multi-turn agentic trajectories.
 
-Parallel to `grouped.py`/`trace.py`, not a modification of either: a single-turn
+Parallel to `srl/workload/grouped.py`/`srl/workload/trace.py`, not a modification of either: a single-turn
 `GroupedWorkload` request pairs one `prompt_len` with one `output_len`, which has
 no room for a trajectory that pauses for a simulated tool call and resumes with
 more context. An `AgenticTrajectory` instead carries an ordered list of turns, so

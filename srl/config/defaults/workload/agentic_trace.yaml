@@ -1,6 +1,6 @@
 # Multi-turn agentic workload read from a collected agentic trace.
 # Collect one by running psrl's SWE-gym batch_rollout, then parsing it with
-# srl.workload.agentic_trace.parse_batch_rollout.
+# srl.workload.agentic.collect.parse_batch_rollout.
 source: agentic
 
 trace:

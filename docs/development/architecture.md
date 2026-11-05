@@ -77,10 +77,8 @@ srl/
 ├── policy/                      StalenessPolicy ABC, twelve presets, shared rule primitives
 ├── profiler/
 │   ├── schema.py, io.py, hf.py  ProfileRecord and its validated I/O
-│   ├── adapters/                vllm, megatron, fsdp, and the shared base
-│   ├── kernel/                  Kernel sweeps: config, grid, runner, sweep, measurements
-│   ├── search_space.py          Training candidate enumeration and constraints
-│   └── fsdp_search_space.py     FSDP mesh candidate enumeration
+│   ├── adapters/                vllm, megatron, fsdp, each with search_space.py and kernel/vllm has prefix_cache/
+│   └── kernel/                  Kernel sweeps: config, grid, runner, sweep, measurements
 ├── simulator/                   SimConfig, SimResult, Simulator, SchedulingRuntime
 │   └── dynamic_parallel/        SlotTable, SlotFleet, ReshapePlanner: a mixed-TP fleet shape,
 │                                wired into Simulator, see below
@@ -162,7 +160,7 @@ target.
 
 ## Multi-turn agentic trajectories
 
-`srl/component/agent/`, `srl/component/training/system.py` and `srl/workload/agentic.py` let a
+`srl/component/agent/`, `srl/component/training/system.py` and `srl/workload/agentic/source.py` let a
 response pause mid-generation for a simulated tool call and resume with more context, rather than
 generating its whole output in one pass. `workload.source=agentic` (config group
 `workload=agentic_trace`) builds an `AgenticWorkload` from a collected trace through the regular
@@ -190,7 +188,7 @@ purpose: it manages a set of pending trajectories and contributes at most one sp
 
 ### The workload source
 
-`srl/workload/agentic.py` is the request source, parallel to `workload/grouped.py` rather than a
+`srl/workload/agentic/source.py` is the request source, parallel to `workload/grouped.py` rather than a
 change to it:
 
 - `ToolTurn(tool_tokens, tool_latency, next_gen_len)`: one tool round's effect. The context tokens

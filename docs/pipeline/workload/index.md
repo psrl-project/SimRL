@@ -58,7 +58,7 @@ discarding it, the way the old mechanism did.
 A fourth source, `source: agentic`, builds a different workload type entirely (`AgenticWorkload`,
 not `GroupedWorkload`) for multi-turn trajectories that pause for a simulated tool call. It has
 no parametric path of its own: a measured trace, via
-`srl.workload.agentic_trace.parse_batch_rollout`, or, from a small one, a statistical fit
+`srl.workload.agentic.collect.parse_batch_rollout`, or, from a small one, a statistical fit
 (`source: agentic_fit`, config group `workload=agentic_fitted_trace`) -- see "Fitting a larger
 synthetic agentic trace from a small one" below. See {doc}`/development/architecture`
 ("Multi-turn agentic trajectories") for how it works.
