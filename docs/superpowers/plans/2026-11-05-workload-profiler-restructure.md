@@ -14,6 +14,7 @@
 - This is a structural change. Simulator behaviour, JSON artifact fields and values, `kind` strings, Hydra workload group names, and `srl-workload` CLI flags must not change.
 - Do not add compatibility shims or old-path re-exports for moved deep modules. Update every call site in the same change.
 - Stage only the files named in each task. The working tree contains unrelated modifications from another task.
+- After a `git mv`, the old path no longer exists, so `git add <old> <new>` fails with exit 128. Stage only the new path. `git mv` has already staged the deletion and the rename.
 - Every task ends with a green test run before its commit.
 - Match the existing code style. Docstrings use complete sentences and backticked identifiers. Comments carry no history or measurements.
 
@@ -1706,8 +1707,7 @@ Expected: exit 0.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add srl/_vllm_server.py srl/workload/collect srl/workload/inference.py \
-    srl/workload/sharding.py srl/cli/workload.py srl/cli/main.py \
+git add srl/_vllm_server.py srl/workload/collect srl/cli/workload.py srl/cli/main.py \
     tests/test_workload_group_driver.py tests/test_workload_group_collection.py \
     tests/test_workload_sharding.py
 git commit -m "refactor(workload): group real-engine collection and share the vLLM server"
@@ -1807,8 +1807,7 @@ Expected: tests pass, and `--help` prints the four arguments without starting a 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add srl/profiler/adapters/vllm/prefix_cache srl/workload/prefix_probe.py \
-    srl/workload/prefix_probe_run.py tests/test_prefix_cache.py tests/test_prefix_probe.py \
+git add srl/profiler/adapters/vllm/prefix_cache tests/test_prefix_cache.py \
     examples/profile/vllm/prefix_cache_probe.sh tests/test_kv_scenarios.py
 git commit -m "refactor(profiler): move the prefix-cache probe under the vLLM adapter"
 ```
@@ -1975,8 +1974,7 @@ Expected: all passed.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add srl/profiler/adapters srl/profiler/__init__.py srl/profiler/search_space.py \
-    srl/profiler/fsdp_search_space.py srl/cli/profile.py \
+git add srl/profiler/adapters srl/profiler/__init__.py srl/cli/profile.py \
     tests/test_profiler_import_boundaries.py tests/test_fsdp_prepare.py \
     tests/test_fsdp_collect.py tests/test_fsdp_search_space.py tests/test_hf_model.py \
     tests/test_megatron_launch.py tests/test_profile_adapters.py tests/test_profiling_cli.py
@@ -1993,6 +1991,12 @@ git commit -m "refactor(profiler): colocate each search space with its adapter"
 - Modify: `docs/pipeline/workload/index.md`
 - Modify: `docs/pipeline/workload/trace-collection.md`
 - Modify: `docs/development/testing.md`
+- Modify: `srl/workload/fit.py`
+- Modify: `srl/simulator/config.py`
+- Modify: `srl/config/schema.py`
+- Modify: `srl/config/defaults/workload/agentic_trace.yaml`
+- Modify: `srl/workload/agentic/source.py`
+- Modify: `srl/workload/agentic/fit.py`
 
 **Interfaces:**
 - Consumes: every previous task.
@@ -2022,6 +2026,21 @@ In `docs/pipeline/workload/index.md`, replace the sentence that names
 In `docs/pipeline/workload/trace-collection.md`, replace any `srl.workload.inference` or
 `srl.workload.sharding` reference with `srl.workload.collect.vllm` or
 `srl.workload.collect.sharding`.
+
+Fix the stale path references left by the moves:
+
+- `srl/workload/fit.py:29`: point the agentic-trace reference at
+  `srl/workload/agentic/source.py`.
+- `srl/simulator/config.py:276`: same retarget.
+- `srl/config/schema.py:133`: same retarget. Stage only this file's docstring hunk and do
+  not include the unrelated uncommitted edits another session may have in it.
+- `srl/config/defaults/workload/agentic_trace.yaml:3`: replace
+  `srl.workload.agentic_trace.parse_batch_rollout` with
+  `srl.workload.agentic.collect.parse_batch_rollout`.
+- `srl/workload/agentic/source.py:3`: write `srl/workload/grouped.py` and
+  `srl/workload/trace.py` instead of bare `grouped.py`/`trace.py`.
+- `srl/workload/agentic/fit.py:3-34`: write `srl/workload/fit.py` instead of bare `fit.py`
+  where the text refers to the single-turn module.
 
 - [ ] **Step 3: Update the testing doc**
 
@@ -2073,7 +2092,9 @@ Expected: every command exits 0.
 ```bash
 git add .claude/codebase-map.md docs/development/architecture.md \
     docs/pipeline/workload/index.md docs/pipeline/workload/trace-collection.md \
-    docs/development/testing.md
+    docs/development/testing.md srl/workload/fit.py srl/simulator/config.py \
+    srl/config/schema.py srl/config/defaults/workload/agentic_trace.yaml \
+    srl/workload/agentic/source.py srl/workload/agentic/fit.py
 git commit -m "docs: update workload and profiler paths after the restructure"
 ```
 
