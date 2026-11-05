@@ -76,8 +76,8 @@ srl/workload/
 ├── agentic/
 │   ├── __init__.py      # re-exports the agentic source API
 │   ├── source.py        # ToolTurn, AgenticTrajectory, AgenticGroup, AgenticWorkload
-│   ├── trace.py         # agentic trace I/O, serialization, compute_agentic_stats
-│   ├── collect.py       # parse_batch_rollout, psrl rollout to groups
+│   ├── trace.py         # agentic trace I/O and serialization
+│   ├── collect.py       # parse_batch_rollout, compute_agentic_stats, psrl rollout to groups
 │   └── fit.py           # AgenticWorkloadFit
 └── collect/
     ├── __init__.py
@@ -178,7 +178,11 @@ the duplication.
 `__init__`, because they pull numpy into an otherwise light source import. They live at
 `srl.workload.agentic.fit` and `srl.workload.agentic.collect`.
 
-`compute_agentic_stats` lives in `agentic/trace.py`, next to the format it summarizes.
+`compute_agentic_stats` stays in `agentic/collect.py`, where the psrl parser already lives. It
+needs `summary_stats` and therefore numpy, while `srl/workload/agentic/__init__.py` must
+re-export `read_agentic_trace`/`write_agentic_trace` without making `srl.workload.agentic`
+heavier than it is today. Keeping the stats function in `collect.py` leaves `trace.py` free
+of numpy.
 
 ### Collection and the shared vLLM server
 
