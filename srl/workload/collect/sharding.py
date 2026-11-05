@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .._logging import srl_logger
-from .trace import RequestGroup, read_group_trace, write_group_trace
+from ..._logging import srl_logger
+from ..trace import RequestGroup, read_group_trace, write_group_trace
 
 # Provenance fields that are copied from shard headers into the merged header
 # when they are identical across every shard. Per-worker fields that are

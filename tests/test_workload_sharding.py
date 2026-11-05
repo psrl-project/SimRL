@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from srl.workload.sharding import (
+from srl.workload.collect.sharding import (
     Worker,
     build_workers,
     inspect_shard,

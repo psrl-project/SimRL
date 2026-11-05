@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.workload.inference import build_completion_payload, parse_group_response
+from srl.workload.collect.vllm import build_completion_payload, parse_group_response
 from srl.workload.trace import RequestGroup
 
 

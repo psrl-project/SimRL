@@ -49,10 +49,10 @@ from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
 from ..workload.agentic import AgenticWorkload, read_agentic_trace
 from ..workload.agentic.fit import AgenticWorkloadFit
+from ..workload.collect.sharding import read_trace_header
 from ..workload.distributions import bimodal, fixed, lognormal, normal, powerlaw, uniform
 from ..workload.fit import WorkloadFit
 from ..workload.grouped import GroupedWorkload
-from ..workload.sharding import read_trace_header
 from ..workload.trace import read_group_trace
 
 register_configs()

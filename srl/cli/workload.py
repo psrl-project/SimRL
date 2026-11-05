@@ -10,7 +10,7 @@ from .._logging import setup_logging, srl_logger
 
 def cmd_collect_groups(args: argparse.Namespace) -> None:
     """Collect one worker's shard of a joint group trace."""
-    from ..workload.inference import collect_group_trace  # noqa: PLC0415
+    from ..workload.collect.vllm import collect_group_trace  # noqa: PLC0415
 
     extra_serve_args = dict(item.split("=", 1) for item in args.serve_arg)
     path = collect_group_trace(
@@ -38,7 +38,7 @@ def cmd_collect_groups(args: argparse.Namespace) -> None:
 
 def cmd_merge_shards(args: argparse.Namespace) -> None:
     """Merge worker shards into one joint group trace."""
-    from ..workload.sharding import merge_shards  # noqa: PLC0415
+    from ..workload.collect.sharding import merge_shards  # noqa: PLC0415
 
     metadata: dict = {"kind": "joint_group_trace"}
     if args.max_output_tokens is not None:
@@ -54,7 +54,7 @@ def cmd_merge_shards(args: argparse.Namespace) -> None:
 
 def cmd_list_workers(args: argparse.Namespace) -> None:
     """Print one machine-readable `index host gpu port` row per worker."""
-    from ..workload.sharding import build_workers, parse_hosts_file  # noqa: PLC0415
+    from ..workload.collect.sharding import build_workers, parse_hosts_file  # noqa: PLC0415
 
     for worker in build_workers(parse_hosts_file(args.hosts_file), base_port=args.base_port):
         print(worker.index, worker.host, worker.gpu, worker.port)
@@ -62,14 +62,14 @@ def cmd_list_workers(args: argparse.Namespace) -> None:
 
 def cmd_check_shard(args: argparse.Namespace) -> int:
     """Return success only when a shard body contains every requested group."""
-    from ..workload.sharding import shard_is_complete  # noqa: PLC0415
+    from ..workload.collect.sharding import shard_is_complete  # noqa: PLC0415
 
     return 0 if shard_is_complete(args.path) else 1
 
 
 def cmd_verify_collection(args: argparse.Namespace) -> int:
     """Verify a merged trace and print actionable short-shard diagnostics."""
-    from ..workload.sharding import verify_collection  # noqa: PLC0415
+    from ..workload.collect.sharding import verify_collection  # noqa: PLC0415
 
     try:
         actual = verify_collection(
