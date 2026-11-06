@@ -1091,14 +1091,17 @@ Four layers, each with one job, and a documented seam between each pair:
 
 ![The SimRL system map](assets/simrl-system-map.png)
 
-One clock, one priority queue, three kinds of participant. Each rollout instance,
-the single training system, and the single agent proxy all propose their next
-event by really executing it, tentatively. The earliest proposal is committed,
-and every proposal still open is taken back and aligned to that instant. Every
-duration comes from a cost model, so a run needs no GPU except when a KV-capacity
-probe has to happen.
+One clock, one priority queue, three kinds of participant. Each rollout instance
+finds its next event by really executing it, tentatively, while the training
+system and the agent proxy report a time they already hold. The earliest event is
+committed. When it may give the router work to place, every instance's run-ahead
+is taken back and the fleet is aligned to that instant. Otherwise the other
+entries stay queued. Durations come from cost models and the workload, and a run
+needs no GPU except when a KV-capacity probe has to happen.
 
-The full sequence, with a worked example, is in
+The mechanism, with a worked example, is in
+[docs/pipeline/simulation/how-it-works/index.md](docs/pipeline/simulation/how-it-works/index.md).
+A five-step tour of a run is in
 [docs/getting-started/workflow.md](docs/getting-started/workflow.md).
 ```
 
