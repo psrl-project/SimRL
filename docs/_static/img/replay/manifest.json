@@ -144,8 +144,8 @@
         {
           "file": "fleet-k5.png",
           "svg": "fleet-k5.svg",
-          "trace_index": 29,
-          "trace_op": "speculate",
+          "trace_index": 30,
+          "trace_op": "push",
           "clock": 7.0,
           "caption": "Both speculate again: instance 0 commits the prefill iteration of r4 at t = 7 and speculates to t = 10 where r4 completes, and instance 1 to t = 9 where r3 is preempted."
         },
@@ -229,8 +229,8 @@
         {
           "file": "training-k1.png",
           "svg": "training-k1.svg",
-          "trace_index": 88,
-          "trace_op": "speculate",
+          "trace_index": 89,
+          "trace_op": "push",
           "clock": 14.0,
           "caption": "At t = 13 a batch of 3 (r0, r2, r4) is consumed and training starts, its deadline enters the queue as t = 17 · training, and by t = 14 both instances speculate to t = 16 and t = 18."
         },
@@ -264,7 +264,7 @@
           "trace_index": 122,
           "trace_op": "pop",
           "clock": 17.0,
-          "caption": "The next round seeds the queue at t = 17, both instances prefill the aborted requests again, and by t = 17 they speculate to their next completion at t = 19 and t = 23 with no training entry queued yet."
+          "caption": "The next round seeds the queue at t = 17 with no training entry queued yet, both instances prefill the aborted requests again in one iteration to t = 18, and only once those iterations commit do they speculate to their next completion at t = 19 and t = 23."
         }
       ]
     },
@@ -338,8 +338,8 @@
         {
           "file": "agent-k4.png",
           "svg": "agent-k4.svg",
-          "trace_index": 47,
-          "trace_op": "speculate",
+          "trace_index": 48,
+          "trace_op": "push",
           "clock": 9.0,
           "caption": "At t = 9 r2 has prefilled its context of 14 tokens from its cached blocks, 12 tokens hit and only 2 are recomputed, and instance 0 speculates to t = 11 where r0, r2 finish."
         },

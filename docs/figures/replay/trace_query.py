@@ -47,6 +47,33 @@ def prev_op(records, hi, op):
     return None
 
 
+def pushed(records, j):
+    """Index of the push that queues the event speculated at record `j`."""
+    rec = records[j]
+    assert rec["op"] == "speculate", f"Record {j} is a {rec['op']!r}, not a speculate."
+    k = next_op(records, j, "push", entry=[rec["event"]["t"], "ROLLOUT_INSTANCE", rec["instance"]])
+    assert k is not None, f"The event speculated at record {j} is never pushed."
+    return k
+
+
+def unqueued(records, k):
+    """Instances whose speculation at record `k` has no queue entry yet.
+
+    Record `k` falls between such an instance's `speculate` and the `push` of
+    its entry, so a frame drawn there shows a queue that is missing that entry.
+    """
+    out = []
+    for i, inst in enumerate(records[k]["state"]["instances"]):
+        if inst["speculation"] is None:
+            continue
+        j = next((j for j in range(k, -1, -1)
+                  if records[j]["op"] == "speculate" and records[j]["instance"] == i), None)
+        assert j is not None, f"Instance {i} holds a speculation at record {k} it never made."
+        if pushed(records, j) > k:
+            out.append(i)
+    return out
+
+
 # --------------------------------------------------------------------- stage 1
 
 

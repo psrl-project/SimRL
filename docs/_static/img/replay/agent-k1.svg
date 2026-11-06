@@ -166,6 +166,7 @@
 <line x1="60.0" y1="558.0" x2="60.0" y2="553.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="60.0" y1="549.0" x2="60.0" y2="544.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="60.0" y1="540.0" x2="60.0" y2="535.0" stroke="#387F70" stroke-width="1.8"/>
+<text x="71.61" y="563.50" font-size="26" font-weight="400" fill="#387F70"><tspan x="71.61" font-family="SimRL Figure">r0</tspan></text>
 <rect x="116.0" y="532.0" width="50.0" height="44.0" rx="7.2" fill="#EAF4EF"/>
 <line x1="116.0" y1="532.0" x2="121.0" y2="532.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="125.0" y1="532.0" x2="130.0" y2="532.0" stroke="#387F70" stroke-width="1.8"/>
@@ -189,6 +190,7 @@
 <line x1="116.0" y1="558.0" x2="116.0" y2="553.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="116.0" y1="549.0" x2="116.0" y2="544.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="116.0" y1="540.0" x2="116.0" y2="535.0" stroke="#387F70" stroke-width="1.8"/>
+<text x="127.61" y="563.50" font-size="26" font-weight="400" fill="#387F70"><tspan x="127.61" font-family="SimRL Figure">r0</tspan></text>
 <rect x="172.0" y="532.0" width="50.0" height="44.0" rx="7.2" fill="#EAF4EF"/>
 <line x1="172.0" y1="532.0" x2="177.0" y2="532.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="181.0" y1="532.0" x2="186.0" y2="532.0" stroke="#387F70" stroke-width="1.8"/>
@@ -236,7 +238,7 @@
 <line x1="228.0" y1="558.0" x2="228.0" y2="553.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="228.0" y1="549.0" x2="228.0" y2="544.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="228.0" y1="540.0" x2="228.0" y2="535.0" stroke="#387F70" stroke-width="1.8"/>
-<text x="239.61" y="563.50" font-size="26" font-weight="400" fill="#387F70"><tspan x="239.61" font-family="SimRL Figure">r0</tspan></text>
+<text x="239.61" y="563.50" font-size="26" font-weight="400" fill="#387F70"><tspan x="239.61" font-family="SimRL Figure">r2</tspan></text>
 <rect x="284.0" y="532.0" width="50.0" height="44.0" rx="7.2" fill="#EAF4EF"/>
 <line x1="284.0" y1="532.0" x2="289.0" y2="532.0" stroke="#387F70" stroke-width="1.8"/>
 <line x1="293.0" y1="532.0" x2="298.0" y2="532.0" stroke="#387F70" stroke-width="1.8"/>

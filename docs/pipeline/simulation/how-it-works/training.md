@@ -101,7 +101,7 @@ engine steps. The numbers are not defaults and do not track later changes to the
    deadline sits between the two, so instance 0's run-ahead reaches past it.
 
    :::{figure} /_static/img/replay/training-k1.png
-   :alt: The fleet at t = 14 with training in flight. Instance 0 has speculated to t = 18 and instance 1 to t = 16, the training lane shows a deadline at t = 17, and the event queue lists the t = 17 training entry and the t = 18 entry of instance 0.
+   :alt: The fleet at t = 14 with training in flight. Instance 0 has speculated to t = 18 and instance 1 to t = 16, the training lane shows a deadline at t = 17, and the event queue lists the t = 16 entry of instance 1 as next, then the t = 17 training entry and the t = 18 entry of instance 0.
    :width: 100%
    :align: center
 

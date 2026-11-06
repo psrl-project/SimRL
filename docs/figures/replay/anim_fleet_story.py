@@ -112,7 +112,9 @@ def story_frames(trace):
     assert spec_a2["completed"] == [new_rid]
 
     def frame(key, **kw):
-        return dict(index=s[key], **kw)
+        # A bet named by its `speculate` is drawn at its `push`, so the queue lists it.
+        index = Q.pushed(records, s[key]) if records[s[key]]["op"] == "speculate" else s[key]
+        return dict(index=index, **kw)
 
     return [
         frame("both", focus={"queue": True, "lanes": (a, b)},
@@ -465,6 +467,9 @@ def render(trace):
     frames = story_frames(trace)
     order = [f["index"] for f in frames]
     assert order == sorted(order) and len(set(order)) == len(order), order
+    for k in order:
+        waiting = Q.unqueued(records, k)
+        assert not waiting, f"Record {k} draws instances {waiting} before their entries are pushed."
     drawn = [0.0]
     for f in frames:
         st = records[f["index"]]["state"]

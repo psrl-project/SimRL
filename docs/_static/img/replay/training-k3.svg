@@ -174,7 +174,7 @@
 <rect x="849.0" y="532.0" width="50.0" height="44.0" rx="1.4" fill="#98aeca" stroke="#436B9E" stroke-width="2"/>
 <text x="860.61" y="563.50" font-size="26" font-weight="700" fill="#252B31"><tspan x="860.61" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r8</tspan></text>
 <text x="625.00" y="608.00" font-size="26" font-weight="400" fill="#B75348"><tspan x="625.00" font-family="Kalam">speculation to </tspan><tspan x="787.41" font-family="SimRL Figure">22 </tspan><tspan x="827.69" font-family="Kalam">rolled back, aligned to </tspan><tspan x="1080.17" font-family="SimRL Figure">17</tspan></text>
-<rect x="1160.0" y="14.0" width="415.0" height="162.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<rect x="1160.0" y="14.0" width="415.0" height="212.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
 <text x="1180.00" y="49.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="Kalam">event queue</tspan></text>
 <text x="1349.64" y="54.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1349.64" font-family="Kalam">(t, kind, id)</tspan></text>
 <text x="1190.00" y="152.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1190.00" font-family="Kalam">nothing else queued</tspan></text>
@@ -243,18 +243,18 @@
 <line x1="1174.0" y1="88.0" x2="1174.0" y2="80.0" stroke="#387F70" stroke-width="2.2"/>
 <text x="1190.00" y="102.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1190.00" font-family="Kalam">t = </tspan><tspan x="1243.00" font-family="SimRL Figure" stroke="#387F70" stroke-width="0.70">17 </tspan><tspan x="1286.39" font-family="Kalam">· training</tspan></text>
 <text x="1473.28" y="105.00" font-size="26" font-weight="400" fill="#387F70"><tspan x="1473.28" font-family="Kalam">popped</tspan></text>
-<rect x="1160.0" y="192.0" width="415.0" height="194.0" rx="5.0" fill="#FFF1DA"/>
-<text x="1180.00" y="227.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="1180.00" font-family="Kalam">router</tspan></text>
-<text x="1180.00" y="272.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">empty</tspan></text>
-<text x="1180.00" y="366.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">ready </tspan><tspan x="1248.08" font-family="SimRL Figure">2  </tspan><tspan x="1281.86" font-family="Kalam">·  consumed </tspan><tspan x="1425.44" font-family="SimRL Figure">3</tspan></text>
-<rect x="1160.0" y="402.0" width="415.0" height="230.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
-<text x="1180.00" y="451.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">prompt + target tokens</tspan></text>
-<text x="1180.00" y="482.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r5 8+9</tspan></text>
-<text x="1305.00" y="482.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1305.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r6 8+8</tspan></text>
-<text x="1430.00" y="482.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1430.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r7 8+11</tspan></text>
-<text x="1180.00" y="510.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r8 8+5</tspan></text>
-<text x="1180.00" y="572.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">1 </tspan><tspan x="1204.69" font-family="Kalam">block = </tspan><tspan x="1301.23" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">4 </tspan><tspan x="1325.92" font-family="Kalam">tokens</tspan></text>
-<text x="1180.00" y="597.00" font-size="26" font-weight="400" fill="#252B31"><tspan x="1180.00" font-family="Kalam">pool = </tspan><tspan x="1259.61" font-family="SimRL Figure">8 </tspan><tspan x="1284.30" font-family="Kalam">blocks per instance</tspan></text>
+<rect x="1160.0" y="242.0" width="415.0" height="194.0" rx="5.0" fill="#FFF1DA"/>
+<text x="1180.00" y="277.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="1180.00" font-family="Kalam">router</tspan></text>
+<text x="1180.00" y="322.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">empty</tspan></text>
+<text x="1180.00" y="416.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">ready </tspan><tspan x="1248.08" font-family="SimRL Figure">2  </tspan><tspan x="1281.86" font-family="Kalam">·  consumed </tspan><tspan x="1425.44" font-family="SimRL Figure">3</tspan></text>
+<rect x="1160.0" y="452.0" width="415.0" height="180.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1180.00" y="476.00" font-size="26" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">prompt + target tokens</tspan></text>
+<text x="1180.00" y="507.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r5 8+9</tspan></text>
+<text x="1305.00" y="507.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1305.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r6 8+8</tspan></text>
+<text x="1430.00" y="507.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1430.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r7 8+11</tspan></text>
+<text x="1180.00" y="535.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">r8 8+5</tspan></text>
+<text x="1180.00" y="597.00" font-size="26" font-weight="700" fill="#252B31"><tspan x="1180.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">1 </tspan><tspan x="1204.69" font-family="Kalam">block = </tspan><tspan x="1301.23" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.65">4 </tspan><tspan x="1325.92" font-family="Kalam">tokens</tspan></text>
+<text x="1180.00" y="622.00" font-size="26" font-weight="400" fill="#252B31"><tspan x="1180.00" font-family="Kalam">pool = </tspan><tspan x="1259.61" font-family="SimRL Figure">8 </tspan><tspan x="1284.30" font-family="Kalam">blocks per instance</tspan></text>
 <rect x="40.0" y="656.0" width="40.0" height="16.0" rx="3.6" fill="#E8F1FC" stroke="#436B9E" stroke-width="2"/>
 <text x="92.00" y="669.00" font-size="26" font-weight="400" fill="#436B9E"><tspan x="92.00" font-family="Kalam">committed</tspan></text>
 <line x1="245.7" y1="664.0" x2="254.7" y2="664.0" stroke="#A2662D" stroke-width="2.6"/>

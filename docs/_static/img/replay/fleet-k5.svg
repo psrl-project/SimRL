@@ -459,6 +459,8 @@
 <rect x="1174.0" y="74.0" width="387.0" height="42.0" rx="5.0" fill="#FFF1DA" stroke="#A2662D" stroke-width="2"/>
 <text x="1190.00" y="102.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1190.00" font-family="Kalam">t = </tspan><tspan x="1243.00" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">9 </tspan><tspan x="1269.59" font-family="Kalam">· instance </tspan><tspan x="1403.45" font-family="SimRL Figure" stroke="#252B31" stroke-width="0.70">1</tspan></text>
 <text x="1500.27" y="102.00" font-size="26" font-weight="400" fill="#A2662D"><tspan x="1500.27" font-family="Kalam">next</tspan></text>
+<rect x="1174.0" y="124.0" width="387.0" height="42.0" rx="5.0" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="1"/>
+<text x="1190.00" y="152.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1190.00" font-family="Kalam">t = </tspan><tspan x="1240.98" font-family="SimRL Figure">10 </tspan><tspan x="1284.38" font-family="Kalam">· instance </tspan><tspan x="1410.92" font-family="SimRL Figure">0</tspan></text>
 <rect x="1160.0" y="192.0" width="415.0" height="194.0" rx="5.0" fill="#FFF1DA"/>
 <text x="1180.00" y="227.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="1180.00" font-family="Kalam">router</tspan></text>
 <text x="1180.00" y="272.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1180.00" font-family="Kalam">empty</tspan></text>

@@ -220,10 +220,10 @@ def last_owners(records, upto):
     still be labelled with the request whose content it holds.
 
     A block taken and freed inside one speculated event is never recorded as
-    held, so the walk can name an older holder whose content is gone. A response
-    hash is keyed by rid, so it names its holder outright and overrides a
-    recorded holder that disagrees. A prompt hash is keyed by source group,
-    which siblings share, so it cannot.
+    held, so the walk can name an older holder whose content is gone, or no
+    holder at all. A response hash is keyed by rid, so it names its holder
+    outright, whatever the walk recorded. A prompt hash is keyed by source
+    group, which siblings share, so it cannot.
     """
     owners = {}
     for rec in records[:upto + 1]:
@@ -235,7 +235,7 @@ def last_owners(records, upto):
                     owners.pop((i, b["id"]), None)
     for i, inst in enumerate(records[upto]["state"]["instances"]):
         for b in inst["blocks"]:
-            if (i, b["id"]) in owners and b["hash"] and b["hash"][0] == "r":
+            if b["hash"] and b["hash"][0] == "r":
                 owners[(i, b["id"])] = b["hash"][1]
     return owners
 

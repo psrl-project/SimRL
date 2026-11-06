@@ -88,8 +88,9 @@ def training_keyframes(records):
     """Stage 3: the training deadline is a queue entry that rolls the fleet back.
 
     The first frame sits after both instances have moved past their re-prefill
-    iteration, so their live speculations are the completions the deadline will
-    roll back, not the iterations that cannot roll anything back.
+    iteration and queued their next bet, so their live speculations are the
+    completions the deadline will roll back, not the iterations that cannot roll
+    anything back.
     """
     p = Q.deadline_rollback(records)
     assert p is not None
@@ -101,7 +102,7 @@ def training_keyframes(records):
     def meaningful(j):
         specs = [i["speculation"] for i in records[j]["state"]["instances"]]
         return all(s is not None for s in specs) and \
-            all(s["kind"] != "ITERATION_DONE" for s in specs)
+            all(s["kind"] != "ITERATION_DONE" for s in specs) and not Q.unqueued(records, j)
 
     def has_training(j):
         return any(e[1] == "TRAINING_SYSTEM" for e in records[j]["state"]["queue"])
@@ -130,7 +131,20 @@ def training_keyframes(records):
 
     seed_t = records[start]["t"]
     spec1 = [i["speculation"] for i in records[k1]["state"]["instances"]]
-    spec5 = [real_spec(records, k5, i) for i in range(len(records[k5]["state"]["instances"]))]
+    step5 = [i["speculation"] for i in records[k5]["state"]["instances"]]
+    spec5 = [real_spec(records, k5, i) for i in range(len(step5))]
+    # At `k5` each instance's live bet is one iteration. The completion drawn is
+    # the bet it makes once that iteration commits.
+    assert not has_training(k5), f"Record {k5} already queues a training entry."
+    for i, step in enumerate(step5):
+        commit = Q.next_op(records, k5, "commit", instance=i)
+        assert step["kind"] == "ITERATION_DONE" and records[commit]["event"] == step, (
+            f"Instance {i}'s bet at record {k5} is not one iteration that commits: {step!r}."
+        )
+        after = Q.next_op(records, commit, "speculate", instance=i)
+        assert after is not None and records[after]["event"] == spec5[i], (
+            f"Instance {i} does not bet on {spec5[i]!r} once its iteration commits."
+        )
     rolled = records[rb]["events"]
     pub = records[k4]
     aborted = [r for r, _ in pub["aborted"]]
@@ -148,6 +162,7 @@ def training_keyframes(records):
     if placed_between:
         k2_parts.append(" and ".join(f"r{r} runs on instance {i}" for r, i in placed_between))
     k2_parts.append("the queue has " + A.entry_text(records[k2]["state"]["queue"][0]) + " next")
+    hop = " and ".join(f"t = {num(t)}" for t in sorted({s["t"] for s in step5}))
     when = " and ".join(f"t = {num(sp['t'])}" for sp in spec5)
 
     return [
@@ -173,10 +188,11 @@ def training_keyframes(records):
                       f"KV but keep their tokens and are placed again, while {rids(fresh)} "
                       f"wait in the router queue.")),
         dict(index=k5, focus={"queue": True, "lanes": (0, 1)},
-             caption=(f"The next round seeds the queue at t = {num(records[seed5]['t'])}, "
-                      f"both instances prefill the aborted requests again, and by t = "
-                      f"{num(records[k5]['t'])} they speculate to their next completion at "
-                      f"{when} with no training entry queued yet.")),
+             caption=(f"The next round seeds the queue at t = {num(records[seed5]['t'])} with "
+                      f"no training entry queued yet, both instances prefill the aborted "
+                      f"requests again in one iteration to {hop}, and only once those "
+                      f"iterations commit do they speculate to their next completion at "
+                      f"{when}.")),
     ]
 
 
@@ -196,11 +212,16 @@ def agent_keyframes(records):
     k3 = Q.next_op(records, rb, "align")
     at, hit = Q.resume_hit(records, rid)
     # The hit is visible in the committed state the next speculation is built
-    # from. Stop there, not on the iteration that produced it.
-    k4 = Q.next_op(records, at, "speculate")
-    assert records[k4]["instance"] == records[at]["instance"]
-    spec4 = records[k4]["event"]
+    # from. Stop once that speculation is queued, not on the iteration that
+    # produced it.
+    speculated = Q.next_op(records, at, "speculate")
+    inst4 = records[speculated]["instance"]
+    assert inst4 == records[at]["instance"], (
+        f"Record {speculated} speculates on instance {inst4}, not on the instance of the hit."
+    )
+    spec4 = records[speculated]["event"]
     assert spec4["kind"] == "REQUEST_COMPLETE"
+    k4 = Q.pushed(records, speculated)
     k5 = next(j for j in range(k4 + 1, len(records))
               if records[j]["op"] == "collect" and rid in records[j]["rids"])
     finish = records[Q.prev_op(records, k5, "commit")]
@@ -230,11 +251,10 @@ def agent_keyframes(records):
              caption=(f"r{rid}'s tool return at t = {num(records[p]['t'])} pops, instance "
                       f"{ri}'s speculation to t = {num(rt)} is rolled back, and the fleet is "
                       f"aligned to t = {num(records[k3]['to'])}.")),
-        dict(index=k4, placed=[(rid, records[k4]["instance"])],
-             focus={"lanes": (records[k4]["instance"],)},
+        dict(index=k4, placed=[(rid, inst4)], focus={"lanes": (inst4,)},
              caption=(f"At t = {num(records[at]['t'])} r{rid} has prefilled its context of "
                       f"{ctx} tokens from its cached blocks, {hit} tokens hit and only "
-                      f"{ctx - hit} are recomputed, and instance {records[k4]['instance']} "
+                      f"{ctx - hit} are recomputed, and instance {inst4} "
                       f"speculates to t = {num(spec4['t'])} where {rids(spec4['completed'])} "
                       f"finish.")),
         dict(index=k5, focus={"lanes": (finish["instance"],)},
@@ -989,6 +1009,9 @@ def render(stage, trace):
     frames = KEYFRAMES[stage](records)
     order = [f["index"] for f in frames]
     assert order == sorted(order) and len(set(order)) == len(order), order
+    for k in order:
+        waiting = Q.unqueued(records, k)
+        assert not waiting, f"Record {k} draws instances {waiting} before their entries are pushed."
     g = Geometry(stage, trace, frames)
     draw = make_draw(g, trace)
     out = []
