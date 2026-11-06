@@ -3,9 +3,12 @@
 The simulator replays an asynchronous RL loop on a single global clock. Rollout engines
 generate trajectories, a staleness policy decides what may be admitted and consumed, a
 training step is priced by a cost model while rollout keeps running, and the new weights
-are published at the end of the step. No GPU is used: every duration comes from a cost
-model, and every scheduling decision is made by the same Python components that define the
-system being studied.
+are published at the end of the step. The run itself uses no GPU: every duration comes from a
+cost model, and every scheduling decision is made by the same Python components that define the
+system being studied. One optional step before the run does need one. Sizing the KV pool from a
+real engine (`rollout.kv_cache_sizing.probe`, on by default once a model path is set) starts
+vLLM on the GPUs the deployment would use, and caches the block count
+({doc}`/pipeline/simulation/prefix-cache`).
 
 This section covers how the clock and the event queue work
 ({doc}`/pipeline/simulation/how-it-works/index`), how a run is wired, the per-system policy
@@ -127,8 +130,10 @@ and the workload sources in {doc}`/pipeline/workload/index`.
    `max_prompt_length + max_output_length - prompt_len`, so a short prompt buys extra
    output room. Training sees per-axis caps, so rollout can generate tokens that training
    never charges. See `clip_total_length` in `srl/simulator/config.py`.
-5. **A cost model refuses out-of-domain queries** instead of extrapolating. This is the
-   most common first-run failure. See {doc}`/pipeline/simulation/domain-gates`.
+5. **A training cost model refuses out-of-domain queries** instead of extrapolating. This is
+   the most common first-run failure. The gate is the training models' alone: a fitted rollout
+   model records its `feature_ranges` and never reads them back at prediction, so it
+   extrapolates without saying so. See {doc}`/pipeline/simulation/domain-gates`.
 6. **The C++ engine runs by default (`SIMRL_BACKEND=cpp`).** Some features only work on the
    Python engine. Those are marked `python_engine_only` and raise under `cpp` rather than
    silently switching. See {doc}`/pipeline/simulation/backends`.

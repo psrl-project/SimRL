@@ -49,7 +49,8 @@ latency models.
 
 The loop never tests the clock against the deadline. The deadline is the time of a queue entry, so
 the queue's own ordering already places the training event among the instance events and the
-tool-call returns, and an exact tie goes to the lower `kind`
+tool-call returns ({doc}`/pipeline/simulation/how-it-works/agent`), and an exact tie goes to the
+lower `kind`
 ({doc}`/pipeline/simulation/how-it-works/index`). A separate test would be a second source of
 ordering that the rest of the loop had to agree with. With only the queue, anything that must stop
 short of the next event needs to know just what is on top of it. An instance's run of iterations

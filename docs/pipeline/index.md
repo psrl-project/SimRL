@@ -1,10 +1,11 @@
 # The pipeline
 
 SimRL is one pipeline with five stages. Each stage has a single job, and the profile, fit and
-simulate stages hand each other a file format that is documented rather than implied. That is
-what lets a backend change without touching the simulator, and a cost model change without
-re-profiling. Two hand-offs are not files: the default parametric workload is built in process,
-and forecast reads a running simulator's live state.
+simulate stages hand each other a file format that is documented rather than implied, as do
+simulate and analyze: the telemetry streams a run writes are what diagnosis and the plots read
+back. That is what lets a backend change without touching the simulator, and a cost model change
+without re-profiling. Two hand-offs are not files: the default parametric workload is built in
+process, and forecast reads a running simulator's live state.
 
 ```{mermaid}
 flowchart LR

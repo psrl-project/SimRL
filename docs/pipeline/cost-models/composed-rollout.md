@@ -175,8 +175,9 @@ average is what earns the accuracy, and the integrator samples lazily: only the 
 reaches are evaluated.
 
 The error this introduces is largest for a **cold** segment, one starting right after prefill with
-little KV behind it, because that is where the per-step cost is steepest across a stride.
-{doc}`/reference/validation` carries the measured figures against a step-by-step reference.
+little KV behind it, because that is where the per-step cost is steepest across a stride. The
+module docstring of `srl/cost/rollout/segment.py` carries the measured figures against a
+step-by-step reference, and states the cold case as the bound rather than the warm ones.
 
 ### The closed-form fast path is off
 

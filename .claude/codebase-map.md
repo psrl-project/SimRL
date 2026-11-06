@@ -27,8 +27,12 @@ and `srl/visualizer/` the outputs, and `srl/cli/` the nine console scripts.
 The rollout engine has two interchangeable backends: `PythonRolloutInstance` in Python and
 `CppRolloutInstance` in `component/rollout/engine_cpp/` (C++, pybind11), selected by the
 `Simulator(backend=...)` argument (`auto`, `cpp`, `native`). The C++ module is built to
-`srl/_engine_cpp*.so`. A feature that needs Python-only request state (agentic trajectories,
-dynamic-parallel reshaping) forces `native` and `Simulator` raises if `cpp` is requested anyway.
+`srl/_engine_cpp*.so`. A feature that needs Python-only request state forces `native`, and
+`Simulator` raises if `cpp` is requested anyway: `python_engine_only_components` returns the
+configured router strategy or eviction that declares `python_engine_only` (`inventory_deadline`,
+`slack_lane`, `latest_deadline`), plus `"dynamic_parallel"` whenever a `SlotFleet` is in play.
+Agentic trajectories are not on that list. Both backends run them and
+`tests/test_agentic_simulator.py` asserts identical results.
 
 `srl/simulator/dynamic_parallel/` adds a second fleet shape on top of the static,
 uniform-TP `n_instances` path: a `SlotFleet` of fixed-identity TP slots that a `ReshapePlanner`

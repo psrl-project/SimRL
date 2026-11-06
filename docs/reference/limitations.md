@@ -24,8 +24,9 @@ symbol that decides it is named. Items that are accuracy figures live on {doc}`/
 ## Dependencies and installation
 
 **`psrl` is a hard dependency of the whole simulator.** `srl.simulator`, `srl.forecast`,
-`srl.policy.registry` and therefore `srl.cli.main` import `psrl.workers.ps.staleness` at import
-time, whichever policy is selected. It is not listed in `pyproject.toml`. Without it, importing
+`srl.diagnosis`, `srl.policy.psrl` and therefore `srl.cli.main` import `psrl.workers.ps.staleness`
+at import time, whichever policy is selected. `srl.policy.psrl` is reached by the policy
+registry's own imports, so selecting another preset does not avoid it. It is not listed in `pyproject.toml`. Without it, importing
 `srl.simulator` raises `ModuleNotFoundError`.
 
 **The C++ engine is a prebuilt binary for one interpreter.** `srl/_engine_cpp.cpython-312-x86_64-linux-gnu.so`

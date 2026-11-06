@@ -45,7 +45,11 @@ The names below are the ones the code checks.
 | Backend | Latency features | Memory features |
 |---|---|---|
 | `fsdp` | `tokens`, `num_microbatches`, `sequences_per_microbatch` | `num_microbatches`, `activation_tokens` |
-| `hydraulis` | `tokens`, `pipeline_slots`, `sum_squared_tokens`, `micro_batch_size` | `activation_bytes`, and `profiled_dp` when an artifact covers one DP degree and the query uses the analytical DP extension |
+| `hydraulis` | `tokens`, `pipeline_slots`, `sum_squared_tokens`, `micro_batch_size` | `activation_bytes` |
+
+`profiled_dp` is the one name that looks like a hydraulis memory feature and is not. The loader
+accepts it and the artifact records its range, but no prediction path compares a query against
+it, so listing it in `extrapolate` changes nothing.
 
 Not every feature is equally defensible. The per-feature reasoning is kept next to the
 defaults in `srl/config/defaults/training_cost/fsdp.yaml` and `hydraulis.yaml`.

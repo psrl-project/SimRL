@@ -146,7 +146,7 @@ One record per committed engine step or decode segment.
 |---|---|
 | `t` | simulation time at the end of the step |
 | `instance_id` | the instance |
-| `phase` | `mixed`: one engine step that decodes the running batch and prefills what the token budget allows. `decode`: a closed-form segment of many steps with no prefill |
+| `phase` | `mixed`: one engine step that decodes the running batch and prefills what the token budget allows. `decode`: one segment of many steps with no prefill, summed in closed form by a fitted cost model and integrated numerically by the composed one ({doc}`/pipeline/simulation/how-it-works/single-instance`) |
 | `steps` | engine steps covered |
 | `n_prefill` | prefill tokens the step was charged for |
 | `n_prefill_hit`, `n_prefill_computed` | of those, what the prefix cache absorbed and what was computed |

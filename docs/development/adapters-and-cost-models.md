@@ -157,8 +157,8 @@ per-backend on purpose.
 fitting end-to-end times. Their inputs are kernel op tables and a per-model op list from
 `ModelOps` or `TrainingOps`, both built from a checkpoint's architecture. `ComposedRollout` prices
 GEMMs, attention and collectives. It does not read the elementwise table, which belongs to the
-training path. Its decode segment is integrated with `LatticeIntegrator` or the closed form
-described in {doc}`/development/architecture`.
+training path. Its decode segment is integrated with `LatticeIntegrator` by default, or with the
+closed form described in {doc}`/pipeline/simulation/how-it-works/single-instance`.
 
 `ComposedTraining` is only reachable from Python. It is not in `TRAINING_MODEL_REGISTRY` and is
 not selectable from the `training_cost` group.

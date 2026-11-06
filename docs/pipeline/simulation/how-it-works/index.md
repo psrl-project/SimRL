@@ -35,7 +35,7 @@ there at a time, and none while it has nothing pending.
   one. There is a single training system, so its `id` is 0. Its event is the step's deadline.
 - The **agent proxy** (`AGENT_PROXY`) holds every trajectory that is waiting for a simulated
   tool call. There is a single agent proxy, so its `id` is 0. Its event is the earliest tool
-  call to return.
+  call to return ({doc}`/pipeline/simulation/how-it-works/agent`).
 
 Each of them implements `Component` (`srl/component/base.py`). The classes are
 `RolloutComponent` (`srl/component/rollout/backend.py`, which wraps one engine of either

@@ -40,11 +40,11 @@ in seconds on CPU.
 
 Four layers, each with one job, and a documented seam between each pair:
 
-| Stage | Component | What it does |
+| Layer | Component | What it does |
 |---|---|---|
-| Measure | `srl/profiler/` | Drives vLLM, Megatron-Bridge, FSDP2 or individual kernels and normalises observations into versioned JSONL. Adapters record. They never model. |
+| Profile | `srl/profiler/` | Drives vLLM, Megatron-Bridge, FSDP2 or individual kernels and normalises observations into versioned JSONL. Adapters record. They never model. |
 | Model | `srl/cost/` | Fits coefficients plus a validity domain from that JSONL: rollout cost (roofline, composed, distserve, psrl), training cost (fixed, analytical, linear, hydraulis, FSDP latency/memory), and a kernel database behind both. Models interpolate. They never measure the latency or memory they predict. |
-| Simulate | `srl/simulator/`, `srl/policy/`, `srl/component/` | Drives the rollout/training loop under one of twelve typed system presets, asking the cost models for latency and peak memory as it goes. |
+| Simulate | `srl/simulator/`, `srl/component/`, `srl/policy/`, `srl/workload/` | Drives the rollout/training loop under one of twelve typed system presets, asking the cost models for latency and peak memory as it goes. |
 | Analyze | `srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Turns what a run wrote down into plots and a diagnosis, and predicts a live run's near future. Forecast reads the simulator's state, not its logs. Analysis never rewrites what a run recorded, though two router strategies call the forecast mid-run, so the forecast can change where work goes. |
 
 Each artifact is a JSON file, but it is only ever read once: `srl/cli/main.py` parses it into a Python cost-model

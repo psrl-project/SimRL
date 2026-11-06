@@ -15,8 +15,10 @@ require touching the simulator or the CLI.
 There is also a routing strategy protocol (`RoutingStrategy`, `STRATEGY_REGISTRY`) described in
 {doc}`/pipeline/simulation/routing`.
 
-{doc}`/development/architecture` describes how the packages fit together: the three layers, the package tree,
-the dependency direction, the event loop and the two engine backends.
+{doc}`/development/architecture` describes how the packages fit together: the four layers, the package tree,
+the dependency direction and the two engine backends. The event loop is not there.
+{doc}`/pipeline/simulation/how-it-works/index` owns the clock, the queue and the three kinds of
+participant that share it, and {doc}`/pipeline/analyze/index` owns what the analysis layer answers.
 
 ---
 

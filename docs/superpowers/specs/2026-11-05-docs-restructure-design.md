@@ -236,7 +236,8 @@ docs/figures/
 三处改动，总量控制在 230 行以内。
 
 1. `How SimRL is built` 一节换成 s12 图，正文从三段改成四层，表格增加 Analyze 一行，列出
-   `srl/diagnosis/`、`srl/forecast/`、`srl/visualizer/`、`srl-compare`
+   `srl/telemetry/`、`srl/diagnosis/`、`srl/forecast/`、`srl/visualizer/`，与
+   `docs/getting-started/overview.md` 的分层包表一致（`srl-compare` 是命令，不是包，不进这一行）
 2. 新增 `How a run works` 一节，约 20 行，放 s13 图，讲一个时钟、一个事件队列、三类参与者，
    并链接到 `docs/getting-started/workflow.md`
 3. 第三节的 `docs/pipeline/simulation/backends.md` 链接在页面移动后仍要有效

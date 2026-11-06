@@ -11,7 +11,8 @@ sd_hide_title: true
   <p class="srl-hero-lede">
     Profile once, fit cost models to the records, then replay any
     configuration on CPU. Throughput, waiting time, KV occupancy, and training
-    memory, without a GPU.
+    memory, with no GPU in the run itself, apart from an optional KV capacity
+    probe.
   </p>
 </div>
 ```

@@ -122,7 +122,7 @@ correct no matter which concrete slots are currently awake at that degree. Among
 instances of the chosen tier, placement goes to the one with the fewest predicted
 tokens left.
 
-Required arguments, with no default: `tail_tp`, `bulk_tp`, `tail_threshold`; plus
+Required arguments, with no default: `tail_tp`, `bulk_tp`, `tail_threshold`, plus
 `length_model` (`oracle`) and `length_model_args`. Raises `ValueError` if `tail_tp`
 equals `bulk_tp`. The split is deliberately a single fixed threshold rather than a
 replanned boundary: `TierPlanner`'s three solvers (deprecated, see
@@ -199,10 +199,13 @@ falls through to the full candidate set when the pinned instance cannot help.
 `rollout.router.enable_trajectory_sticky` (`srl/component/rollout/router/router.py`, default
 `true`) is checked first, since it is the more specific of the two. It pins a *resumed*
 request, one already carrying an `instance_id` from an earlier placement, back onto that
-same instance. That covers every loopback path that re-enqueues an already-placed request: a
-weight-update abort, a preemption overflow and a returning tool call. It is on by default, unlike
-`enable_group_sticky`, because none of the systems this study models migrate a resumed
-trajectory across instances at all. (This "trajectory" is an older use of the word than the
+same instance. That covers the loopback paths that re-enqueue an already-placed request: a
+weight-update abort, a preemption overflow and a returning tool call. A dynamic-parallel
+reshape re-enqueues as well, and there the pin falls through by construction: the instance it
+names is a slot that just went to sleep, which `_active_instances()` no longer offers. The pin
+is on by default, unlike `enable_group_sticky`, because none of the systems this study models
+migrate a resumed trajectory across instances at all.
+(This "trajectory" is an older use of the word than the
 agentic `Trajectory` class, and a different concept.
 {doc}`/pipeline/simulation/how-it-works/agent` covers the latter.) Only when
 trajectory-sticky does not apply, typically a request's very first placement, does a
@@ -221,7 +224,14 @@ that no instance has an open undo log):
 - after a `REQUEST_COMPLETE` commits and frees blocks, when the queue is non-empty or
   ingress credits remain.
 - after a cross-instance preemption has been reclaimed.
+- after a tool call returns and `_resume_from_tool_call` hands the request back to the router.
+  This one does not stage, because a return hands back work that was admitted long ago
+  ({doc}`/pipeline/simulation/how-it-works/agent`).
 - after staging new groups, including the batch opened by a publish.
+
+Those five are every `_dispatch_router()` call in `srl/simulator/simulator.py`, which has six:
+the staging bullet covers both the one inside `_stage` and the fallback a publish takes when it
+staged nothing.
 
 A decode segment only grows blocks, so it triggers nothing. A segment ends at the first
 completion or KV exhaustion across the batch, which is the first instant capacity can
@@ -408,7 +418,7 @@ Raises `ValueError` if `horizon_buffers` is below 1.
 ### The lane planner (`srl/forecast/lanes.py`)
 
 The planner is a pure function of the jobs, the slots, and the inventory snapshot it is
-given; nothing here touches the engine.
+given, and nothing here touches the engine.
 
 - `LaneJob` is one request to place: `rid`, `group_id`, `prompt_key`, `prompt_len`,
   `generated`, and `remaining` (predicted decode tokens still to generate, at least 1).
@@ -450,7 +460,7 @@ and nothing is priced. A result matching `slack_lane` means the planning and the
 signal bought nothing a fixed threshold does not. Unlike `slack_lane`, it is **not**
 `python_engine_only`.
 
-Required arguments, with no default: `n_fast`, `threshold`, `c_fast`; plus `length_model`
+Required arguments, with no default: `n_fast`, `threshold`, `c_fast`, plus `length_model`
 (`oracle`) and `length_model_args`. Raises `ValueError` if `n_fast` is below 1 or `c_fast` is
 below 1. `narrow_candidates` itself raises `ValueError` if the candidate set it is given
 holds no fast instance or no bulk instance.

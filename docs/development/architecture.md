@@ -4,6 +4,10 @@ SimRL answers questions about a running asynchronous RL system without running i
 assembled in four layers, each a separate package group with a documented seam to the next:
 measurement, modelling, simulation, and analysis.
 
+This page does not explain how the simulator works. The clock, the event queue, speculation and
+the multi-turn agent narrative live in {doc}`/pipeline/simulation/how-it-works/index`. What is
+here is where the code sits and what may import what.
+
 ---
 
 ## The four layers
@@ -20,14 +24,16 @@ measured kernels. Either way, a cost model interpolates and never measures.
 rollout and training loop over simulated time, asking the cost models for every engine step and
 training step. It never touches a GPU.
 
-**Analysis** (`srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/`) answers questions about a run
-and never changes it. Diagnosis explains where a finished run's time went, from its telemetry
-alone. Forecast predicts when the work in flight will finish, from a read-only view of the
-instances. The visualizer draws plots from telemetry.
+**Analysis** (`srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/`) answers
+questions about a run and never rewrites what a run recorded. Diagnosis explains where a finished
+run's time went, from its telemetry alone. Forecast predicts when the work in flight will finish,
+from a read-only view of the instances, and two router strategies call it mid-run, so it can
+change where work goes. The visualizer draws plots from telemetry.
 
-The seams are on-disk files: `ProfileRecord` JSONL between adapters and fitters, `CostArtifact`
-JSON or kernel parquet between fitters and the simulator, and the telemetry streams between the
-simulator and analysis. {doc}`/reference/schemas` defines all of them.
+Three seams are on-disk files: `ProfileRecord` JSONL between adapters and fitters, `CostArtifact`
+JSON or kernel parquet between fitters and the simulator, and the telemetry streams from the
+simulator to diagnosis and the plots. {doc}`/reference/schemas` defines all of them. Forecast is
+the one analysis path with no file seam, because it reads a running simulator's live state.
 
 :::{image} /_static/img/simrl-layers.png
 :alt: How SimRL is built
@@ -44,8 +50,9 @@ srl/
 ├── _logging.py                  srl_logger, the one logger for the package
 ├── buffer/queue.py              CompletionBuffer, RecomputeQueue
 ├── component/                   One subpackage per stage of the RL loop
-│   ├── agent/                   Trajectory, PendingToolCall (trajectory.py); AgentProxy, AgentEvent
-│   │                            (proxy.py): multi-turn tool-call park/resume, see below
+│   ├── agent/                   Trajectory, PendingToolCall (trajectory.py), AgentProxy, AgentEvent
+│   │                            (proxy.py): multi-turn tool-call park/resume, documented in
+│   │                            pipeline/simulation/how-it-works/agent.md
 │   ├── recompute/cost.py        Log-prob recomputation cost models
 │   ├── rollout/
 │   │   ├── backend.py           RolloutBackend (the face both engines share), build_rollout_fleet
@@ -105,7 +112,7 @@ workload        depends on: _logging, (trace format only)
 profiler        depends on: _logging, cost.kernel (grid/model_dims for shape derivation)
 cost            depends on: _logging, profiler.schema/io/hf, profiler.kernel.grid.*, profiler.kernel.utils.model_dims
 policy          depends on: component.rollout.engine
-component       depends on: cost.rollout (instance prices a step), forecast (length_aware)
+component       depends on: cost.rollout (instance prices a step), forecast (five router strategies)
 forecast        depends on: component.rollout.engine, cost, psrl
 simulator       depends on: component, cost, forecast, policy, telemetry, workload
 telemetry       depends on: _logging, component.rollout.engine, workload (trace writer)
@@ -124,10 +131,11 @@ Two pairs point both ways:
   `tests/test_kernel_package_imports.py` enforces module by module.
 
 `component` and `forecast`
-: The `length_aware` and `inventory_deadline` router strategies import `srl.forecast`, and
-  `forecast.fleet` and `forecast.plan` import the engine's request views. `forecast.snapshot` reads
-  an instance through the read-only `TrajView` projection, so the forecast cannot mutate the
-  engine whichever backend holds it.
+: Five router strategies import `srl.forecast`. `length_aware`, `length_lane` and
+  `tier_threshold` take the length predictors, while `inventory_deadline` and `slack_lane` drive
+  the fleet forecast. In the other direction `forecast.fleet` and `forecast.plan` import the
+  engine's request views. `forecast.snapshot` reads an instance through the read-only `TrajView`
+  projection, so the forecast cannot mutate the engine whichever backend holds it.
 
 Two rules hold the layering together:
 
@@ -143,8 +151,10 @@ Two rules hold the layering together:
 What one iteration of `Simulator.run` does, and when the router places requests, is
 described in {doc}`/pipeline/simulation/index`. How the rollout instances share one clock, by
 running ahead and taking back what the next committed event contradicts, is described in
-{doc}`/pipeline/simulation/how-it-works/fleet`. How a response pauses for a tool call and resumes
-with more context is described in {doc}`/pipeline/simulation/how-it-works/agent`.
+{doc}`/pipeline/simulation/how-it-works/fleet`. How the training step's deadline enters that same
+queue, and what happens when it fires, is described in
+{doc}`/pipeline/simulation/how-it-works/training`. How a response pauses for a tool call and
+resumes with more context is described in {doc}`/pipeline/simulation/how-it-works/agent`.
 
 ---
 
@@ -242,8 +252,9 @@ sweep output exists to cite either way.
   pending buffers in one session.
 
 `SchedulingRuntime` in `srl/simulator/runtime.py` is the read-only facade a strategy binds to. A
-strategy opts in by declaring `bind_runtime`. The `inventory_deadline` router strategy is the
-current user, and it requires `policy=psrl` because it forecasts against the PSRL inventory.
+strategy opts in by declaring `bind_runtime`. The `inventory_deadline` and `slack_lane` router
+strategies are the current users, and both require `policy=psrl` because they forecast against the
+PSRL inventory.
 
 ---
 

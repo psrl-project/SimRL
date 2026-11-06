@@ -39,12 +39,14 @@ docs/
 ├── Makefile, requirements.txt
 ├── index.md               Landing page and the top-level toctree
 ├── getting-started/       Installation, concepts, the staged walkthrough
-├── pipeline/              The four stages, in the order data flows through them
+├── pipeline/              The five stages, in the order data flows through them
 │   ├── index.md           Stage map and the contracts between stages
 │   ├── profiling/         vLLM, kernels, Megatron, FSDP, collectives
 │   ├── cost-models/       Rollout, training and kernel models
 │   ├── workload/          Trace collection and request shape
-│   └── simulation/        Policies, routing, prefix cache, backends, outputs, gates
+│   ├── simulation/        Policies, routing, prefix cache, backends, outputs, gates
+│   │   └── how-it-works/  The clock, the queue, one instance, the fleet, training, tool calls
+│   └── analyze/           Diagnosis, forecast and what each output answers
 ├── reference/             CLI, configuration, schemas, validation, limitations
 └── development/           This section
 ```
@@ -150,6 +152,8 @@ links to the owner. When the number changes, one page changes and no other page 
 | `ProfileRecord`, `CostArtifact`, kernel tables, telemetry streams | `reference/schemas.md` |
 | Accuracy figures, sample counts and gates | `reference/validation.md` |
 | What the code does not do | `reference/limitations.md` |
-| Package tree and dependency direction | `development/architecture.md` |
+| Package tree and dependency direction, and nothing else about the simulator | `development/architecture.md` |
+| Simulator mechanics, invariants and worked examples | `pipeline/simulation/how-it-works/` |
+| Diagnosis, forecast and comparison outputs | `pipeline/analyze/` |
 
 A number on any other page is a summary and must link to `reference/validation.md`.

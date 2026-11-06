@@ -41,9 +41,11 @@ Step 3 is conditional. An iteration that finishes, a completion with nothing for
 place and a preemption that stays on its instance each commit alone. The committing instance
 speculates again and every other entry stays in the queue. The fleet is taken back when the router
 may place work: after a completion while the router holds work or ingress credit remains, after a
-preemption that is handed back to the router, and after a returning tool call. It is also taken
+preemption that is handed back to the router, and after a returning tool call
+({doc}`/pipeline/simulation/how-it-works/agent`). It is also taken
 back when the loop is about to leave with a committed fleet, after a completion that leaves a batch
-ready while no training step is running and at the training deadline. Every point where dispatch
+ready while no training step is running and at the training deadline
+({doc}`/pipeline/simulation/how-it-works/training`). Every point where dispatch
 runs is listed in {doc}`/pipeline/simulation/routing`.
 
 What is taken back is the whole rollout fleet and not only the instances the event touched. The

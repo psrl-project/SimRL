@@ -87,9 +87,11 @@ Lookup is **exact**: `CostArtifact.entry_for` requires exactly one entry to matc
 parallelism and every selector key, and raises otherwise. A cell that averaged over tensor-parallel
 sizes would describe none of them, so there is no nearest-neighbour fallback.
 
-`feature_ranges` become prediction-time gates. A query outside a recorded range raises
-`TrainingOutOfDomainError` unless that feature is named in `training_cost.extrapolate`, and a
-permitted extrapolation is always recorded in the estimate's diagnostics. Hydraulis latency pools
+`feature_ranges` become prediction-time gates in the training models and nowhere else. A query
+outside a recorded range raises `TrainingOutOfDomainError` unless that feature is named in
+`training_cost.extrapolate`, and a permitted extrapolation is always recorded in the estimate's
+diagnostics. The fitted rollout models write the same field into their artifacts and never read it
+back at prediction, so an out-of-range rollout query extrapolates silently. Hydraulis latency pools
 pipeline degrees into one entry per TP group and derives PP from the topology. FSDP memory does
 not pool, because its peak depends on which stage is in flight. The full schema is in
 {doc}`/reference/schemas`.

@@ -51,13 +51,20 @@ the Python engine instead of trying the extension:
   `deadline_buffer` on requests, which a `CppRequest`'s fixed schema cannot carry.
 - `slack_lane` (router strategy) also declares `python_engine_only`: its `begin_dispatch`
   binds to `SchedulingRuntime.inventory()`, the same psrl-only staleness snapshot
-  `inventory_deadline` reads, through the forecast pipeline (`srl/forecast/lanes.py`) the two
-  strategies share.
+  `inventory_deadline` reads. The lane planner it feeds that snapshot to,
+  `srl/forecast/lanes.py`, is its own. `inventory_deadline` goes through
+  `srl/forecast/plan.py` instead.
 - A fleet shape can trigger the same gate without naming a strategy or eviction object at
   all: `python_engine_only_components` (`srl/component/rollout/backend.py`) appends the
   literal string `"dynamic_parallel"` to the same list whenever `cfg.dynamic_parallel is not
   None`, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
   with Python-side abort/requeue bookkeeping the C++ engine has no equivalent for.
+
+Importing `srl.forecast` is not what trips the gate. Five router strategies import it.
+`length_aware`, `length_lane` and `tier_threshold` take only the length predictors and run on
+either backend. `inventory_deadline` and `slack_lane` drive the fleet forecast and bind a live
+`SchedulingRuntime`, and those two are the ones marked `python_engine_only`.
+{doc}`/pipeline/analyze/forecast` owns the split.
 
 Not every new rollout feature needs the Python engine this way. `SIMRL_BACKEND=cpp` fully
 supports multi-turn agentic trajectories and the unified `RolloutInstance`/`TrainingSystem`/
@@ -116,10 +123,10 @@ The C++ engine prices every step through a cost model. The simulator wraps whate
 `RolloutCostModel` it was given in `PyWrappedCostModel` (`_make_cpp_cost`). The wrapper is a
 trampoline: each of `step_time`, `decode_segment_time`, `decode_steps_within`,
 `decode_saturated_steps`, `decode_coeffs` and `saturated` calls the Python object's method of
-the same name. Forwarding all of them matters. A model such as `ComposedRollout` integrates
-decode segments exactly, while the C++ defaults rebuild each segment query from
-`decode_coeffs`, which is a secant approximation. A model overriding only some methods would
-otherwise be priced differently on the two backends.
+the same name. Forwarding all of them matters. A model such as `ComposedRollout` integrates a
+decode segment numerically on a lattice by default, while the C++ defaults rebuild each segment
+query from `decode_coeffs`, which is a secant approximation. A model overriding only some methods
+would otherwise be priced differently on the two backends.
 
 **Term memos.** A model may publish `cpp_term_spec()`. `ComposedRollout` does so for dense
 models, and returns `None` for a model with gated delta-net layers or routed experts. When
@@ -142,8 +149,11 @@ that prices a hypothetical batch uses the same coefficients on both backends.
 ## Selective undo
 
 Instances share one global clock by speculation. `Simulator._run_engine` asks every active
-instance for its next event, commits the earliest, and rolls back the rest, and it rolls back
-everything past a training deadline. Every mutation of engine state is therefore reversible:
+instance for its next event and commits the earliest. When that commit changes what the others
+were running ahead on, it takes back the whole rollout fleet's speculation
+(`_invalidate_rollout_fleet`) rather than choosing which instances to keep, and otherwise it
+takes back nothing and the other entries stay in the queue. A training deadline is one of the
+commits that takes the fleet back. Every mutation of engine state is therefore reversible:
 
 - The Python engine records old values into an `UndoLog` only for what an event touches
   (`record_once` / `record_attrs_once`, unwound newest-first). Commit clears the log.

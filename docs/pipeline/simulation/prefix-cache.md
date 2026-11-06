@@ -82,13 +82,10 @@ Weight update in abort mode
   should hit.
 
 Agentic turn boundary
-: a parked trajectory (`Trajectory.begin_tool_call`) retires through the normal completion
-  path, so its blocks free with hashes intact exactly like the within-a-group case above.
-  Resuming after the tool call resets `prefilled` to 0 so the next `add_request` looks up the
-  prefix hit again. This depends on `prompt_len` staying frozen across every turn: `lineage.py`'s
-  `shared_blocks = prompt_len // block_size` threshold would otherwise reclassify a turn's own
-  response blocks from `"r"` to `"p"` and make them unfindable. See
-  {doc}`/pipeline/simulation/how-it-works/agent` for the rest of the agentic-trajectory mechanics.
+: a parked trajectory retires through the normal completion path, so its blocks free with
+  hashes intact and the next turn can hit them.
+  {doc}`/pipeline/simulation/how-it-works/agent` owns the three conditions such a hit has to
+  meet.
 
 The separation of `free` from `reset_hashes` is what makes the preemption/weight-update cases
 different.
