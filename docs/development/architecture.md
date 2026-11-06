@@ -201,7 +201,7 @@ GPU-disjoint subset is awake at any moment, reshaped mid-run by a planner.
 `SlotTable` and `Slot` (`plan.py`) are the catalogue: every slot has a stable id, a TP degree and a
 GPU set that never change for the whole run, only whether it is awake. Slot identity staying fixed
 is what keeps per-instance telemetry history and `Simulator.instances[event.instance_id]` indexing
-valid across a reshape; renumbering instances on every reshape would break both.
+valid across a reshape. Renumbering instances on every reshape would break both.
 
 `SlotFleet` (`fleet.py`) owns every slot's `PythonRolloutInstance`, built once at construction, and
 reshapes which GPU-disjoint subset is awake (`reshape`). A slot leaving the awake set has every
@@ -215,14 +215,14 @@ TP degree up once both fall below `merge_below` residents, and splits a merged s
 its own residents climb past `split_above`. `build_reshape_planner` constructs a planner by name.
 `DynamicParallelConfig` (`plan.py`) is the declarative shape all of this lives under
 (`SimConfig.dynamic_parallel`): the TP degrees in play, the GPU budget, KV capacity per degree, and
-the planner name and args. The per-degree cost models are not part of it; they go through
+the planner name and args. The per-degree cost models are not part of it. They go through
 `Simulator`'s own `rollout_costs` argument instead.
 
 It is wired into `Simulator`, not a separate harness. When `cfg.dynamic_parallel` is set,
 `Simulator.__init__` builds a `SlotFleet` in place of the static instance list
 (`self.instances = self._dynamic_fleet.instances`), and `_run_engine` calls `_maybe_reshape()`
-after every batch-ending completion. `n_instances` is ignored once `dynamic_parallel` is set;
-instance count then comes from the slot table. `dynamic_parallel` is one of the names
+after every batch-ending completion. `n_instances` is ignored once `dynamic_parallel` is set.
+Instance count then comes from the slot table. `dynamic_parallel` is one of the names
 `python_engine_only_components` returns, alongside any router strategy or eviction that declares
 itself `python_engine_only`: on `backend="auto"` this resolves to `native`, and `backend="cpp"`
 raises outright, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
@@ -232,8 +232,8 @@ There is no Hydra or CLI key for any of this. Reaching it is programmatic only:
 `SimConfig(dynamic_parallel=DynamicParallelConfig(...))` plus a `Simulator(...,
 rollout_costs={tp: cost_model, ...})` dict covering every degree in `tp_degrees`.
 
-Nothing has yet measured whether a reshape's re-prefill tax pays for itself on a real workload; no
-sweep output exists to cite either way.
+Nothing has yet measured whether a reshape's re-prefill tax pays for itself on a real workload.
+No sweep output exists to cite either way.
 
 ---
 

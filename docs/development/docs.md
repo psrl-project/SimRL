@@ -132,7 +132,7 @@ These are checkable:
 ```bash
 grep -rn ';' docs --include=*.md          # inspect each hit, code may contain semicolons
 grep -rn '[—–]' docs --include=*.md
-grep -rn '/apdcephfs\|/home/\|/path/to' docs --include=*.md
+grep -rnE '(^|[ `"])/[a-z]+/[a-z0-9_]+/' docs --include=*.md
 ```
 
 The second and third should return nothing outside a code block that quotes a real path on
