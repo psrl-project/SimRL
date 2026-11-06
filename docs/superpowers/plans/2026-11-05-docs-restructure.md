@@ -1166,13 +1166,15 @@ grep -rn "_invalidate_fleet\|_align_instances" docs --include='*.md' | grep -v s
 - [ ] **Step 3: 修模块路径**
 
 ```bash
-grep -rn "srl.policy.registry\|parse_batch_rollout" docs --include='*.md' | grep -v superpowers
+grep -rn "srl\.policy\.registry" docs --include='*.md' | grep -v superpowers
 ```
 
-`docs/reference/limitations.md` 的 `srl.policy.registry` 改成实际存在的模块，用
-`python -c "print(__import__('srl.policy').__file__)"` 确认后再写。
-`docs/pipeline/workload/index.md` 的 `parse_batch_rollout` 改成 `srl/workload/agentic_trace.py`
-里真实存在的函数名，先 `grep -n "^def " srl/workload/agentic_trace.py` 确认。
+`docs/reference/limitations.md` 把 `srl.policy.registry` 说成导入 `psrl.workers.ps.staleness` 的地方。
+模块本身存在，错的是归属：真正导入 psrl 的是 `srl.policy.psrl`。改成后者。
+
+`docs/pipeline/workload/index.md` 里的 `parse_batch_rollout` 本来是对的
+（`srl/workload/agentic/collect.py`），不要改。验收 grep 里去掉这个模式，它来自一次把模块名记错的
+审计。
 
 - [ ] **Step 2b: 收尾 `how-it-works` 三页的小口径**
 
