@@ -87,10 +87,11 @@ srl/_engine_cpp.cpython-312-x86_64-linux-gnu.so
 The file is tracked by git and is **not** built by `pip install`: the package metadata
 (`pyproject.toml`) is pure setuptools. The suffix must match the running interpreter, so a
 different Python version needs its own build. The C++ sources compile with C++17 and need
-CMake 3.15 or later and pybind11.
+CMake 3.15 or later and pybind11. `$SIMRL_ENV` below names the script that activates the
+environment SimRL runs in, so `python` is the interpreter the suffix has to match.
 
 ```bash
-source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
+source "$SIMRL_ENV"
 cmake -S srl/component/rollout/engine_cpp -B /tmp/engine_cpp_build \
     -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
 cmake --build /tmp/engine_cpp_build -j4
@@ -146,14 +147,10 @@ that build a `CppRolloutInstance` directly. The simulator always goes through th
 The router and the forecast package see the Python cost model, not the wrapper, so a strategy
 that prices a hypothetical batch uses the same coefficients on both backends.
 
-## Selective undo
+## Undo on both engines
 
-Instances share one global clock by speculation. `Simulator._run_engine` asks every active
-instance for its next event and commits the earliest. When that commit changes what the others
-were running ahead on, it takes back the whole rollout fleet's speculation
-(`_invalidate_rollout_fleet`) rather than choosing which instances to keep, and otherwise it
-takes back nothing and the other entries stay in the queue. A training deadline is one of the
-commits that takes the fleet back. Every mutation of engine state is therefore reversible:
+The event loop takes back run-ahead events, as {doc}`/pipeline/simulation/how-it-works/fleet`
+describes, so every mutation of engine state is reversible:
 
 - The Python engine records old values into an `UndoLog` only for what an event touches
   (`record_once` / `record_attrs_once`, unwound newest-first). Commit clears the log.
@@ -172,15 +169,14 @@ undo log, on either backend. Two properties depend on that being unconditional: 
 loop wants to invalidate always has a log to roll back, and no instance's clock can run past the
 alignment target, so alignment never has to tolerate one that did.
 
-**Iteration batching.** When neither `instance/<id>` nor `instance_detail/<id>` is written
-(`+log_exclude='instance'` suffices while `log_instance_detail` is false, its default; with it
-on, exclude `instance_detail` too), the simulator lets the engine commit consecutive
-`ITERATION_DONE` events itself (`advance_iterations`), stopping at the first event that is
-not `ITERATION_DONE`, or does not sort before `_queue_top(queue)`: whatever is
-nearest-pending in the shared queue right now, of any kind (another instance, training, or
-the agent proxy). The order of steps is the same. Every committed state and written row is
-reproduced except the per-event occupancy samples, which is why it is only enabled when
-neither stream is written.
+**Iteration batching.** When neither `instance/<id>` nor `instance_detail/<id>` is written, the
+simulator lets the engine commit consecutive `ITERATION_DONE` events itself
+(`advance_iterations`), stopping at the first event that is not `ITERATION_DONE`, or does not
+sort before `queue_top(queue)`: whatever is nearest-pending in the shared queue right now, of any
+kind (another instance, training, or the agent proxy). `+log_exclude='instance'` is enough while
+`log_instance_detail` keeps its default of false. With it on, exclude `instance_detail` too. The
+order of steps is the same. Every committed state and written row is reproduced except the
+per-event occupancy samples, which is why it is only enabled when neither stream is written.
 
 ## What is exact and what is not
 

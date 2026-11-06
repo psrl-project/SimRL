@@ -27,8 +27,10 @@ Simulate
   an optional KV capacity probe.
 
 Analyze
-: Turn what the run wrote down into an answer about where its time went. It never rewrites
-  what a run recorded.
+: Turn what the run wrote down into an answer about where its time went, and forecast from a
+  live simulator's state how long the work in flight still takes. It never rewrites what a run
+  recorded, but two router strategies call the forecast mid-run, so it can change where work
+  goes.
 
 ## Packages
 

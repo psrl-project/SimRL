@@ -14,7 +14,8 @@ much longer the work in flight takes if nothing changes. It reads a live `Schedu
 whose policy must be psrl, drains every instance with the predicted remaining lengths, folds
 each queued member of an already admitted group onto the instance where it would finish
 soonest, and returns a `Pipeline` for up to the next `horizon_buffers` pending buffers. Its
-`override` argument adds one hypothetical placement, which is how a placement gets priced.
+`override` argument adds one hypothetical placement. That is how the offline `evaluate_placement`
+prices a placement, while the router strategies take their own paths, listed below.
 Everything below is a piece `forecast` composes.
 
 `examples/analysis/forecast_accuracy.py` is a worked example. It instruments a small psrl run,
@@ -38,9 +39,11 @@ prompt identity and counts whole blocks only.
 ## KV is a bound, not a prediction
 
 A prompt shared by siblings is charged once per sibling, and the replay never models
-preemption. It only reports the peak block count it would have needed and sets `kv_overflow`
-when that exceeds the pool. Every finish time in a `DrainResult` is void once `kv_overflow` is
-true, since the real engine would have preempted something the replay did not.
+preemption. It only reports the peak block count it would have needed, and sets `kv_overflow`
+when that exceeds the pool or when the replay is stuck, with nothing running and a queue it
+cannot advance. Every finish time in a `DrainResult` is void once `kv_overflow` is true. Past the
+pool the real engine would have preempted something the replay did not, and a stuck replay leaves
+every request it never finished at an infinite finish time.
 
 ## `Interrupt` overlays a planned publish
 
@@ -87,8 +90,10 @@ Two router strategies price placements with the forecast while a run is going, a
 its own path.
 
 - `inventory_deadline` builds one `PlanSession` per dispatch burst, the incremental form of
-  `forecast` that replays only the instance or two an option changes, and ranks the `Pipeline`
-  of each option with `compare`.
+  `forecast`, and ranks the `Pipeline` of each option with `compare`. Pricing an option's first
+  buffer replays only the instance or two the option changes. Each later buffer adds a publish
+  to every instance, so `chain_buffers` re-drains the whole fleet for it, once per option at the
+  default `horizon_buffers=2`.
 - `slack_lane` does not use `PlanSession`. It hands every unplaced request and every instance
   to `plan_lanes`, or to `plan_cadence` when `cadence_target` is set (`srl/forecast/lanes.py`),
   which plans the whole fleet at once and prices each candidate assignment by draining every
@@ -98,9 +103,8 @@ its own path.
 `evaluate_placement(runtime, length_predictor, member, options)` prices one request's candidate
 placements, one `Pipeline` per option, by calling `forecast` once per option with that placement
 as `override`. No router strategy calls it. It is the entry an offline script reaches for to
-exercise one placement decision in isolation, the way `examples/analysis/forecast_accuracy.py`
-times it. {doc}`/pipeline/simulation/routing` documents what each strategy does with the
-forecast, decision by decision.
+exercise one placement decision in isolation. {doc}`/pipeline/simulation/routing` documents what
+each strategy does with the forecast, decision by decision.
 
 ## What this does not guarantee
 

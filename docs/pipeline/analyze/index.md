@@ -31,8 +31,8 @@ its predictions.
 `srl-plot`, `srl-compare` and `srl-staleness-plot` are console scripts with their own
 `--help`. Diagnosis and forecast are library functions, imported from `srl.diagnosis` and
 `srl.forecast`, and neither has a command of its own. `srl-staleness-plot` is the one command
-that reuses a diagnosis function, `staleness_breakdown`, and nothing in this section adds
-another.
+that reuses diagnosis functions, `staleness_breakdown` and `check_same_consumption`, and nothing
+in this section adds another.
 
 ## Entry points
 

@@ -7,13 +7,17 @@ stream records, and {doc}`/reference/schemas` owns every field name. Neither is 
 
 ## Five entry points
 
-**`request_phases(store)`** reconstructs one `RequestTimeline` per consumed request. The phases
-come from the per-resident `instance_detail/<id>` streams, whose fields {doc}`/reference/schemas`
-owns, and the `request` stream supplies the consumed set and each request's totals. Each
-timeline splits into `Phase` objects of kind `router_queue`, `engine_wait`, `prefill`,
-`reprefill`, `decode` or `weight_load`. It needs a run started with `log_instance_detail=true`
-and raises `ValueError` otherwise. The `Check` list it returns beside the timelines tests the
-reconstruction against those `request` totals instead of trusting its own arithmetic.
+**`request_phases(store)`** reconstructs one `RequestTimeline` per consumed request from three
+streams, whose fields {doc}`/reference/schemas` owns. The `request` stream supplies the consumed
+set, each request's admission and completion times, and its totals. The per-resident
+`instance_detail/<id>` streams supply the time spent on an instance, as `engine_wait`, `prefill`,
+`reprefill` and `decode` phases. Time on no instance between admission and completion is filled
+in as `router_queue`, except where it overlaps a weight-load window, which is `weight_load`. The
+`train` stream supplies those windows, the last `dt - train_time - sync_time - recompute_time`
+seconds before each record's `end`. It raises `ValueError` when no `instance_detail/*` stream
+exists on disk, so a run started without `log_instance_detail=true` raises, and so does one that
+named `instance_detail` in `log_exclude`. The `Check` list it returns beside the timelines tests
+the reconstruction against those `request` totals instead of trusting its own arithmetic.
 
 **`steps(store, timelines)`** attributes each training step's idle time to the request that
 bound it, the last member of its batch to complete. A `StepWait` carries `wait_cause`, which is
@@ -26,9 +30,9 @@ weight-load seconds.
 **`staleness_breakdown(store)`** reduces the whole run's `request` stream to one run's worth of
 throughput: generated tokens by `staleness_true` for consumed trajectories, generated tokens by
 `drop_reason` for dropped ones, and the span both rates divide by. **`consumed_by_step(store)`**
-keeps the same composition per training batch instead of summing over the run, in trajectory
-counts rather than tokens, so a bound that holds on average but breaks in one batch stays
-visible.
+keeps only the consumed side of that composition, per training batch instead of summed over the
+run, in trajectory counts rather than tokens. It has no drop buckets, since a dropped trajectory
+never entered a batch. A bound that holds on average but breaks in one batch stays visible.
 
 **`span_solo_all`** and **`span_tail_only`** (`srl/diagnosis/bounds.py`) price two optimistic
 counterfactual spans: every request decoding alone from admission, or only each step's slowest
@@ -81,9 +85,10 @@ srl-staleness-plot "$OUT/points.tsv" \
     --out "$OUT/staleness.png"
 ```
 
-The consumption check compares rows against each other, so a one-row manifest like this one
-passes it trivially and only two or more rows exercise it. {doc}`/reference/cli` owns the
-manifest format and every flag.
+The consumption check compares rows against each other, so only two or more rows exercise that
+comparison. A one-row manifest like this one still fails when its run finished no training
+version, because such a point is refused on its own. {doc}`/reference/cli` owns the manifest
+format and every flag.
 
 ## What this does not guarantee
 

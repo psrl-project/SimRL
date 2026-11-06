@@ -1,6 +1,6 @@
 # A fleet on one clock
 
-Let every instance run ahead, and take back whatever the next committed event contradicts.
+When a commit may give the router work to place, take back every run-ahead on the fleet.
 
 Rollout instances share no engine state. Each has its own `waiting` and `running` lists and its
 own KV pool, and {doc}`/pipeline/simulation/how-it-works/single-instance` covers what one of them
@@ -20,9 +20,10 @@ A run-ahead is a bet that nothing like that happens before its event. An instanc
 its committed state with no new request, so when another instance's event gives the router
 something to place, every bet that reaches past that instant is in doubt. The loop cannot tell
 which instance the router will pick until the router has read them all at that one instant, and
-`Router.dispatch` refuses to run while any bet is open. It asserts that no instance has an open
-undo log, because a placement made on top of an undecided event could be rolled back while the
-router still believed it had happened.
+`Router.dispatch` refuses to run while any bet is open. It asserts that `has_speculation` is false
+on every instance, which asks whether an instance's event is still undecided, not whether an undo
+log is open. A placement made on top of an undecided event could be rolled back while the router
+still believed it had happened.
 
 ## Speculate, commit, take back
 

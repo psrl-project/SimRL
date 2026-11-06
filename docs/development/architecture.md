@@ -21,7 +21,8 @@ measured kernels. Either way, a cost model interpolates and never measures.
 
 **The simulator** (`srl/simulator/`, `srl/component/`, `srl/policy/`, `srl/workload/`) runs a
 rollout and training loop over simulated time, asking the cost models for every engine step and
-training step. It never touches a GPU.
+training step. It touches no GPU, apart from the optional KV capacity probe
+(`srl/cost/rollout/kv_probe.py`), which starts vLLM on a cache miss to size the KV pool.
 
 **Analysis** (`srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/`) answers
 questions about a run and never rewrites what a run recorded. Diagnosis explains where a finished
@@ -149,9 +150,9 @@ Two rules hold the layering together:
 
 What one iteration of `Simulator.run` does, and when the router places requests, is
 described in {doc}`/pipeline/simulation/index`. How the rollout instances share one clock, by
-running ahead and taking back what the next committed event contradicts, is described in
-{doc}`/pipeline/simulation/how-it-works/fleet`. How the training step's deadline enters that same
-queue, and what happens when it fires, is described in
+running ahead and taking back every run-ahead on the fleet when a commit may give the router work
+to place, is described in {doc}`/pipeline/simulation/how-it-works/fleet`. How the training step's
+deadline enters that same queue, and what happens when it fires, is described in
 {doc}`/pipeline/simulation/how-it-works/training`. How a response pauses for a tool call and
 resumes with more context is described in {doc}`/pipeline/simulation/how-it-works/agent`.
 

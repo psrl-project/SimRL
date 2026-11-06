@@ -28,8 +28,8 @@ count means one GPU):
 
 ```text
 # host [gpus]
-29.162.247.148 8
-28.49.16.220 8
+10.0.0.1 8
+10.0.0.2 8
 ```
 
 One vLLM server per GPU, all generating in parallel.

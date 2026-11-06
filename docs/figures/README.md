@@ -9,12 +9,26 @@ make -C docs figures
 Outputs go to `assets/` for the README and `docs/_static/img/` for the site, so
 an embed and its source cannot drift apart.
 
-| Script | Draws |
+| Script | Produces |
 |---|---|
 | `draw_layers.py` | the four-layer pipeline |
 | `draw_system_map.py` | one clock, one queue, three kinds of participant |
 | `draw_capabilities.py` | the four things you can do with SimRL |
-| `replay/render_demo.py` | the keyframe sequences used by the simulator pages |
+| `replay/render_demo.py` | the keyframe sequences used by the simulator pages, redrawn from the committed traces without running a simulation |
+| `replay/replay_stages.py` | the traces in `replay/traces/`, re-recorded by running a simulation. `make -C docs figures` does not run it |
+
+## Replay frames are an archive
+
+The keyframes on the simulator pages describe one recorded run of each stage, at the commit
+pinned as `COMMIT` in `replay/common.py`. That run passed its own checks and agreed on both
+engines, but the frames say nothing about what the simulator does today or under its default
+settings.
+
+`render_demo.py` only redraws them from the committed traces, so its output is deterministic,
+and it refuses a trace that failed a check or whose engines disagreed. `replay_stages.py` is
+the one script that re-records. It exports `srl/` at the pinned commit into the git-ignored
+`.pinned/`, runs each stage on the native and the C++ engine, and overwrites the tracked
+`replay/traces/stage-*.json`.
 
 ## Style and fonts
 

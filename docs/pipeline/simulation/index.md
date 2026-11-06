@@ -76,7 +76,6 @@ rounds.
 ## Running one
 
 ```bash
-source /apdcephfs_zwfy/share_303760348/lhy/env/simrl.sh
 srl policy=verl workload=normal rollout_cost=roofline training_cost=fixed \
     job.n_versions=20 job.batch_size=64 rollout.n_instances=4 output_dir=/tmp/run
 ```
@@ -158,10 +157,10 @@ Two small cost models are added to every training step.
   geometry from the training artifact, or from the checkpoint named by
   `rollout_cost.model_path` or `rollout.kv_cache_sizing.model_path` when the training model
   has no descriptor. `training_forward_fitted` instead reads the training artifact's measured
-  `forward` component, a no-grad forward profiled with the same microbatches; it is the
-  faithful choice when the backward's cost does not follow the 2:4 FLOP ratio (measured
-  Qwen3.5 eager-GDN run: forward is 0.107 of the step, not 0.25). The default `fixed` with
-  `time_per_token: 0.0` charges nothing.
+  `forward` component, a no-grad forward profiled with the same microbatches. It is the
+  faithful choice when the backward's cost does not follow the 2:4 FLOP ratio, because it
+  prices the forward from its own measurement instead of as a fixed share of the step. The
+  default `fixed` with `time_per_token: 0.0` charges nothing.
 
 ## Environment variables
 
