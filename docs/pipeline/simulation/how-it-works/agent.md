@@ -46,7 +46,8 @@ every member of the group, so a group can mix responses with and without tool ca
 simulator as `SimConfig(agentic_workload=...)`, which replaces `workload`. `source: agentic` builds
 one from a trace file ({doc}`/pipeline/workload/index`), and `tests/test_agentic_simulator.py`
 builds them in code. That trace file is JSONL, and `write_agentic_trace` and `read_agentic_trace`
-in `srl/workload/agentic/trace.py` are the only two functions that write and read it. When `Simulator._stage_group` stages a group, the first turn's length becomes
+in `srl/workload/agentic/trace.py` are the only two functions that write and read it.
+When `Simulator._stage_group` stages a group, the first turn's length becomes
 the request's `target_len` and the rest of the plan becomes `pending_turns`. Each turn is clipped
 like a single-turn response ({doc}`/pipeline/simulation/index`), against a context that also grows
 by the tool tokens, and a turn with no budget left ends the plan there (`clip_agentic_trajectory`

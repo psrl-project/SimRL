@@ -4,9 +4,8 @@ SimRL answers questions about a running asynchronous RL system without running i
 assembled in four layers, each a separate package group with a documented seam to the next:
 measurement, modelling, simulation, and analysis.
 
-This page does not explain how the simulator works. The clock, the event queue, speculation and
-the multi-turn agent narrative live in {doc}`/pipeline/simulation/how-it-works/index`. What is
-here is where the code sits and what may import what.
+{doc}`/pipeline/simulation/how-it-works/index` owns the clock, the event queue, speculation and
+the multi-turn agent narrative, not this page.
 
 ---
 

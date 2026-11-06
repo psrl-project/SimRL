@@ -1,10 +1,10 @@
 # Domain gates
 
-A cost model refuses a query it cannot justify instead of extrapolating silently. A
-plausible number derived from a region where nothing was measured, or where the hardware
-cannot even run, is worse than an error, because it passes every downstream check that a
-hard failure would have stopped. This page lists the refusals, what each one means, and the
-switches that relax them.
+A fitted training cost model refuses a query outside the range it was fitted on instead of
+extrapolating silently. A plausible number derived from a region where nothing was measured,
+or where the hardware cannot even run, is worse than an error, because it passes every
+downstream check that a hard failure would have stopped. This page lists the refusals, what
+each one means, and the switches that relax them.
 
 ## Kinds of refusal
 
@@ -19,7 +19,12 @@ switches that relax them.
 ## Interpolation and extrapolation
 
 Each fitted artifact entry records, per feature, the range of values it was fitted on
-(`feature_ranges`). A query inside the range is **interpolation** and always allowed. A
+(`feature_ranges`). The `fsdp` and `hydraulis` training models check each query against it
+(`check_feature_range` in `srl/cost/training/fitting.py`). A fitted rollout model (`roofline`,
+`psrl`, `distserve`) stores its fitted range too but does not check it, so an out-of-range
+rollout query extrapolates silently.
+
+For a training model, a query inside the range is **interpolation** and always allowed. A
 query outside it is **extrapolation** and raises `TrainingOutOfDomainError` naming the
 feature, the value and the range, unless that feature is listed in `training_cost.extrapolate`.
 A feature the artifact did not record is not checked. Refitting restores the gate.

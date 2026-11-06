@@ -152,7 +152,7 @@ links to the owner. When the number changes, one page changes and no other page 
 | `ProfileRecord`, `CostArtifact`, kernel tables, telemetry streams | `reference/schemas.md` |
 | Accuracy figures, sample counts and gates | `reference/validation.md` |
 | What the code does not do | `reference/limitations.md` |
-| Package tree and dependency direction, and nothing else about the simulator | `development/architecture.md` |
+| Package tree and dependency direction | `development/architecture.md` |
 | Simulator mechanics, invariants and worked examples | `pipeline/simulation/how-it-works/` |
 | Diagnosis, forecast and comparison outputs | `pipeline/analyze/` |
 
