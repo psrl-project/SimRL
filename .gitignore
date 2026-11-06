@@ -285,3 +285,6 @@ workflow/analysis/experiments/*.py
 
 # Re-recording traces exports a pinned checkout of srl/ here.
 docs/figures/.pinned/
+
+# AI specs and plans are working notes, not published documentation.
+docs/superpowers/
