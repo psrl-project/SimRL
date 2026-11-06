@@ -507,7 +507,9 @@ Two cycles are deliberate and confined to torch-free modules:
 
 `srl.diagnosis` reads `psrl.workers.ps.staleness` (`cadence.py`) and `srl.forecast.lanes` does too,
 an external dependency on the real psrl package's staleness internals rather than on anything in
-`srl` itself. Neither module is on the import path of `simulator` or `cli.main`.
+`srl` itself. `srl.diagnosis.cadence` is not on the import path of `simulator` or `cli.main`, but
+`srl.forecast.lanes` is, reached through `component.rollout.router.strategies`, so importing either
+entry point pulls that psrl dependency in.
 
 ## Naming Notes
 

@@ -147,9 +147,11 @@ per-backend on purpose.
 - `entry_for` returns an exact match on parallelism and selector, or raises `KeyError`. There is no
   nearest cell and no silent fallback. A model whose topology can be derived instead of looked up
   asks for `ignore_pp=True` and gets an exact match on `tp`, `cp` and `ep`.
-- `feature_ranges` travels with the coefficients and is what the domain gate reads. An
-  out-of-range query raises unless the feature is listed in `training_cost.extrapolate`, and every
-  permitted exceedance is recorded.
+- `feature_ranges` travels with the coefficients, but storing it does not by itself create a gate.
+  Only the `fsdp` and `hydraulis` training models read it back at prediction, raising unless the
+  feature is listed in `training_cost.extrapolate` and recording every permitted exceedance. A new
+  rollout model that stores a range gets no check from it, and an out-of-range rollout query
+  extrapolates silently. See {doc}`/pipeline/simulation/domain-gates`.
 
 ### Composed models
 

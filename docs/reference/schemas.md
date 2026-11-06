@@ -169,7 +169,7 @@ how the training latency form handles a pipeline depth it derives instead of loo
 | `parallelism` | dict | `tp`, `pp`, `dp`, `cp`, `ep`, `world_size` |
 | `selector` | dict | Discrete keys beyond parallelism, such as `component`, `schedule`, `recompute`, `optimizer`, the dtypes and the FSDP mesh |
 | `coefficients` | dict of float | Named fitted weights |
-| `feature_ranges` | dict of `[min, max]` | Domain each feature was fitted over. The domain gate reads it |
+| `feature_ranges` | dict of `[min, max]` | Domain each feature was fitted over. Read back at prediction by the training models only, see {doc}`/pipeline/simulation/domain-gates` |
 | `train_metrics` | `FitMetrics` | Fit quality on the training split |
 | `validation_metrics` | `FitMetrics` | Held-out quality. `n_samples: 0` means nothing was held out |
 | `diagnostics` | dict | Includes `validation_is_in_sample` for the training models |

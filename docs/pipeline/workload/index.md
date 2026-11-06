@@ -187,14 +187,14 @@ or `fit`:
 - the **group-internal** axis: given a group, the distribution of its responses around that
   group's own length.
 
-`exact` always bootstraps real data (whole prompt+group rows for the prompt axis; a real
+`exact` always bootstraps real data (whole prompt+group rows for the prompt axis, and a real
 group's own residual shape for the group-internal axis). `fit` fits a continuous family from
-the real data and samples fresh values, extrapolating beyond what the small seed trace covered
-— but the prompt axis's `fit` mode still fits and replays the correlation between a prompt's
+the real data and samples fresh values, extrapolating beyond what the small seed trace covered.
+The prompt axis's `fit` mode still fits and replays the correlation between a prompt's
 length and its group's response-length center, so synthetic groups are never generated
 independently of their synthetic prompt.
 
-`group_size` always comes from the seed trace; this source does not change it.
+`group_size` always comes from the seed trace, and this source does not change it.
 
 ```bash
 srl workload=fitted_trace \
@@ -217,19 +217,19 @@ Five independent axes instead of two, each `exact` or `fit`, any combination:
 
 - **prompt**: the marginal distribution of `prompt_len` across groups, same as `source: fit`.
 - **turn_count**: how many tool turns a trajectory has.
-- **next_gen_len**: how long each generation turn is -- `first_gen_len` (turn 0) and every
+- **next_gen_len**: how long each generation turn is, with `first_gen_len` (turn 0) and every
   turn's `next_gen_len` pooled into one axis, since both measure the same thing at different
   positions in a trajectory.
 - **tool_tokens**: tokens a tool call injects, per turn.
 - **tool_latency**: simulated tool-call wall-clock seconds, per turn.
 
-`exact` bootstraps or resamples real recorded values (a whole real group for the prompt axis;
+`exact` bootstraps or resamples real recorded values (a whole real group for the prompt axis, and
 one donor trajectory's own real values, resampled with replacement, for the other four, chosen
 once per synthetic trajectory and shared across every axis set to `exact` for it). `fit` fits a
 continuous family to a pooled, per-trajectory-centered residual, correlated to `log(prompt_len)`
-via a regression -- the same mechanism as `source: fit`'s group-internal axis, generalized from
-a fixed `group_size` draws to each axis's own per-trajectory count (always 1 for turn_count;
-`turn_count + 1` for next_gen_len; `turn_count` for tool_tokens/tool_latency, so a trajectory
+via a regression, the same mechanism as `source: fit`'s group-internal axis, generalized from
+a fixed `group_size` draws to each axis's own per-trajectory count (always 1 for turn_count,
+`turn_count + 1` for next_gen_len, and `turn_count` for tool_tokens/tool_latency, so a trajectory
 with zero turns contributes nothing to the latter two).
 
 When every one of the five axes is `exact`, sampling is a bit-exact bootstrap of whole real
@@ -243,9 +243,9 @@ Two disclosed limitations, not worked around:
   seed sample that never happened to record its true cap will under- or over-estimate it
   accordingly.
 - An `exact` content axis does NOT recenter its donor's real values onto a freshly-sampled
-  (extrapolated) prompt length when `prompt_mode=fit` -- recentering would need a regression for
-  that axis, which only exists when the axis is itself `fit`. Set an axis to `fit` if its
-  correlation with an extrapolated prompt length matters for a given use case.
+  (extrapolated) prompt length when `prompt_mode=fit`, because recentering would need a
+  regression for that axis, which only exists when the axis is itself `fit`. Set an axis to
+  `fit` if its correlation with an extrapolated prompt length matters for a given use case.
 
 ```bash
 srl workload=agentic_fitted_trace \

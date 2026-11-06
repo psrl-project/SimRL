@@ -67,9 +67,11 @@ Every figure below says which of these it is, the sample count, and where it com
 
 - Training fits are weighted by relative residuals, and a latency design matrix that does not
   reach full rank raises unless `--allow-rank-deficient` is passed.
-- Every entry stores the `feature_ranges` it was fitted over. A query outside them raises
-  `TrainingOutOfDomainError` unless the feature is named in `training_cost.extrapolate`, and each
-  permitted exceedance is recorded in the `train` telemetry stream.
+- Every entry stores the `feature_ranges` it was fitted over, but only the `fsdp` and `hydraulis`
+  training models read it back. A training query outside them raises `TrainingOutOfDomainError`
+  unless the feature is named in `training_cost.extrapolate`, and each permitted exceedance is
+  recorded in the `train` telemetry stream. A fitted rollout model stores the range and never
+  checks it, so see {doc}`/pipeline/simulation/domain-gates` for which gate covers what.
 - `ComposedTraining` is scored by `score_composed_training` in `srl/cost/training/validate.py`,
   which also reports the signed mean and the share of the prediction each term contributes. A
   signed mean equal to the negated mean error means every record is under-predicted, which
@@ -266,9 +268,11 @@ failure.
 
 ## Reading these numbers
 
-- A latency or memory figure describes queries inside the fitted `feature_ranges`. Outside them
-  the simulator refuses unless extrapolation is requested by feature name, so no figure here covers
-  an extrapolated query.
+- A latency or memory figure describes queries inside the fitted `feature_ranges`, so no figure
+  here covers an extrapolated query. For the training figures the domain gate enforces that, and
+  outside the range the simulator refuses unless extrapolation is requested by feature name. For
+  the rollout figures it holds because of how they were measured and not because anything checks
+  it, as described in {doc}`/pipeline/simulation/domain-gates`.
 - A per-kernel holdout figure and an end-to-end figure answer different questions, and they can
   move in opposite directions. Moving a table from event timing to graph replay raised the decode
   attention holdout error and lowered the end-to-end decode error.
