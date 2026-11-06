@@ -64,7 +64,7 @@ def draw(out_dir):
     c = Canvas("simrl-system-map", W, H, "The SimRL system map", out_dir=out_dir)
 
     x, _, w, _ = PROF
-    ty = header(c, PROF, "Profilers", ["the only stage", "that needs GPUs"], BLUE, PALE_BLUE)
+    ty = header(c, PROF, "Profilers", ["the only stage that", "always needs GPUs"], BLUE, PALE_BLUE)
     chips(c, x + 12, ty + 6, w - 24, ["Kernel shapes", "vLLM server", "Megatron, FSDP"], BLUE)
 
     cxl = (LX0 + LX1) / 2

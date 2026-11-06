@@ -3,8 +3,8 @@
 <rect width="1500" height="700" fill="#FFFFFF"/>
 <rect x="10.0" y="10.0" width="272.0" height="330.0" rx="8.1" fill="#E8F1FC"/>
 <text x="28.00" y="53.00" font-size="38" font-weight="700" fill="#436B9E"><tspan x="28.00" font-family="Kalam">Profilers</tspan></text>
-<text x="28.00" y="94.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">the only stage</tspan></text>
-<text x="28.00" y="130.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">that needs GPUs</tspan></text>
+<text x="28.00" y="94.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">the only stage that</tspan></text>
+<text x="28.00" y="130.00" font-size="28" font-weight="400" fill="#657079"><tspan x="28.00" font-family="Kalam">always needs GPUs</tspan></text>
 <rect x="22.0" y="150.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
 <text x="34.00" y="180.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="34.00" font-family="Kalam">Kernel shapes</tspan></text>
 <rect x="22.0" y="206.0" width="248.0" height="46.0" rx="4.5" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>

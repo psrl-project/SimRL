@@ -43,9 +43,9 @@ Four layers, each with one job, and a documented seam between each pair:
 | Stage | Component | What it does |
 |---|---|---|
 | Measure | `srl/profiler/` | Drives vLLM, Megatron-Bridge, FSDP2 or individual kernels and normalises observations into versioned JSONL. Adapters record. They never model. |
-| Model | `srl/cost/` | Fits coefficients plus a validity domain from that JSONL: rollout cost (roofline, composed, distserve, psrl), training cost (fixed, analytical, linear, hydraulis, FSDP latency/memory), and a kernel database behind both. Models interpolate. They never measure. |
+| Model | `srl/cost/` | Fits coefficients plus a validity domain from that JSONL: rollout cost (roofline, composed, distserve, psrl), training cost (fixed, analytical, linear, hydraulis, FSDP latency/memory), and a kernel database behind both. Models interpolate. They never measure the latency or memory they predict. |
 | Simulate | `srl/simulator/`, `srl/policy/`, `srl/component/` | Drives the rollout/training loop under one of twelve typed system presets, asking the cost models for latency and peak memory as it goes. |
-| Analyze | `srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Turns what a run wrote down into plots and a diagnosis, and predicts a live run's near future. Forecast reads the simulator's state, not its logs. Analysis never rewrites what a run recorded. |
+| Analyze | `srl/telemetry/`, `srl/diagnosis/`, `srl/forecast/`, `srl/visualizer/` | Turns what a run wrote down into plots and a diagnosis, and predicts a live run's near future. Forecast reads the simulator's state, not its logs. Analysis never rewrites what a run recorded, though two router strategies call the forecast mid-run, so the forecast can change where work goes. |
 
 Each artifact is a JSON file, but it is only ever read once: `srl/cli/main.py` parses it into a Python cost-model
 object when a simulation starts, and every training/rollout step after that calls straight into that object's
@@ -59,14 +59,16 @@ The simulator engine has two interchangeable backends. The C++ engine runs by de
 
 ![The SimRL system map](assets/simrl-system-map.png)
 
-One clock, one priority queue, three kinds of participant. Each rollout instance, the single training
-system, and the single agent proxy all propose their next event by really executing it, tentatively.
-The earliest proposal is committed, and every proposal still open is taken back and aligned to that
-instant. Every duration comes from a cost model, so a run needs no GPU except when a KV-capacity
-probe has to happen.
+One clock, one priority queue, three kinds of participant. Each rollout instance finds its next event
+by really executing it, tentatively, while the training system and the agent proxy report a time they
+already hold. The earliest event is committed. When it may give the router work to place, every
+instance's run-ahead is taken back and the fleet is aligned to that instant. Otherwise the other
+entries stay queued. Durations come from cost models and the workload, and a run needs no GPU except
+when a KV-capacity probe has to happen.
 
-The full sequence, with a worked example, is in
-[docs/getting-started/workflow.md](docs/getting-started/workflow.md).
+The mechanism, with a worked example, is in
+[docs/pipeline/simulation/how-it-works/index.md](docs/pipeline/simulation/how-it-works/index.md). A
+five-step tour of a run is in [docs/getting-started/workflow.md](docs/getting-started/workflow.md).
 
 ## 📦 Install
 
@@ -78,7 +80,8 @@ pip install -e ".[dev]"
 
 `third_party/install.sh` reads pins from `third_party/pins.json`, installs the matching PyTorch CUDA wheel,
 clones vLLM and Megatron-Bridge under `third_party/`, and builds flash-attn from source. The cloned source
-trees are not committed. Simulation and cost fitting need no GPU of their own. Profiling does.
+trees are not committed. Simulation and cost fitting need no GPU of their own, except when a
+KV-capacity probe has to run. Profiling does.
 
 ## 🚀 Run a simulation
 
