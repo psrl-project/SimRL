@@ -144,8 +144,8 @@ def queue_top(queue: list[QueueEntry]) -> QueueEntry:
     everything left in `queue` is legitimately "someone else". `heapq`'s own
     invariant guarantees `queue[0]` is the minimum, so no scan is needed. This
     single value is also what bounds a run of iterations against training's
-    deadline, since `TrainingSystem.start(deadline)` is what put that deadline
-    in the queue.
+    deadline, since `TrainingSystem.start(step)` is what put that deadline in
+    the queue, carried on the `TrainingStep`'s own `deadline` field.
 
     An empty queue yields `NO_BATCH_BOUND` rather than `None`, for the reason
     that constant documents.

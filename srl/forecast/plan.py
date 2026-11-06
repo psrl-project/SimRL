@@ -2,9 +2,14 @@
 
 `PlanSession.build` snapshots the live simulator once, folds every queued member of an admitted
 group into a tentative tail the way `estimate_queued` would, and then lets the router ask about one
-member or one staged group's admission at a time. Each `evaluate_*` call recomputes only the
-instance or two whose arrival set the option changes, so a burst of hundreds of queued members costs
-one fold at session build plus one or two drain replays per option, not a full `forecast` per option.
+member or one staged group's admission at a time. Within buffer 0, each `evaluate_*` call recomputes
+only the instance or two whose arrival set the option changes, so a burst of hundreds of queued
+members costs one fold at session build plus one or two drain replays, not a full `forecast`.
+
+That narrow replay covers the first buffer only. Every `evaluate_*` prices its option through
+`chain_buffers`, so at the default `horizon_buffers=2` each option also pays a whole-fleet re-drain
+for every buffer past the first. `group_etas_from_fleet` reads the finish time of every instance off
+a fleet restaged with that buffer's publish interrupt.
 
 An `Option` is an instance id to place on now, or `None` for DEFER (stay queued until the next
 dispatch, or DEFER_GROUP for a staged group admission).

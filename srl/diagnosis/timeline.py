@@ -9,8 +9,14 @@ computed, `prefilled >= ctx` with `generated` rising means decoding, and a drop
 of `prefilled` back below `ctx` after tokens already existed means an abort or
 a preemption discarded the cache.
 
-Every reconstruction is cross-checked against `request`, a stream this module
-does not use to build phases, so a silent mismatch becomes a failed `Check`
+The `request` stream is the backbone. `_consume_requests` opens one timeline per
+consumed request and reads its `rid`, `group_id`, `prompt_len`, `target_len`,
+`generated`, `admit_time`, `complete_time`, `num_aborts`, `num_preemptions` and
+`reprefill_tokens` straight from that stream. `instance_detail` then fills in the
+phase intervals those totals do not carry, not the other way round.
+
+The phases are finally compared back against the `request` totals that were never
+used to build them (`_checks`), so a silent mismatch becomes a failed `Check`
 rather than a plausible-looking number.
 """
 

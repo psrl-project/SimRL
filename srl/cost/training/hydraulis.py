@@ -882,7 +882,11 @@ class HydraulisTrainingCost(TrainingCostModel):
                 key 'extrapolation_notes'. Unknown names raise ValueError at construction.
                 Valid names per component:
                   latency: micro_batch_size, pipeline_slots, tokens
-                  memory:  activation_bytes, profiled_dp
+                  memory:  activation_bytes
+                `profiled_dp` is accepted as well, and its range is recorded in the
+                artifact's `feature_ranges`, but no prediction path ever compares a
+                query against it. `activation_bytes` is the only gated memory
+                feature, so listing `profiled_dp` changes nothing.
             allow_context_parallel: Permit `cp > 1` queries against a `cp == 1` fit.
                 Every entry this artifact can hold was fitted at `cp == 1` (see
                 `_training_records`), so a `cp > 1` request is always an analytical

@@ -126,13 +126,21 @@ class Router:
         self.enable_trajectory_sticky = enable_trajectory_sticky
         """Pin a resumed request to the instance it was already on.
 
-        Covers both loopback paths that re-enqueue an already-placed request:
-        a weight-update abort (`simulator.py::_publish_weights`) and a
-        preemption overflow (`reclaim_preempted`) -- both reach `_candidates`
-        the same way a brand-new request does, and `req.instance_id` already
-        survives either one untouched (`instance.py::_release` never clears
-        it), so no new state is needed to know where to pin it back to.
-        Default True: unlike `enable_group_sticky` (an optional SMG feature),
+        Covers three of the loopback paths that re-enqueue an already-placed
+        request. A weight-update abort (`simulator.py::_publish_weights`), a
+        preemption overflow (`reclaim_preempted`) and a returning tool call
+        (`simulator.py::_resume_from_tool_call`) all reach `_candidates` the
+        same way a brand-new request does, and `req.instance_id` already
+        survives each one untouched (`instance.py::_release` never clears it),
+        so no new state is needed to know where to pin it back to.
+
+        A dynamic-parallel reshape (`simulator.py::_maybe_reshape`) is a
+        fourth re-enqueue site, and the pin does not cover it in practice.
+        The instance it names is a slot that just went to sleep, which
+        `_active_instances` no longer offers, so the pin falls through to the
+        full candidate set by construction.
+
+        Default True. Unlike `enable_group_sticky` (an optional SMG feature),
         none of the systems this study models migrate a resumed trajectory
         across instances at all.
         """

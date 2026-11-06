@@ -3,7 +3,8 @@
 `SchedulingRuntime` holds a reference to the simulator and reads its current state on every call. It
 never caches, mutates, or decides anything. A strategy that wants one declares `bind_runtime` and the
 simulator hands it in once, right after the router is built, following the same capability-probe
-pattern as `observe_completion`/`observe_train_cycle`. No strategy implements it yet.
+pattern as `observe_completion`/`observe_train_cycle`. Two strategies implement it, `slack_lane` and
+`inventory_deadline`.
 """
 
 from __future__ import annotations

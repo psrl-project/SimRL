@@ -10,12 +10,12 @@ returns that same, never-revised answer until it fires. That is why
 `component/base.py` for the contract both are part of.
 
 It holds the whole in-progress step, not just the deadline. A training step is
-priced at its start but reported at its end, and the ten values in between
-(the batch, the cost estimate, the start time, the drop watermark) used to live
-in `Simulator._train`'s locals (now `_start_training` / `_finish_training`). That
-is the only reason the loop had to break
-out when this component's event fired: not for control flow, but to get back to
-those locals. Keeping the step here lets the event do its own work.
+priced at its start (`Simulator._start_training`) but reported at its end
+(`Simulator._finish_training`), so every value the report needs (the batch, the
+cost estimate, the start time, the drop watermark) has to outlive the instant it
+was priced. `TrainingStep` is where those values live, which is what lets the
+firing event do its own work rather than forcing the engine loop to break out
+and reach back into a caller's locals.
 """
 
 from __future__ import annotations
