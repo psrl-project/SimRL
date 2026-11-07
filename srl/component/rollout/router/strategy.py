@@ -67,6 +67,22 @@ def allows_version_bypass(
     return bool(allow(req, context)) if callable(allow) else False
 
 
+def pop_decision_trace(strategy: RoutingStrategy) -> dict | None:
+    """Strategy-owned diagnostic record for the most recent `select`, if it
+    kept one.
+
+    Duck-typed like `narrow_candidates` and `allows_version_bypass`: a
+    strategy that never sets `self.last_decision` costs nothing here, and
+    every strategy except an opted-in one is exactly that. Popped rather than
+    just read, so a strategy that forgets to clear its own attribute cannot
+    leak one decision's trace onto the next placement's report.
+    """
+    trace = getattr(strategy, "last_decision", None)
+    if hasattr(strategy, "last_decision"):
+        strategy.last_decision = None
+    return trace
+
+
 def select_with_context(
     strategy: RoutingStrategy,
     req: Request,

@@ -16,6 +16,8 @@ from srl.component.rollout.router import (
     build_strategy,
     register_strategy,
 )
+from srl.component.rollout.router.strategy import pop_decision_trace
+from srl.component.rollout.router.strategies.cache_aware_v1 import CacheAwareV1
 
 
 def _view(
@@ -44,6 +46,26 @@ def _req(rid: int = 0, prompt_len: int = 100, group_id: int = 0) -> Request:
     return Request(rid=rid, prompt_len=prompt_len, target_len=50, v_traj=0, group_id=group_id)
 
 
+class TestPopDecisionTrace:
+    def test_a_strategy_with_no_hook_returns_none(self):
+        strategy = build_strategy("request_num_balance")
+        assert pop_decision_trace(strategy) is None
+
+    def test_it_pops_the_trace_so_a_second_call_returns_none(self):
+        class _Fixture:
+            name = "fixture"
+
+            def __init__(self):
+                self.last_decision = {"branch": "scored"}
+
+            def select(self, req, candidates):
+                return 0
+
+        strategy = _Fixture()
+        assert pop_decision_trace(strategy) == {"branch": "scored"}
+        assert pop_decision_trace(strategy) is None
+
+
 class TestRegistry:
     def test_every_built_in_strategy_is_registered(self):
         assert set(STRATEGY_REGISTRY) == {
@@ -52,6 +74,7 @@ class TestRegistry:
             "random",
             "kv_cache_aware",
             "prefix_aware",
+            "cache_aware_v1",
             "throughput_balance",
             "length_aware",
             "inventory_deadline",
@@ -185,6 +208,77 @@ class TestPrefixAware:
         )
         req = _req(prompt_len=100)
         views = [_view(0, n_running=2, hit=0), _view(1, n_running=4, hit=100)]
+        assert strategy.select(req, views) == 1
+
+
+def _v1_view(
+    instance_id: int,
+    n_running: int = 0,
+    n_waiting: int = 0,
+    kv_utilization: float = 0.0,
+    committed_blocks: int = 0,
+    kv_blocks: int = 1000,
+    block_size: int = 16,
+    hit: int = 0,
+) -> InstanceView:
+    return InstanceView(
+        instance_id=instance_id,
+        n_waiting=n_waiting,
+        n_running=n_running,
+        kv_utilization=kv_utilization,
+        total_ctx=0,
+        free_blocks=kv_blocks - committed_blocks,
+        committed_blocks=committed_blocks,
+        prefix_hit_tokens=lambda req, v=hit: v,
+        step_time_delta=lambda req: 0.0,
+        kv_blocks=kv_blocks,
+        block_size=block_size,
+    )
+
+
+class TestCacheAwareV1:
+    def test_balanced_picks_the_candidate_with_more_matched_blocks(self):
+        strategy = CacheAwareV1()
+        req = _req(prompt_len=100)
+        views = [_v1_view(0, hit=0), _v1_view(1, hit=32)]
+        assert strategy.select(req, views) == 1
+
+    def test_a_request_count_imbalance_overrides_matching(self):
+        strategy = CacheAwareV1(balance_abs_threshold=16, balance_rel_threshold=1.5)
+        req = _req(prompt_len=100)
+        views = [_v1_view(0, n_running=0, hit=0), _v1_view(1, n_running=20, hit=1600)]
+        assert strategy.select(req, views) == 0
+
+    def test_a_kv_usage_spread_overrides_matching(self):
+        strategy = CacheAwareV1(balance_token_usage_threshold=0.75)
+        req = _req(prompt_len=100)
+        views = [
+            _v1_view(0, kv_utilization=0.1, hit=0),
+            _v1_view(1, kv_utilization=0.9, hit=1600),
+        ]
+        assert strategy.select(req, views) == 0
+
+    def test_no_candidate_matches_anything_falls_back_to_least_loaded(self):
+        strategy = CacheAwareV1()
+        req = _req(prompt_len=100)
+        views = [_v1_view(0, n_running=2, hit=0), _v1_view(1, n_running=5, hit=0)]
+        assert strategy.select(req, views) == 0
+
+    def test_a_queued_candidate_is_skipped_for_the_next_best_match(self):
+        strategy = CacheAwareV1()
+        req = _req(prompt_len=100)
+        views = [_v1_view(0, n_waiting=1, hit=32), _v1_view(1, n_waiting=0, hit=16)]
+        assert strategy.select(req, views) == 1
+
+    def test_a_candidate_that_would_overflow_its_kv_capacity_is_skipped(self):
+        strategy = CacheAwareV1(kv_capacity_threshold=1.0)
+        req = _req(prompt_len=1000)
+        views = [
+            # 10 matched blocks (160 tokens) still leaves 840 tokens to
+            # prefill, which overflows this candidate's 800-token capacity.
+            _v1_view(0, kv_blocks=50, block_size=16, hit=160),
+            _v1_view(1, kv_blocks=1000, block_size=16, hit=0),
+        ]
         assert strategy.select(req, views) == 1
 
 
