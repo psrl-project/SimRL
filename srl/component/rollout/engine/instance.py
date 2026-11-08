@@ -504,6 +504,15 @@ class PythonRolloutInstance:
             n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, n_prefill_reqs
         )
         assert dt > 0, f"Cost model returned non-positive step time: {dt!r}."
+        # What this step's prefill added on top of decoding the batch it also
+        # decoded: price the same decode batch with no prefill at all -- same
+        # requests that were already running, none of the tokens, none of the
+        # extent square sum, which is a prefill feature. The difference is the
+        # prefill's marginal cost in this step.
+        dt_prefill = 0.0
+        if n_prefill_reqs > 0:
+            dt_decode_only = self.cost.step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0)
+            dt_prefill = max(0.0, dt - dt_decode_only)
         self.step_stats.append(
             StepStat(
                 n_tokens,
@@ -514,6 +523,7 @@ class PythonRolloutInstance:
                 n_prefill_computed=prefill_tokens,
                 steps=1,
                 dt=dt,
+                dt_prefill=dt_prefill,
                 phase="mixed",
                 # self.t_local is not yet incremented by the caller at this point.
                 t=self.t_local + dt,
@@ -861,7 +871,7 @@ class PythonRolloutInstance:
         was measured so: identical completions and preemptions, `t_local`
         within 0.016%, 28x fewer events, and the whole aligned run 10x faster.
 
-        It still moves the fleet. `REQUEST_COMPLETE` drives `_invalidate_rollout_fleet`,
+        It still moves the fleet. `REQUEST_COMPLETE` drives `_rollback_rollout_fleet_and_align`,
         which advances every *other* instance to that moment, so a coarser
         event grid relocates those points and the instances interleave
         differently. Span went +2.3% to +5.2% against the matched run, both
@@ -957,14 +967,20 @@ class PythonRolloutInstance:
                     return done, False
                 steps += 1
                 dt = self._step_time_estimate()
-                if self.t_local + dt > t_limit:
-                    self.t_local = t_limit
-                    return done, True
+                # Run the step even when it cannot finish before `t_limit`, and
+                # let the clock overshoot. Snapping `t_local` to `t_limit`
+                # instead would consume the interval without executing the work:
+                # with a tool return every fraction of a second aligning the
+                # fleet, a step whose estimate exceeded the gap never ran, and
+                # an instance with a full waiting queue could idle for the whole
+                # run while its own clock advanced.
                 _, newly = self._engine_step(version)
                 self.t_local += dt
                 done.extend(self._retire(newly))
                 if newly:
                     return done, False
+                if self.t_local >= t_limit:
+                    return done, True
                 if self._deadlocked():
                     if not self._preempt_for_progress():
                         self.t_local = t_limit
@@ -987,6 +1003,13 @@ class PythonRolloutInstance:
             k_budget = self.cost.decode_steps_within(n_d, ctxsum, budget)
 
             k = min(k_int, k_budget)
+            if k < k_int:
+                # The budget bounded the segment, not a completion: run one
+                # more step so the advance ends just past `t_limit` instead of
+                # stopping short. Snapping the clock to the limit instead
+                # leaves that interval unexecuted, which over a run is work
+                # deleted from the simulation.
+                k += 1
             if k > 0:
                 self._decode_segment(version, k)
                 dt = self.cost.decode_segment_time(n_d, ctxsum, k)
@@ -1009,10 +1032,6 @@ class PythonRolloutInstance:
             if self.blocks_used() > self.kv_blocks:
                 self._preempt_until_decodable()
                 return done, False
-
-            if k == k_budget and k < k_int:
-                self.t_local = t_limit
-                return done, True
 
             newly = [r for r in self.running if r.remaining <= 0]
             if newly:

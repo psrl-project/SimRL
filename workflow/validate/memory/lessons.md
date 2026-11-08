@@ -190,3 +190,22 @@ Never record result numbers. Remove a bullet when it stops being true.
   single run can emit two near-identical 100% substrings, an instantaneous-rate one and a
   final-rate one sharing the same `t=` value, so don't treat the count as an exact per-run
   multiple), and corroborate with `ps`'s CPU-time-vs-wall-clock check, not the print stream alone.
+- 2026-11-06: `log_telemetry=false` is NOT a free speed knob. It makes
+  `SimTelemetry.instance_stream_suppressed` true, which sets `batches_iterations` on every
+  `RolloutComponent`, and the batched path is measurably not equivalent to the per-event one:
+  on `swe_gym_aligned.sh` the same control arm spans 16049.7 s with telemetry off and 11367.4 s
+  with it on, and `round_robin` moves 15332.0 -> 11341.0. Any sweep that toggles telemetry to
+  go faster is measuring a different simulator. Leave it on and pay the wall clock.
+- 2026-11-06: A session-scheduler tick that rolls back and realigns the fleet costs ~12% of span
+  on the SWE-gym run even when it decides nothing, because realignment truncates the batching in
+  progress. `SessionScheduler.peek_wants_tick` is the cheap filter that keeps a no-op tick free;
+  without such a guard, any timer-driven policy in `_run_engine` has to be checked against a
+  no-op arm before its result means anything.
+- 2026-11-06: Under heavy KV pressure almost every scheduler tick acts, and each acting tick
+  aligns the fleet, so the arm's wall clock explodes: at `kv_scale=0.03` a thunder_agent arm did
+  not finish version 0 of 5 in 18 minutes at a 1 s tick. Use a coarse tick (5 s, ThunderAgent's
+  own delta-t) and keep `kv_scale >= 0.06` on this workload.
+- 2026-11-06: Hydra cannot override a key inside an empty dict from the YAML defaults:
+  `rollout.session_scheduler_args={a: 1}` fails with "Could not override", and only the
+  per-key form `+rollout.session_scheduler_args.a=1` composes. Same for
+  `rollout.router.strategy_args`.

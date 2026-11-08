@@ -139,6 +139,16 @@ def test_collect_tags_the_mesh_so_the_cell_key_can_read_it(tmp_path: Path):
     assert record.tags["packing"] == "thd"
 
 
+def test_collect_records_the_layout_on_the_payload(tmp_path: Path):
+    """The fit reads the layout from the payload, so it must not fall back to bshd."""
+    config = _config(tmp_path)
+    for packing in ("bshd", "thd"):
+        candidate = _candidate(packing=packing)
+        _stage(config, candidate, sidecar=_sidecar(candidate))
+        record = collect_fsdp_record(config, candidate)
+        assert record.payload.packing == packing
+
+
 def test_collect_rejects_a_mesh_that_differs_from_the_candidate(tmp_path: Path):
     """A silently wrong mesh would attribute the measurement to the wrong topology."""
     config, candidate = _config(tmp_path), _candidate(shard_size=8, replicate_size=1)

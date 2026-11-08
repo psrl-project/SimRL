@@ -72,7 +72,9 @@ def test_split_panel_name_passes_through_a_name_with_no_separator():
 
 def test_cap_is_the_knob_unless_the_comparison_is_off_by_one():
     assert staleness_cap("AReaL max_head_offpolicyness", "", "2") == 2
-    assert staleness_cap("NeMo-RL (in_order) max_lookahead_versions", "", "3") == 2
+    # in_order's gate admits lookahead batches plus the live one, so its ceiling
+    # is the knob itself.
+    assert staleness_cap("NeMo-RL (in_order) max_lookahead_versions", "", "3") == 3
     assert staleness_cap("verl num_warmup_batches (drop)", "num_warmup_batches=5", "2") == 1
     assert staleness_cap("verl num_warmup_batches (wait)", "num_warmup_batches=5", "1") == 0
 
@@ -169,12 +171,18 @@ def test_the_nemo_rl_ladder_labels_carry_their_own_cap_rules():
     assert staleness_cap("NeMo-RL (ready_first) max_staleness_versions", "", "3") == 3
 
 
-def test_work_limit_axes_are_exempt_from_the_exceedance_marker():
-    # async_queue_size is a count of generation permits, so it bounds outstanding
-    # work and never claims to bound a trajectory's age. Like slime's prefetch
-    # factor it must stay exempt, or a cross would mark a ceiling it never imposed.
-    assert staleness_cap("OpenRLHF async_queue_size", "", "3") is None
-    assert staleness_cap("slime group_prefetch_factor", "", "3") is None
+def test_volume_axes_are_checked_against_themselves():
+    # Both count outstanding work rather than a trajectory's age, so neither
+    # promises a version bound. The cross marks what reading the knob as one
+    # would claim when the run exceeds it, which is the useful comparison here.
+    assert staleness_cap("OpenRLHF async_queue_size", "", "3") == 3
+    assert staleness_cap("slime group_prefetch_factor", "", "3") == 3
+
+
+def test_a_cadence_axis_is_exempt_from_the_exceedance_marker():
+    # The flush interval sets how often a publication aborts generation, not
+    # how old a trajectory may get, so there is no ceiling to exceed.
+    assert staleness_cap("slime flush_cache_interval (0 = never abort)", "", "3") is None
 
 
 def test_a_two_knob_figure_marks_each_point_above_its_ceiling(tmp_path):

@@ -166,7 +166,7 @@ pools tight enough to force preemption.
 
 **Every event is speculative.** There is no setting that produces an event without an open
 undo log, on either backend. Two properties depend on that being unconditional: an instance the
-loop wants to invalidate always has a log to roll back, and no instance's clock can run past the
+loop wants to take back always has a log to roll back, and no instance's clock can run past the
 alignment target, so alignment never has to tolerate one that did.
 
 **Iteration batching.** When neither `instance/<id>` nor `instance_detail/<id>` is written, the

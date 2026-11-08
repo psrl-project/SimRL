@@ -5,9 +5,9 @@ The real deployment this exists to price trains FSDP2 with
 trades sequence for heads inside attention: each rank holds one contiguous slice of
 the sequence, an all-to-all redistributes it so every rank holds the full sequence
 with `heads/sp` heads, attention runs locally, and a second all-to-all restores the
-slice layout. The trainer also gathers the hidden states back to the full sequence
-before `lm_head`, which is why the logits tensor is sized by the *global* sequence
-even though every transformer block runs on the local slice.
+slice layout. The trainer keeps the hidden states on the local slice through `lm_head` and gathers
+only the per-token log-probs afterwards, so the vocabulary projection is paid once per
+local token.
 
 This module reproduces those two costs for profiling, and only those. verl's
 implementation is the reference and is not a dependency of this repository, so the
@@ -22,11 +22,12 @@ pieces are reimplemented against torch's collective API:
   that dispatches through `ALL_ATTENTION_FUNCTIONS`, including the hybrid Qwen3.5
   family, without copying model code that would drift from the installed
   transformers version.
-* `enable_gathered_logits` — replaces the model's forward with one that gathers
-  the sequence-parallel hidden states and computes the loss over chunks of the
-  global sequence, which is what the real trainer's chunked/fused logits do. A
-  full-sequence logit tensor is exactly the allocation the deployment says costs
-  ~16 GiB and is why it chunks.
+* `enable_local_loss` — replaces the model's forward with the trainer's own loss
+  shape: the vocabulary projection and the cross-entropy run on this rank's token
+  slice, and only the resulting scalars are reduced across the group. verl slices
+  `input_ids` and the rolled labels to `1/sp` before the model and gathers the
+  per-token log-probs afterwards, never the hidden states, so a gathered-head
+  harness would run the head `sp` times over.
 
 Per-rank token accounting is unchanged by design: `sequence_length` stays the
 number of tokens one rank's model body processes, so the fitted `tokens` feature
@@ -55,7 +56,7 @@ import torch.distributed as dist
 __all__ = [
     "build_sequence_parallel_group",
     "enable_attention",
-    "enable_gathered_logits",
+    "enable_local_loss",
 ]
 
 
@@ -80,35 +81,6 @@ class _AllToAll(torch.autograd.Function):
         output = torch.empty(grad.shape, dtype=grad.dtype, device=grad.device)
         dist.all_to_all_single(output, grad.contiguous(), group=ctx.group)
         return output, None
-
-
-class _GatherSequence(torch.autograd.Function):
-    """All-gather each rank's sequence slice into the full sequence.
-
-    The gathered tensor is identical on every rank, so the gradient of every rank's
-    own slice already equals its slice of the upstream gradient; no collective is
-    needed in the backward pass. The `1/sp` factor expresses that each rank's copy
-    of the loss is one redundant view of the same objective, matching how the
-    parallel loss is averaged in the real trainer.
-    """
-
-    @staticmethod
-    def forward(ctx, tensor: torch.Tensor, group: dist.ProcessGroup, sp: int) -> torch.Tensor:
-        ctx.group = group
-        ctx.sp = sp
-        ctx.rank = dist.get_rank(group)
-        ctx.slice = tensor.shape[1]
-        parts = [
-            torch.empty(tensor.shape, dtype=tensor.dtype, device=tensor.device)
-            for _ in range(sp)
-        ]
-        dist.all_gather(parts, tensor.contiguous(), group=group)
-        return torch.cat(parts, dim=1)
-
-    @staticmethod
-    def backward(ctx, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:
-        start = ctx.rank * ctx.slice
-        return grad[:, start : start + ctx.slice] / ctx.sp, None, None
 
 
 def build_sequence_parallel_group(sp: int) -> tuple[dist.ProcessGroup, int]:
@@ -177,7 +149,12 @@ def gather_heads_scatter_seq(
     return split.permute(1, 2, 0, 3, 4).reshape(batch, local, heads * sp, dim)
 
 
-def enable_attention(group: dist.ProcessGroup, sp: int, implementation: str) -> None:
+def enable_attention(
+    group: dist.ProcessGroup,
+    sp: int,
+    implementation: str,
+    packing: str = "bshd",
+) -> None:
     """
     Wrap one registered HuggingFace attention implementation with Ulysses.
 
@@ -193,6 +170,13 @@ def enable_attention(group: dist.ProcessGroup, sp: int, implementation: str) -> 
         sp: Sequence-parallel degree.
         implementation: The `attn_implementation` name to wrap, e.g.
             "flash_attention_2".
+        packing: The batch layout. With `thd`, this rank's row holds several
+            packed segments, so the all-to-all produces `sp` times as many of
+            them; position ids must be gathered to match, exactly as verl's
+            `_ulysses_flash_attention_forward` does. With `bshd`, each rank's
+            positions are one increasing run and stay local: gathering them
+            would introduce a spurious discontinuity that HuggingFace would
+            read as a packed sequence.
     """
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -217,6 +201,18 @@ def enable_attention(group: dist.ProcessGroup, sp: int, implementation: str) -> 
         query = scatter_heads_gather_seq(query.transpose(1, 2), group, sp)
         key = scatter_heads_gather_seq(key.transpose(1, 2), group, sp)
         value = scatter_heads_gather_seq(value.transpose(1, 2), group, sp)
+        # THD packs several segments into this rank's row. HuggingFace derives
+        # cu_seqlens from position ids, so the gathered sequence needs the gathered
+        # ids; without this the flash path sees local ids against a `sp * local`
+        # query and is not the varlen kernel the trainer runs.
+        gathered_kwargs = kwargs
+        if packing == "thd":
+            position_ids = kwargs.get("position_ids")
+            if position_ids is not None:
+                gathered = [torch.empty_like(position_ids) for _ in range(sp)]
+                dist.all_gather(gathered, position_ids.contiguous(), group=group)
+                gathered_kwargs = dict(kwargs)
+                gathered_kwargs["position_ids"] = torch.cat(gathered, dim=-1)
         output, _ = original(
             module,
             query.transpose(1, 2),
@@ -224,7 +220,7 @@ def enable_attention(group: dist.ProcessGroup, sp: int, implementation: str) -> 
             value.transpose(1, 2),
             None,
             *args,
-            **kwargs,
+            **gathered_kwargs,
         )
         output = gather_heads_scatter_seq(output.transpose(1, 2), group, sp)
         return output.transpose(1, 2), None
@@ -236,103 +232,203 @@ def enable_attention(group: dist.ProcessGroup, sp: int, implementation: str) -> 
 # and each chunk is recomputed in backward rather than retained, so the peak stays
 # near one chunk instead of the full `global_sequence x vocab` tensor. The real
 # trainer chunks its logits for the same reason.
-_LOSS_CHUNK_TOKENS = 4096
+# verl's fused head projects 512 tokens at a time (`FusedLinearForPPO`'s default). The
+# chunk bounds the fp32 logit tensor to ~0.5 GiB at a 248k vocabulary.
+_LOSS_CHUNK_TOKENS = 512
+
+try:  # The trainer uses flash-attn's Triton cross-entropy when it is importable.
+    from flash_attn.ops.triton.cross_entropy import cross_entropy_loss as _triton_cross_entropy
+except ImportError:  # pragma: no cover - depends on the installed flash-attn
+    _triton_cross_entropy = None
 
 
-def enable_gathered_logits(
+class _FusedLogProbs(torch.autograd.Function):
+    """
+    verl's `FusedLinearForPPO` torch backend, reproduced for measurement.
+
+    The deployment trains with `use_fused_kernels=True`, so its vocabulary head is not
+    the library cross-entropy: each chunk projects the hidden states, upcasts the logits
+    to fp32, keeps the probabilities for the entropy term, and recomputes both the
+    logits and their softmax on the backward pass. That is materially more work per
+    token than `F.linear` plus `F.cross_entropy`, and the difference is the trainer's
+    cost, so the harness must pay it too.
+
+    Both outputs are returned because the trainer's forward always computes the
+    entropy, whether or not the caller folds it into the loss.
+
+    Args:
+        hidden: `(tokens, hidden_size)` already sliced to this rank.
+        weight: `(vocab_size, hidden_size)` output-head weights.
+        targets: `(tokens,)` next-token ids.
+        chunk_size: Tokens per projection chunk.
+    """
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        chunk_size: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        total = hidden.shape[0]
+        log_probs = torch.empty(total, dtype=torch.float32, device=hidden.device)
+        entropy = hidden.new_empty(total)
+        for start in range(0, total, chunk_size):
+            end = min(start + chunk_size, total)
+            logits = (hidden[start:end] @ weight.t()).float()
+            probs = logits.softmax(dim=-1)
+            entropy[start:end] = torch.logsumexp(logits, dim=-1) - torch.sum(
+                probs * logits, dim=-1
+            )
+            # flash-attn's Triton kernel is the trainer's path; it needs device tensors,
+            # so a CPU test falls through to the same math in PyTorch.
+            if _triton_cross_entropy is not None and logits.is_cuda:
+                log_probs[start:end] = -_triton_cross_entropy(
+                    logits, targets[start:end]
+                )[0]
+            else:
+                log_probs[start:end] = (
+                    logits.log_softmax(dim=-1)
+                    .gather(-1, targets[start:end].unsqueeze(-1))
+                    .squeeze(-1)
+                )
+        ctx.save_for_backward(hidden, weight, targets)
+        ctx.chunk_size = chunk_size
+        return log_probs, entropy
+
+    @staticmethod
+    def backward(
+        ctx: Any, dlog_probs: torch.Tensor | None, dentropy: torch.Tensor | None
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None, None, None]:
+        hidden, weight, targets = ctx.saved_tensors
+        chunk_size = ctx.chunk_size
+        dhidden = torch.zeros_like(hidden) if ctx.needs_input_grad[0] else None
+        dweight = torch.zeros_like(weight) if ctx.needs_input_grad[1] else None
+        if dlog_probs is None and dentropy is None:
+            return dhidden, dweight, None, None
+        total = hidden.shape[0]
+        for start in range(0, total, chunk_size):
+            end = min(start + chunk_size, total)
+            chunk_hidden = hidden[start:end]
+            logits = (chunk_hidden @ weight.t()).float()
+            probs = logits.softmax(dim=-1)
+            dlogits = torch.zeros_like(logits)
+            if dlog_probs is not None:
+                one_hot = torch.zeros_like(logits).scatter_(
+                    -1, targets[start:end].unsqueeze(-1), 1
+                )
+                dlogits += dlog_probs[start:end].to(torch.float32).unsqueeze(-1) * (
+                    one_hot - probs
+                )
+            if dentropy is not None:
+                chunk_entropy = torch.logsumexp(logits, dim=-1) - torch.sum(
+                    probs * logits, dim=-1
+                )
+                dlogits += (
+                    probs
+                    * (logits.log_softmax(dim=-1) + chunk_entropy.unsqueeze(-1))
+                    * (-dentropy[start:end].to(torch.float32).unsqueeze(-1))
+                )
+            dlogits = dlogits.to(chunk_hidden.dtype)
+            if dhidden is not None:
+                dhidden[start:end] = dlogits @ weight
+            if dweight is not None:
+                dweight += dlogits.t() @ chunk_hidden
+        return dhidden, dweight, None, None
+
+
+def enable_local_loss(
     model: torch.nn.Module,
-    group: dist.ProcessGroup,
+    group: dist.ProcessGroup | None,
     sp: int,
     *,
     chunk_tokens: int = _LOSS_CHUNK_TOKENS,
 ) -> None:
     """
-    Replace the model's forward with a sequence-gathering, chunked-loss forward.
+    Compute the training loss over this rank's own tokens, as the trainer does.
 
-    The real trainer gathers the sequence-parallel hidden states back to the full
-    global sequence before the vocabulary projection, then computes the loss over
-    **chunks** of that sequence: the script that runs this deployment notes a ~16 GiB
-    full-sequence logit allocation under sequence parallelism, and chunking is what
-    keeps it from exhausting the device. Reproducing the gather without the chunking
-    would make the profiler OOM on shapes the real trainer runs comfortably, so both
-    halves are reproduced here.
+    verl slices `input_ids` and the rolled labels to `1/sp` before the model
+    (`transformer_impl.py`) and the fused head returns per-token log-probs on that
+    slice; only the 1-D log-prob tensor is gathered afterwards. The hidden states
+    never leave the rank. A harness that gathers them and projects on the global
+    sequence runs the vocabulary head `sp` times over per rank, which is why this
+    patch replaces that path rather than reproducing it.
 
-    The patch sits on the root module's `forward` rather than on `lm_head`, because
-    the chunked cross-entropy consumes the backbone's hidden states before any logit
-    tensor exists. Calling the backbone submodule from inside the patched forward is
-    safe under FSDP2: the root's pre-forward hook has already all-gathered the
-    root-owned parameters by the time this code runs.
+    The head itself is `_FusedLogProbs`, the trainer's fused projection: fp32 logits,
+    a retained probability tensor, an entropy term, and a backward that recomputes
+    both. Using the library cross-entropy here would under-price every forward and
+    backward pass through the head.
 
-    Only the training path (`labels` present) is fused. A call without labels falls
-    back to the ordinary full-logit head, which the profiler never exercises.
+    Targets are the next token of the packed row, rolled the way the engine rolls
+    `input_ids_rmpad` before slicing, so a packed microbatch scores every token it
+    holds.
+
+    The loss is this rank's mean log-prob, reduced across the group so every rank
+    reports the same value while the backward flows only through its own head.
+
+    Args:
+        model: The causal LM, exposing `.model` (the backbone) and `.lm_head` or
+            `get_output_embeddings()`.
+        group: This rank's Ulysses process group, or None without sequence
+            parallelism (the loss then stays local).
+        sp: The Ulysses degree; accepted for symmetry with `enable_attention`.
+        chunk_tokens: Tokens per projection chunk.
+
+    Raises:
+        ValueError: If the model does not expose a backbone and an output head.
     """
-    from torch.utils.checkpoint import checkpoint
+    from torch.distributed.tensor import DTensor
     from transformers.modeling_outputs import CausalLMOutputWithPast
 
     backbone = getattr(model, "model", None)
-    lm_head = model.get_output_embeddings()
+    # Not every class exposes `get_output_embeddings`; the head is still there under
+    # its conventional attribute.
+    getter = getattr(model, "get_output_embeddings", None)
+    lm_head = getter() if callable(getter) else None
     if lm_head is None:
-        # Not every HuggingFace class overrides `get_output_embeddings`; the head is
-        # still there under its conventional attribute.
         lm_head = getattr(model, "lm_head", None)
     if backbone is None or lm_head is None:
         raise ValueError(
             "The model must expose `.model` (the backbone) and `.lm_head` / "
-            "`get_output_embeddings()` for the chunked-loss forward."
+            "`get_output_embeddings()` for the local-loss forward."
         )
-    vocab_size = int(lm_head.out_features)
+    weight = lm_head.weight
 
-    def chunked_cross_entropy(hidden: torch.Tensor, targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        import torch.nn.functional as F
-
-        logits = lm_head(hidden)
-        loss = F.cross_entropy(
-            logits.reshape(-1, vocab_size),
-            targets.reshape(-1),
-            ignore_index=-100,
-            reduction="sum",
-        )
-        return loss, (targets != -100).sum()
-
-    def sp_forward(*args: Any, **kwargs: Any) -> Any:
+    def local_forward(*args: Any, **kwargs: Any) -> Any:
         if args:
             raise TypeError("The sequence-parallel forward expects keyword arguments.")
         input_ids = kwargs.get("input_ids")
-        labels = kwargs.get("labels")
         if input_ids is None:
             raise ValueError("The sequence-parallel forward needs input_ids.")
         outputs = backbone(
             input_ids=input_ids,
-            attention_mask=kwargs.get("attention_mask"),
+            attention_mask=None,
             position_ids=kwargs.get("position_ids"),
             use_cache=False,
         )
-        hidden = _GatherSequence.apply(outputs.last_hidden_state, group, sp)
+        hidden = outputs.last_hidden_state
+        labels = kwargs.get("labels")
         if labels is None:
             return CausalLMOutputWithPast(logits=lm_head(hidden))
 
-        parts = [
-            torch.empty(labels.shape, dtype=labels.dtype, device=labels.device)
-            for _ in range(sp)
-        ]
-        dist.all_gather(parts, labels.contiguous(), group=group)
-        gathered = torch.cat(parts, dim=1)
+        # `full_tensor()` mirrors the trainer, which materializes the output-head
+        # weights before the fused projection because they arrive as DTensors. The
+        # dtype cast matches the all-gathered copy: FSDP's mixed-precision policy hands
+        # the head bf16 weights, while this launcher stores the shard in the master
+        # dtype for the memory inventory.
+        head_weight = weight.full_tensor() if isinstance(weight, DTensor) else weight
+        head_weight = head_weight.to(hidden.dtype)
+        log_probs, _entropy = _FusedLogProbs.apply(
+            hidden.reshape(-1, hidden.shape[-1]),
+            head_weight,
+            torch.roll(labels, shifts=-1, dims=1).reshape(-1),
+            chunk_tokens,
+        )
+        mean = log_probs.mean()
+        if group is not None:
+            dist.all_reduce(mean, op=dist.ReduceOp.SUM, group=group)
+            mean = mean / sp
+        return CausalLMOutputWithPast(loss=-mean)
 
-        # Position p predicts label p+1, so the usable logit span is [0, S-1).
-        seq = hidden.shape[1]
-        total = torch.zeros((), device=hidden.device, dtype=torch.float32)
-        count = torch.zeros((), device=hidden.device, dtype=torch.int64)
-        for start in range(0, max(seq - 1, 0), chunk_tokens):
-            end = min(start + chunk_tokens, seq - 1)
-            loss_sum, loss_count = checkpoint(
-                chunked_cross_entropy,
-                hidden[:, start:end],
-                gathered[:, start + 1 : end + 1],
-                use_reentrant=False,
-            )
-            total = total + loss_sum
-            count = count + loss_count
-        loss = total / count.clamp(min=1)
-        return CausalLMOutputWithPast(loss=loss)
-
-    model.forward = sp_forward
+    model.forward = local_forward

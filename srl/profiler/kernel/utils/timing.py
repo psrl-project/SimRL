@@ -22,15 +22,20 @@ captures two sets of graphs at startup:
 - `(mixed prefill-decode, PIECEWISE)`: graphs around the ops in `splitting_ops`, with
   those ops themselves left outside for flexibility.
 
-So the dispatch cost a kernel pays depends on the PHASE, not only on the family. Decode
-replays a captured graph and pays none of it. Prefill and mixed batches run the attention
-and GDN ops eagerly, and do pay it. Megatron's training step runs eager throughout, so a
-graph-timed row would under-report a launch cost genuinely on its critical path.
+So the dispatch cost a kernel pays depends on the PHASE, not only on the family, and not
+every phase that runs eagerly pays it in full. Decode replays a captured graph and pays none
+of it. A prefill or mixed batch runs the splitting ops eagerly, but that host work is issued
+asynchronously: while the host marshals the next layer's arguments the device is still busy
+with the previous layers, so the step pays the host cost only when it exceeds the device
+work. Megatron's training step runs eager and has no such overlap, so a graph-timed row
+would under-report a launch cost genuinely on its critical path.
 
-GDN is graph-timed because FlashInfer dispatches it through the CUTLASS DSL, which
-re-marshals every tensor argument in Python on each call (`generate_execution_args` plus a
-`from_dlpack` -> `mark_layout_dynamic` -> `_c_pointers` chain per tensor), and that
-interpreter cost dominates the kernel's own device time at small shapes.
+GDN is graph-timed in both phases because FlashInfer dispatches it through the CUTLASS DSL,
+which re-marshals every tensor argument in Python on each call (`generate_execution_args`
+plus a `from_dlpack` -> `mark_layout_dynamic` -> `_c_pointers` chain per tensor). A
+standalone benchmark of that call is host-bound at every shape the GDN grids cover, while
+inside a real forward the same call is a small share of the step; replaying removes the host
+side and leaves what the step actually pays.
 
 **Attention is a known, deliberately unconverted case.** It shows the same host-bound pattern
 at decode, and capture was verified to produce identical results, so converting it is

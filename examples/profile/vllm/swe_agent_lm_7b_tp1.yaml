@@ -1,0 +1,90 @@
+# SWE-agent-LM-7B rollout profile, at the deployment the matched run used.
+#
+# Transcribed from psrl's
+# examples/mini_swe/sticky_thunder_agent_kv_aware_GRPO-SWE-agent-LM-7B-swe_gym-megatron-staleness_1.log:
+# rollout.tensor_model_parallel_size=1, gpu_memory_utilization=0.6,
+# rollout.prompt_length=4096, rollout.response_length=16384 (so max_model_len
+# 20480), max_num_batched_tokens=20480, max_num_seqs=1024,
+# psrl.deployment.n_rollout_instances=8 with one GPU each.
+#
+# The KV budget is the reason this deployment is interesting: 7B weights plus a
+# 0.6 memory fraction leaves far less cache per GPU than the 4B/Qwen3.5 run the
+# other SWE-gym script matches, so the pool actually binds.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10_303541817/share_303541817/lhy/models/SWE-agent-LM-7B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 1
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 1
+  interconnect: PCIe
+
+output_dir: ../../../outputs/profile/swe_agent_lm_7b/vllm_tp1
+experiment_name: swe-agent-lm-7b
+num_runs: 1
+server_ready_timeout: 1200
+
+run:
+  max_parallel: auto
+  max_concurrent_startups: 8
+
+serve:
+  args:
+    dtype: bfloat16
+    max-model-len: 20480
+    max-num-batched-tokens: 20480
+    gpu-memory-utilization: 0.6
+  parameters:
+    - tensor-parallel-size: 1
+      pipeline-parallel-size: 1
+      max-num-seqs: 1024
+
+bench:
+  args:
+    request-rate: "inf"
+    random-range-ratio: 0.0
+    seed: 42
+
+# The grid follows the deployment's own ranges: prompts up to the 4096 cap, and
+# decode contexts that stay inside one sequence's 20480-token budget. A decode
+# point is truncated at its first preemption, so concurrency falls as the
+# per-sequence context rises to keep `concurrency * (input + output)` inside the
+# cache.
+phases:
+  prefill:
+    parameters:
+      - {random-input-len: 256,  random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 256,  random-output-len: 1, max-concurrency: 8,   num-prompts: 8}
+      - {random-input-len: 256,  random-output-len: 1, max-concurrency: 32,  num-prompts: 32}
+      - {random-input-len: 256,  random-output-len: 1, max-concurrency: 128, num-prompts: 128}
+      - {random-input-len: 512,  random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 512,  random-output-len: 1, max-concurrency: 8,   num-prompts: 8}
+      - {random-input-len: 512,  random-output-len: 1, max-concurrency: 32,  num-prompts: 32}
+      - {random-input-len: 512,  random-output-len: 1, max-concurrency: 128, num-prompts: 128}
+      - {random-input-len: 1024, random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 1024, random-output-len: 1, max-concurrency: 8,   num-prompts: 8}
+      - {random-input-len: 1024, random-output-len: 1, max-concurrency: 32,  num-prompts: 32}
+      - {random-input-len: 1024, random-output-len: 1, max-concurrency: 128, num-prompts: 128}
+      - {random-input-len: 2048, random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 2048, random-output-len: 1, max-concurrency: 8,   num-prompts: 8}
+      - {random-input-len: 2048, random-output-len: 1, max-concurrency: 32,  num-prompts: 32}
+      - {random-input-len: 2048, random-output-len: 1, max-concurrency: 64,  num-prompts: 64}
+      - {random-input-len: 4096, random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 4096, random-output-len: 1, max-concurrency: 8,   num-prompts: 8}
+      - {random-input-len: 4096, random-output-len: 1, max-concurrency: 32,  num-prompts: 32}
+      - {random-input-len: 4096, random-output-len: 1, max-concurrency: 64,  num-prompts: 64}
+  decode:
+    parameters:
+      - {random-input-len: 1024, random-output-len: 8192, max-concurrency: 1,  num-prompts: 1}
+      - {random-input-len: 1024, random-output-len: 8192, max-concurrency: 4,  num-prompts: 4}
+      - {random-input-len: 1024, random-output-len: 8192, max-concurrency: 16, num-prompts: 16}
+      - {random-input-len: 1024, random-output-len: 8192, max-concurrency: 32, num-prompts: 32}
+      - {random-input-len: 1024, random-output-len: 8192, max-concurrency: 64, num-prompts: 64}
+      - {random-input-len: 4096, random-output-len: 8192, max-concurrency: 1,  num-prompts: 1}
+      - {random-input-len: 4096, random-output-len: 8192, max-concurrency: 16, num-prompts: 16}
+      - {random-input-len: 4096, random-output-len: 8192, max-concurrency: 32, num-prompts: 32}
+      # Above 64 the per-sequence context is shortened so the batch still fits
+      # the cache, the same convention the 8B sweep uses.
+      - {random-input-len: 1024, random-output-len: 4096, max-concurrency: 128, num-prompts: 128}
+      - {random-input-len: 1024, random-output-len: 2048, max-concurrency: 256, num-prompts: 256}

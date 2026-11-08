@@ -266,7 +266,7 @@ class Simulator:
         """Every queue participant, keyed the way a queue entry identifies one.
 
         The three kinds differ in what they do when their event fires, and in
-        what firing invalidates. They do not differ in how the loop asks.
+        what firing must take back. They do not differ in how the loop asks.
         """
 
     def _build_dynamic_fleet(
@@ -822,7 +822,7 @@ class Simulator:
         says whether its turn ending is a handoff, it starts the call, and the
         agent proxy takes over waiting for it. A park is a dispatch to that
         component, exactly as placing a request on an instance is a dispatch to
-        that instance, which is what lets `_run_engine` seed and invalidate it
+        that instance, which is what lets `_run_engine` seed and refresh it
         the same way.
 
         Called first in `_collect`'s per-request loop, which only ever sees an
@@ -914,7 +914,7 @@ class Simulator:
 
         Called only from `_run_engine`'s `AGENT_PROXY` branch, after the fleet
         has already been rolled back and realigned to this instant
-        (`_invalidate_rollout_fleet`), the same precondition `_resume_from_tool_call`
+        (`_rollback_rollout_fleet_and_align`), the same precondition `_resume_from_tool_call`
         relies on for its own `router.enqueue`.
         """
         instances, sessions = self._session_snapshot()
@@ -981,23 +981,25 @@ class Simulator:
                 if self.cfg.log_agent_turns:
                     self.telemetry.write_request("park", self.t, req)
 
-    def _invalidate_agent_proxy(self, queue: list[QueueEntry]) -> None:
-        """Take back `agent_proxy`'s speculation and re-derive it, after
-        `_collect` may have parked a trajectory via `_park_for_tool_call`.
+    def _refresh_agent_proxy_entry(self, queue: list[QueueEntry]) -> None:
+        """Replace `agent_proxy`'s one queued entry with its current answer.
 
-        The agent proxy, and only it. Parking never puts anything in front of
-        the router, so it cannot invalidate any instance's speculation -- only
-        the proxy's own "nearest pending call" answer can have changed, and a
-        later-parking, sooner-firing call changes it. No alignment: nothing was
-        mutated to produce the old answer and the proxy has no clock, so this
-        is a pointer clear and a dict scan, not a fleet-wide undo. That is what
-        makes it affordable after every `REQUEST_COMPLETE` whether or not
-        anything actually parked.
+        This is a refresh, not a fleet invalidation. The proxy mutates nothing
+        to produce its answer, so `rollback` is a pointer clear and only its
+        own entry is replaced; every other participant's entry is live and is
+        left alone.
 
-        The superseded entry is removed rather than left to be noticed later.
-        That costs a rebuild of a queue that never exceeds `n_instances + 2`
-        entries, and it buys the invariant the loop relies on: an entry in the
-        queue is live, so a pop needs no second opinion.
+        Two callers need it. After `_collect` may have parked a trajectory via
+        `_park_for_tool_call`, a later-parking, sooner-firing call changes the
+        proxy's "nearest pending call" answer. After a skipped tick re-arms
+        `_next_tick`, the answer changed by construction. In both cases the
+        proxy's superseded entry must be removed rather than left to be noticed
+        later: the loop relies on "an entry in the queue is live", so a pop
+        needs no second opinion.
+
+        No alignment: the proxy stores absolute times and has no clock to move.
+        No fleet rollback either -- nothing on an instance can be stale because
+        of a park or a skipped tick.
         """
         self.agent_proxy.rollback()
         _drop_entries(queue, self.agent_proxy.kind)
@@ -1158,7 +1160,7 @@ class Simulator:
         ]
         return [*reqs, *pending, *staged, *live]
 
-    def _is_cross_instance(self, event: EngineEvent) -> bool:
+    def _is_rollout_cross_instance(self, event: EngineEvent) -> bool:
         """Whether this event can move work between instances.
 
         A preemption frees its victim's blocks, so it is one of the three
@@ -1222,29 +1224,34 @@ class Simulator:
             # fit. Snapping here is what let an instance with pending work lose
             # whole steps while its clock kept advancing.
 
-    def _invalidate_rollout_fleet(
+    def _rollback_rollout_fleet_and_align(
         self,
         queue: list[QueueEntry],
         t: float,
     ) -> None:
-        """Take back every rollout instance's speculation and align their clocks to `t`.
+        """Take back every rollout instance's speculation, drop the queue, and align clocks.
 
-        The fleet, and only the fleet. Something was placed, or is about to be,
-        and placement is what makes a rollout instance's answer wrong: it ran
-        ahead on a batch that is no longer the batch it will have. Neither
-        singleton is touched here -- see `_invalidate_agent_proxy` for the one
-        that can also go stale, and `TrainingSystem.has_speculation` for why
-        the other never does.
+        The fleet, and only the fleet, is rolled back. Something was placed, or
+        is about to be, and placement is what makes a rollout instance's answer
+        wrong: it ran ahead on a batch that is no longer the batch it will have.
+        Once they are taken back, every queued entry is stale -- a rollout
+        entry was derived from the undone state, and the singletons' entries
+        are dropped with them -- so `queue.clear()` is cheaper and safer than
+        filtering. `speculate` is idempotent, so the caller's reseed re-derives
+        the singletons' entries unchanged.
+
+        This method does **not** reseed. It leaves the fleet committed and
+        aligned, with an empty queue, and the caller chooses what happens next:
+        `_seed_events` to continue, or leave the loop (training `return` /
+        batch-ready `break`). Neither singleton is rolled back here -- see
+        `_refresh_agent_proxy_entry` for the one that can also go stale, and
+        `TrainingSystem.has_speculation` for why the other never does.
 
         Alignment belongs to this scope for the same reason the rollback does:
         producing a rollout event moves `t_local`, so after taking the events
         back the fleet is scattered across different instants and the router is
         about to read across it. The agent proxy stores absolute times and has
-        no clock to move, which is why its invalidation is a pointer clear.
-
-        Clearing the whole queue rather than filtering is safe because
-        `speculate` is idempotent: the reseed that follows re-derives the two
-        singletons' entries unchanged.
+        no clock to move, which is why its refresh is a pointer clear.
         """
         self._rollback_rollout_fleet()
         queue.clear()
@@ -1257,10 +1264,10 @@ class Simulator:
         empty, and a bound read off a half-rebuilt queue would let whichever
         instance was asked first race ahead of one not yet asked.
 
-        Idempotent for a participant that was not invalidated -- `speculate`
+        Idempotent for a participant whose state was not touched -- `speculate`
         returns its outstanding event rather than producing another -- so a
-        reseed after `_invalidate_rollout_fleet` cleared the queue puts the survivors
-        back unchanged.
+        reseed after `_rollback_rollout_fleet_and_align` cleared the queue puts
+        the survivors back unchanged.
         """
         assert not queue, "The queue must be empty before seeding."
         for comp in self.components.values():
@@ -1285,14 +1292,14 @@ class Simulator:
         - An ordinary instance completion with nothing dispatchable: nobody else
           is touched (cheap path).
         - An instance completion that parks a trajectory (`_park_for_tool_call`
-          inside `_collect`): only `agent_proxy` is invalidated
-          (`_invalidate_agent_proxy`) -- parking never reaches the router, so no
+          inside `_collect`): only the agent proxy's entry is refreshed
+          (`_refresh_agent_proxy_entry`) -- parking never reaches the router, so no
           instance's speculation can be wrong because of it.
         - An instance completion that makes something dispatchable, or
           `agent_proxy`'s own event firing (a tool call actually returned,
           which does reach the router): every instance is undone and realigned
           (broadcast).
-        - `training_system`'s event firing: every instance is invalidated and
+        - `training_system`'s event firing: every instance is rolled back and
           realigned, `agent_proxy`'s pointer is dropped, and the step publishes
           and reports itself (`_finish_training`) before the loop returns.
 
@@ -1342,10 +1349,10 @@ class Simulator:
                     f"step ({step and step.deadline}). An entry outlived the step it "
                     "was pushed for."
                 )
-                self._invalidate_rollout_fleet(queue, t_event)
-                # Not an invalidation. A finished training step changes nothing
+                self._rollback_rollout_fleet_and_align(queue, t_event)
+                # Not a proxy refresh. A finished training step changes nothing
                 # about when a tool call returns -- which is why the targeted
-                # `_invalidate_agent_proxy` exists and this branch does not call
+                # `_refresh_agent_proxy_entry` exists and this branch does not call
                 # it. This is bookkeeping for the loop leaving: `queue` below is
                 # a local, so it dies here, and with it every entry that could
                 # ever have decided the proxy's outstanding speculation.
@@ -1368,7 +1375,7 @@ class Simulator:
                 assert current is not None and current.t == t_event, (
                     f"the agent proxy's queue entry at t={t_event} does not match its "
                     f"outstanding event ({current and current.t}). "
-                    "`_invalidate_agent_proxy` removes the entry it supersedes, so an "
+                    "`_refresh_agent_proxy_entry` replaces the entry it supersedes, so an "
                     "entry reaching here is live."
                 )
                 if current.kind is AgentEventKind.SESSION_TICK:
@@ -1385,16 +1392,16 @@ class Simulator:
                         # would schedule one already in the past and spin.
                         self.agent_proxy.arm_tick(t_event + self._session_tick_interval_s)
                         # No fleet work happened, so the queue keeps every other
-                        # participant's entry. `_invalidate_agent_proxy` rebuilds
+                        # participant's entry. `_refresh_agent_proxy_entry` rebuilds
                         # it in place with this component's new tick time.
-                        self._invalidate_agent_proxy(queue)
+                        self._refresh_agent_proxy_entry(queue)
                         continue
                 # Either event can put work in front of the router: a tool call
                 # resumes a request, a tick can continue a hung one. The fleet
-                # is invalidated either way, same as any other dispatchable
+                # is rolled back either way, same as any other dispatchable
                 # completion, which is the difference from parking, which never
                 # reaches the router.
-                self._invalidate_rollout_fleet(queue, t_event)
+                self._rollback_rollout_fleet_and_align(queue, t_event)
                 self.telemetry.sync_all(self.instances)
                 if current.kind is AgentEventKind.SESSION_TICK:
                     self._session_tick()
@@ -1430,14 +1437,14 @@ class Simulator:
             )
 
             # --- Cross-instance event: commit on owning instance and align others ---
-            cross_instance = self._is_cross_instance(event)
+            cross_instance = self._is_rollout_cross_instance(event)
             if cross_instance:
                 # The event is already committed on `inst` at t_event. The clock
                 # has to move before the others are aligned to it, otherwise
                 # `_align_rollout_instances` would assert against a stale global time.
                 self.t = max(self.t, t_event)
                 comp.commit()
-                self._invalidate_rollout_fleet(queue, t_event)
+                self._rollback_rollout_fleet_and_align(queue, t_event)
                 self.telemetry.sync_all(self.instances)
                 # An instance whose queue has run past the threshold hands its
                 # preempted overflow back, and the router re-places it. This is
@@ -1459,7 +1466,7 @@ class Simulator:
                 self._collect(event.completed)
                 # Targeted refresh: cheap regardless of whether anything in
                 # `event.completed` actually parked.
-                self._invalidate_agent_proxy(queue)
+                self._refresh_agent_proxy_entry(queue)
 
                 # Worth stopping for a batch only while no step is running:
                 # `TrainingSystem.start` refuses a second one, so a batch taken
@@ -1467,7 +1474,7 @@ class Simulator:
                 if self.training_system.is_idle:
                     if self._next_batch(consume=False) is not None:
                         if not cross_instance:
-                            self._invalidate_rollout_fleet(queue, t_event)
+                            self._rollback_rollout_fleet_and_align(queue, t_event)
                         # The batch that is about to be consumed already left every
                         # instance it ran on (it is sitting in `ready`/`pending`), so a
                         # reshape here can only touch unrelated, still-resident requests
@@ -1477,6 +1484,12 @@ class Simulator:
                         if self._dynamic_fleet is not None:
                             self._maybe_reshape()
                         self.telemetry.sync_all(self.instances)
+                        # Leaving the loop: the queue below is about to die and
+                        # the fleet was already rolled back above. Retract the
+                        # proxy's pointer too, so no component reports an event
+                        # whose only deciding queue no longer exists. Same
+                        # bookkeeping as the training branch.
+                        self.agent_proxy.rollback()
                         break
 
                     self.policy.on_batch_unavailable(self._state())
@@ -1489,7 +1502,7 @@ class Simulator:
                 # completion just made room on an instance.
                 if self.router.has_dispatchable() or self._ingress_group_credits > 0:
                     if not cross_instance:
-                        self._invalidate_rollout_fleet(queue, t_event)
+                        self._rollback_rollout_fleet_and_align(queue, t_event)
                     # A completion already aligned every instance and drained the undo
                     # log here, which is exactly the precondition `_maybe_reshape` needs
                     # (every awake instance's resident count is a committed value, not a
@@ -1524,6 +1537,14 @@ class Simulator:
         # --- Finalize: settle every instance at the stop time ---
         # Only one case left: the training branch above returns rather than
         # breaking, because it aligns to its own deadline instead.
+        #
+        # Every participant's speculation must have been decided, whether the
+        # loop drained the queue or left early for a ready batch with entries
+        # still in it. A component that still claims one means its entry was
+        # lost, and the alignment below would commit work nobody accepted.
+        assert not any(comp.has_speculation for comp in self.components.values()), (
+            "a component still reports a speculation after the loop stopped"
+        )
         self._align_rollout_instances(self.t)
         self.telemetry.sync_all(self.instances)
 

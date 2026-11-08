@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,9 @@ from .config import VLLMSweepConfig
 from .parse import parse_sweep_log, payload_from_iteration, trusted_iterations
 
 _INPUT_LEN_PATTERN = re.compile(r"random-input-len[=-](?P<length>\d+)")
+_PREFIX_REPETITION_PREFIX_LEN_PATTERN = re.compile(
+    r"prefix-repetition-prefix-len[=-](?P<length>\d+)"
+)
 
 
 def _value_from_keys(value: dict[str, Any], *keys: str, default: Any = None) -> Any:
@@ -85,16 +89,40 @@ def _input_len(combo_path: str, value: dict[str, Any]) -> int:
         return int(match.group("length"))
     lengths = value.get("input_lens") or value.get("input_lengths")
     if lengths:
-        unique = {int(item) for item in lengths}
-        if len(unique) == 1:
-            return next(iter(unique))
+        counts = Counter(int(item) for item in lengths)
+        if len(counts) == 1:
+            return next(iter(counts))
+        # A `prefix_repetition` request whose suffix happens to exactly match
+        # the warm-up prompt can retokenize one token longer or shorter than
+        # every other request's otherwise-identical shape (observed: 31
+        # requests at 3,072 tokens, one at 3,073). That is retokenization
+        # noise around a single dominant shape, not a genuinely mixed-length
+        # run; only the latter should still fail loudly.
+        dominant_length, dominant_count = counts.most_common(1)[0]
+        if dominant_count >= 0.9 * len(lengths):
+            return dominant_length
         raise ProfileValidationError(
             "Equal-length feature formulas require a single input length, "
-            f"got {sorted(unique)} in {combo_path}."
+            f"got {sorted(counts)} in {combo_path}."
         )
     raise ProfileValidationError(
         f"Cannot recover random-input-len for vLLM run {combo_path}."
     )
+
+
+def _prefilled(combo_path: str) -> float:
+    """Return the cached prefix length a `prefix_repetition` sweep point shares.
+
+    Every request in a `--dataset-name prefix_repetition` point (with
+    `--prefix-repetition-num-prefixes 1`) shares one prefix, repeated across
+    `--num-warmups` requests before the measurement window opens so the KV
+    cache holds it for every request this function's caller ever sees. Points
+    built from the `random` dataset (every other sweep today) have no such
+    key in their combo path, so this returns zero and `payload_from_iteration`
+    treats the whole prompt as freshly computed, as before.
+    """
+    match = _PREFIX_REPETITION_PREFIX_LEN_PATTERN.search(combo_path)
+    return float(match.group("length")) if match is not None else 0.0
 
 
 def _prompt_token_budget(combo_path: str, value: dict[str, Any]) -> int:
@@ -147,6 +175,7 @@ def collect_vllm_records(
                 raise ProfileValidationError(f"Expected a JSON object in {result_path}.")
             combo_path = str(result_path.relative_to(timing_root))
             input_len = _input_len(combo_path, value)
+            prefilled = _prefilled(combo_path)
             details, trust = trusted_iterations(
                 details,
                 input_len=input_len,
@@ -224,6 +253,7 @@ def collect_vllm_records(
                         else 0
                     ),
                     batch_step_index=detail.index,
+                    prefilled=prefilled,
                 )
                 if payload is None:
                     continue
@@ -247,6 +277,7 @@ def collect_vllm_records(
                             "latency_source": "scheduler-iteration-elapsed-ms",
                             "feature_source": "equal-length-formula",
                             "timing_benchmark_artifact": relative_path,
+                            "prefilled": prefilled,
                             "scheduler_iteration": detail.to_dict(),
                         },
                     )

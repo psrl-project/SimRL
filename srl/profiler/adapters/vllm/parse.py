@@ -244,22 +244,52 @@ def _balanced_chunk_sum_l2(requests: int, tokens: int) -> float:
     return float(rem * (base + 1) ** 2 + (requests - rem) * base * base)
 
 
+def _balanced_chunk_prefill_work(requests: int, tokens: int, prefilled: float) -> float:
+    """Causal attention work under the same balanced-chunk packing.
+
+    One request with chunk `c` and cached prefix `prefilled` contributes
+    `c * (prefilled + c / 2)`: its chunk rows attend over the keys already
+    written plus their own causal half. At `prefilled == 0` this reduces to
+    `c^2 / 2`, so summing it over the same balanced packing as
+    `_balanced_chunk_sum_l2` gives exactly `sum_l2 / 2` on prefix-free rows.
+    """
+    if requests <= 0:
+        return 0.0
+    base, rem = divmod(tokens, requests)
+    return float(
+        rem * (base + 1) * (prefilled + (base + 1) / 2.0)
+        + (requests - rem) * base * (prefilled + base / 2.0)
+    )
+
+
 def payload_from_iteration(
     detail: _IterationDetail,
     *,
     input_len: int,
     decode_ordinal: int,
     batch_step_index: int,
+    prefilled: float = 0.0,
 ) -> RolloutPayload | None:
     """Fill attention features from an equal-length synthetic scheduler step.
 
     Callers must filter the run through `trusted_iterations` first. This
     function assumes every request shares `input_len` and `decode_ordinal`.
+
+    Args:
+        prefilled: The cached prefix length shared by every prefilling
+            request this step, zero for the equal-length cold-prompt sweeps
+            that make up every phase today. A mixed-phase sweep built on a
+            dataset with a known shared prefix (e.g. vLLM's
+            `prefix_repetition`) passes the prefix length here so `prefill_work`
+            reflects the cache hit instead of pricing the chunk as if it were
+            the whole prompt.
     """
     if input_len <= 0:
         raise ProfileValidationError("input_len must be positive.")
     if decode_ordinal < 0:
         raise ProfileValidationError("decode_ordinal must not be negative.")
+    if prefilled < 0:
+        raise ProfileValidationError("prefilled must not be negative.")
     has_context = detail.ctx_requests > 0
     has_generation = detail.gen_requests > 0
     if not has_context and not has_generation:
@@ -272,6 +302,11 @@ def payload_from_iteration(
         phase = "decode"
     sum_l2 = (
         _balanced_chunk_sum_l2(detail.ctx_requests, detail.ctx_tokens)
+        if has_context
+        else 0.0
+    )
+    prefill_work = (
+        _balanced_chunk_prefill_work(detail.ctx_requests, detail.ctx_tokens, prefilled)
         if has_context
         else 0.0
     )
@@ -294,5 +329,6 @@ def payload_from_iteration(
         sum_l2=sum_l2,
         ctxsum=ctxsum,
         latency_s=detail.elapsed_ms / 1000.0,
+        prefill_work=prefill_work,
         batch_step_index=batch_step_index,
     )

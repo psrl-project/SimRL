@@ -267,6 +267,16 @@ class RolloutPayload:
     sum_l2: float
     ctxsum: float
     latency_s: float
+    prefill_work: float = 0.0
+    """Causal attention work the prefilling requests performed this step.
+
+    One prefilling request contributes `chunk * (prefilled + chunk / 2)`:
+    its chunk rows attend over the keys already written (`prefilled`, zero
+    unless the request's prefix was served from the KV cache) plus their own
+    causal half. Zero means the row never separated the two, and a consumer
+    reading this payload falls back to `sum_l2`, which equals `2 *
+    prefill_work` exactly when nothing was cached.
+    """
     ttft_s: tuple[float, ...] = ()
     itl_s: tuple[float, ...] = ()
     request_input_lengths: tuple[int, ...] = ()
@@ -279,7 +289,15 @@ class RolloutPayload:
             raise ProfileValidationError(f"Unsupported rollout phase {self.phase!r}.")
         for name in ("request_count", "n_tokens"):
             _positive(getattr(self, name), name)
-        for name in ("input_tokens", "output_tokens", "sum_l", "sum_l2", "ctxsum", "latency_s"):
+        for name in (
+            "input_tokens",
+            "output_tokens",
+            "sum_l",
+            "sum_l2",
+            "ctxsum",
+            "latency_s",
+            "prefill_work",
+        ):
             _positive(getattr(self, name), name, allow_zero=True)
         if self.request_input_lengths and len(self.request_input_lengths) != self.request_count:
             raise ProfileValidationError("request_input_lengths must have one entry per request.")
@@ -298,6 +316,7 @@ class RolloutPayload:
             sum_l2=float(value["sum_l2"]),
             ctxsum=float(value["ctxsum"]),
             latency_s=float(value["latency_s"]),
+            prefill_work=float(value.get("prefill_work", 0.0)),
             ttft_s=tuple(float(item) for item in value.get("ttft_s", [])),
             itl_s=tuple(float(item) for item in value.get("itl_s", [])),
             request_input_lengths=tuple(int(item) for item in value.get("request_input_lengths", [])),
@@ -421,9 +440,9 @@ class TrainingPayload:
     packing: str = "bshd"
     """Sequence layout the measurement was taken under.
 
-    Recorded because the two layouts price attention differently: BSHD charges the
-    padded length per sequence, THD the sum of per-sequence squares. A fit cannot
-    mix them.
+    Recorded because the two layouts hand the model different rows: BSHD gives every
+    sequence its own row, THD packs the microbatch into one row, and the quadratic
+    token term is charged per row. A fit cannot mix them.
     """
 
     def __post_init__(self) -> None:

@@ -986,13 +986,26 @@ class TestNeMoRLInOrder:
 
 
 class TestNeMoRLAdmissionGate:
-    def test_dispatch_lag_gate_closes_once_the_lookahead_is_exhausted(self) -> None:
+    def test_dispatch_lag_gate_admits_the_live_batch_and_the_lookahead(self) -> None:
         policy = NeMoRLPolicy(sampler="in_order", max_lookahead_versions=1, max_inflight_prompts=100, max_buffered_rollouts=100)
         st = SimState(batch_size=2, group_size=1, train_version=0)
         for group_id in range(2):
             policy.on_admit(_req_group(group_id), st)
-        # One full cohort admitted. dispatch_index is now 1, equal to train_version(0) + lookahead(1).
+        # One cohort admitted. The upstream cursor starts at -1, so a window of
+        # 1 against a trainer parked at 0 still leaves room for one more.
+        assert policy.admit_quota(st) > 0
+        for group_id in range(2, 4):
+            policy.on_admit(_req_group(group_id), st)
+        # Two cohorts admitted: the live batch and the one lookahead batch.
         assert policy.admit_quota(st) == 0
+
+    def test_windowed_does_not_gate_on_the_dispatch_cursor(self) -> None:
+        policy = NeMoRLPolicy(sampler="windowed", max_staleness_versions=1, max_inflight_prompts=100, max_buffered_rollouts=100)
+        st = SimState(batch_size=2, group_size=1, train_version=0)
+        for group_id in range(20):
+            policy.on_admit(_req_group(group_id), st)
+        # Its pump over-samples: only the buffer semaphores bound admission.
+        assert policy.admit_quota(st) > 0
 
 
 class TestTRLBoundedQueue:

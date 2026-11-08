@@ -372,6 +372,16 @@ def profile_collective(
 
             writer = writer_factory("vllm", str(vllm.__version__), _kernel_source(raw, op))
             written.append(writer.write(op, vllm_rows))
+        # A decode step replays its collectives inside a FULL CUDA graph, so the graph-timed
+        # rows are a separate table under their own backend label rather than a second column:
+        # `KernelDatabase` selects a backend per query, and a decode-only table keeps every
+        # existing utility/floors path unchanged.
+        graph_rows = _rows_for(raw, op, "vllm_graph_latency_s")
+        if graph_rows:
+            import vllm
+
+            writer = writer_factory("vllm_graph", str(vllm.__version__), _kernel_source(raw, op))
+            written.append(writer.write(op, graph_rows))
         nccl_rows = _rows_for(raw, op, "nccl_latency_s")
         if nccl_rows:
             writer = writer_factory(

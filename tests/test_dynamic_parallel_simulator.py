@@ -74,7 +74,7 @@ def test_a_never_firing_planner_is_byte_identical_to_the_static_fleet():
 
 def test_a_merge_fires_mid_round_and_the_run_still_completes_cleanly():
     # Staggered lengths so residents on a instance drain at different real times instead of
-    # in lockstep -- a synchronized drain is undone and re-hidden by `_invalidate_rollout_fleet` before
+    # in lockstep -- a synchronized drain is undone and re-hidden by `_rollback_rollout_fleet_and_align` before
     # the sibling instance's own identical-timed completion ever commits.
     workload = _workload(n_groups=32, lengths=[20, 20, 60, 60])
     cfg = SimConfig(

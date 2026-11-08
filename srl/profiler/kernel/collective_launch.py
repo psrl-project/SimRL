@@ -157,6 +157,55 @@ def _vllm_call(op: str, tensor: Any) -> Any:
     return None
 
 
+def _time_graph_capture(
+    call: Any,
+    *,
+    warmup_iterations: int,
+    active_iterations: int,
+    device: Any,
+) -> float:
+    """
+    Time one collective as a replay of a captured CUDA graph.
+
+    A decode step runs its collectives inside a FULL graph, so it never pays the host-side
+    dispatch and handshake an eager call does. Capturing through vLLM's own `graph_capture`
+    context is required rather than optional: a bare `torch.cuda.graph` around a
+    communicator call faults, because the communicator registers its buffers and signals
+    for capture only inside that context.
+
+    Args:
+        call (Any): Zero-argument callable issuing the collective.
+        warmup_iterations (int): Untimed calls before capture.
+        active_iterations (int): Timed replays averaged into the result.
+        device (Any): The CUDA device this rank owns.
+
+    Returns:
+        float: Mean per-replay latency in seconds.
+    """
+    from vllm.distributed.parallel_state import graph_capture
+
+    for _ in range(warmup_iterations):
+        call()
+    torch.cuda.synchronize()
+
+    graph = torch.cuda.CUDAGraph()
+    with graph_capture(device=device):
+        with torch.cuda.graph(graph):
+            call()
+    torch.cuda.synchronize()
+
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    start.record()
+    for _ in range(active_iterations):
+        graph.replay()
+    end.record()
+    torch.cuda.synchronize()
+    elapsed_ms = start.elapsed_time(end)
+    del graph
+    return (elapsed_ms / 1000.0) / active_iterations
+
+
 def _measure(
     spec: dict[str, Any],
     rank: int,
@@ -200,6 +249,7 @@ def _measure(
                 )
                 vllm_call = _vllm_call(op, tensor) if dispatcher_available else None
                 vllm_latency_s = None
+                vllm_graph_latency_s = None
                 backend = None
                 if vllm_call is not None:
                     backend = dispatched_backend(tensor) if op == "all_reduce" else "dispatcher"
@@ -207,6 +257,21 @@ def _measure(
                     vllm_latency_s = time_cuda_call(
                         vllm_call, warmup_iterations=warmup, active_iterations=active
                     )
+                    # Not every dispatcher path is capture-safe, so a failure records no
+                    # graph latency rather than losing the eager row with it.
+                    try:
+                        dist.barrier()
+                        vllm_graph_latency_s = _time_graph_capture(
+                            vllm_call,
+                            warmup_iterations=warmup,
+                            active_iterations=active,
+                            device=torch.device("cuda", torch.cuda.current_device()),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+                        srl_logger.warning(
+                            f"Capturing {op} at {message_bytes} bytes failed ({exc}); only the "
+                            f"eager latency is recorded for that point."
+                        )
                 if rank == 0:
                     rows.append(
                         {
@@ -218,6 +283,11 @@ def _measure(
                             "nccl_latency_s": float(nccl_latency_s),
                             "vllm_latency_s": (
                                 None if vllm_latency_s is None else float(vllm_latency_s)
+                            ),
+                            "vllm_graph_latency_s": (
+                                None
+                                if vllm_graph_latency_s is None
+                                else float(vllm_graph_latency_s)
                             ),
                             "dispatched_backend": backend,
                         }

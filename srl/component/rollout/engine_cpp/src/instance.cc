@@ -315,12 +315,21 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
   if (dt <= 0) {
     throw std::runtime_error("Cost model returned non-positive step time.");
   }
+  // Marginal cost of this step's prefill: the same decode batch priced with no
+  // prefill at all (no tokens, no extent square sum, which is a prefill
+  // feature). The difference is what the prefill added to this step.
+  double dt_prefill = 0.0;
+  if (n_prefill_reqs > 0) {
+    double dt_decode_only =
+        cost_->step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0);
+    dt_prefill = std::max(0.0, dt - dt_decode_only);
+  }
 
   step_stats_.emplace_back(
       n_tokens, n_decode, prefill_tokens,
       cost_->saturated(n_tokens, t2, ctxsum, n_reqs),
       /*steps=*/1, /*saturated_steps=*/0, dt, "mixed",
-      /*t=*/t_local_ + dt, prefill_hit, prefill_tokens);
+      /*t=*/t_local_ + dt, prefill_hit, prefill_tokens, dt_prefill);
 
   for (const auto& req : finished_prefill) {
     if (!can_run_more()) break;
@@ -617,15 +626,17 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
       if (steps >= max_steps) return {std::move(done), false};
       ++steps;
       double dt = step_time_estimate();
-      if (t_local_ + dt > t_limit) {
-        t_local_ = t_limit;
-        return {std::move(done), true};
-      }
+      // Run the step even when it cannot finish before `t_limit`, and let the
+      // clock overshoot. Snapping `t_local_` to the limit instead consumes the
+      // interval without executing the work; with a tool return every fraction
+      // of a second aligning the fleet, a step whose estimate exceeded the gap
+      // never ran and an instance with a full waiting queue idled for the run.
       auto [step_dt, newly] = engine_step(version);
       t_local_ += dt;
       auto retired = retire(newly);
       done.insert(done.end(), retired.begin(), retired.end());
       if (!newly.empty()) return {std::move(done), false};
+      if (t_local_ >= t_limit) return {std::move(done), true};
       if (deadlocked()) {
         if (preempt_for_progress().empty()) {
           t_local_ = t_limit;
@@ -652,6 +663,12 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
     int k_budget = cost_->decode_steps_within(n_d, ctxsum, budget_time);
 
     int k = std::min(k_int, k_budget);
+    if (k < k_int) {
+      // The budget bounded the segment, not a completion: run one more step so
+      // the advance ends just past `t_limit` instead of stopping short. Snapping
+      // the clock to the limit instead leaves that interval unexecuted.
+      ++k;
+    }
     if (k > 0) {
       decode_segment(version, k);
       double dt = cost_->decode_segment_time(n_d, ctxsum, k);
@@ -666,11 +683,6 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
     if (blocks_used() > kv_blocks_) {
       preempt_until_decodable();
       return {std::move(done), false};
-    }
-
-    if (k == k_budget && k < k_int) {
-      t_local_ = t_limit;
-      return {std::move(done), true};
     }
 
     std::vector<RequestPtr> newly;

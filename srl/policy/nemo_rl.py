@@ -11,8 +11,10 @@ class NeMoRLPolicy(StalenessPolicy):
     """
     NeMo-RL's `async_rl.sampler` family, selected by `sampler`.
 
-    All four share one admission gate (two buffer semaphores plus a
-    dispatch-lag check) and differ only in how they select and cancel.
+    All four share two buffer semaphores. The three gated samplers add a
+    dispatch-lag check that admits `gate_window` lookahead batches plus the
+    live one. `windowed` does not gate: it over-samples and lets eviction
+    and selection decide.
     `windowed` keys on `admit_version` with a strict window, takes any
     ready group inside it, and cancels both running and ready groups below
     the floor. `weight_fifo` drains the oldest in-window version alone and
@@ -60,7 +62,11 @@ class NeMoRLPolicy(StalenessPolicy):
             return 0
         if self._buffered >= self.max_buffered_rollouts:
             return 0
-        if self._dispatch_index >= st.train_version + self._gate_window():
+        # Only `windowed` skips the dispatch gate: its pump over-samples and
+        # lets eviction decide, bounded by the buffer alone. The other three
+        # allow `gate_window` batches of lookahead plus the live batch, which
+        # is what upstream's cursor (starting at -1) admits.
+        if self.sampler != "windowed" and self._dispatch_index > st.train_version + self._gate_window():
             return 0
         room = min(
             self.max_inflight_prompts - self._inflight_prompts,

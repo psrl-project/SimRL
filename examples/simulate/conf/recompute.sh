@@ -12,6 +12,12 @@ if [[ "${RECOMPUTE_MODEL:-}" == "training_forward" ]]; then
     RECOMPUTE_OVERRIDES=(
         recompute_cost.name=training_forward
     )
+elif [[ "${RECOMPUTE_MODEL:-}" == "training_forward_fitted" ]]; then
+    # The forward-only cost is fitted per cell in the training artifact; no geometry
+    # is configured here, and a cell without a forward entry raises at estimate time.
+    RECOMPUTE_OVERRIDES=(
+        recompute_cost.name=training_forward_fitted
+    )
 elif [[ "${RECOMPUTE_MODEL:-}" == "analytical" ]]; then
     RECOMPUTE_OVERRIDES=(
         recompute_cost.name=analytical
@@ -24,4 +30,7 @@ elif [[ -n "${RECOMPUTE_TIME_PER_TOKEN:-}" ]]; then
         recompute_cost.name=fixed
         "recompute_cost.time_per_token=${RECOMPUTE_TIME_PER_TOKEN}"
     )
+elif [[ -n "${RECOMPUTE_MODEL:-}" && "${RECOMPUTE_MODEL}" != "fixed" ]]; then
+    echo "Unknown RECOMPUTE_MODEL ${RECOMPUTE_MODEL}; use fixed | analytical | training_forward | training_forward_fitted." >&2
+    exit 1
 fi

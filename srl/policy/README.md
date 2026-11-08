@@ -77,7 +77,7 @@
 - **L3**：`DistinctVersionWindow`——按每个 group **最后一个可训练 token** 的版本判断是否落在 `keep_versions` 窗口内，丢弃时发一个补采样额度。
 
 ### `nemo_rl`（[`nemo_rl.py`](nemo_rl.py)）
-四种 `sampler` 共用一个准入闸门（`max_inflight_prompts` + `max_buffered_rollouts` + dispatch-lag 窗口），差异都在 L2/L3：
+四种 `sampler` 共用两个 buffer 信号量（`max_inflight_prompts` + `max_buffered_rollouts`）。`windowed` 不设 dispatch-lag 闸门，靠超量生成和淘汰把窗口压住；其余三种额外允许 `gate_window` 个 lookahead batch 加 1 个 live batch 在途，差异都在 L2/L3：
 - `windowed`：L2 在 `on_publish` 按 `max_staleness_versions` 取消运行中和已就绪但落后的 group；L3 在同一窗口内混合多个版本取样。
 - `weight_fifo`：L3 每次只取窗口内最老的那一个生成版本，该版本凑不满一个 batch 就等，绝不用新版本补；`on_publish` 只驱逐已就绪且低于下界的 group，不取消运行中的。
 - `ready_first`：只看谁先完成，没有任何版本比较。

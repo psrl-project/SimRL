@@ -336,7 +336,9 @@ class ModelOps:
             return ()
         return ((self.moe_query(token_count), self.moe_layers),)
 
-    def comm_queries(self, token_count: int) -> tuple[tuple[CommQuery, int], ...]:
+    def comm_queries(
+        self, token_count: int, *, backend: str | None = None
+    ) -> tuple[tuple[CommQuery, int], ...]:
         """
         Return the all-reduce queries of one step, each with its multiplier.
 
@@ -355,6 +357,9 @@ class ModelOps:
         Args:
             token_count (int): Tokens the all-reduce covers. In decode this equals the request
                 count. In prefill it is the total prompt token count.
+            backend (str | None): Collective table to price against. `None` keeps the default,
+                which is the eagerly timed table. A decode step runs its collectives inside a
+                CUDA graph, so it passes the graph-timed table when the artifact holds one.
 
         Returns:
             tuple[tuple[CommQuery, int], ...]: `(query, multiplier)` pairs, empty at
@@ -369,6 +374,7 @@ class ModelOps:
             nodes=1,
             message_bytes=message_bytes,
             dtype=self._dtype,
+            backend=backend,
         )
         return ((query, 2 * self._num_layers),)
 

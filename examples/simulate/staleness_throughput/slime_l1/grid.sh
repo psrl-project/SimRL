@@ -8,7 +8,9 @@
 # factor, so extra groups queue instead of generating, which is what the
 # per-sample semaphore does in the worker.
 #
-# 32 versions so the top of the axis is not the run's own length.
+# The shared regime's version count, so this axis is comparable with every
+# other preset's: a longer run would let the top of the axis measure the run's
+# own length instead of the prefetch factor.
 PRESET=slime
 PRIMARY_KNOB=policy.group_prefetch_factor
 PRIMARY_VALUES=(1 2 3 4 5)
@@ -20,7 +22,6 @@ PRIMARY_LABEL="slime group_prefetch_factor"
 # number calibrated against one past BATCH_SIZE that silently stops clearing
 # `slime.validate()`'s own `threshold >= batch_size` assertion at another.
 PINS=("policy.server_concurrency=$((BATCH_SIZE * GROUP_SIZE / N_INSTANCES))" "policy.flush_cache_interval=1")
-export N_VERSIONS=32
 
 # Threshold formula: max(1, server_concurrency * N_INSTANCES // GROUP_SIZE) * factor
 # = BATCH_SIZE * factor groups, against a batch of BATCH_SIZE. The factor is

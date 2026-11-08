@@ -436,15 +436,22 @@ def main() -> None:
         from .ulysses import build_sequence_parallel_group, enable_attention
 
         sp_group, sp_rank = build_sequence_parallel_group(sequence_parallel)
-        enable_attention(sp_group, sequence_parallel, spec["attn_implementation"])
+        enable_attention(
+            sp_group,
+            sequence_parallel,
+            spec["attn_implementation"],
+            packing=str(spec.get("packing", "bshd")),
+        )
         group_index = dist.get_rank() // sequence_parallel
     try:
         model = build_model(spec).cuda()
         apply_gdn_impl(model, str(spec.get("gdn_impl", "fla")))
-        if sp_group is not None:
-            from .ulysses import enable_gathered_logits
+        # The trainer's head path is the fused local projection whether or not the run
+        # shards the sequence, so the harness uses it unconditionally: a cell must not
+        # silently depend on which loss the harness happened to install.
+        from .ulysses import enable_local_loss
 
-            enable_gathered_logits(model, sp_group, sequence_parallel)
+        enable_local_loss(model, sp_group, sequence_parallel)
         parameter_count = sum(p.numel() for p in model.parameters())
         mesh = build_mesh(spec)
         model = apply_fsdp(model, spec, mesh)

@@ -110,7 +110,7 @@ Three moments touch the proxy, and each has its own scope.
 
 A **park** refreshes only the proxy. It puts nothing in front of the router, so no instance's
 run-ahead is wrong because of it. What can change is the proxy's own answer, because a call that
-parks later may fire sooner. After each completion event the loop runs `_invalidate_agent_proxy`,
+parks later may fire sooner. After each completion event the loop runs `_refresh_agent_proxy_entry`,
 which drops the proxy's pointer and its stale queue entry, asks again and pushes the new one. It
 aligns nothing, because the proxy has no clock, and it is cheap enough to run whether or not
 anything parked. The completion that carries a park still follows its usual rules, so if the router
@@ -180,4 +180,4 @@ changes to the simulator.
 
 ## Common misconceptions
 
-- Parking a trajectory does not invalidate the fleet. The tool call has not returned yet, so the park gives the router nothing new to place.
+- Parking a trajectory does not roll back the fleet. The tool call has not returned yet, so the park gives the router nothing new to place.

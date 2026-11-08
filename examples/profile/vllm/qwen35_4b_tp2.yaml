@@ -39,6 +39,12 @@ bench:
     request-rate: "inf"
     random-range-ratio: 0.0
     seed: 42
+    # One request before each measured phase. The first prefill of a new prompt
+    # size pays allocator and kernel warm-up (measured at 0.40 s against 0.177 s
+    # for the same 1,024-token shape on the next step, and 3.14 s against 0.40 s
+    # at 7k), and those rows dragged the fitted prefill floor from ~0.15 s to
+    # 0.222 s.
+    num-warmups: 1
 
 phases:
   prefill:

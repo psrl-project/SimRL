@@ -53,7 +53,7 @@ What is taken back is the whole rollout fleet and not only the instances the eve
 router chooses among all of them, and a loop that is leaving needs every one of them committed.
 Three helpers in `srl/simulator/simulator.py` do it.
 `_rollback_rollout_fleet` rolls back every instance whose `has_speculation` is true.
-`_align_rollout_instances` brings every instance to the committed time. `_invalidate_rollout_fleet`
+`_align_rollout_instances` brings every instance to the committed time. `_rollback_rollout_fleet_and_align`
 runs the two with the queue cleared in between, because every rollout entry in it is stale.
 Clearing the queue instead of filtering it is safe because `speculate()` is idempotent. When the
 loop reseeds, it asks every participant again, and the training system and the agent proxy, which
@@ -134,7 +134,7 @@ to the simulator.
 6. At t = 9 the preemption on instance 1 pops and commits. r3 loses its 4 blocks and keeps its 8
    generated tokens.
 7. A preemption can hand work to another instance, so instance 0's speculation to t = 10 is
-   rolled back and the fleet is aligned to t = 9. `_is_cross_instance` decides this, and it holds
+   rolled back and the fleet is aligned to t = 9. `_is_rollout_cross_instance` decides this, and it holds
    for a preemption when `max_waiting_after_preempt` is set and the instance's queue is deeper
    than it.
 8. The router takes r3 back from instance 1, because r3 was preempted and has no prefill progress.

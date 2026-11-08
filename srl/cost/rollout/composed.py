@@ -112,30 +112,24 @@ known-inaccurate one. The accuracy table against the real vLLM TP=1 baseline:
   stream all their weights from HBM, 51.8 GiB against the 1.9 GiB an `m=token_count` GEMM
   query implies, about 16 ms of a 29 ms step and the single largest missing term in the model.
 
-**Prefill over-predicts by ~1.4x, and the cause is a per-call floor that this model makes
-dominant rather than anything new.** The dispatch floor is not peculiar to GDN: measured at
-batch 1, softmax context attention is also flat, 68.9 us at 128 tokens and 72.0 us at 512,
-before it starts scaling. Every family in this tree has one, which is why `floor_s` exists.
+**Prefill of a hybrid model.** A GDN prefill layer is priced from its device time, not from
+a standalone eager call: FlashInfer's CUTLASS DSL re-marshals every tensor argument in Python,
+so an isolated benchmark is dispatch-bound at every shape this grid covers, while the engine
+issues that host work asynchronously and overlaps it with the step's own GPU work. The
+per-op `graph_replayed` flag selects the mode. The same reasoning does not apply to
+softmax attention, whose prefill kernel is device-bound at the shapes that matter; it stays
+event-timed.
 
-What changes is the arithmetic. GDN's floor is 595 us, 8.6x softmax attention's, and it is
-paid on 30 layers instead of 10, so the floor term alone claims 17.9 ms against a measured
-4.24 ms step. On a dense model the same mechanism is 69 us x 36 layers = 2.5 ms inside an
-~8 ms step, about 30% and comfortably inside the noise the utility fit absorbs. DeepSeek-14B's
-prefill validates at 2.82% MRE with a median ratio of 0.994, so the dense path is sound. This
-is not a general inability to price prefill.
+What this model predicts is the engine iteration's GPU time, and it reproduces a measured TP2
+prefill's kernel total to within a few percent. Two things it does not price, both measured:
+the engine adds a few milliseconds per step of CPU scheduling plus the collective's wait for
+the slower rank (a non-GPU term, proportionally largest for the small prefills an agentic turn
+resumes with), and the tensor-parallel collective itself is under-priced at large messages
+because a tight-loop table keeps both ranks in lockstep. Elementwise and conv are not summed
+because the engine fuses them, so charging each measured op would double count them.
 
-So the floor is genuine in isolation (verified: 30 chained calls still cost 490 us each, and a
-bare FlashInfer call on pre-normalised tensors is 378 us, so it is not wrapper overhead
-either) and cannot be genuine in situ, because 30 of them do not fit inside the step that
-contains them. The engine runs these layers back-to-back on one stream with warmed autotuner
-state, where a standalone benchmark pays a launch and tail per call.
-
-Fixing it properly means measuring the GDN layer in situ, an engine-level probe that counts
-the real per-layer cost inside a vLLM forward, rather than tuning the floor until prefill agrees.
-Two dead ends worth not repeating: switching the measured kernel from `fla` to the FlashInfer
-one vLLM actually dispatches made the standalone floor *larger* (368 -> 595 us), and
-amortising the expert weight read over each expert's token share improved prefill from 118%
-to 79% but cost decode 10.2% -> 21.4%, the wrong trade at a 95:4 time split.
+One dead end worth not repeating: amortising the routed experts' weight read over each
+expert's token share improves prefill but costs decode, the wrong trade at a 95:4 time split.
 """
 
 from __future__ import annotations
@@ -146,6 +140,9 @@ from typing import TYPE_CHECKING
 from . import advance
 from .base import RolloutCostModel, RolloutWorkload
 from .segment import DEFAULT_STRIDE, LatticeIntegrator
+
+# Backend directory holding the collective timings measured as a captured CUDA graph.
+_GRAPH_COLLECTIVE_BACKEND = "vllm_graph"
 
 # Both names appear only in annotations, never at runtime, and `from __future__ import
 # annotations` keeps those lazy. Importing either eagerly would pull the parquet stack into
@@ -293,8 +290,17 @@ class ComposedRollout(RolloutCostModel):
         # NOTE(claude): Term memos under `predict`, keyed on the few integers each term reads,
         # which repeat far more often than whole workloads do. They must stay bit-exact, since a
         # last-bit change reorders simulation events (`tests/test_composed_term_memo.py`).
-        self._gemm_comm_memo: dict[tuple[int, int], float] = {}
+        self._gemm_comm_memo: dict[tuple[int, int, bool], float] = {}
         self._attention_memo: dict[tuple, float] = {}
+        # A decode step replays a FULL CUDA graph, where a collective pays only its device
+        # work; prefill and mixed steps run theirs eagerly and pay the dispatch too. The
+        # profiler writes the graph-timed rows to their own backend directory, so the model
+        # reads whichever the artifact actually holds rather than assuming either.
+        self._decode_comm_backend: str | None = (
+            _GRAPH_COLLECTIVE_BACKEND
+            if _GRAPH_COLLECTIVE_BACKEND in database.backends("all_reduce")
+            else None
+        )
 
     def step_time(
         self,
@@ -343,7 +349,9 @@ class ComposedRollout(RolloutCostModel):
         """
         request_count = max(int(workload.request_count), 1)
         token_count = max(int(round(workload.n_tokens)), 1)
-        total = self._gemm_comm_sum(token_count, request_count)
+        total = self._gemm_comm_sum(
+            token_count, request_count, workload.phase == "decode"
+        )
         # Each attention kind is multiplied by ITS OWN layer count, not by `num_layers`.
         # On a dense model `attention_layers == num_layers` and `gdn_layers == 0`, so this is
         # byte-identical to the previous form. On a hybrid model it is the difference between
@@ -363,7 +371,8 @@ class ComposedRollout(RolloutCostModel):
         total = 0.0
         for query, multiplier in self._ops.gemm_queries(token_count, request_count):
             total += multiplier * self._database.query_gemm(query)
-        for query, multiplier in self._ops.comm_queries(token_count):
+        comm_backend = self._decode_comm_backend if workload.phase == "decode" else None
+        for query, multiplier in self._ops.comm_queries(token_count, backend=comm_backend):
             total += multiplier * self._database.query_comm(query)
         total += self._ops.attention_layers * self._attention_seconds(workload, request_count)
         if self._ops.gdn_layers:
@@ -371,21 +380,26 @@ class ComposedRollout(RolloutCostModel):
         total += self._moe_seconds(token_count)
         return total
 
-    def _gemm_comm_sum(self, token_count: int, request_count: int) -> float:
+    def _gemm_comm_sum(self, token_count: int, request_count: int, decode: bool = False) -> float:
         """
         Return the running sum `predict` reaches after its GEMM and communication terms.
 
         A caller that keeps adding from this value performs the same float operations in the
         same order as the uncached path, so the result is bit-identical.
+
+        `decode` selects the graph-timed collective table, because a pure decode step replays
+        a captured graph and pays no dispatch cost. It is part of the memo key: the same
+        `(token_count, request_count)` in a prefill and in a decode step price differently.
         """
-        key = (token_count, request_count)
+        key = (token_count, request_count, decode)
         cached = self._gemm_comm_memo.get(key)
         if cached is not None:
             return cached
         total = 0.0
         for query, multiplier in self._ops.gemm_queries(token_count, request_count):
             total += multiplier * self._database.query_gemm(query)
-        for query, multiplier in self._ops.comm_queries(token_count):
+        comm_backend = self._decode_comm_backend if decode else None
+        for query, multiplier in self._ops.comm_queries(token_count, backend=comm_backend):
             total += multiplier * self._database.query_comm(query)
         _bounded_put(self._gemm_comm_memo, key, total)
         return total

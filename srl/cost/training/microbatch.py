@@ -64,11 +64,28 @@ def _balanced_partitions(lengths: list[int], count: int) -> list[list[int]]:
 class MicrobatchPlanner:
     """Build the microbatch plan for the data-parallel rank that ends last."""
 
-    def __init__(self, mode: BatchingMode, *, max_tokens_per_rank: int | None = None):
+    def __init__(
+        self,
+        mode: BatchingMode,
+        *,
+        max_tokens_per_rank: int | None = None,
+        packed_layout: bool = False,
+    ):
+        """
+        Args:
+            mode: How the rank's sequences are grouped into microbatches.
+            max_tokens_per_rank: Grouping budget for the token-budget mode.
+            packed_layout: Whether the model call concatenates each microbatch into one
+                row (`use_remove_padding`). A packed microbatch costs the tokens it
+                holds, not its longest member repeated; with the padded layout a
+                microbatch is a dense `[batch, max_len]` tensor and every member is
+                charged the maximum.
+        """
         if mode is BatchingMode.TOKEN_BUDGET and (max_tokens_per_rank is None or max_tokens_per_rank <= 0):
             raise ValueError("max_tokens_per_rank is required for the token_budget mode.")
         self.mode = mode
         self.max_tokens_per_rank = max_tokens_per_rank
+        self.packed_layout = packed_layout
 
     def plan(
         self,
@@ -175,6 +192,9 @@ class MicrobatchPlanner:
         for members in groups:
             group = [lengths[index] for index in members]
             if not group:
+                continue
+            if self.packed_layout:
+                microbatches.append(SequenceStats.from_lengths(group))
                 continue
             padded = max(group)
             microbatches.append(SequenceStats.from_lengths([padded] * len(group)))

@@ -10,10 +10,10 @@
 # inside the window rather than one version, and it also cancels running
 # groups below the floor. Neither grid sets sample_freshest_first.
 #
-# Both pool pins scale with BATCH_SIZE for the reason nemo_rl/grid.sh gives.
-# 0 is excluded on the same gate-never-opens floor as the rest of the ladder.
+# Both pool pins scale with BATCH_SIZE so the gate, not the pool, is the
+# binding term at the top of the axis. 0 is the synchronous point.
 PRESET=nemo_rl
 PRIMARY_KNOB=policy.max_staleness_versions
-PRIMARY_VALUES=(1 2 3 4 5)
+PRIMARY_VALUES=(0 1 2 3 4 5)
 PRIMARY_LABEL="NeMo-RL (weight_fifo) max_staleness_versions"
 PINS=(policy.sampler=weight_fifo "policy.max_inflight_prompts=$((BATCH_SIZE * 6))" "policy.max_buffered_rollouts=$((BATCH_SIZE * 6))")

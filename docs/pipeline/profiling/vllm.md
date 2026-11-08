@@ -223,6 +223,56 @@ dropping an untrusted step in the middle of a run does not shift the ages of the
 A **mixed** step carries both `sum_l2` and `ctxsum`. Features enter the cost models as described
 on {doc}`/pipeline/cost-models/rollout`.
 
+`payload_from_iteration` also accepts an optional `prefilled` (a float, default 0.0): the cached
+prefix length every context request in the step shares. With it, `prefill_work` is filled with
+`chunk * (prefilled + chunk / 2)` per request (`sum_l2` is unaffected -- it is purely a function of
+chunk size). Every sweep driven by the `random` dataset leaves this at its default, since those
+prompts are never repeated and so never hit the cache; `prefill_work` then equals `sum_l2 / 2`
+exactly, the cold-prefix special case. `collect.py`'s `_prefilled` recovers the value from the
+combo path's `prefix-repetition-prefix-len=N` key, present only on points built from the
+`prefix_repetition` dataset (below).
+
+## Profiling a warm, cache-hit prefill or mixed step
+
+Every point in `phases.*.parameters` built from the `random` dataset is necessarily cold: each
+prompt is freshly sampled, so a request never shares its prefix with an earlier one. A deployment
+whose agentic turns resume from a parked tool call does share one, and that step's cost cannot be
+measured, let alone extrapolated accurately, from a sweep that never produces a hit.
+
+`vllm bench serve --dataset-name prefix_repetition` generates `num_prefixes` shared random
+prefixes and `num_requests` total prompts, each one prefix plus a unique suffix. With
+`prefix-repetition-num-prefixes: 1`, every request in the point shares the same one prefix.
+Three things must all be true for the resulting data to be trustworthy, each the direct lesson
+of a real failure while building `examples/profile/vllm/qwen35_4b_tp2_warm_prefix.yaml`:
+
+1. **`enable-prefix-caching: true` must be set explicitly in `serve.args`.** It is not implied by
+   requesting the `prefix_repetition` dataset, and in at least one observed vLLM build it
+   defaults to `False` (confirmed from the server's own startup log line). Every sweep that never
+   exercises a repeated prompt has no way to notice this is off; a sweep built for exactly this
+   purpose will silently measure a 0% hit rate instead of failing.
+2. **`num-warmups` must reach the point's own `max-concurrency`.** vLLM's bench harness warms up
+   by resending `input_requests[0]`'s exact prompt (so with one shared prefix, the warmup does
+   populate the cache for the following requests), but the warmup's own concurrency is capped by
+   `max_concurrency` too. Fewer warmups than that leaves the real measurement's first
+   full-concurrency batch to pay a one-time compile/capture cost for that batch shape -- the same
+   failure class `qwen35_4b_tp2.yaml`'s own `num-warmups` comment documents, just relocated to a
+   new shape. Confirmed directly: `num-warmups: 2` against `max-concurrency: 8` left the first 8
+   "real" requests at ~3.1-3.2s TTFT and every later one at ~0.09-0.28s.
+3. **Combo-path length.** The sweep driver names each run's result directory after every key in
+   that point's parameter dict. A `prefix_repetition` point naturally has more keys
+   (`dataset-name`, `prefix-repetition-{num-prefixes,output-len,prefix-len,suffix-len}`,
+   `max-concurrency`, `num-prompts`) than a `random` point, and the full set can overflow a
+   filesystem's directory-name limit (`OSError: [Errno 36] File name too long`). Move every key
+   that is constant across the whole sweep into the global `bench.args` -- they are applied to
+   the base `--bench-cmd` once and never appear in a point's own combo path -- and leave only the
+   keys that actually vary in `phases.*.parameters`.
+
+`collect.py`'s `_input_len` also tolerates a dominant length covering at least 90% of a run's
+requests rather than requiring exact uniqueness: a `prefix_repetition` request whose suffix
+happens to retokenize to the warm-up's exact prompt can land one token longer or shorter than
+every other request's otherwise-identical shape, which is retokenization noise around one
+dominant shape, not a genuinely mixed-length run.
+
 ## Output layout
 
 ```text

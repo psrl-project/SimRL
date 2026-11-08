@@ -139,9 +139,9 @@ def _pack_to_token_budget(lengths: list[int], budget: int) -> list[list[int]]:
     noticeably more groups on a ragged batch, and the count sets the pipeline slot
     count that every per-slot cost is multiplied by.
 
-    Padding is not modelled: a packed microbatch costs the tokens actually present,
-    and attention stays inside each `cu_seqlens` boundary, which is why
-    `SequenceStats` keeps the per-sequence squares rather than squaring the total.
+    Padding is not modelled: a packed microbatch costs the tokens actually present.
+    `SequenceStats` keeps the per-sequence lengths because the grouping itself is
+    decided per sequence.
 
     Args:
         lengths: Sequence lengths for one DP rank, in any order.

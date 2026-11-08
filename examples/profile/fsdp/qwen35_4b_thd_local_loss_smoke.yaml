@@ -1,0 +1,53 @@
+# A/B smoke for the local-loss forward at the deployment shape (4 x 8192, nmb=1).
+#
+# The earlier harness gathered the sequence-parallel hidden states and computed the
+# head and cross-entropy on the global sequence, so every rank projected sp times the
+# tokens the trainer projects. verl slices input_ids and labels to 1/sp before the
+# model and gathers only the per-token log-probs afterwards, so the harness overpaid
+# the 248k-vocab head. This candidate measures the same cell under the local-loss
+# forward; compare it with `fsdp_eager_thd` 4x8192 nmb=1 (71.94 s step, 6.75 s
+# forward-only). It exists as a smoke, not as a fit grid: the real artifact is
+# refit from a full sweep under the corrected forward.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 8
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_4b/fsdp_thd_local_loss_smoke
+
+training:
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  # The packed pass is ~2.4x the padded one; four retained steps keep the median
+  # meaningful without the extra two steps the bshd grids could afford.
+  max_steps: 3
+  warmup_steps: 1
+  attn_implementation: flash_attention_2
+
+profiling:
+  allow_incomplete: false
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  world_size: 8
+  shard_sizes: [8]
+  num_microbatches: [1]
+  n_seqs_per_rank: [4]
+  sequence_lengths: [8192]
+  # The deployment's degree; 1 is already fitted by the fla sweep.
+  sequence_parallel: [4]
+  gdn_impl: [eager]
+  packing: [thd]
+  gradient_checkpointing: [true]
+  optimizer_offload: [true]
+  reshard_after_forward: [true]

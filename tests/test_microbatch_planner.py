@@ -238,3 +238,19 @@ def test_token_budget_seq_cap_does_not_affect_when_budget_already_tighter():
     lengths = (300, 300, 300, 300)
     plan = planner.plan(lengths, dp=1, micro_batch_size=4)
     assert len(plan) >= 3
+
+
+def test_packed_layout_charges_the_tokens_a_microbatch_holds():
+    """A remove-padding deployment concatenates the group, so no member is padded to the max."""
+    planner = MicrobatchPlanner(
+        BatchingMode.TOKEN_BUDGET, max_tokens_per_rank=2100, packed_layout=True
+    )
+    plan = planner.plan((2000, 100, 2000, 100), dp=1, micro_batch_size=4)
+    assert sorted(item.sum_tokens for item in plan) == [2100, 2100]
+
+
+def test_padded_layout_is_the_default():
+    """An explicit padding budget must keep charging the padded shape."""
+    planner = MicrobatchPlanner(BatchingMode.TOKEN_BUDGET, max_tokens_per_rank=2100)
+    plan = planner.plan((2000, 100, 2000, 100), dp=1, micro_batch_size=4)
+    assert sorted(item.sum_tokens for item in plan) == [4000, 4000]

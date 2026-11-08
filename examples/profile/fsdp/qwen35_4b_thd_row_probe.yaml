@@ -1,0 +1,51 @@
+# Discriminate the quadratic term's unit: packed row length or per-segment length.
+#
+# The THD cell's measured cost grows with the *packed row* the model body receives,
+# not with the number of segments in it: a packed row is what the GDN layers and the
+# varlen attention kernel are handed, and the eager GDN path does not split on
+# cu_seqlens. This probe holds the row length fixed while changing the segment count:
+#   2 x 8192 (row 16384)  against the existing 4 x 4096 (row 16384)
+#   8 x 4096 (row 32768)  against the existing 4 x 8192 (row 32768)
+# If the row is the unit, the pairs match; if the segment were the unit, the
+# many-short-segments member would be much cheaper. 8 x 8192 (row 65536) extends the
+# fitted domain past the largest packed row the deployment's planner produces.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 8
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_4b/fsdp_eager_thd_row_probe
+
+training:
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  max_steps: 6
+  warmup_steps: 2
+  attn_implementation: flash_attention_2
+
+profiling:
+  allow_incomplete: false
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  world_size: 8
+  shard_sizes: [8]
+  num_microbatches: [1]
+  n_seqs_per_rank: [2, 8]
+  sequence_lengths: [4096, 8192]
+  sequence_parallel: [4]
+  gdn_impl: [eager]
+  gradient_checkpointing: [true]
+  packing: [thd]
+  optimizer_offload: [true]
+  reshard_after_forward: [true]

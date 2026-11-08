@@ -5,6 +5,7 @@ Each strategy lives in its own module so selection rules remain independent.
 """
 
 from . import (  # noqa: F401
+    cache_aware_v1,
     inventory_deadline,
     kv_cache_aware,
     length_aware,

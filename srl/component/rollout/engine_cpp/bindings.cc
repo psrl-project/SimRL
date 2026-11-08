@@ -48,13 +48,17 @@ int64_t py_int(double x) { return static_cast<int64_t>(x); }
 struct GemmKey {
   int64_t tokens;
   int64_t requests;
+  // A decode step prices its collective from the graph-timed table, so the same
+  // (tokens, requests) is a different sum in a prefill step. Mirrors
+  // `ComposedRollout._gemm_comm_sum`'s key.
+  bool decode;
   bool operator==(const GemmKey& o) const {
-    return tokens == o.tokens && requests == o.requests;
+    return tokens == o.tokens && requests == o.requests && decode == o.decode;
   }
 };
 struct GemmKeyHash {
   size_t operator()(const GemmKey& k) const {
-    return std::hash<int64_t>{}(k.tokens * 1000003 + k.requests);
+    return std::hash<int64_t>{}(k.tokens * 1000003 + k.requests * 2 + (k.decode ? 1 : 0));
   }
 };
 
@@ -218,7 +222,9 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
           py_int(py_floordiv(ctxsum, static_cast<double>(requests))), 1);
     }
 
-    double total = gemm_term(GemmKey{tokens, requests});
+    // A pure decode step has no prefilling extent; that is the same condition
+    // `RolloutWorkload.from_step` uses to name the phase.
+    double total = gemm_term(GemmKey{tokens, requests, t2 == 0.0});
     total += static_cast<double>(attention_layers_) * attention_term(akey);
     return total;
   }
@@ -229,7 +235,7 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
     double value;
     {
       py::gil_scoped_acquire gil;
-      value = gemm_fn_(key.tokens, key.requests).cast<double>();
+      value = gemm_fn_(key.tokens, key.requests, key.decode).cast<double>();
     }
     if (gemm_memo_.size() >= kMaxTermEntries) gemm_memo_.clear();
     gemm_memo_.emplace(key, value);
@@ -399,6 +405,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_readwrite("saturated_steps",
                      &srl::engine::StepStat::saturated_steps)
       .def_readwrite("dt", &srl::engine::StepStat::dt)
+      .def_readwrite("dt_prefill", &srl::engine::StepStat::dt_prefill)
       .def_readwrite("phase", &srl::engine::StepStat::phase)
       .def_readwrite("t", &srl::engine::StepStat::t)
       .def_readwrite("n_prefill_hit",
@@ -433,13 +440,10 @@ PYBIND11_MODULE(_engine_cpp, m) {
              srl::engine::RolloutCostModel,
              std::shared_ptr<srl::engine::PsrlCostModel>>(
       m, "PsrlCostModel")
-      .def(py::init<double, double, double, double, double, double, double,
-                    double, double, double, bool>(),
-           py::arg("prefill_attn_b"), py::arg("prefill_attn_k"),
-           py::arg("prefill_other_floor"), py::arg("prefill_other_b"),
-           py::arg("prefill_other_k"), py::arg("decode_attn_b"),
-           py::arg("decode_attn_k"), py::arg("decode_other_floor"),
-           py::arg("decode_other_b"), py::arg("decode_other_k"),
+      .def(py::init<double, double, double, double, double, double, bool>(),
+           py::arg("prefill_other_b"), py::arg("prefill_attn_k"),
+           py::arg("prefill_other_k"), py::arg("decode_other_b"),
+           py::arg("decode_attn_k"), py::arg("decode_other_k"),
            py::arg("chunk_work_mode") = true);
 
   py::class_<srl::engine::UnifiedRooflineCostModel,

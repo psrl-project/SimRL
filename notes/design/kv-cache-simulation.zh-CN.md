@@ -1006,12 +1006,14 @@ speculation 可以保持，不必全体 rollback。
 ### 12.2 Rollout fleet broadcast undo
 
 当 router/fleet 的输入发生变化时，其他 instance 先前基于旧 batch 推出的“下一个事件”已经
-失效。`_invalidate_rollout_fleet` 会：
+失效。`_rollback_rollout_fleet_and_align` 会：
 
 1. 对每个有 speculation 的 rollout component 调用 rollback；
 2. 清全局 event queue；
-3. 把各 instance 对齐到共同时间；
-4. 重新 seed 下一批事件。
+3. 把各 instance 对齐到共同时间。
+
+它不做重新 seed：清空后的队列由调用方用 `_seed_events` 重建，或者循环直接离开
+（训练 deadline 的 `return` / 取到批次的 `break`）。
 
 典型触发包括：
 

@@ -722,6 +722,47 @@ def _parse_route_events(
     return events_by_rid, prompt_id_by_rid
 
 
+def _absorb_deficit(deficit: int, first_gen_len: int, turns: list[ToolTurn]) -> int:
+    """Shrink already-built turns to pay for a negative-delta boundary.
+
+    `turns` is mutated in place, most recent turn first: `next_gen_len` is
+    reduced down to a floor of 1 token before moving to the turn before it,
+    so the single turn whose generation most proximately preceded the real
+    truncation absorbs the first (and usually only) share of the deficit.
+    `first_gen_len` is the last resort if the deficit outlives every turn.
+    Floors at 1 rather than 0 for the same reason `clip_length` does
+    elsewhere in this codebase: a zero-length turn is not a turn the real
+    engine could have produced.
+
+    Args:
+        deficit: Positive number of tokens to remove, i.e. `-tool_tokens`
+            at the boundary that went negative.
+        first_gen_len: This trajectory's first-turn generation length so far.
+        turns: This trajectory's turns built so far. Mutated in place.
+
+    Returns:
+        int: `first_gen_len`, reduced if the deficit reached it.
+    """
+    remaining = deficit
+    for i in range(len(turns) - 1, -1, -1):
+        if remaining <= 0:
+            break
+        turn = turns[i]
+        take = min(remaining, turn.next_gen_len - 1)
+        if take <= 0:
+            continue
+        turns[i] = ToolTurn(
+            tool_tokens=turn.tool_tokens,
+            tool_latency=turn.tool_latency,
+            next_gen_len=turn.next_gen_len - take,
+        )
+        remaining -= take
+    if remaining > 0:
+        take = min(remaining, first_gen_len - 1)
+        first_gen_len -= take
+    return first_gen_len
+
+
 def extract_agentic_workload_trace(
     log_dir: str | Path,
     output_path: str | Path,
@@ -738,9 +779,20 @@ def extract_agentic_workload_trace(
     `extract_workload_trace` uses to skip an engine-level interruption
     rather than a real turn boundary). The gap between one turn's pop and
     the next turn's route is exactly a `srl.workload.agentic.ToolTurn`:
-    `tool_tokens` is the next route's `prompt_tokens` minus this pop's
+    `tool_tokens` is the accepted route's `prompt_tokens` minus this pop's
     `prompt_tokens + response_tokens`, and `tool_latency` is the wall-clock
     gap between the two timestamps.
+
+    One `request_id` is not always one clean route-pop-route-pop chain: SMG
+    can fork a trajectory on a reasoning-replay miss and run more than one
+    branch concurrently under the same id before `thinking_template=
+    longest_traj` picks the most informative one, so a turn boundary can see
+    two or more `route`s racing and two or more `pop`s completing out of
+    order. Each turn accepts exactly one route (the first one whose turn is
+    not already pending) and pairs it with the one pop whose `prompt_tokens`
+    matches that route's exactly; every other route or pop at that boundary
+    is a discarded fork and is skipped rather than spliced into the kept
+    chain as a spurious extra turn. The count of discarded events is logged.
 
     `prompt_id` groups a session with its GRPO siblings: a prompt the recipe
     samples `group_size` responses for shows up as exactly `group_size`
@@ -752,12 +804,26 @@ def extract_agentic_workload_trace(
     A trajectory nearing the model's context limit can have its prompt
     silently truncated on admission, which can make the arithmetic above go
     negative (the truncated prompt is shorter than the honest
-    pre-truncation context the tool tokens were computed against). Both
-    `tool_tokens` and `tool_latency` are floored at 0 when this happens; the
-    count of floored turns is logged. This is the serving engine's own
-    truncation showing up in the data, not a reconstruction bug -- on the
-    one real run this was built against, it affected 0.7% of turn
-    boundaries.
+    pre-truncation context the tool tokens were computed against). On the
+    one real run this was built against, this affected 0.7% of turn
+    boundaries (302 of 44,965, confirmed directly from `route_trace.log`),
+    each dropping a mean of ~540 tokens. Simply flooring `tool_tokens` to 0
+    at that boundary and continuing to accumulate forward from the old,
+    pre-truncation base reproduces the engine's own truncation locally but
+    never gives the dropped tokens back, so the reconstructed running total
+    drifts upward of the real one for the rest of the trajectory. Compounded
+    over a ~35-turn trajectory, that drift was large enough to trip
+    `clip_agentic_trajectory`'s budget check early: a replay audit found the
+    simulator executing a median of 28 turns per trajectory against
+    route_trace's own ground truth of 35 (counted directly from route
+    events, no reconstruction). `_absorb_deficit` removes the drift at its
+    source: when a boundary goes negative, it still floors `tool_tokens` to
+    0, but pays for the floor by shrinking the most recently built turns'
+    `next_gen_len` (down to a floor of 1 token each, falling through to
+    `first_gen_len` if the deficit outlasts every turn), so the
+    reconstructed running total always lands back on the next real observed
+    `prompt_tokens` exactly, with no forward drift. The count of corrected
+    boundaries is still logged.
 
     Args:
         log_dir: A PSRL run's log directory. Opened read-only.
@@ -785,39 +851,66 @@ def extract_agentic_workload_trace(
         raise ValueError(f"No route/pop events in {route_trace!s}, so no agentic trace could be reconstructed.")
 
     floored_turns = 0
+    orphaned_events = 0
 
     def build_trajectory(events: list[tuple[float, str, int, int | None]]) -> tuple[int, AgenticTrajectory]:
-        nonlocal floored_turns
+        nonlocal floored_turns, orphaned_events
         ordered = sorted(events, key=lambda e: (e[0], e[1] == "pop"))
         prompt_len = ordered[0][2]
         first_gen_len: int | None = None
         turns: list[ToolTurn] = []
-        last_pop: tuple[float, int, int] | None = None  # (t, prompt_tokens, response_tokens)
-        pending: tuple[int, float] | None = None  # (tool_tokens, tool_latency), set once per turn
+        last_pop: tuple[float, int, int] | None = None  # (t, prompt_tokens, response_tokens) of the last accepted pop
+        expected: tuple[int, float] | None = None  # (prompt_tokens, t) of the one accepted, still-open route
         for t, kind, prompt_tokens, response_tokens in ordered:
             if kind == "route":
-                if last_pop is None or pending is not None:
-                    continue  # the opening admission, or a retry of a turn already captured
-                last_t, last_prompt, last_resp = last_pop
-                tool_tokens = prompt_tokens - (last_prompt + last_resp)
-                tool_latency = t - last_t
-                if tool_tokens < 0 or tool_latency < 0:
-                    floored_turns += 1
-                pending = (max(0, tool_tokens), max(0.0, tool_latency))
+                if last_pop is None or expected is not None:
+                    # The opening admission, or a forked/retried route racing
+                    # the one already accepted for this turn (SMG's
+                    # reasoning-replay fork: `thinking_template=longest_traj`
+                    # keeps the most informative branch and discards the
+                    # rest, but every branch still logs its own route/pop
+                    # pair under the same request_id). Only the first route
+                    # accepted per turn is followed.
+                    if expected is not None:
+                        orphaned_events += 1
+                    continue
+                expected = (prompt_tokens, t)
             else:
                 if last_pop is None:
                     first_gen_len = response_tokens
-                else:
-                    tool_tokens, tool_latency = pending if pending is not None else (0, 0.0)
-                    turns.append(
-                        ToolTurn(
-                            tool_tokens=tool_tokens,
-                            tool_latency=tool_latency,
-                            next_gen_len=response_tokens,
-                        )
+                    last_pop = (t, prompt_tokens, response_tokens)
+                    continue
+                if expected is None or prompt_tokens != expected[0]:
+                    # A pop for a forked branch whose route was never
+                    # accepted (or already completed). Matching on exact
+                    # `prompt_tokens` rather than just "the next pop in
+                    # timestamp order" is what prevents a discarded fork's
+                    # own completion from being silently spliced into the
+                    # kept chain as a spurious extra turn -- the bug that
+                    # motivated this rewrite (confirmed against one real
+                    # trajectory with rid=72 in the run this was built
+                    # against: a forked route/pop pair at turn 2 inflated
+                    # the reconstructed total by its own response_tokens
+                    # before being caught here).
+                    orphaned_events += 1
+                    continue
+                expected_prompt_tokens, route_t = expected
+                last_t, last_prompt, last_resp = last_pop
+                tool_tokens = expected_prompt_tokens - (last_prompt + last_resp)
+                tool_latency = route_t - last_t
+                if tool_tokens < 0 or tool_latency < 0:
+                    floored_turns += 1
+                if tool_tokens < 0 and first_gen_len is not None:
+                    first_gen_len = _absorb_deficit(-tool_tokens, first_gen_len, turns)
+                turns.append(
+                    ToolTurn(
+                        tool_tokens=max(0, tool_tokens),
+                        tool_latency=max(0.0, tool_latency),
+                        next_gen_len=response_tokens,
                     )
+                )
                 last_pop = (t, prompt_tokens, response_tokens)
-                pending = None
+                expected = None
         if first_gen_len is None:
             raise ValueError("no completed pop")
         return prompt_len, AgenticTrajectory(first_gen_len=first_gen_len, turns=tuple(turns))
@@ -854,12 +947,14 @@ def extract_agentic_workload_trace(
 
     srl_logger.info(
         "Extracted %d agentic trajectories into %d groups of %d from %s "
-        "(%d turn boundaries floored to 0 by context truncation near the model's length limit).",
+        "(%d turn boundaries floored to 0 by context truncation near the model's length limit; "
+        "%d route/pop events discarded as orphaned forks of an already-accepted turn).",
         sum(len(g.trajectories) for g in groups),
         len(groups),
         group_size,
         str(log_dir),
         floored_turns,
+        orphaned_events,
     )
     return write_agentic_trace(
         groups,

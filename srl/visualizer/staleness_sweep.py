@@ -46,8 +46,7 @@ _EXCEED = "#d21f3c"
 # Two-knob figures are reoriented so the staleness knob is the bar, and the
 # cap is read from there. `offset` is -1 where the knob's own comparison
 # allows one less than the number it is written as: verl's span is
-# `version_diff + 1`, and NeMo's in-order gate blocks at `train + lookahead`,
-# so the lead is `lookahead - 1`.
+# `version_diff + 1`, so its threshold `t` admits staleness up to `t - 1`.
 # A missing label, or an explicit None, means the axis is not a version cap
 # (`verl`'s sample-overage ratio) and no cross is drawn.
 _CapRule = tuple[str, int]
@@ -66,9 +65,16 @@ _CAP_RULES: dict[str, _CapRule | None] = {
     # This one really is not a version cap: it sets how often a publication
     # aborts in-flight generation, not how old a trajectory may get.
     "slime flush_cache_interval (0 = never abort)": None,
-    "OpenRLHF async_queue_size": None,
+    # The queue size counts outstanding batch-sized lumps, so it is not an age
+    # bound at all. Checked against itself anyway, exactly as on the other
+    # volume-only axes: reading the queue size as "at most k versions" is the
+    # mistake the cross is there to expose, not a guarantee the code makes.
+    "OpenRLHF async_queue_size": ("x", 0),
     "NeMo-RL (windowed) max_staleness_versions": ("x", 0),
-    "NeMo-RL (in_order) max_lookahead_versions": ("x", -1),
+    # The admission cursor lets lookahead batches run ahead of the trainer and
+    # stamps each cohort with the step it is reserved for, so the last admitted
+    # cohort trains `lookahead` versions after it was stamped.
+    "NeMo-RL (in_order) max_lookahead_versions": ("x", 0),
     "NeMo-RL (weight_fifo) max_staleness_versions": ("x", 0),
     # ready_first never filters by version, so its knob is checked against the
     # achieved staleness: an overshoot is the result worth marking, as on the

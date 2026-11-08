@@ -95,13 +95,15 @@ class LatencyFeatures:
         Profiling measures uniform microbatches, where the two forms coincide, which is
         why every fitted artifact remains valid without a refit.
 
-        The quadratic term sums each sequence's square rather than squaring a total.
-        Attention does not cross sequence boundaries, so a packed microbatch costs the
-        sum of each sequence's square. Squaring the packed total would overcharge it by
-        the sequence count.
+        The quadratic term is charged per *row*: the unit the model body is handed.
+        BSHD gives every sequence its own row, so the term sums their squares; THD
+        packs a microbatch's sequences into one row, so the term is the packed total
+        squared. A packed row is one sequence as far as the recurrent layers are
+        concerned, and the measured cost follows the row length rather than the number
+        of segments in it, so splitting the square by segment would misprice it.
 
-        Both backends carry the term because both need it once the profiled sequence
-        length is long enough for attention to matter. Leave-one-out on measured
+        Both backends carry the term because both need it once the profiled row length
+        is long enough for attention to matter. Leave-one-out on measured
         candidates favours the linear form below roughly 2048 tokens and the quadratic
         form decisively above it, so the earlier decision to drop this term was right
         for the domain it was tested in and wrong for the one the simulator needs.
@@ -126,9 +128,37 @@ def pipeline_slots(num_microbatches: int, pipeline_parallel: int) -> float:
     return float(num_microbatches + pipeline_parallel - 1)
 
 
+def microbatch_row_squared_tokens(item: SequenceStats, packing: str) -> float:
+    """
+    Return one microbatch's quadratic token term under a sequence layout.
+
+    The quadratic term prices work that grows with the row the model body receives.
+    `thd` concatenates a microbatch into one such row, so the row length is the
+    microbatch total; `bshd` keeps one row per sequence, so the term is the sum of
+    their squares.
+
+    Args:
+        item: One microbatch's sequence statistics.
+        packing: Sequence layout, `bshd` or `thd`.
+
+    Returns:
+        The microbatch's contribution to the quadratic token feature.
+
+    Raises:
+        ValueError: If the layout is not one of the two profiled layouts.
+    """
+    if packing == "thd":
+        return float(item.sum_tokens) ** 2
+    if packing == "bshd":
+        return float(item.sum_squared_tokens)
+    raise ValueError(f"Unknown packing {packing!r}; expected 'bshd' or 'thd'.")
+
+
 def latency_features(
     microbatches: tuple[SequenceStats, ...],
     parallelism: TrainingParallelism,
+    *,
+    packing: str = "bshd",
 ) -> LatencyFeatures:
     """
     Build the design row for one rank's microbatch sequence.
@@ -168,7 +198,8 @@ def latency_features(
     if not microbatches:
         raise ValueError("Latency features need at least one microbatch.")
     max_tokens = float(max(item.sum_tokens for item in microbatches))
-    max_squared = float(max(item.sum_squared_tokens for item in microbatches))
+    squared = [microbatch_row_squared_tokens(item, packing) for item in microbatches]
+    max_squared = max(squared)
     bubble = float(parallelism.pp - 1)
     # Per-layer normalisation: the bottleneck stage's own share of the model sets
     # the step's critical path. `1 / pp` without `parallelism.pipeline_layout`
@@ -186,7 +217,7 @@ def latency_features(
         * stage_share
         * cp_share,
         weighted_sum_squared_tokens=(
-            float(sum(item.sum_squared_tokens for item in microbatches)) + bubble * max_squared
+            float(sum(squared)) + bubble * max_squared
         )
         * stage_share
         * cp_share,

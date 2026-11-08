@@ -80,7 +80,7 @@ FRAMEWORKS=(
     "ROLL|roll|policy.async_generation_ratio|"
     "prime-rl|prime_rl|policy.max_off_policy_steps|"
     "Dressage|dressage|policy.keep_versions|"
-    "NeMo-RL (windowed)|nemo_rl|policy.max_staleness_versions|policy.sampler=windowed ${POOL_PIN}"
+    "NeMo-RL (windowed)|nemo_rl|policy.max_staleness_versions|policy.sampler=windowed policy.max_inflight_prompts=$((BATCH_SIZE * 6)) policy.max_buffered_rollouts=64"
     "NeMo-RL (in_order)|nemo_rl|policy.max_lookahead_versions|policy.sampler=in_order ${POOL_PIN}"
 )
 

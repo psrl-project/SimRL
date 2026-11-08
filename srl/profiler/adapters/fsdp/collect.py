@@ -175,6 +175,10 @@ def collect_fsdp_record(
         parameter_dtype=config.parameter_dtype,
         gradient_dtype=config.gradient_dtype,
         optimizer_state_dtype=config.optimizer_state_dtype,
+        # The layout decides what row the model body is handed, so the fit reads it
+        # from the payload. Tags carry the cell selector; the payload carries the
+        # measurement's own semantics.
+        packing=candidate.packing,
         # FSDP2 shards optimizer state unconditionally: there is no flag to record,
         # and unlike Megatron it also shards parameters and gradients.
         distributed_optimizer=True,

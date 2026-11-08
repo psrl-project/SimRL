@@ -320,7 +320,9 @@ def _fsdp_records(
 
 def _latency_features(payload: TrainingPayload) -> LatencyFeatures:
     """Build the latency design row, with `pp=1` collapsing slots to the microbatch count."""
-    return latency_features(payload.microbatches, TrainingParallelism(dp=1))
+    return latency_features(
+        payload.microbatches, TrainingParallelism(dp=1), packing=payload.packing
+    )
 
 
 def _memory_features(microbatches: tuple[SequenceStats, ...]) -> tuple[float, float]:
@@ -919,7 +921,9 @@ class FsdpLatencyModel(_FsdpCellModel, TrainingLatencyModel):
         """
         entry = self._entry("forward", workload, parallelism)
         microbatches = self._microbatches(workload, parallelism)
-        features = latency_features(microbatches, TrainingParallelism(dp=parallelism.dp))
+        features = latency_features(
+            microbatches, TrainingParallelism(dp=parallelism.dp), packing=self.packing
+        )
         for name, value in (
             ("tokens", features.tokens),
             ("num_microbatches", features.slots),
@@ -936,7 +940,9 @@ class FsdpLatencyModel(_FsdpCellModel, TrainingLatencyModel):
         """Return (latency, extrapolation_notes) so the caller can record them."""
         entry = self._entry("latency", workload, parallelism)
         microbatches = self._microbatches(workload, parallelism)
-        features = latency_features(microbatches, TrainingParallelism(dp=parallelism.dp))
+        features = latency_features(
+            microbatches, TrainingParallelism(dp=parallelism.dp), packing=self.packing
+        )
         notes: list[str] = []
         for name, value in (
             ("tokens", features.tokens),
@@ -1165,6 +1171,7 @@ class FsdpTrainingCost(TrainingCostModel):
             "planner": MicrobatchPlanner(
                 BatchingMode(batching_mode),
                 max_tokens_per_rank=max_tokens_per_rank,
+                packed_layout=str(infer("packing")) == "thd",
             ),
             "extrapolate": extrapolate_set,
         }

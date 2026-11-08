@@ -81,9 +81,12 @@ class GdnContextKernelOp:
     slice_columns = _SLICE_COLUMNS
     axis_columns = ("total_tokens",)
     fits_floor = True
-    # `vllm::qwen_gdn_attention_core` is a splitting op, so a piecewise-captured prefill
-    # runs this eagerly and does pay FlashInfer's CUTLASS DSL marshaling.
-    graph_replayed = False
+    # Timed as a captured graph, like decode, because what the engine pays is the device
+    # work: the host-side marshaling a standalone eager call also pays is issued
+    # asynchronously and overlaps the iteration's own GPU work. Measured directly inside a
+    # live vLLM forward, the GDN kernels are a small share of a prefill step, while the
+    # standalone eager call is dispatch-bound at every shape this grid covers.
+    graph_replayed = True
 
     def sol(
         self,

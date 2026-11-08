@@ -1,7 +1,7 @@
 """The shared queue holds at most one entry per participant.
 
 This is what lets `_run_engine` treat a popped entry as live and go straight to
-committing it. Until `_invalidate_agent_proxy` started removing the entry it
+committing it. Until `_refresh_agent_proxy_entry` started removing the entry it
 supersedes, it was not true: the agent proxy could have a stale duplicate in the
 queue, and the loop carried a pop-time check that re-asked the component and
 skipped a mismatch. Deleting that check is only safe while this holds, and
@@ -175,18 +175,18 @@ class TestTheDeletedCheckWouldHaveCaughtThis:
         )
 
         agent_entry_counts: list[int] = []
-        real_invalidate = sim._invalidate_agent_proxy
+        real_refresh = sim._refresh_agent_proxy_entry
 
         def traced(queue):
-            real_invalidate(queue)
+            real_refresh(queue)
             agent_entry_counts.append(
                 sum(1 for _, kind, _ in queue if kind is ComponentKind.AGENT_PROXY)
             )
 
-        sim._invalidate_agent_proxy = traced
+        sim._refresh_agent_proxy_entry = traced
         sim.run()
 
-        assert agent_entry_counts, "no completion ever invalidated the proxy"
+        assert agent_entry_counts, "no completion ever refreshed the proxy"
         assert max(agent_entry_counts) <= 1, (
             f"a superseded agent entry was left in the queue: {agent_entry_counts}"
         )

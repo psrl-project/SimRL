@@ -8,15 +8,11 @@ from srl.cost.rollout import PSRLFitted
 
 def _psrl() -> PSRLFitted:
     return PSRLFitted(
-        prefill_attn_b=2.0e-4,
-        prefill_attn_k=3.0e-9,
-        prefill_other_floor=1.0e-3,
         prefill_other_b=5.0e-4,
+        prefill_attn_k=3.0e-9,
         prefill_other_k=2.0e-7,
-        decode_attn_b=1.0e-4,
-        decode_attn_k=4.0e-9,
-        decode_other_floor=2.0e-3,
         decode_other_b=6.0e-4,
+        decode_attn_k=4.0e-9,
         decode_other_k=1.0e-5,
     )
 
@@ -27,9 +23,8 @@ class _RecordingCost(PSRLFitted):
     def __init__(self) -> None:
         base = _psrl()
         super().__init__(**{name: getattr(base, name) for name in (
-            "prefill_attn_b", "prefill_attn_k", "prefill_other_floor",
-            "prefill_other_b", "prefill_other_k", "decode_attn_b", "decode_attn_k",
-            "decode_other_floor", "decode_other_b", "decode_other_k",
+            "prefill_other_b", "prefill_attn_k", "prefill_other_k",
+            "decode_other_b", "decode_attn_k", "decode_other_k",
         )})
         self.calls: list[str] = []
 

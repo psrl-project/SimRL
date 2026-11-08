@@ -50,18 +50,22 @@ def test_training_ops_are_never_graph_replayed() -> None:
             )
 
 
-def test_the_two_phases_of_a_split_family_disagree() -> None:
-    """Decode is captured FULL while prefill runs piecewise, so one table cannot serve both.
+def test_the_timing_mode_is_declared_per_op() -> None:
+    """Each op's mode follows how the engine executes it, not how its family splits.
 
-    This is the whole point of making the flag per-op rather than per-family: a change that
-    collapsed it to a family-level setting would silently pick one phase's answer for both.
+    Attention's two phases disagree: decode is captured FULL, prefill runs piecewise. GDN's
+    two phases agree, because what a prefill step pays for a GDN layer is its device work --
+    measured inside a live vLLM forward, the GDN kernels are a small share of the step, and
+    the host-side marshaling a standalone eager call also pays is issued asynchronously and
+    overlaps the step's own GPU work. Keeping the flag per-op is what lets those two answers
+    coexist instead of collapsing to one family-level choice.
     """
     from srl.cost.kernel.ops.base import op_for
 
     assert op_for("generation_attention").graph_replayed
     assert not op_for("context_attention").graph_replayed
     assert op_for("gdn_decode").graph_replayed
-    assert not op_for("gdn_context").graph_replayed
+    assert op_for("gdn_context").graph_replayed
 
 
 def test_torch_dtype_resolves_aliases() -> None:

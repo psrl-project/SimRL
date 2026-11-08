@@ -131,27 +131,19 @@ int RolloutCostModel::decode_saturated_steps(int n_d, double ctxsum, int k) {
 
 // --- PsrlCostModel ---
 
-PsrlCostModel::PsrlCostModel(double prefill_attn_b, double prefill_attn_k,
-                             double prefill_other_floor,
-                             double prefill_other_b, double prefill_other_k,
-                             double decode_attn_b, double decode_attn_k,
-                             double decode_other_floor, double decode_other_b,
-                             double decode_other_k, bool chunk_work_mode)
-    : prefill_attn_b_(prefill_attn_b),
+PsrlCostModel::PsrlCostModel(double prefill_other_b, double prefill_attn_k,
+                             double prefill_other_k, double decode_other_b,
+                             double decode_attn_k, double decode_other_k,
+                             bool chunk_work_mode)
+    : prefill_other_b_(prefill_other_b),
       prefill_attn_k_(prefill_attn_k),
-      prefill_other_floor_(prefill_other_floor),
-      prefill_other_b_(prefill_other_b),
       prefill_other_k_(prefill_other_k),
-      decode_attn_b_(decode_attn_b),
-      decode_attn_k_(decode_attn_k),
-      decode_other_floor_(decode_other_floor),
       decode_other_b_(decode_other_b),
+      decode_attn_k_(decode_attn_k),
       decode_other_k_(decode_other_k),
       chunk_work_mode_(chunk_work_mode) {
-  if (prefill_attn_b < 0 || prefill_attn_k < 0 || prefill_other_floor < 0 ||
-      prefill_other_b < 0 || prefill_other_k < 0 || decode_attn_b < 0 ||
-      decode_attn_k < 0 || decode_other_floor < 0 || decode_other_b < 0 ||
-      decode_other_k < 0) {
+  if (prefill_other_b < 0 || prefill_attn_k < 0 || prefill_other_k < 0 ||
+      decode_other_b < 0 || decode_attn_k < 0 || decode_other_k < 0) {
     throw std::invalid_argument("PSRL coefficients must be non-negative.");
   }
 }
@@ -162,30 +154,14 @@ double PsrlCostModel::predict(const std::string& phase, double n_tokens,
                               int /*prefill_reqs*/) {
   // Twice the causal chunk work equals sum_l2 when nothing is cached.
   double feature = chunk_work_mode_ && prefill_work > 0.0 ? 2.0 * prefill_work : sum_l2;
-  double latency;
-  if (phase == "prefill") {
-    double attention = prefill_attn_b_ + prefill_attn_k_ * feature;
-    double linear = prefill_other_b_ + prefill_other_k_ * n_tokens;
-    double other = std::max(prefill_other_floor_, linear);
-    latency = attention + other;
-  } else if (phase == "decode") {
-    double attention = decode_attn_b_ + decode_attn_k_ * ctxsum;
-    double linear = decode_other_b_ + decode_other_k_ * n_reqs;
-    double other = std::max(decode_other_floor_, linear);
-    latency = attention + other;
-  } else {
-    // Mixed step: prefill_attention + decode_attention + max(prefill_other,
-    // decode_other).
-    double prefill_attention = prefill_attn_b_ + prefill_attn_k_ * feature;
-    double prefill_linear =
-        prefill_other_b_ + prefill_other_k_ * n_tokens;
-    double prefill_other = std::max(prefill_other_floor_, prefill_linear);
-    double decode_attention = decode_attn_b_ + decode_attn_k_ * ctxsum;
-    double decode_linear =
-        decode_other_b_ + decode_other_k_ * n_reqs;
-    double decode_other = std::max(decode_other_floor_, decode_linear);
-    latency =
-        prefill_attention + decode_attention + std::max(prefill_other, decode_other);
+  double latency = 0.0;
+  if (phase == "prefill" || phase == "mixed") {
+    latency += prefill_other_b_ + prefill_other_k_ * n_tokens +
+               prefill_attn_k_ * feature;
+  }
+  if (phase == "decode" || phase == "mixed") {
+    latency += decode_other_b_ + decode_other_k_ * n_reqs +
+               decode_attn_k_ * ctxsum;
   }
   if (latency <= 0) {
     throw std::runtime_error(
@@ -196,36 +172,16 @@ double PsrlCostModel::predict(const std::string& phase, double n_tokens,
 
 std::tuple<double, double, double> PsrlCostModel::decode_coeffs(
     int n_d, double ctxsum) {
-  double other = std::max(decode_other_floor_,
-                          decode_other_b_ + decode_other_k_ * n_d);
-  double alpha = decode_attn_b_ + decode_attn_k_ * ctxsum + other;
+  double alpha = decode_other_b_ + decode_other_k_ * n_d + decode_attn_k_ * ctxsum;
   double beta = decode_attn_k_ * n_d;
   return {0.0, alpha, beta};
 }
 
-bool PsrlCostModel::saturated(double n_tokens, double t2, double ctxsum,
-                               int n_reqs) {
-  // Infer phase.
-  std::string phase;
-  if (t2 > 0 && ctxsum > 0) {
-    phase = "mixed";
-  } else if (t2 > 0) {
-    phase = "prefill";
-  } else {
-    phase = "decode";
-  }
-
-  if (phase == "prefill") {
-    return prefill_other_b_ + prefill_other_k_ * n_tokens >=
-           prefill_other_floor_;
-  }
-  if (phase == "decode") {
-    return decode_other_b_ + decode_other_k_ * n_reqs >= decode_other_floor_;
-  }
-  // Mixed.
-  return (prefill_other_b_ + prefill_other_k_ * n_tokens >=
-          prefill_other_floor_) &&
-         (decode_other_b_ + decode_other_k_ * n_reqs >= decode_other_floor_);
+bool PsrlCostModel::saturated(double /*n_tokens*/, double /*t2*/,
+                               double /*ctxsum*/, int /*n_reqs*/) {
+  // No `max`-clamped regime exists in this model: every step already prices
+  // its full additive cost, so there is nothing to distinguish.
+  return true;
 }
 
 // --- UnifiedRooflineCostModel ---

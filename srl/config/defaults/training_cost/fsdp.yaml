@@ -21,6 +21,8 @@ schedule: fsdp
 # How real trajectory lengths become microbatches. pad_to_max charges for pad tokens,
 # token_budget reproduces verl's dynamic batching, packed_no_pad charges only real
 # tokens. Measured spread between the extremes is 1.17x to 4.34x with the fill ratio.
+# Padding also follows `packing`: under `thd` the trainer concatenates the group into one
+# row, so every member is charged its true length whatever the mode.
 batching_mode: pad_to_max
 
 # Token budget per rank for the token_budget mode: the rank's *global* count, before

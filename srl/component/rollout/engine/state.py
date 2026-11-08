@@ -46,6 +46,13 @@ class StepStat:
     t: float = 0.0
     n_prefill_hit: int = 0
     n_prefill_computed: int = 0
+    dt_prefill: float = 0.0
+    """How much of `dt` this step's prefill accounted for.
+
+    The marginal cost of the prefill: the same step priced with its prefill
+    arguments zeroed, subtracted from the real price. Zero for a decode segment,
+    which has no prefill to attribute. `dt - dt_prefill` is the decode side.
+    """
 
     def __post_init__(self) -> None:
         if self.saturated and self.saturated_steps == 0:

@@ -75,7 +75,7 @@ Then `_run_engine` returns, and `run()` stages work and takes the next batch if 
 
 Step 1 is an invalidation and step 2 is bookkeeping for the loop leaving. A publish changes no tool
 call's return time, and the proxy stores absolute times, so there is nothing to recompute. That is
-why the branch does not call `_invalidate_agent_proxy`, the refresh the loop makes after each
+why the branch does not call `_refresh_agent_proxy_entry`, the refresh the loop makes after each
 completion, which may have parked a trajectory. `rollback` only clears the proxy's pointer, and it
 is called because the queue that could decide that pointer is discarded when `_run_engine` returns.
 A component should not report an outstanding event once nothing can decide it.

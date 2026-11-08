@@ -245,7 +245,17 @@ end-to-end baseline, are in {doc}`/reference/limitations`.
   disappears. The excess is a fixed absolute amount, largest as a share of a small-batch step.
 - **Overlap.** Collectives are timed in isolation, so compute/communication overlap is not
   represented. The sign of the residual is the diagnostic to read.
-- **Hybrid models.** Gated-delta-net layers carry a much larger per-call floor than softmax
-  attention, and charging it once per layer overstates prefill, whose real step runs the layers
-  back to back on one stream. Decode, which is the dominant share of engine time, is the phase this
-  model gets right.
+- **Hybrid models.** A gated-delta-net layer is priced from its device time in both phases. The
+  kernel is dispatched through FlashInfer's CUTLASS DSL, which re-marshals every tensor argument
+  in Python, so a standalone eager call is dispatch-bound at every shape the grid covers; inside
+  a real forward that host work is issued asynchronously and overlaps the step's GPU work, and a
+  replay-timed row is what the step pays. Softmax attention keeps event timing for prefill
+  because its context kernel is device-bound at the shapes that matter.
+- **Tensor-parallel collectives.** A collective table is timed in a tight loop, so both ranks
+  stay in lockstep; an engine step also fuses an RMSNorm into one of the two reductions. The
+  result matches at small messages and under-prices the large ones: measured on Qwen3.5-4B TP=2,
+  the model charges 1.3/3.9/12.0 ms against a real 1.2/4.2/15.4 ms at 512/2048/8192-token
+  prefills. See {doc}`/reference/limitations`.
+- **GPU time, not wall clock.** The sum reproduces the engine's kernel time to within a few
+  percent but not its iteration: the engine adds about 6 ms per step of CPU scheduling and
+  collective waiting. That is the residual to read when a small prefill is under-predicted.

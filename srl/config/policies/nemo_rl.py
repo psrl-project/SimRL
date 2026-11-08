@@ -47,10 +47,13 @@ class NeMoRLPolicyConfig:
         group_size: int = 1,
         n_instances: int = 1,
     ) -> int:
-        # Matches NeMoRLPolicy.admit_quota's three gates exactly: the two
-        # pool caps, and the dispatch-lookahead gate (gate_window*batch_size
-        # groups ahead of train_version at most). None free on an individual
-        # completion, only on take_batch, so staging beyond the tightest of
-        # the three is a permanent router surplus.
+        # `windowed` never gates on the trainer version, so its ingress is
+        # bounded by the buffer alone. The other three admit `gate_window`
+        # lookahead batches plus the live batch, which is the same W+1 the
+        # policy's dispatch cursor allows. Matching the policy exactly keeps
+        # the router from holding a permanent surplus (or from starving the
+        # extra live batch the gate would admit).
+        if self.sampler == "windowed":
+            return min(self.max_inflight_prompts, self.max_buffered_rollouts)
         gate_window = self.max_lookahead_versions if self.sampler == "in_order" else self.max_staleness_versions
-        return min(self.max_inflight_prompts, self.max_buffered_rollouts, gate_window * batch_size)
+        return min(self.max_inflight_prompts, self.max_buffered_rollouts, (gate_window + 1) * batch_size)

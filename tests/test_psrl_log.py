@@ -370,16 +370,22 @@ class TestAgenticWorkloadTraceExtraction:
         assert group.prompt_len == 50
         assert {t.first_gen_len for t in group.trajectories} == {10, 20}
 
-    def test_a_turn_boundary_crossing_the_context_limit_floors_at_zero(self, tmp_path):
+    def test_a_turn_boundary_crossing_the_context_limit_floors_and_absorbs(self, tmp_path):
         """A later route's prompt_tokens can come back *smaller* than the prior
         pop's total once the engine truncates context near its length limit.
-        The naive gap would be negative; both fields floor at 0 instead."""
+        The naive gap would be negative; `tool_tokens` floors at 0, and the
+        deficit is paid for by shrinking the most recent prior turn's
+        generation (here, since the deficit occurs at the very first
+        boundary, `first_gen_len` -- the only thing built so far) rather than
+        silently discarded, so the reconstructed total still lands exactly on
+        the next real observed prompt_tokens (55)."""
         log_dir = tmp_path / "log"
         log_dir.mkdir()
         lines = [
             _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
             _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
-            # Honest next prompt would be >= 60; the engine truncated it to 55.
+            # Honest next prompt would be 60 (50+10); the engine truncated it to 55,
+            # a deficit of 5.
             _route("2026-01-01 00:00:02", rid=1, pid=100, prompt_tokens=55),
             _pop("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=55, response_tokens=7),
         ]
@@ -388,8 +394,91 @@ class TestAgenticWorkloadTraceExtraction:
         out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=1)
         [group] = read_agentic_trace(out)
         [traj] = group.trajectories
+        # first_gen_len absorbed the 5-token deficit: 10 - 5 = 5.
+        assert traj.first_gen_len == 5
         assert traj.turns[0].tool_tokens == 0
         assert traj.turns[0].next_gen_len == 7
+        # The reconstructed total at this checkpoint matches the real observed
+        # prompt_tokens (55) exactly: prompt(50) + first_gen_len(5) + tool_tokens(0).
+        assert group.prompt_len + traj.first_gen_len + traj.turns[0].tool_tokens == 55
+
+    def test_a_deficit_is_absorbed_from_the_most_recent_prior_turn_first(self, tmp_path):
+        """With turns already built, the deficit comes out of the most recent
+        turn's `next_gen_len` before touching `first_gen_len`, so a
+        truncation late in a trajectory does not retroactively shrink its
+        opening turn."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+            _route("2026-01-01 00:00:02", rid=1, pid=100, prompt_tokens=60),
+            _pop("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=60, response_tokens=20),
+            # Honest next prompt would be 80 (60+20); truncated to 70, a
+            # deficit of 10 -- comes out of turns[0].next_gen_len (20), not
+            # first_gen_len (10).
+            _route("2026-01-01 00:00:04", rid=1, pid=100, prompt_tokens=70),
+            _pop("2026-01-01 00:00:05", rid=1, pid=100, prompt_tokens=70, response_tokens=4),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=1)
+        [group] = read_agentic_trace(out)
+        [traj] = group.trajectories
+        assert traj.first_gen_len == 10  # untouched
+        assert traj.turns[0].next_gen_len == 10  # 20 - 10 deficit
+        assert traj.turns[1].tool_tokens == 0
+        assert traj.turns[1].next_gen_len == 4
+        # Reconstructed total (prompt + first_gen_len + every turn's
+        # tool_tokens and next_gen_len) lands exactly on the real final
+        # checkpoint: the last route's prompt_tokens (70) plus the trajectory's
+        # own last generation (4) == 50+10+0+10+0+4 == 74.
+        total = group.prompt_len + traj.first_gen_len
+        for turn in traj.turns:
+            total += turn.tool_tokens + turn.next_gen_len
+        assert total == 74
+
+    def test_a_forked_route_and_its_pop_are_discarded_not_spliced_in(self, tmp_path):
+        """SMG can fork a trajectory on a reasoning-replay miss: two routes
+        race for the same turn, both complete, and `thinking_template=
+        longest_traj` keeps one logically -- but route_trace.log still has
+        both route/pop pairs under the same request_id. Pattern reproduced
+        from a real trajectory (rid=72) in the run this extractor was
+        rewritten against: the second route (2622) and its pop (2622, 71)
+        must both be discarded, not treated as a genuine next turn."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=100, prompt_tokens=1849),
+            _pop("2026-01-01 00:00:01", rid=1, pid=100, prompt_tokens=1849, response_tokens=204),
+            # Two routes race for turn 2; only the first (2406) is accepted.
+            _route("2026-01-01 00:00:02", rid=1, pid=100, prompt_tokens=2406),
+            _route("2026-01-01 00:00:02", rid=1, pid=100, prompt_tokens=2622),
+            # Both branches complete. The accepted pop (2406) matches the
+            # accepted route exactly; the forked pop (2622) does not match
+            # anything pending and must be discarded.
+            _pop("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=2406, response_tokens=86),
+            _pop("2026-01-01 00:00:03", rid=1, pid=100, prompt_tokens=2622, response_tokens=71),
+            _route("2026-01-01 00:00:04", rid=1, pid=100, prompt_tokens=2492),
+            _pop("2026-01-01 00:00:05", rid=1, pid=100, prompt_tokens=2492, response_tokens=10),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = extract_agentic_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=1)
+        [group] = read_agentic_trace(out)
+        [traj] = group.trajectories
+        assert traj.first_gen_len == 204
+        # Exactly two turns: the forked (2622, 71) pair contributes nothing.
+        assert len(traj.turns) == 2
+        assert traj.turns[0].tool_tokens == 2406 - (1849 + 204)  # == 353
+        assert traj.turns[0].next_gen_len == 86
+        assert traj.turns[1].tool_tokens == 2492 - (2406 + 86)  # == 0
+        assert traj.turns[1].next_gen_len == 10
+        # The forked pop's 71 response tokens never enter the reconstruction.
+        total = group.prompt_len + traj.first_gen_len
+        for turn in traj.turns:
+            total += turn.tool_tokens + turn.next_gen_len
+        assert total == 2492 + 10
 
     def test_a_non_completed_pop_is_not_a_turn_boundary(self, tmp_path):
         """Mirrors extract_workload_trace's own filter: an engine-level

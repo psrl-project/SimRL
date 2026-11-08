@@ -177,6 +177,40 @@ def test_payload_from_iteration_prefill_and_chunked_sum_l2():
     assert uneven.sum_l2 == 1 * 86**2 + 2 * 85**2
 
 
+def test_payload_from_iteration_prefilled_prices_only_the_miss_suffix():
+    """A warm chunk's `prefill_work` reflects the cached prefix, not the whole prompt."""
+    cold = payload_from_iteration(
+        _IterationDetail(0, 1, 512, 0, 0, 1.0),
+        input_len=512,
+        decode_ordinal=0,
+        batch_step_index=0,
+    )
+    assert cold is not None
+    assert cold.prefill_work == 512**2 / 2  # chunk * (0 + chunk / 2)
+
+    warm = payload_from_iteration(
+        _IterationDetail(0, 1, 512, 0, 0, 1.0),
+        input_len=33280,  # the full prompt: a 32,768-token cached prefix + this chunk
+        decode_ordinal=0,
+        batch_step_index=0,
+        prefilled=32768.0,
+    )
+    assert warm is not None
+    assert warm.prefill_work == 512 * (32768.0 + 512 / 2)
+    # sum_l2 is unaffected by the cache hit: it is purely a function of the chunk.
+    assert warm.sum_l2 == cold.sum_l2
+    # The warm chunk's attention cost is dominated by the cached prefix it
+    # attends over, so it is far larger than the cold chunk's self-attention.
+    assert warm.prefill_work > cold.prefill_work
+
+
+def test_prefilled_is_recovered_from_the_combo_path():
+    from srl.profiler.adapters.vllm.collect import _prefilled
+
+    assert _prefilled("SERVE--x/BENCH--prefix-repetition-prefix-len=16384-y") == 16384.0
+    assert _prefilled("SERVE--x/BENCH--random-input-len=1024-y") == 0.0
+
+
 def test_trusted_iterations_truncates_the_run_at_preemption_recompute():
     details = [
         _IterationDetail(0, 2, 2048, 0, 0, 40.0),

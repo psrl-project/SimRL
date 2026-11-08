@@ -13,15 +13,11 @@ _STEPS = (0, 1, 7, 256, 1024, 4096)
 
 def _psrl() -> PSRLFitted:
     return PSRLFitted(
-        prefill_attn_b=2.0e-4,
-        prefill_attn_k=3.0e-9,
-        prefill_other_floor=1.0e-3,
         prefill_other_b=5.0e-4,
+        prefill_attn_k=3.0e-9,
         prefill_other_k=2.0e-7,
-        decode_attn_b=1.0e-4,
-        decode_attn_k=4.0e-9,
-        decode_other_floor=2.0e-3,
         decode_other_b=6.0e-4,
+        decode_attn_k=4.0e-9,
         decode_other_k=1.0e-5,
     )
 

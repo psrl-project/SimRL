@@ -101,15 +101,11 @@ class TestNativeFittedModelsPriceTheWorkFeature:
     """The native PSRL and roofline mirrors must apply the same prefill feature."""
 
     _PSRL = dict(
-        prefill_attn_b=0.001,
-        prefill_attn_k=2e-10,
-        prefill_other_floor=0.01,
         prefill_other_b=0.002,
+        prefill_attn_k=2e-10,
         prefill_other_k=1e-7,
-        decode_attn_b=0.001,
-        decode_attn_k=1e-10,
-        decode_other_floor=0.01,
         decode_other_b=0.001,
+        decode_attn_k=1e-10,
         decode_other_k=1e-7,
     )
     _ROOFLINE = dict(F=0.01, W=0.002, G=1e-6, A_p=2e-6, A_d=1e-7)

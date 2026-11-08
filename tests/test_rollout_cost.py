@@ -45,7 +45,7 @@ def _synthetic_records(model) -> list[ProfileRecord]:
     model_descriptor, hardware, software = _descriptors()
     parallelism = Parallelism()
     records: list[ProfileRecord] = []
-    for phase in ("prefill", "decode"):
+    for phase in ("prefill", "decode", "mixed"):
         for repeat in range(4):
             for request_count in (1, 2, 4, 8, 16, 32):
                 for length in (128, 256, 512, 1024):
@@ -54,11 +54,19 @@ def _synthetic_records(model) -> list[ProfileRecord]:
                         sum_l2 = request_count * length**2
                         ctxsum = 0
                         input_tokens = n_tokens
-                    else:
+                    elif phase == "decode":
                         n_tokens = request_count
                         sum_l2 = 0
                         ctxsum = request_count * length
                         input_tokens = 0
+                    else:
+                        # One extra prefilling request of `length` tokens
+                        # alongside the same decoding batch, so n_tokens and
+                        # request_count separate as a true mixed step would.
+                        n_tokens = request_count + length
+                        sum_l2 = length**2
+                        ctxsum = request_count * length
+                        input_tokens = length
                     workload = RolloutWorkload(
                         phase=phase,
                         n_tokens=n_tokens,
@@ -70,7 +78,7 @@ def _synthetic_records(model) -> list[ProfileRecord]:
                         phase=phase,
                         request_count=request_count,
                         input_tokens=input_tokens,
-                        output_tokens=request_count,
+                        output_tokens=n_tokens - input_tokens,
                         n_tokens=n_tokens,
                         sum_l=float(request_count * length),
                         sum_l2=float(sum_l2),
@@ -132,15 +140,11 @@ def test_zero_validation_fraction_uses_every_sample_for_training():
 
 def test_psrl_phase_fit_and_closed_form():
     source = PSRLFitted(
-        prefill_attn_b=0.0002,
-        prefill_attn_k=2e-9,
-        prefill_other_floor=0.001,
         prefill_other_b=0.0002,
+        prefill_attn_k=2e-9,
         prefill_other_k=3e-7,
-        decode_attn_b=0.0003,
-        decode_attn_k=4e-9,
-        decode_other_floor=0.0012,
         decode_other_b=0.0001,
+        decode_attn_k=4e-9,
         decode_other_k=2e-5,
     )
     artifact = PSRLFitted.fit(_synthetic_records(source))
@@ -195,15 +199,11 @@ def test_distserve_fit_records_canonical_identifiability():
         ),
         (
             PSRLFitted(
-                prefill_attn_b=0.0002,
-                prefill_attn_k=2e-9,
-                prefill_other_floor=0.001,
                 prefill_other_b=0.0002,
+                prefill_attn_k=2e-9,
                 prefill_other_k=3e-7,
-                decode_attn_b=0.0003,
-                decode_attn_k=4e-9,
-                decode_other_floor=0.0012,
                 decode_other_b=0.0001,
+                decode_attn_k=4e-9,
                 decode_other_k=2e-5,
             ),
             PSRLFitted.fit,

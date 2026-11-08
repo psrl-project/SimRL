@@ -33,11 +33,17 @@ microbatch count the slot column is constant and collinear with the intercept, s
 microbatch counts are needed alongside at least three sequence lengths.
 
 The quadratic term is present for the same reason as in the Megatron model: the same code path
-serves short- and long-sequence regimes, and the term must be $\sum_i s_i^2$ because attention
-does not cross a packed sequence boundary. Under BSHD with a micro-batch size of one every
-microbatch holds one sequence and the two token columns are collinear. That is a property of the
-sweep, not of the model, and the THD hint in {doc}`/pipeline/profiling/methodology` applies to FSDP as
-well.
+serves short- and long-sequence regimes. Its unit is the *row* the model body is handed, not a
+single sequence: BSHD gives every sequence its own row, while THD packs a microbatch into one
+packed row and the recurrent layers read that row as one sequence. So the term is
+$\sum_{\text{rows}} (\text{row length})^2$, which is $\sum_i s_i^2$ under BSHD and
+$(\sum_i s_i)^2$ per microbatch under THD. The profiling grid pins this: a 2 x 8192 row and a
+4 x 4096 row have the same packed length and measure within 2%, while a per-sequence rule would
+predict a factor of two between them.
+
+Under BSHD with a micro-batch size of one every microbatch holds one sequence and the linear and
+quadratic token columns are collinear. That is a property of the sweep, not of the model, and the
+THD hint in {doc}`/pipeline/profiling/methodology` applies to FSDP as well.
 
 DP communication is not modelled. The planner distributes trajectory lengths across DP ranks and
 evaluates the critical rank, and the coefficients describe that rank's work with the collective
@@ -160,6 +166,13 @@ In `token_budget` the count is `min(len(lengths), ceil(total / budget))` and `mi
 deliberately ignored: verl reads it only on the static path (`use_dynamic_bsz=False`), so using it
 here would invent microbatches the engine never runs. The budget is a target, not a guarantee. One
 sequence longer than the budget yields one oversized microbatch, as it does in verl.
+
+Whether a group is padded follows the *layout*, not only the mode. Under `packing: thd` the
+trainer runs `use_remove_padding=True`: the group is concatenated into one row, so every member is
+charged its true length and a five-sequence group of 32k sequences costs 160k tokens, not five
+times the longest. Under `packing: bshd` the microbatch is a dense `[batch, max_len]` tensor and
+the same group is charged the padded maximum. The packed plan is what a deployment actually runs;
+charging the padded shape instead inflated a measured step by about 20% on the SWE-gym workload.
 
 With Ulysses, `parallelism.dp` is the mesh **world size**, and the world is
 `(dp // sp) x sp`: verl builds a `(dp, sp)` mesh and its `get_data_parallel_size()` returns

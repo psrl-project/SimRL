@@ -65,7 +65,7 @@ environment:
 search_space:
   world_size: 8
   shard_sizes: [8]
-  num_microbatches: [1, 3]
+  num_microbatches: [1, 2, 4]
   n_seqs_per_rank: [4, 6]
   sequence_lengths: [4096, 8192]
   # The deployment's degree; 1 is already fitted by the fla sweep.

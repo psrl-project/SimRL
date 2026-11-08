@@ -81,23 +81,45 @@ a known answer, not a fitted model.
 
 ## PSRL fitted (`psrl`)
 
-PSRL separates each phase into an attention term and a non-attention term and fits the phases
-independently:
+PSRL fits two additive components, each from its own phase's rows alone, and sums them for a
+mixed step:
 
 ```text
-prefill = (p_attn_b + p_attn_k * sum_l2) + max(p_other_floor, p_other_b + p_other_k * n_tokens)
-decode  = (d_attn_b + d_attn_k * ctxsum) + max(d_other_floor, d_other_b + d_other_k * requests)
+prefill_component = prefill_other_b + prefill_other_k * n_tokens + prefill_attn_k * sum_l2
+decode_component   = decode_other_b  + decode_other_k  * requests + decode_attn_k  * ctxsum
+
+step = prefill_component  [phase in {prefill, mixed}]
+     + decode_component   [phase in {decode, mixed}]
 ```
 
-For a mixed step the two attention terms are summed and the non-attention term takes the
-**maximum** of the two phases' contributions, since one scheduler iteration runs once. Decode's
-non-attention feature is the request count rather than the token count, because decode throughput
-is limited by the number of KV-cache lookups.
+A pure prefill or pure decode step reduces to exactly its own component (the other is omitted,
+not zeroed by a feature that happens to be zero). A mixed step pays for **both**: one forward
+pass performs the prefilling chunk's GEMM/attention work and the decoding batch's
+sampler/attention work in the same iteration, so the two costs add rather than one overriding
+the other.
+
+An earlier version combined a mixed step as `prefill_attention + decode_attention +
+max(prefill_other, decode_other)`, where each phase's non-attention term was itself
+`max(floor, linear)`. That nested `max` let the minority phase's floor (prefill has dozens of
+profiled rows against decode's tens of thousands) override a well-measured decode floor whenever
+it happened to be larger, which is exactly the shape a short, cache-hit-heavy mixed step takes.
+A single 5-parameter formula pooled across all three phases was tried next and rejected: at a
+fixed token count, the quadratic prefill-attention feature varies by orders of magnitude with
+request count (balanced chunk packing makes `sum_l2 ~ n_tokens^2 / requests`), while measured
+latency barely moves, so one coefficient fit jointly across phases with that different request
+spread is numerically unstable. Fitting each phase alone and summing is well-conditioned on both
+sides; decode's fitted intercept lands within a couple of percent of the real engine's own
+measured single-request inter-token latency.
+
+Decode's non-attention feature is the request count rather than the token count, because decode
+throughput is limited by the number of KV-cache lookups, and the two are degenerate on pure
+decode rows (`n_tokens == request_count`) anyway.
 
 The fit needs at least five prefill and five decode observations per topology and raises
-otherwise. Mixed observations are not fitted directly: they are scored by the mixed rule above.
-Each entry records the prefill and decode design ranks separately, and its `train_metrics` rank
-is the smaller of the two.
+otherwise. Mixed observations are scored against the summed prediction but do not enter either
+phase's own regression. Each entry records the prefill and decode design ranks separately, and
+its `train_metrics` rank is the smaller of the two, plus a `per_phase_mre_percent` diagnostic so
+a thin or noisy phase (prefill routinely has the fewest rows) is visible without re-deriving it.
 
 `psrl` has no `artifact_path` default. It must be fitted before use, and
 `build_rollout_cost` raises if the path is missing.
@@ -163,17 +185,17 @@ The coefficients per model:
 |---|---|---|---|
 | `roofline` | `F` | `W + G*n_d + A_d*ctxsum` | `A_d*n_d` |
 | `distserve` | `F` | `W + G*n_d + A_d*ctxsum` | `A_d*n_d` |
-| `psrl` | `0` | `d_attn_b + d_attn_k*ctxsum + max(d_other_floor, d_other_b + d_other_k*n_d)` | `d_attn_k*n_d` |
+| `psrl` | `0` | `decode_other_b + decode_other_k*n_d + decode_attn_k*ctxsum` | `decode_attn_k*n_d` |
 | `composed` | `0` | step cost at the segment start | secant slope over one stride |
 
-PSRL returns `F = 0` because its floor is already inside the non-attention term. Returning both
-would count it twice.
+PSRL returns `F = 0` because it has no `max`-clamped floor at all: `decode_other_b` is already a
+plain additive intercept, not a regime switch.
 
 `saturated(n_tokens, sum_l2, ctxsum, n_reqs)` reports whether the step's non-floor branch is
 active. For the roofline and DistServe it compares the raw linear expression against `F`. PSRL
-compares the non-attention branch against its per-phase floor, and for a mixed step requires both
-phases to be saturated. The simulator reads it to know whether a step is above the low-load
-regime.
+has no `max` anywhere in its formula, so every step already prices its full predicted cost; it
+returns `True` unconditionally rather than distinguishing a regime that does not exist in this
+model.
 
 `ComposedRollout` does not use `advance.py`, because a kernel sum is not `max(F, alpha + beta*k)`.
 Its `decode_coeffs` returns a floor of zero and a secant slope, which keeps the interface usable.

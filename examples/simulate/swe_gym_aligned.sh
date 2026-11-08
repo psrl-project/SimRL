@@ -14,26 +14,120 @@
 # token budget. The log directory holds only FIVE complete training steps: a
 # sixth begins and the run was killed inside it, so N_VERSIONS=5.
 #
-# AGREEMENT (2026-11-05, after five simulator corrections: KV capacity, container
-# pool, training token accounting, GDN kernel backend, packing). Five versions,
-# 16 groups of 16:
-#   span        16472 s vs 19171 s   (-14.1%)
-#   train/step   2224.2 s vs 1883.9 s (+18.1%)
-#   recompute/st  631.9 s vs  202.6 s (+211.9%)
-#   peak running     21 vs 16        (+31.2%)
-#   mean running      7.9 vs 8.9     (-11.7%, busy samples)
-#   peak KV        0.101 vs 0.095    (+6.4%)
-#   mean KV busy   0.031 vs 0.040    (-22.2%)
-#   idle fraction  0.348 vs 0.520
-# The occupancy half matches: the real run is 16 episodes per instance at a
-# 9.5%-full KV cache, and so is this one. The training step is now within 18%.
-# The span is not yet a clean verdict for two reasons: the recompute model
-# overpredicts 3.1x (see below), and the real run spends 5,534 s in validation
-# (2,561.8 s before training and 2,972.4 s after step 5, from
-# MainRayTrainer.log), which this script does not simulate at all. The two
-# errors partially cancel, which is why the span looks closer than either half.
+# AGREEMENT (2026-11-08, after eleven simulator corrections: KV capacity,
+# container pool, training token accounting, GDN kernel backend, packing,
+# recompute, the quadratic term's unit, the profiling harness's loss path plus
+# the planner's packed layout, the instance clock skipping unexecuted work, the
+# rollout cost model's mixed-step pricing, and the agentic trace extraction's
+# two turn-reconstruction bugs). Five versions, 16 groups of 16.
 #
-# Five corrections produced this. The first was a capacity bug: the KV probe
+# METHODOLOGY NOTE, read before trusting any number below: every occupancy
+# figure must state (a) the exact time window and (b) whether it is
+# time-weighted over the WHOLE window (including idle) or a conditional mean
+# over only the samples where num_running_reqs > 0. A 2026-11-07 comparison
+# mixed these without saying so and reported a false "-62.6%" occupancy
+# collapse; see the project memory for that correction. The real window below
+# is `MainRayTrainer.log`'s outer SWITCH-to-trainer-mode/SWITCH-to-rollout-mode
+# bracket: 2026-10-21 10:24:45.496 UTC to 13:46:54.975 UTC (12,129.5 s),
+# computed from `stats_r{0..3}_dp0.jsonl` restricted to that window.
+#   span        10769 s vs 19171 s   (-43.8%; real window above is 12,129.5 s
+#                                      train-only, excluding validation: -11.2%)
+#   train/step   1831.9 s vs 1883.9 s (-2.8%)
+#   recompute/st  166.6 s vs  202.6 s (-17.8%)
+#   mixed step     64.4 ms (measured against a real production row within 8%)
+#   busy fraction (time-weighted)     40.4% vs 43.8%        (-7.7%)
+#   mean running, time-weighted incl. idle   2.39 vs 5.00   (-52.2%)
+#   mean running, busy-samples-only          6.15 vs 11.50  (-46.6%)
+#   mean KV,      time-weighted incl. idle   0.0101 vs 0.0224 (-55.1%)
+#   mean KV,      busy-samples-only          0.0250 vs 0.0511 (-51.2%)
+#   peak KV        0.084 vs 0.091    (-8.0%)
+# The training step and the mixed-step rollout price remain well aligned (see
+# the project memory for the direct real-data validation of the latter). The
+# occupancy numbers above are WORSE than the previous entry's -29%/-38% --
+# this is the expected, diagnosed consequence of fixing a real bug in the
+# agentic trace extraction (`srl/telemetry/psrl_log.py`), not a regression.
+# Two concrete extraction bugs were found and fixed, both verified against
+# `route_trace.log` ground truth to a near-exact match (the reconstructed
+# per-trajectory token total now lands within 0.6% of real at the median and
+# EXACTLY on real's observed hard ceiling of 32,048 tokens at p90 and max,
+# versus 41,524/62,418 before): (1) a negative context-delta boundary (the
+# engine silently truncating a prompt near its length limit) was floored to 0
+# without giving the dropped tokens back to the running reconstruction, which
+# drifted upward over a trajectory's ~35 turns and tripped the simulator's own
+# budget clip early; (2) SMG's reasoning-replay forking
+# (`thinking_template=longest_traj`) logs more than one route/pop pair under
+# the same request_id when it runs concurrent branches before keeping the most
+# informative one, and the old pairing logic spliced an orphaned fork's pop
+# into the kept chain as a spurious extra turn instead of discarding it.
+# Fixing both means this script's trace is now measurably more accurate for
+# what trains -- but accurate reconstruction also means a LIGHTER workload per
+# trajectory (median 23 real turns, not the 34-35 the old, bug-inflated count
+# implied), so the same training throughput now needs less simulated engine
+# occupancy to sustain it, widening the occupancy gap rather than closing it.
+#
+# That widening pointed at the real remaining cause, which is now quantified
+# for the first time: SMG's discarded fork branches are REAL engine compute
+# (both branches are actually generated on real vLLM engines before one is
+# discarded), and this simulator only ever replays the kept, logical
+# trajectory. Measured directly from route_trace.log with fork-aware matching:
+# of all real generation tokens in the 5-step window, 11,033,308 are kept
+# (trained on) and 4,715,803 (29.9%) are discarded fork output -- a ratio that
+# holds at 29.3% across the entire run, not just this window, so it is a
+# stable property of the deployment, not a windowing artifact. This simulator
+# currently has no concept of "real engine work that occupies a slot but is
+# never consumed," which is the single largest unmodeled contributor to the
+# occupancy gap above. Implementing it is scoped as a deliberate follow-up
+# (a genuine new workload-model feature, not a quick patch) rather than
+# attempted in the same session that found it. See
+# `psrl-route-trace-extraction-had-two-bugs-plus-an-unmodeled-fork-discard` in
+# the project memory for the full investigation, the exact fix, and the data
+# this follow-up needs.
+#
+# KERNEL-COMPOSED ROLLOUT (2026-11-08). `ROLLOUT_MODEL=composed` replaces the
+# end-to-end psrl fit with a sum of measured kernel tables, so no rollout refit
+# is needed per model or GPU. It now works for this hybrid architecture:
+#   KERNEL_ROOT=outputs/profile/qwen35_4b/kernel_tp2/kernel GPU=h20 \
+#     ROLLOUT_MODEL=composed bash examples/simulate/swe_gym_aligned.sh
+# Tables come from `examples/profile/kernel/profile_qwen35_4b.sh` (TP=2, the
+# deployment's generation degree). Against the fitted-psrl run on this same
+# trace it reproduces every aggregate within a few percent: span 10,726 vs
+# 10,769 s, busy 37.5% vs 40.4%, mean running (time-weighted) 2.08 vs 2.39,
+# peak KV 0.087 vs 0.093, train and recompute identical (the training model is
+# untouched).
+# What the composed sum predicts is the engine's GPU time, and it does so to
+# within 4%: model 19.9 / 64.4 / 254.2 ms against a real TP2 vLLM engine's
+# measured kernel totals of 20.75 / 66.93 / 264.98 ms at 512 / 2048 / 8192
+# tokens (no prefix, known prompt length). Per term at 512/2048/8192 the model
+# gives GEMM 15.2/55.5/215.0 vs 14.9/55.2/213.8, GDN 2.9/3.7/10.5 vs
+# 2.75/3.29/9.84 (device-timed in both phases, see below), attention
+# 0.6/1.4/16.7 vs 0.4/1.3/16.1.
+# The engine's own iteration is longer than its GPU time by about 6 ms per
+# step (CPU scheduling plus the collective's wait for the slower rank), so
+# model-vs-iteration is 0.75/0.88/0.94 at 512/2048/8192 -- a non-GPU term this
+# model has never represented, and the largest relative gap for the small
+# resumed prefills an agentic turn produces. Elementwise and conv are also not
+# summed, deliberately: the engine fuses them, so charging the per-op table
+# would double count.
+# The GDN layers, which blocked hybrid kernel pricing, are priced from device
+# time in both phases: inside a live forward GDN costs 2.74/3.27/9.81 ms,
+# matching the model. Timing that op in isolation instead records its ~500 us
+# host-side marshaling, which the engine overlaps with the step's GPU work.
+#
+# On 260,407 real production iterations (the psrl probe's own scheduler log,
+# 4 TP2 instances, real SWE-gym traffic) the composed model is at least as
+# accurate as the end-to-end psrl fit, and clearly better on the phases that
+# matter for agentic turns. Same workload reconstruction on both sides, decode
+# context depth assumed 8000 tokens/request:
+#   decode   composed MRE  9.4% (median ratio 0.93)  vs fit 10.9% (1.08)
+#   mixed    composed MRE 23.9% (0.75)              vs fit 50.0% (1.18)
+#   prefill  composed MRE 38.6% (0.60)              vs fit 35.6% (0.97)
+# At an assumed depth of 16000 composed decode stays at 12.4% while the fit
+# degrades to 28.1%, so the kernel sum is the more robust of the two. The
+# prefill column is pessimistic for both: the probe records computed chunk
+# tokens but not the KV prefix each resumed turn actually attends over, so the
+# attention term is understated on both sides.
+#
+# Six corrections produced this. The first was a capacity bug: the KV probe
 # measured 8,166 blocks of the engine's own 528-token page (a hybrid model pads
 # its mamba pages to the attention page), and the simulator applied that count
 # to its configured 16-token page, a 33x under-sized cache. The old run's KV
@@ -81,21 +175,69 @@
 # packed 64.9 s -- 2.41x on the backbone; the profiler's whole step is 1.72x
 # because the head and FSDP plumbing dilute it. `packing` is a discrete cell
 # selector (`thd` | `bshd`), default `thd` because that is what verl runs; the
-# thd cell was profiled in 8 candidates. Train/step went 1,092 -> 2,224 s
-# against the real 1,884 s, i.e. +18.1% instead of -42.0%.
+# thd cell was profiled in 8 candidates. Train/step went 1,092 -> 2,260 s.
 #
-# What is left is not the backbone any more. The run's progress bars show 27-30
-# microbatches per rank at 61-67 s each and a forward-only pass at 6.7 s per
-# microbatch. The trainer's fused-CE head was measured at 2.5x the profiler's HF
-# head, but that is +0.3 s per 8k tokens (~2% of a step), so the head is not the
-# gap. The profiler's varlen pack is ~1.1x the real trainer's, which is the
-# +18%. The larger modeling error now is `recompute_cost=training_forward`: it
-# prices the log-prob pass as 1/4 of the training step by FLOP ratio, but this
-# backend's backward is far more expensive than that ratio assumes -- the run
-# measures the forward at 0.107 of the actor step (203 s vs 1,884 s), so the
-# model returns 632 s. Calibrating it needs a measured forward-only component in
-# the FSDP profile, not another kernel axis. A simulated episode still takes
-# 319 s at the median (admit to completion) against 181 s in the real trace.
+# The sixth was the recompute cost. `training_forward` prices the log-prob pass
+# as 1/4 of the training step by FLOP ratio, but this backend's backward is far
+# more expensive than that ratio assumes: the run measures the forward at 0.107
+# of the actor step (202.6 s vs 1,883.9 s), so the old model returned 632 s.
+# The FSDP launcher now times a no-grad forward-only loop in the same candidate
+# process (four loops, first discarded, ~10% extra wall time), and the fit
+# stores a `forward` component per cell. `training_forward_fitted` reads it:
+# 3.4 s per 16k-token microbatch, 0.21 ms per local token, which matches the
+# run's 6.7 s per 32k microbatch exactly. Recompute went 632 -> 210.6 s against
+# the real 202.6 s (+3.9%). The FLOP-based model remains available.
+#
+# The seventh correction was the quadratic term's unit. `sum_squared_tokens` was
+# summed over sequences, on the reasoning that attention does not cross a
+# cu_seqlens boundary. The measurement says otherwise for a packed layout: the
+# model body is handed ONE row per microbatch, and the eager GDN path reads that
+# row as a single sequence. Four probes at matched packed-row length settle it:
+# 2 x 8192 (row 16,384) 28.80 s vs 4 x 4096 (row 16,384) 28.27 s; 8 x 4096 (row
+# 32,768) 72.14 s vs 4 x 8192 (row 32,768) 71.94 s. A per-sequence rule predicts
+# a factor of two between the members of each pair. The feature is now
+# sum-over-rows of (row length)^2, which is per-sequence under bshd and the
+# packed total squared under thd. The thd cell went from MRE 8.1% (validation
+# 10.3%, R-squared negative) to MRE 0.48% over 13 candidates spanning rows
+# 8,192-65,536 and 2-8 sequences per row.
+#
+# The eighth correction was the profiling harness itself. Two paths did not
+# match verl's trainer, and one planner rule did not match its packing:
+#   * The harness gathered the sequence-parallel hidden states and ran the
+#     248k-vocab head on the global sequence, so every rank projected sp times
+#     the tokens the trainer projects. verl slices input_ids and labels to 1/sp
+#     and gathers only the per-token log-probs. The harness now runs the head on
+#     the rank's own tokens.
+#   * The head is verl's fused PPO projection (`use_fused_kernels=True`): fp32
+#     logits, a retained softmax, an entropy term, and a backward that recomputes
+#     both. The harness reproduced it, so a forward and its backward pay what the
+#     trainer pays (forward 5.95 -> 6.15 s per 32k row; step 69.4 -> 72.2 s).
+#   * `MicrobatchPlanner` padded every microbatch to its longest member even
+#     under `packing=thd`. The deployment runs `use_remove_padding=True`, so a
+#     5 x 32k group costs its true sum, not the padded maximum. Fixing only this
+#     moved train/step from +23.6% to +3.8%; the fused-head refit took the rest.
+# The fit is now in-domain at 0.5% (validation 1.3%) over 13 candidates spanning
+# packed rows 8,192-65,536 and 1-4 microbatches per step.
+#
+# The ninth correction was the instance clock. `advance_to` snapped `t_local`
+# to the alignment target whenever the next step's estimate did not fit before
+# it, so the interval passed without the step running. Tool returns align the
+# fleet every fraction of a second, so an instance whose prefill step estimated
+# longer than the gap never ran it: 8.9% of turns stalled for 800-2,000 s with a
+# full waiting queue (14 waiting, 2 running, KV at 0.2%) while the instance's own
+# clock advanced through them. The engines were stepping 37% of the time. The
+# step now runs and the clock overshoots; both backends changed together and
+# `examples/analysis/diff_backends.py` reports no divergence.
+#
+# What is left is the recompute pass, the unmodeled validation, and the span
+# against the training loop. `recompute/step` is 16% low because the profiler's
+# forward-only loop costs 5.8 s per 32k row against the trainer's 7.0 s
+# log-prob pass; the difference is the engine's per-microbatch Python work
+# (TensorDict slicing, index_select, output assembly), which no kernel profile
+# charges. The 5,534 s of validation is still not simulated. The training loop
+# is 16.7% shorter than the real one even though occupancy and per-token engine
+# throughput now agree within 5%, which points at the workload's generated-token
+# total rather than at the scheduler.
 #
 # THE LOG DIRECTORY IS POLLUTED. It was reused across runs on Oct 16, 17 and 21,
 # so stale collector and worker logs sit beside the real run's. Three explicit
@@ -120,7 +262,9 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 PSRL_LOG_DIR="${PSRL_LOG_DIR:-/apdcephfs_zwfy10_303541817/share_303541817/lhy/psrl/examples/mini_swe/fsdp_psrl_log/GRPO-Qwen3.5-4B-swe_gym-fsdp2-staleness_1}"
-MODEL_PATH="${MODEL_PATH:-/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}"
+# Exported, not merely set: `simulate.sh` reads MODEL_PATH from its own environment, and the
+# composed rollout model needs the checkpoint to derive GEMM shapes and layer kinds.
+export MODEL_PATH="${MODEL_PATH:-/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}"
 TRACE="${TRACE:-${ROOT_DIR}/outputs/workload/swe_gym_aligned/agentic.jsonl}"
 # psrl.rollout_n in the launch script.
 export GROUP_SIZE="${GROUP_SIZE:-16}"

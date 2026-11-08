@@ -65,8 +65,21 @@ redistributed; see {doc}`/reference/limitations`.
 
 ### Why the microbatch count must vary
 
+### The loss path
+
+The launcher replaces the model's forward with the trainer's own head shape. verl slices
+`input_ids` and the rolled labels to `1/sp` before the model and gathers only the per-token
+log-probs afterwards, so the vocabulary projection runs once per *local* token; and with
+`use_fused_kernels=True` that projection is a fused PPO head that keeps an fp32 logit chunk, a
+softmax and an entropy term, and recomputes the logits in its backward. The harness reproduces
+both properties (`enable_local_loss`, `_FusedLogProbs`) because they are measurable cost: batching
+the head over the global sequence instead runs it `sp` times over, and substituting the library
+cross-entropy under-prices every forward and backward through the head.
+
 The latency design row is `(1, weighted_tokens, weighted_slots, weighted_sum_squared_tokens)`
-with `slots = num_microbatches` for FSDP, and must reach rank 4. With `nmb` fixed, the slot column
+with `slots = num_microbatches` for FSDP, and must reach rank 4. `weighted_sum_squared_tokens`
+squares each *row* the model body receives: one sequence under `bshd`, the whole packed
+microbatch under `thd`. With `nmb` fixed, the slot column
 is a scalar multiple of the intercept and the design caps below that. The memory design is
 `[num_microbatches, max_tokens, 1]` and needs rank 3, so a single `nmb` value leaves its first
 column collinear with the intercept as well. `check_latency_rank` and the memory rank check raise

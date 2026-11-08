@@ -46,7 +46,7 @@ class TestParkDoesNotBroadcast:
     def test_a_park_with_nothing_dispatchable_triggers_zero_broadcast_undos(self):
         """Instance 0 parks (no other router work pending, cheap path).
         Instance 1 runs an unrelated plain completion concurrently.
-        `_invalidate_rollout_fleet` is always called with `t == self.t` at the moment of
+        `_rollback_rollout_fleet_and_align` is always called with `t == self.t` at the moment of
         whatever triggered it, so no call sharing the park's exact simulated
         time means the park provably did not cause one.
         """
@@ -67,13 +67,13 @@ class TestParkDoesNotBroadcast:
         )
 
         broadcast_calls = []
-        orig_invalidate_rollout_fleet = sim._invalidate_rollout_fleet
+        orig_rollback_rollout_fleet = sim._rollback_rollout_fleet_and_align
 
-        def traced_invalidate_rollout_fleet(queue, t, force_align_t_local=False):
+        def traced_rollback_rollout_fleet(queue, t):
             broadcast_calls.append(sim.t)
-            return orig_invalidate_rollout_fleet(queue, t, force_align_t_local=force_align_t_local)
+            return orig_rollback_rollout_fleet(queue, t)
 
-        sim._invalidate_rollout_fleet = traced_invalidate_rollout_fleet
+        sim._rollback_rollout_fleet_and_align = traced_rollback_rollout_fleet
 
         park_events = []
         orig_park = sim._park_for_tool_call
@@ -102,7 +102,7 @@ class TestTargetedRefreshFixesStaleness:
         second -- after A's queue entry already exists -- with a short
         tool_latency (fires soon). B must resume before A despite parking
         second: this is the exact staleness class of bug the targeted
-        invalidation (`_invalidate_agent_proxy`) exists to fix.
+        invalidation (`_refresh_agent_proxy_entry`) exists to fix.
         """
         traj_a = AgenticTrajectory(
             first_gen_len=10,

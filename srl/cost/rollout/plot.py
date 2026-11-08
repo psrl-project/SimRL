@@ -416,8 +416,9 @@ def _metrics_line(label: str, metrics: FitMetrics) -> str:
 def _coefficient_text(model_type: str, entry: ArtifactEntry) -> str:
     if model_type == "psrl":
         formula = (
-            "prefill = attn_b + attn_k*sum_l2 + max(other_floor, other_b + other_k*n_tokens)\n"
-            "decode  = attn_b + attn_k*ctxsum + max(other_floor, other_b + other_k*request_count)"
+            "prefill_component = prefill_other_b + prefill_other_k*n_tokens + prefill_attn_k*prefill_feature\n"
+            "decode_component  = decode_other_b  + decode_other_k*request_count + decode_attn_k*ctxsum\n"
+            "latency = prefill_component[prefill,mixed] + decode_component[decode,mixed]"
         )
     elif model_type == "roofline":
         formula = "latency = max(F, W + G*n_tokens + A_p*sum_l2/b + A_d*ctxsum)"

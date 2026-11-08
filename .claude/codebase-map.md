@@ -76,7 +76,13 @@ srl/
 ├── component/               # One subpackage per RL-loop participant, all wired into Simulator
 │   ├── agent/                # Multi-turn agentic trajectory orchestration (new)
 │   │   ├── trajectory.py        # Trajectory, PendingToolCall: one response's full multi-turn container
-│   │   └── proxy.py             # AgentProxy, AgentEvent: the shared-queue participant owning parked turns
+│   │   ├── proxy.py             # AgentProxy, AgentEvent: the shared-queue participant, also the
+│   │   │                        #   session router for session/'s hang/continue policy (new)
+│   │   └── session/             # Session schedulers: hang/continue, PSRL's own vocabulary (new)
+│   │       ├── base.py              # SessionScheduler, SESSION_SCHEDULER_REGISTRY, register_session_scheduler,
+│   │       │                        #   build_session_scheduler. Importing the package registers both
+│   │       ├── passthrough.py       # passthrough (default, hangs nothing)
+│   │       └── thunder_agent.py     # thunder_agent, ported from PSRL's own ThunderAgentScheduler
 │   ├── recompute/cost.py    # Fixed, Analytical, TrainingForward recompute models
 │   ├── rollout/
 │   │   ├── backend.py        # RolloutBackend protocol, build_rollout_fleet (one place a fleet is built)
@@ -114,10 +120,11 @@ srl/
 │   │       ├── strategy.py      # RoutingStrategy, RoutingContext, STRATEGY_REGISTRY,
 │   │       │                    #   register_strategy, build_strategy, optional-hook dispatch
 │   │       ├── router.py        # Router (queue + AdmissionGate + dispatch)
-│   │       └── strategies/      # Importing the package registers every strategy (11 total)
+│   │       └── strategies/      # Importing the package registers every strategy (12 total)
 │   │           ├── request_num_balance.py  # default
 │   │           ├── round_robin.py, random_choice.py
 │   │           ├── kv_cache_aware.py, prefix_aware.py, throughput_balance.py
+│   │           ├── cache_aware_v1.py       # (new) ported from PSRL's smg cache_aware_v1 policy
 │   │           ├── length_aware.py         # group ordering + predicted-load placement
 │   │           ├── inventory_deadline.py   # forecasts each option against forecast/plan.py
 │   │           ├── length_lane.py          # (new) lane placement keyed on predicted length
@@ -309,15 +316,27 @@ operates on a bare `Request`, one turn's worth of live state at a time.
 
 ### AgentProxy (`srl/component/agent/proxy.py`)
 The single agent-layer participant in `Simulator._run_engine`'s shared event queue, shaped like a
-`RolloutInstance` on purpose: it contributes at most one speculative event (the earliest pending
-tool-call return) at a time, through the same `Component` surface (`srl/component/base.py`). It has
-no `advance_to`: every pending call holds an absolute `fire_time`, so there is no clock to
-fast-forward and alignment is a rollout-instance operation.
+`RolloutInstance` on purpose: it contributes at most one speculative event (the earliest of a
+pending tool-call return and the session scheduler's next tick) at a time, through the same
+`Component` surface (`srl/component/base.py`). It has no `advance_to`: every pending call and the
+armed tick both hold an absolute time, so there is no clock to fast-forward and alignment is a
+rollout-instance operation.
+
+Also the session router for `srl/component/agent/session/`'s pluggable hang/continue policy
+(`SessionScheduler`), named and shaped after PSRL's own session router rather than ThunderAgent's
+upstream vocabulary. A park already frees a trajectory's KV while keeping its hashes, so hanging a
+session is not a KV release, it is admission control: withholding a resumed or new trajectory so a
+held one's still-cached blocks are not evicted from under it.
 - `accept(traj) -> None`: take over a trajectory whose call has already been started.
-  Unconditional -- whether to hand off is `Trajectory.has_next_turn`'s question.
-- `discard(rid) -> None`: this rid was written off, stop waiting for its call
-- `speculate(version, bound=None) -> AgentEvent | None`, `commit() -> Request` (the resumed
-  request, routing it onward is the caller's job), `rollback() -> None`
+  Unconditional -- whether to hand off is `Trajectory.has_next_turn`'s question. Also applies a
+  deferred hang mark here, PSRL's own `finally`-block conversion.
+- `discard(rid) -> None`: this rid was written off, stop waiting for its call and forget its session
+- `register_session(rid) -> None`, `end_session(rid) -> None`: start and stop tracking a trajectory
+  as a session, independent of whether it has ever parked
+- `apply_hang(sids) -> HangResult`, `apply_continue(pairs) -> list[Request]`: PSRL's
+  `/control/hang` and `/control/continue`
+- `speculate(version, bound=None) -> AgentEvent | None`, `commit() -> Request | None` (None when the
+  session is hung, the trajectory moved to `hung` instead), `rollback() -> None`
 
 ### TrainingSystem (`srl/component/training/system.py`)
 The single training-layer participant in the same shared queue, representing the training step
@@ -358,14 +377,26 @@ Renamed from `NativeInstance`. The C++ backend's equivalent is `CppRolloutInstan
 - Strategies are duck-typed beyond `select`: `narrow_candidates`, `allow_version_bypass`,
   `select_context`, `rank_queued`, `pick_queued`, `observe_enqueue`. `RoutingContext` carries the
   blocked versions, the fleet TP bounds and the clock.
-- 11 registered strategies (`grep -rn "@register_strategy" srl/component/rollout/router/strategies/`):
+- 12 registered strategies (`grep -rn "@register_strategy" srl/component/rollout/router/strategies/`):
   `request_num_balance` (default), `round_robin`, `random`, `kv_cache_aware`, `prefix_aware`,
-  `throughput_balance`, `length_aware`, `inventory_deadline`, and three new lane/tier strategies:
-  `slack_lane`, `length_lane`, `tier_threshold`.
+  `cache_aware_v1` (new, ported from PSRL's smg policy of the same name), `throughput_balance`,
+  `length_aware`, `inventory_deadline`, and three lane/tier strategies: `slack_lane`, `length_lane`,
+  `tier_threshold`.
 
 ### EvictionStrategy (`srl/component/rollout/engine/eviction/strategy.py`)
 4 registered strategies (`grep -rn "@register_eviction" srl/component/rollout/engine/eviction/`):
 `vllm_lru` (default), `longest_ctx`, `latest_deadline`, and the new `shortest_ctx`.
+
+### SessionScheduler (`srl/component/agent/session/base.py`)
+Decides which agentic sessions `AgentProxy` hangs and continues. A scheduler is a pure function of
+two snapshots, `InstanceCapacity` and `SessionInfo`, so it never touches the fleet, the router or
+the proxy's own containers directly.
+- `decide(instances, sessions) -> (session_ids_to_hang, [(session_id, continue_instance_id), ...])`
+- `check_interval_in_ms`: how often `Simulator` ticks this scheduler. 0, `passthrough`'s value,
+  means never.
+- 2 registered schedulers (`grep -rn "@register_session_scheduler" srl/component/agent/session/`):
+  `passthrough` (default, hangs nothing) and `thunder_agent` (ported from PSRL's own
+  `ThunderAgentScheduler`, itself a faithful port of the ThunderAgent paper's hang/continue policy).
 
 ### StalenessPolicy (`srl/policy/base.py`)
 - `admit_quota(st) -> int` and `peek_batch(st) / take_batch(st)` are abstract
@@ -467,8 +498,10 @@ finished run's telemetry, why it turned out the way it did. Neither package impo
 11. `component.rollout.engine.{request,event,state,snapshot,undo,kv,eviction}`. Importing
     `eviction` registers the strategies.
 12. `component.rollout.engine.instance` (depends on the engine modules and `cost.rollout.advance`).
-    `component.agent.{trajectory,proxy}` (depend on `component.rollout.engine` and
-    `workload.agentic`). `component.training.system` (no internal deps beyond stdlib).
+    `component.agent.session.*` (no internal deps beyond stdlib, imported by `proxy`, registers
+    every scheduler). `component.agent.{trajectory,proxy}` (depend on `component.rollout.engine`,
+    `workload.agentic` and `component.agent.session`). `component.training.system` (no internal
+    deps beyond stdlib).
 13. `forecast.{length,snapshot}`, then `forecast.{drain,pipeline,fleet,plan,lanes}`.
 14. `component.rollout.router.*` (depends on the engine and `forecast.length`. `strategies/` imports
     `forecast` at module level, and importing the package registers every strategy).

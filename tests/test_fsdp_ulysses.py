@@ -6,6 +6,8 @@ are testable without one.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 import torch.nn as nn
@@ -56,3 +58,67 @@ class TestDecoderLayers:
         model.model = nn.Module()
         with pytest.raises(ValueError, match="decoder block list"):
             decoder_layers(model)
+
+
+class TestLocalLossForward:
+    """The loss must run on this rank's tokens, with the trainer's fused head."""
+
+    @staticmethod
+    def _model(vocab_size: int = 8, hidden: int = 4):
+        class _Backbone(nn.Module):
+            def forward(self, input_ids=None, attention_mask=None, position_ids=None, use_cache=False):
+                return SimpleNamespace(last_hidden_state=torch.zeros(*input_ids.shape, hidden))
+
+        model = nn.Module()
+        model.model = _Backbone()
+        model.lm_head = nn.Linear(hidden, vocab_size, bias=False)
+        return model
+
+    @pytest.fixture
+    def group(self):
+        import torch.distributed as dist
+
+        if not dist.is_initialized():
+            dist.init_process_group(
+                backend="gloo",
+                init_method="tcp://127.0.0.1:29531",
+                rank=0,
+                world_size=1,
+            )
+        yield dist.group.WORLD
+        if dist.is_initialized():
+            dist.destroy_process_group()
+
+    def test_never_gathers_hidden_states(self, group, monkeypatch):
+        """verl gathers per-token log-probs, not hidden states; a gather here would be sp x the head."""
+        import torch.distributed as dist
+
+        from srl.profiler.adapters.fsdp.ulysses import enable_local_loss
+
+        def _forbidden(*args, **kwargs):
+            raise AssertionError("the local-loss path must not all-gather hidden states")
+
+        monkeypatch.setattr(dist, "all_gather", _forbidden)
+        model = self._model()
+        enable_local_loss(model, group, sp=1, chunk_tokens=2)
+        out = model(
+            input_ids=torch.zeros(1, 6, dtype=torch.long),
+            labels=torch.zeros(1, 6, dtype=torch.long),
+            position_ids=torch.arange(6).unsqueeze(0),
+        )
+        assert torch.isfinite(out.loss)
+
+    def test_backward_reaches_the_output_head(self, group):
+        """The fused projection is the training path, so its weight must receive gradients."""
+        from srl.profiler.adapters.fsdp.ulysses import enable_local_loss
+
+        model = self._model()
+        enable_local_loss(model, group, sp=1, chunk_tokens=2)
+        out = model(
+            input_ids=torch.zeros(1, 6, dtype=torch.long),
+            labels=torch.zeros(1, 6, dtype=torch.long),
+            position_ids=torch.arange(6).unsqueeze(0),
+        )
+        out.loss.backward()
+        assert model.lm_head.weight.grad is not None
+        assert torch.isfinite(model.lm_head.weight.grad).all()

@@ -83,14 +83,23 @@ class RolloutCostModel {
 };
 
 // --- PSRL fitted model ---
-
+//
+// A mixed step's cost is the sum of its prefill and decode components,
+// matching srl/cost/rollout/psrl.py:
+//   prefill_component = prefill_other_b + prefill_other_k * n_tokens
+//                      + prefill_attn_k * prefill_attention_feature(workload)
+//   decode_component  = decode_other_b  + decode_other_k  * request_count
+//                      + decode_attn_k  * ctxsum
+//   step = prefill_component [prefill, mixed] + decode_component [decode, mixed]
+// No `max`: a mixed step is one forward pass that pays for both components,
+// not the larger of two independently-floored branches. Each phase's three
+// coefficients are fit from that phase's own rows alone (see psrl.py for why
+// a single coefficient pooled across phases is numerically unstable).
 class PsrlCostModel : public RolloutCostModel {
  public:
-  PsrlCostModel(double prefill_attn_b, double prefill_attn_k,
-                double prefill_other_floor, double prefill_other_b,
-                double prefill_other_k, double decode_attn_b,
-                double decode_attn_k, double decode_other_floor,
-                double decode_other_b, double decode_other_k,
+  PsrlCostModel(double prefill_other_b, double prefill_attn_k,
+                double prefill_other_k, double decode_other_b,
+                double decode_attn_k, double decode_other_k,
                 bool chunk_work_mode = true);
 
   double predict(const std::string& phase, double n_tokens, double sum_l2,
@@ -104,20 +113,11 @@ class PsrlCostModel : public RolloutCostModel {
                  int n_reqs = 0) override;
 
  private:
-  // Prefill: attention = attn_b + attn_k * sum_l2.
-  //          other    = max(floor, other_b + other_k * n_tokens).
-  double prefill_attn_b_;
-  double prefill_attn_k_;
-  double prefill_other_floor_;
   double prefill_other_b_;
+  double prefill_attn_k_;
   double prefill_other_k_;
-
-  // Decode: attention = attn_b + attn_k * ctxsum.
-  //         other    = max(floor, other_b + other_k * n_reqs).
-  double decode_attn_b_;
-  double decode_attn_k_;
-  double decode_other_floor_;
   double decode_other_b_;
+  double decode_attn_k_;
   double decode_other_k_;
   bool chunk_work_mode_;
 };

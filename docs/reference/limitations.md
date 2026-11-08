@@ -77,9 +77,23 @@ GPUs. Simulation and `srl-regress` do not.
   collective poorly. Cross-node rows exist for NCCL only, since vLLM's custom all-reduce is disabled
   across nodes. NUMA placement inside a node is not represented.
 - Hybrid attention models (softmax plus gated delta net layers) and routed mixture-of-experts models
-  are priced for the `Qwen3_5Moe*` architectures. Decode is the phase that is priced well. The
-  prefill path charges the gated-delta-net dispatch floor on every linear-attention layer and
-  over-predicts for these models. The dense path does not have this problem.
+  are priced for the `Qwen3_5Moe*` architectures. Gated-delta-net layers are priced from their
+  device time in both phases, because inside a real forward the host-side marshaling those
+  kernels also perform is overlapped with the step's own GPU work; timing the op in isolation
+  instead records that host cost and overstates a hybrid prefill severalfold.
+- The composed sum predicts an engine iteration's **GPU time**, not its wall clock. Measured on
+  Qwen3.5-4B at TP=2, the engine's own iteration is about 6 ms longer than the sum of its
+  kernels, from CPU scheduling plus the all-reduce's wait for the slower rank. That is a small
+  share of a large prefill and the dominant term for a small one, and for decode it is the
+  residual the model has always had. Elementwise and conv are also not summed: the engine fuses
+  them, so charging each measured op separately would double count.
+- A tensor-parallel collective is under-priced at large prefill messages and over-priced at the
+  small ones a decode step sends. The table times every message eagerly, while a decode step
+  runs its collectives inside a FULL CUDA graph: measured on Qwen3.5-4B TP=2, one 5 KB
+  all-reduce costs 39.5 us eager against 10.6 us captured. Prefill keeps the eager value, so a
+  single column cannot serve both phases; the table also under-prices the large prefill
+  messages, charging 12.0 ms against a measured 15.4 ms at 8192 tokens. Both reductions also
+  carry a fused RMSNorm the table does not represent.
 - The closed-form decode fast path (`saturation_step_threshold`) is off by default because it
   trades accuracy for little end-to-end speed.
 - The FlashInfer decode kernel compiles only some GQA group sizes (1, 2, 3, 4 and 8). A model whose

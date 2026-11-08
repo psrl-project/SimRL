@@ -1,0 +1,77 @@
+# THD/packed refit of the eager GDN cell, matching the trainer's use_remove_padding.
+#
+# The SWE-gym actor runs `use_remove_padding=True`: each rank packs its sequence
+# slices into one row and the attention reads cu_seqlens. The bshd cells price the
+# padded layout. On Qwen3.5 with the eager GDN backend the packed path is 2.4x the
+# padded one on the backbone (26.9 -> 64.9 s at 4 x 8192, one H20), the right
+# magnitude for the remaining 1.7x training gap.
+#
+# Shapes: 4x8192 (32k, the real query), 6x8192 (49k, the worst-case microbatch),
+# 4x4096 (16k, the second sequence length that separates linear from quadratic).
+# nmb {1,3} is the minimum that keeps the microbatch-overhead column identifiable;
+# the query extrapolates nmb to ~30 as in the other cells.
+#
+# At a fixed sequence length, sum_squared_tokens == length * sum_tokens, so every
+# (n_seqs, 8192) row lies on one line through the origin and the linear and
+# quadratic token columns are collinear: the latency design stays rank 3. A
+# second sequence length is needed. This sweep adds 4 x 4096 (16k local,
+# sum_squared 6.7e7) next to the existing 2 x 8192 (16k local, sum_squared
+# 1.3e8): same token count, different square, which pins the quadratic term.
+#
+# The run's actor workers logged "The fast path is not available ... Falling back
+# to torch implementation", so their 24 GDN layers ran transformers' pure-torch
+# conv/delta-rule. The main `qwen35_4b.yaml` sweep was taken with `fla` available,
+# which is 5.9x faster on the backbone at 32k tokens. This sweep measures the same
+# cell with `gdn_impl: eager`; its records are concatenated with the existing JSONL
+# before fitting, so both backends coexist as separate cells.
+#
+# Reduced grid. The real rank packs ~4 sequences of ~8k local tokens into each
+# microbatch, so `n_seqs_per_rank=4 x sequence_length=8192` is the query shape and
+# `n_seqs=1` gives the smaller design row. The fit needs four rows; three
+# microbatch counts give it rank 4 and cover `num_microbatches` 1-4. `sequence_length`
+# stays at 8192 because the real per-sequence local slice is at most ~8k; the
+# larger 16k/32k rows of the fla sweep are not needed to answer this cell and would
+# multiply the eager sweep's wall time.
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 8
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_4b/fsdp_thd_fix_smoke
+
+training:
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  # The packed pass is ~2.4x the padded one; four retained steps keep the median
+  # meaningful without the extra two steps the bshd grids could afford.
+  max_steps: 3
+  warmup_steps: 1
+  attn_implementation: flash_attention_2
+
+profiling:
+  allow_incomplete: false
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  world_size: 8
+  shard_sizes: [8]
+  num_microbatches: [1]
+  n_seqs_per_rank: [4]
+  sequence_lengths: [8192]
+  # The deployment's degree; 1 is already fitted by the fla sweep.
+  sequence_parallel: [4]
+  gdn_impl: [eager]
+  packing: [thd]
+  gradient_checkpointing: [true]
+  optimizer_offload: [true]
+  reshard_after_forward: [true]

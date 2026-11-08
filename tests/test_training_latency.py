@@ -116,6 +116,25 @@ def test_features_reject_an_empty_batch():
         latency_features((), TrainingParallelism())
 
 
+def test_packed_layout_squares_the_packed_row():
+    """A THD microbatch is handed to the model as one row, so its square is the row total."""
+    parallelism = TrainingParallelism(tp=1, pp=1, dp=1, cp=1)
+    microbatches = (SequenceStats.from_lengths([512, 512]),)
+
+    packed = latency_features(microbatches, parallelism, packing="thd")
+    assert packed.design_row() == (1.0, 1024.0, 1.0, 1024.0**2)
+
+    padded = latency_features(microbatches, parallelism, packing="bshd")
+    assert padded.design_row() == (1.0, 1024.0, 1.0, 2 * 512.0**2)
+
+
+def test_unknown_packing_is_rejected():
+    with pytest.raises(ValueError, match="packing"):
+        latency_features(
+            (SequenceStats.from_lengths([128]),), TrainingParallelism(), packing="varlen"
+        )
+
+
 # --- robust aggregation -----------------------------------------------------
 
 

@@ -53,6 +53,9 @@ struct StepStat {
   int steps = 1;
   int saturated_steps = 0;
   double dt = 0.0;
+  // Marginal cost of this step's prefill: the same step priced with the prefill
+  // arguments zeroed, subtracted from `dt`. Zero for a decode segment.
+  double dt_prefill = 0.0;
   std::string phase = "decode";
   double t = 0.0;
   int n_prefill_hit = 0;
@@ -62,7 +65,8 @@ struct StepStat {
   StepStat(int n_tokens, int n_decode, int n_prefill, bool saturated,
            int steps = 1, int saturated_steps = 0, double dt = 0.0,
            const std::string& phase = "decode", double t = 0.0,
-           int n_prefill_hit = 0, int n_prefill_computed = 0)
+           int n_prefill_hit = 0, int n_prefill_computed = 0,
+           double dt_prefill = 0.0)
       : n_tokens(n_tokens),
         n_decode(n_decode),
         n_prefill(n_prefill),
@@ -70,6 +74,7 @@ struct StepStat {
         steps(steps),
         saturated_steps(saturated_steps),
         dt(dt),
+        dt_prefill(dt_prefill),
         phase(phase),
         t(t),
         n_prefill_hit(n_prefill_hit),
