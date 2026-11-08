@@ -380,8 +380,8 @@ class RouterConfig:
     """
     strategy: str = "request_num_balance"
     """request_num_balance | round_robin | random | kv_cache_aware |
-    prefix_aware | throughput_balance | length_aware | inventory_deadline |
-    slack_lane | length_lane.
+    prefix_aware | cache_aware_v1 | throughput_balance | length_aware |
+    inventory_deadline | slack_lane | length_lane | tier_threshold.
 
     The default reproduces the former least-active selection exactly, so it is
     behaviour-preserving as well as what the matched PSRL run uses.
@@ -470,6 +470,15 @@ class RolloutConfig:
     instance and ignores tool waits. Must be 0 or at least `job.group_size`,
     because admission is atomic per prompt group.
     """
+    session_scheduler: str = "passthrough"
+    """passthrough | thunder_agent.
+
+    Which sessions the agent proxy hangs and continues between turns. The
+    default hangs nothing, so the agent proxy behaves exactly as it did
+    before this knob existed. See `component/agent/session/`.
+    """
+    session_scheduler_args: dict = field(default_factory=dict)
+    """Per-scheduler keyword arguments, e.g. `buffer_per_session` for `thunder_agent`."""
     admission_control: AdmissionControlConfig = field(default_factory=AdmissionControlConfig)
     router: RouterConfig = field(default_factory=RouterConfig)
     livelock_rounds: int = 50
@@ -493,6 +502,7 @@ class SimulateConfig:
     output_dir: str = "outputs"
     log_telemetry: bool = True
     log_instance_detail: bool = False
+    log_route_decisions: bool = False
     # Emit a `park`/`resume` pair on the request stream for every tool-call wait.
     # Off by default: the event trace the refactor gate compares records every
     # telemetry call, so an unconditional emission would change that trace for

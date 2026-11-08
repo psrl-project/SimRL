@@ -600,6 +600,7 @@ def run_simulate(cfg: DictConfig) -> None:
     log_telemetry = cfg.get("log_telemetry", True)
     log_agent_turns = cfg.get("log_agent_turns", False)
     log_instance_detail = cfg.get("log_instance_detail", False)
+    log_route_decisions = cfg.get("log_route_decisions", False)
 
     output_dir = Path(cfg.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -653,6 +654,8 @@ def run_simulate(cfg: DictConfig) -> None:
         enable_prefix_caching=rollout.get("enable_prefix_caching", True),
         max_concurrency=rollout.get("max_concurrency", None),
         max_active_trajectories=rollout.get("max_active_trajectories", 0),
+        session_scheduler=rollout.get("session_scheduler", "passthrough"),
+        session_scheduler_args=dict(rollout.get("session_scheduler_args", {}) or {}),
         reject_if_kv_full=admit.get("reject_if_kv_full", False),
         reject_if_waiting=admit.get("reject_if_waiting", False),
         reject_if_running_full=admit.get("reject_if_running_full", False),
@@ -677,6 +680,7 @@ def run_simulate(cfg: DictConfig) -> None:
         log_telemetry=log_telemetry,
         log_agent_turns=log_agent_turns,
         log_instance_detail=log_instance_detail,
+        log_route_decisions=log_route_decisions,
     )
 
     rollout_cost = build_rollout_cost(cfg.rollout_cost)
@@ -735,6 +739,55 @@ def run_simulate(cfg: DictConfig) -> None:
     print(f"  Consumed: {result.n_consumed} requests")
     print(f"  Dropped: {len(result.dropped)} requests")
     print(f"  Throughput: {result.throughput:.1f} tokens/s")
+    eng = result.engine_time
+    if eng is not None and eng.instances:
+        busy = (eng.prefill_s + eng.decode_s) / result.sim_time
+        print(
+            f"  Engine time per instance (mean +/- sd over {eng.instances} instances, "
+            f"each busy {busy:.1%} of the {result.sim_time:.0f}s span):"
+        )
+        print(
+            f"    prefill {eng.prefill_s:.1f} +/- {eng.prefill_s_std:.1f} s "
+            f"({eng.prefill_share:.1%} +/- {eng.prefill_share_std:.1%} of its own engine time)"
+        )
+        print(
+            f"    decode  {eng.decode_s:.1f} +/- {eng.decode_s_std:.1f} s "
+            f"({1 - eng.prefill_share:.1%} of it)"
+        )
+        print(
+            f"    a prefill-bearing step: {eng.prefill_step_ms:.1f} +/- {eng.prefill_step_ms_std:.1f} ms, "
+            f"of which prefill {eng.prefill_in_step:.1%} +/- {eng.prefill_in_step_std:.1%}; "
+            f"{eng.prefill_steps:.0f} +/- {eng.prefill_steps_std:.0f} such steps"
+        )
+        print(
+            f"  Prefill cache hit rate: {eng.hit_rate:.1%} +/- {eng.hit_rate_std:.1%} "
+            f"({eng.computed_tokens} tokens computed fleet-wide)"
+        )
+    if result.session_hangs or result.session_continues:
+        print(f"  Session scheduler: {result.session_hangs} hangs, {result.session_continues} continues")
+    rd = result.route_decisions
+    if rd is not None and rd.decisions:
+        imbalanced_pct = rd.imbalanced / rd.decisions
+        scored_pct = rd.scored / rd.decisions
+        gated_pct = rd.scored_gated_fallback / rd.decisions
+        cold_pct = rd.no_score_fallback / rd.decisions
+        imbalanced_mean_lost = rd.imbalanced_tokens_lost / rd.imbalanced if rd.imbalanced else 0.0
+        gated_mean_lost = (
+            rd.scored_gated_fallback_tokens_lost / rd.scored_gated_fallback
+            if rd.scored_gated_fallback
+            else 0.0
+        )
+        print(f"  Route decisions ({sim_cfg.routing_strategy}): {rd.decisions} decisions")
+        print(
+            f"    imbalanced-routed: {imbalanced_pct:.1%} (bypassed cache scoring entirely), "
+            f"mean tokens lost vs best-hit candidate: {imbalanced_mean_lost:.1f}"
+        )
+        print(f"    scored, admitted as scored:        {scored_pct:.1%}")
+        print(
+            f"    scored but gated out by admission: {gated_pct:.1%}, "
+            f"mean tokens lost: {gated_mean_lost:.1f}"
+        )
+        print(f"    no candidate scored (cold start):  {cold_pct:.1%}")
     if result.consumed:
         print(f"  Max staleness (true): {result.max_staleness_true}")
         staleness_counts = Counter(result.staleness_true_values)
