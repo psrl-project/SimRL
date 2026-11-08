@@ -240,6 +240,15 @@ class SimConfig:
     holds none. Admission is atomic per prompt group, so the cap must be at
     least `group_size`.
     """
+    session_scheduler: str = "passthrough"
+    """Which sessions the agent proxy hangs and continues between turns.
+
+    passthrough | thunder_agent. The default hangs nothing, so the agent
+    proxy behaves exactly as it did before this knob existed. See
+    `component/agent/session/`.
+    """
+    session_scheduler_args: dict = field(default_factory=dict)
+    """Per-scheduler keyword arguments, e.g. `buffer_per_session` for `thunder_agent`."""
     router_reject_on_waiting: bool = False
     """Whether the router skips an instance that already has its own queue."""
     router_reject_preempted_on_waiting: bool = False
@@ -307,6 +316,17 @@ class SimConfig:
     refactor gate's event trace records every telemetry call, so default-on would
     change a calibration artifact for every agentic run.
     """
+    log_route_decisions: bool = False
+    """Whether to log a `route_decision` record for every placement whose
+    strategy produced one (see `component/rollout/router/strategy.py`'s
+    `pop_decision_trace`).
+
+    Off by default, like the other opt-in streams. Independent of whether the
+    strategy itself was asked to build a trace: this flag only gates the I/O,
+    not the compute, since a future strategy reusing this stream should be
+    able to turn on logging without being forced into the strategy's own
+    (possibly expensive) trace-building flag, and vice versa.
+    """
 
     def __post_init__(self) -> None:
         if self.batch_size < 1:
@@ -332,6 +352,70 @@ class SimConfig:
         return self.batch_size * self.group_size
 
 
+@dataclass(frozen=True)
+class EngineTimeStats:
+    """One instance's engine time, aggregated across the fleet as mean +/- sd.
+
+    Every field is a per-instance quantity: how much engine time that instance
+    spent, what share of its own time was prefill, and what a prefill-bearing
+    step cost it. Reporting them per instance is what makes a fleet-wide change
+    legible, since the totals sum over instances that ran in parallel and are
+    therefore much larger than the span.
+    """
+
+    instances: int
+    """How many instances the mean is over. The standard deviation is the sample
+    one, and is 0.0 when there is only one instance to average."""
+
+    prefill_s: float
+    prefill_s_std: float
+    decode_s: float
+    decode_s_std: float
+    prefill_share: float
+    """Mean over instances of `prefill_s / (prefill_s + decode_s)`."""
+    prefill_share_std: float
+    prefill_step_ms: float
+    """Mean duration of a step that carried any prefill."""
+    prefill_step_ms_std: float
+    prefill_in_step: float
+    """Mean share of such a step that the prefill accounted for."""
+    prefill_in_step_std: float
+    hit_rate: float
+    """Prefix-cache hits over the prefill work that instance was asked for."""
+    hit_rate_std: float
+    computed_tokens: int
+    """Total prefill tokens the fleet actually computed, i.e. cache misses."""
+    prefill_steps: float
+    prefill_steps_std: float
+
+
+@dataclass(frozen=True)
+class RouteDecisionStats:
+    """Aggregated over every decision trace a routing strategy produced this
+    run, via `pop_decision_trace`.
+
+    Meaningful only for a strategy built with its own trace flag on (e.g.
+    `CacheAwareV1(record_decision_trace=True)`); every other strategy and
+    every default-configured one produces none, so `SimResult.route_decisions`
+    stays None and this dataclass is never built.
+    """
+
+    decisions: int
+    imbalanced: int
+    """Decisions routed by the imbalance override, which never looked at
+    cache affinity at all."""
+    imbalanced_tokens_lost: float
+    """Sum, over imbalanced decisions, of `best_hit_tokens - chosen_matched_tokens`."""
+    scored: int
+    """Decisions placed on the candidate cache scoring itself picked."""
+    scored_gated_fallback: int
+    """Decisions where scoring found a candidate, but every scored candidate
+    was rejected by the admission gate, falling back to least-loaded."""
+    scored_gated_fallback_tokens_lost: float
+    no_score_fallback: int
+    """Decisions where no candidate matched any prefix at all."""
+
+
 @dataclass
 class SimResult:
     """Simulation output."""
@@ -348,6 +432,24 @@ class SimResult:
     train_peak_memory_bytes: list[int] = field(default_factory=list)
     staleness_horizon: int | None = None
     """The policy's declared horizon, copied from `SimConfig` for `staleness_report`."""
+    session_hangs: int = 0
+    """Times the session scheduler hung a session over the whole run.
+
+    Zero under `passthrough`, and zero under any scheduler whose trigger never
+    fired -- which is the check that a scheduler arm actually exercised its
+    mechanism rather than running the baseline under a different name.
+    """
+    session_continues: int = 0
+    """Times a scheduler readmitted a hung session."""
+    route_decisions: RouteDecisionStats | None = None
+    """Aggregated routing-strategy decision trace for the run, or None when
+    no placement ever produced one. See `RouteDecisionStats`.
+    """
+    engine_time: EngineTimeStats | None = None
+    """Where the fleet's engine time went, as a per-instance mean +/- sd.
+
+    None when the run took no engine steps.
+    """
 
     def staleness_report(self) -> StalenessReport:
         """Token-weighted staleness distribution plus wasted tokens from drops."""

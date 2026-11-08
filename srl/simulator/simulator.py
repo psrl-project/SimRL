@@ -9,13 +9,21 @@ from __future__ import annotations
 
 import heapq
 import math
+import statistics
 from typing import get_args
 
 from tqdm import tqdm
 
-from ..component.agent import AgentProxy, Trajectory
-from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
+from ..component.agent import AgentEventKind, AgentProxy, Trajectory
+from ..component.agent.session import (
+    SESSION_RUNNING,
+    STATUS_GENERATE,
+    InstanceCapacity,
+    SessionInfo,
+    build_session_scheduler,
+)
 from ..component.base import Component, QueueEntry
+from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
 from ..component.rollout.backend import (
     RolloutBackend,
     RolloutComponent,
@@ -40,7 +48,14 @@ from ..policy.base import Cancel, CancelAction, CompleteAction, PauseMode, SimSt
 from ..policy.ledger import GroupLedger
 from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
-from .config import SimConfig, SimResult, clip_agentic_trajectory, clip_total_length
+from .config import (
+    EngineTimeStats,
+    RouteDecisionStats,
+    SimConfig,
+    SimResult,
+    clip_agentic_trajectory,
+    clip_total_length,
+)
 from .inventory import Inventory
 from .runtime import SchedulingRuntime
 
@@ -180,10 +195,29 @@ class Simulator:
         self.training_system = TrainingSystem()
         """The training-layer participant in `_run_engine`'s shared event queue.
         Idle (contributes nothing) until a `deadline=...` call starts it."""
-        self.agent_proxy = AgentProxy()
+        session_scheduler = build_session_scheduler(cfg.session_scheduler, **cfg.session_scheduler_args)
+        self.agent_proxy = AgentProxy(scheduler=session_scheduler)
         """The agent-layer participant in `_run_engine`'s shared event queue.
         Owns every `Trajectory` currently parked for a simulated tool call --
-        always a subset of `self.inv.trajectories`, never the other way around."""
+        always a subset of `self.inv.trajectories`, never the other way around.
+        Also the session router for `session_scheduler`'s hang/continue policy."""
+        self._session_tick_interval_s = session_scheduler.check_interval_in_ms / 1000.0
+        if self._session_tick_interval_s > 0:
+            self.agent_proxy.arm_tick(self._session_tick_interval_s)
+        self._session_hangs = 0
+        self._session_continues = 0
+        self._route_decision_totals = {
+            "decisions": 0,
+            "imbalanced": 0,
+            "imbalanced_tokens_lost": 0.0,
+            "scored": 0,
+            "scored_gated_fallback": 0,
+            "scored_gated_fallback_tokens_lost": 0.0,
+            "no_score_fallback": 0,
+        }
+        """Running tally folded into a `RouteDecisionStats` at `_result()`.
+        Keys match `RouteDecisionStats`'s fields exactly, so building the
+        dataclass is `RouteDecisionStats(**self._route_decision_totals)`."""
 
         self.train_timestamps: list[tuple[float, float]] = []
         self.train_peak_memory_bytes: list[int] = []
@@ -203,6 +237,7 @@ class Simulator:
             store,
             enabled=cfg.log_telemetry,
             instance_detail=cfg.log_instance_detail,
+            route_decisions=cfg.log_route_decisions,
         )
 
         # After `self.telemetry`: whether an instance batches its iterations is a
@@ -482,19 +517,45 @@ class Simulator:
             return False
         return self.policy.admit_quota(self._state()) >= self.cfg.group_size
 
-    def _commit_router_placement(self, req: Request, instance_id: int) -> None:
+    def _commit_router_placement(
+        self, req: Request, instance_id: int, decision_trace: dict | None = None
+    ) -> None:
         """Admit `req`'s group if this is its first placement, then report the placement.
 
         The two halves are not symmetric and the shape says so: admission
         happens once per group, at whichever member lands first, while the
         report happens on every placement. The three loopback paths -- a weight
-        update's abort, a preemption overflow reclaim, a returning tool call --
-        re-place a group that was admitted long ago, so for them this is a
+        update's abort, a preemption overflow reclaim, a returning tool call
+        -- re-place a group that was admitted long ago, so for them this is a
         placement report and nothing else.
         """
         if not self.inv.is_admitted(req.group_id):
             self._admit_group(req.group_id)
         self.policy.on_route(req, instance_id, self._state())
+        if decision_trace is not None:
+            self.telemetry.write_route_decision(self.t, req, decision_trace)
+            self._fold_route_decision(decision_trace)
+
+    def _fold_route_decision(self, trace: dict) -> None:
+        """Add one decision trace to the run's running tally.
+
+        Only called with a non-None trace, i.e. only when the active
+        strategy opted into building one. See `RouteDecisionStats`.
+        """
+        totals = self._route_decision_totals
+        totals["decisions"] += 1
+        lost = trace["best_hit_tokens"] - trace["chosen_matched_tokens"]
+        branch = trace["branch"]
+        if branch == "imbalanced":
+            totals["imbalanced"] += 1
+            totals["imbalanced_tokens_lost"] += lost
+        elif branch == "scored":
+            totals["scored"] += 1
+        elif branch == "scored_gated_fallback":
+            totals["scored_gated_fallback"] += 1
+            totals["scored_gated_fallback_tokens_lost"] += lost
+        elif branch == "no_score_fallback":
+            totals["no_score_fallback"] += 1
 
     def _admit_group(self, group_id: int) -> None:
         """A staged group lands on an instance for the first time.
@@ -580,6 +641,11 @@ class Simulator:
                 v_traj=self.rollout_version,
             )
             self.inv.trajectories[req.rid] = Trajectory(request=req, pending_turns=list(turns))
+            if turns:
+                # Registers the session before it has ever parked, so a
+                # scheduler can mark it for hang while it is still resident on
+                # an instance (`AgentProxy.register_session`).
+                self.agent_proxy.register_session(req.rid)
             self.next_rid += 1
             group.append(req)
 
@@ -675,6 +741,15 @@ class Simulator:
             cancels = self.policy.on_batch_attempt(st)
             if cancels:
                 self._apply_cancels(cancels)
+                # `_apply_cancels` credits a replacement for everything it
+                # evicted, but credits after `_discard` has already staged, so
+                # nothing consumes that credit here. Stage now: this is the
+                # committed point the eviction happened at, and the alternative
+                # is `run`'s next round, which waits for the engine to advance
+                # to its next event -- tens of seconds, during which the
+                # replacement half of the batch is missing while the rest of
+                # it is already generating.
+                self._stage()
                 st = self._state()
             return self.policy.take_batch(st)
         return self.policy.peek_batch(st)
@@ -685,6 +760,11 @@ class Simulator:
         for req in done:
             if self._park_for_tool_call(req):
                 continue
+            # A real completion, not a handoff: a registered session (`_stage_group`)
+            # has run out of turns, so the agent proxy stops tracking it (PSRL's
+            # `/programs/release`). A no-op for a non-agentic request, which was
+            # never registered.
+            self.agent_proxy.end_session(req.rid)
             whole = self.inv.retire(req)
             # complete_time is already set by the engine via t_local. Do not overwrite.
             self.telemetry.write_request("complete", self.t, req)
@@ -758,11 +838,121 @@ class Simulator:
         rid has ever cached addressable under the same `("r", rid, j)` key. No
         `cancel()`/`abort_all()` call is needed: `_retire` already freed this
         request's KV with its hashes kept, when the turn ended.
+
+        `commit` returns None when the session scheduler hung this trajectory
+        before its call fired: it moved to `agent_proxy.hung` instead, and
+        there is nothing to enqueue until a scheduler tick continues it.
         """
         resumed = self.agent_proxy.commit()
+        if resumed is None:
+            return
         if self.cfg.log_agent_turns:
             self.telemetry.write_request("resume", self.t, resumed)
         self.router.enqueue([resumed], self.t)
+
+    def _generate_status_session_infos(self) -> list[SessionInfo]:
+        """Sessions still resident on an instance, PSRL's generate status.
+
+        `AgentProxy` only ever sees a trajectory once it parks, so the
+        generate-status half of a scheduler's view has to be built here, from
+        the fleet. Restricted to a trajectory with a turn still to come
+        (`has_next_turn`): one that is about to really finish is not a session
+        a scheduler can hang or continue, it is simply a request about to
+        complete.
+        """
+        infos = []
+        for inst in self.instances:
+            for req in (*inst.waiting, *inst.running):
+                traj = self.inv.trajectories.get(req.rid)
+                if traj is None or not traj.has_next_turn:
+                    continue
+                state = self.agent_proxy.sessions.get(req.rid)
+                if state is None:
+                    continue
+                state.total_tokens = max(state.total_tokens, req.prompt_len + req.generated)
+                infos.append(
+                    SessionInfo(
+                        session_id=req.rid,
+                        instance_id=inst.instance_id,
+                        status=STATUS_GENERATE,
+                        hang_state=SESSION_RUNNING,
+                        total_tokens=state.total_tokens,
+                    )
+                )
+        return infos
+
+    def _session_tick(self) -> None:
+        """Ask `agent_proxy.scheduler` which sessions to hang and continue,
+        and apply the answer.
+
+        Called only from `_run_engine`'s `AGENT_PROXY` branch, after the fleet
+        has already been rolled back and realigned to this instant
+        (`_invalidate_rollout_fleet`), the same precondition `_resume_from_tool_call`
+        relies on for its own `router.enqueue`.
+        """
+        instances, sessions = self._session_snapshot()
+        to_hang, to_continue = self.agent_proxy.scheduler.decide(instances, sessions)
+        hang_result = self.agent_proxy.apply_hang(to_hang)
+        self._apply_deferred_hang_mode(hang_result.deferred)
+        resumed = self.agent_proxy.apply_continue(to_continue)
+        self._session_hangs += len(hang_result.hung) + len(hang_result.deferred)
+        self._session_continues += len(resumed)
+        if resumed:
+            if self.cfg.log_agent_turns:
+                for req in resumed:
+                    self.telemetry.write_request("resume", self.t, req)
+            self.router.enqueue(resumed, self.t)
+        self.agent_proxy.arm_tick(self.t + self._session_tick_interval_s)
+
+    def _session_snapshot(self) -> tuple[list[InstanceCapacity], list[SessionInfo]]:
+        """What a session scheduler is allowed to see, at this instant.
+
+        Shared by `_session_tick` and `_session_tick_would_act` so the filter
+        and the decision are looking at the same quantities. Reading it before
+        the fleet is aligned is fine for the filter and not for the decision,
+        which is the whole reason the filter exists.
+        """
+        instances = [
+            InstanceCapacity(
+                instance_id=inst.instance_id,
+                total_kv_tokens=inst.kv_blocks * inst.block_size,
+                used_tokens=inst.blocks_used() * inst.block_size,
+            )
+            for inst in self.instances
+        ]
+        sessions = self.agent_proxy.held_session_infos() + self._generate_status_session_infos()
+        return instances, sessions
+
+    def _session_tick_would_act(self) -> bool:
+        """Whether this tick is worth aligning the fleet for."""
+        instances, sessions = self._session_snapshot()
+        return self.agent_proxy.scheduler.peek_wants_tick(instances, sessions)
+
+    def _apply_deferred_hang_mode(self, deferred: list[int]) -> None:
+        """`ThunderAgentScheduler.hang_generate_mode` for a session that was
+        only marked, not hung, because its turn was still generating.
+
+        `deferred` (PSRL-faithful) does nothing further here: the mark takes
+        effect on its own at the turn's natural end (`AgentProxy.accept`).
+        `abort` goes further than PSRL, preempting the request immediately
+        and force-parking it, which is why it is off by default (off on
+        `PassthroughScheduler` and `ThunderAgentScheduler`'s own default).
+        """
+        mode = getattr(self.agent_proxy.scheduler, "hang_generate_mode", "deferred")
+        if mode != "abort" or not deferred:
+            return
+        deferred_set = set(deferred)
+        for inst in self.instances:
+            victims = [r for r in (*inst.waiting, *inst.running) if r.rid in deferred_set]
+            if not victims:
+                continue
+            inst.cancel(victims, keep_tokens=True, requeue=False)
+            for req in victims:
+                traj = self.inv.trajectories[req.rid]
+                traj.begin_tool_call(self.t)
+                self.agent_proxy.accept(traj)
+                if self.cfg.log_agent_turns:
+                    self.telemetry.write_request("park", self.t, req)
 
     def _invalidate_agent_proxy(self, queue: list[QueueEntry]) -> None:
         """Take back `agent_proxy`'s speculation and re-derive it, after
@@ -974,7 +1164,7 @@ class Simulator:
             if comp.has_speculation:
                 comp.rollback()
 
-    def _align_rollout_instances(self, t: float, force_align_t_local: bool = False) -> None:
+    def _align_rollout_instances(self, t: float) -> None:
         """Advance every lagging instance to a common global time.
 
         Alignment is a committed advance, so any undo log still open is closed
@@ -1000,14 +1190,15 @@ class Simulator:
             extra_done, _ = inst.advance_to(t, self.rollout_version)
             if extra_done:
                 self._collect(extra_done)
-            if force_align_t_local:
-                inst.t_local = t
+            # No forced snap: `advance_to` already executes the work and moves the
+            # clock, and it overshoots rather than skipping a step that does not
+            # fit. Snapping here is what let an instance with pending work lose
+            # whole steps while its clock kept advancing.
 
     def _invalidate_rollout_fleet(
         self,
         queue: list[QueueEntry],
         t: float,
-        force_align_t_local: bool = False,
     ) -> None:
         """Take back every rollout instance's speculation and align their clocks to `t`.
 
@@ -1030,7 +1221,7 @@ class Simulator:
         """
         self._rollback_rollout_fleet()
         queue.clear()
-        self._align_rollout_instances(t, force_align_t_local=force_align_t_local)
+        self._align_rollout_instances(t)
 
     def _seed_events(self, queue: list[QueueEntry]) -> None:
         """Ask every participant what fires next and put its answer in the queue.
@@ -1124,7 +1315,7 @@ class Simulator:
                     f"step ({step and step.deadline}). An entry outlived the step it "
                     "was pushed for."
                 )
-                self._invalidate_rollout_fleet(queue, t_event, force_align_t_local=True)
+                self._invalidate_rollout_fleet(queue, t_event)
                 # Not an invalidation. A finished training step changes nothing
                 # about when a tool call returns -- which is why the targeted
                 # `_invalidate_agent_proxy` exists and this branch does not call
@@ -1144,25 +1335,48 @@ class Simulator:
                 self._finish_training(step)
                 return
 
-            # --- Agent proxy entry: a tool call may have fired ---
+            # --- Agent proxy entry: a tool call fired, or a scheduler tick is due ---
             if kind is ComponentKind.AGENT_PROXY:
                 current = self.agent_proxy.speculate(self.rollout_version)
                 assert current is not None and current.t == t_event, (
                     f"the agent proxy's queue entry at t={t_event} does not match its "
-                    f"outstanding call ({current and current.t}). "
+                    f"outstanding event ({current and current.t}). "
                     "`_invalidate_agent_proxy` removes the entry it supersedes, so an "
                     "entry reaching here is live."
                 )
-                # A tool call fired. The fleet is invalidated, not just this
-                # component: the resumed request can land on any instance once
-                # routed, same as any other dispatchable completion. That is the
-                # difference from parking, which never reaches the router.
-                self._invalidate_rollout_fleet(queue, t_event, force_align_t_local=True)
+                if current.kind is AgentEventKind.SESSION_TICK:
+                    # A tick that could not act is skipped before any alignment.
+                    # Aligning is not free: it drags every instance to this
+                    # instant and truncates the batching in progress, which on
+                    # the aligned SWE-gym run is worth about 12% of span on its
+                    # own. So the cheap read decides whether to pay for the
+                    # authoritative one (`SessionScheduler.peek_wants_tick`).
+                    if not self._session_tick_would_act():
+                        # From `t_event`, not `self.t`: a skipped tick never
+                        # aligns the fleet, so the global clock can still be
+                        # behind this event, and basing the next tick on it
+                        # would schedule one already in the past and spin.
+                        self.agent_proxy.arm_tick(t_event + self._session_tick_interval_s)
+                        # No fleet work happened, so the queue keeps every other
+                        # participant's entry. `_invalidate_agent_proxy` rebuilds
+                        # it in place with this component's new tick time.
+                        self._invalidate_agent_proxy(queue)
+                        continue
+                # Either event can put work in front of the router: a tool call
+                # resumes a request, a tick can continue a hung one. The fleet
+                # is invalidated either way, same as any other dispatchable
+                # completion, which is the difference from parking, which never
+                # reaches the router.
+                self._invalidate_rollout_fleet(queue, t_event)
                 self.telemetry.sync_all(self.instances)
-                self._resume_from_tool_call()
-                # Dispatch, but do not stage. A returning tool call is not an
-                # admission trigger: it hands back work that was admitted long
-                # ago, so there is no reason for it to pull new groups off the
+                if current.kind is AgentEventKind.SESSION_TICK:
+                    self._session_tick()
+                else:
+                    self._resume_from_tool_call()
+                # Dispatch, but do not stage. Neither event is an admission
+                # trigger: a tool call hands back work that was admitted long
+                # ago, and a tick only continues sessions already admitted, so
+                # there is no reason for either to pull new groups off the
                 # dataset. The call that used to be here could not do anything
                 # anyway -- `_stage` drains the ingress credit to zero every
                 # time it runs, every grant is followed by a completion event
@@ -1283,7 +1497,7 @@ class Simulator:
         # --- Finalize: settle every instance at the stop time ---
         # Only one case left: the training branch above returns rather than
         # breaking, because it aligns to its own deadline instead.
-        self._align_rollout_instances(self.t, force_align_t_local=False)
+        self._align_rollout_instances(self.t)
         self.telemetry.sync_all(self.instances)
 
     def _publish_weights(self) -> None:
@@ -1521,9 +1735,15 @@ class Simulator:
         admission, completion, consumption and discard, and a training step
         boundary is downstream of all four.
         """
-        self.inv.check(parked=set(self.agent_proxy.pending))
+        self.inv.check(parked=set(self.agent_proxy.pending) | set(self.agent_proxy.hung))
 
     def _result(self, livelocked: bool = False) -> SimResult:
+        engine = self._engine_time_split()
+        route_decisions = (
+            RouteDecisionStats(**self._route_decision_totals)
+            if self._route_decision_totals["decisions"]
+            else None
+        )
         return SimResult(
             consumed=self.inv.consumed,
             dropped=self.inv.dropped,
@@ -1534,5 +1754,80 @@ class Simulator:
             train_timestamps=self.train_timestamps,
             train_peak_memory_bytes=self.train_peak_memory_bytes,
             staleness_horizon=self.cfg.staleness_horizon,
+            session_hangs=self._session_hangs,
+            session_continues=self._session_continues,
+            route_decisions=route_decisions,
+            **engine,
         )
+
+    def _engine_time_split(self) -> dict:
+        """Fold the fleet's committed step stats into per-instance engine time.
+
+        `step_stats` rows are appended only for committed events and truncated
+        on undo, so this needs no bookkeeping of its own. Every quantity is
+        measured per instance and then reduced to a mean and a standard
+        deviation: the fleet runs in parallel, so a fleet-wide sum is larger
+        than the span by about the fleet width and is not what an operator
+        reads.
+        """
+        per_instance = []
+        computed_tokens = 0
+        for inst in self.instances:
+            prefill_s = decode_s = prefill_step_s = 0.0
+            asked = hit = 0
+            prefill_steps = 0
+            for stat in inst.step_stats:
+                # `getattr` because a stale `srl/_engine_cpp*.so` predates the
+                # field; a working tree can be newer than the build in place.
+                dt_prefill = getattr(stat, "dt_prefill", 0.0)
+                prefill_s += dt_prefill
+                decode_s += stat.dt - dt_prefill
+                asked += stat.n_prefill + stat.n_prefill_hit
+                hit += stat.n_prefill_hit
+                if dt_prefill > 0:
+                    prefill_steps += 1
+                    prefill_step_s += stat.dt
+            computed = asked - hit
+            computed_tokens += computed
+            engine_s = prefill_s + decode_s
+            per_instance.append(
+                (
+                    prefill_s,
+                    decode_s,
+                    prefill_s / engine_s if engine_s else 0.0,
+                    prefill_step_s / prefill_steps if prefill_steps else 0.0,
+                    prefill_s / prefill_step_s if prefill_step_s else 0.0,
+                    hit / asked if asked else 0.0,
+                    float(prefill_steps),
+                )
+            )
+
+        def mean_std(values: list[float]) -> tuple[float, float]:
+            if not values:
+                return 0.0, 0.0
+            mean = sum(values) / len(values)
+            if len(values) < 2:
+                return mean, 0.0
+            return mean, statistics.stdev(values)
+
+        columns = list(zip(*per_instance)) if per_instance else [()] * 7
+        stats = EngineTimeStats(
+            instances=len(per_instance),
+            prefill_s=mean_std(list(columns[0]))[0],
+            prefill_s_std=mean_std(list(columns[0]))[1],
+            decode_s=mean_std(list(columns[1]))[0],
+            decode_s_std=mean_std(list(columns[1]))[1],
+            prefill_share=mean_std(list(columns[2]))[0],
+            prefill_share_std=mean_std(list(columns[2]))[1],
+            prefill_step_ms=1e3 * mean_std(list(columns[3]))[0],
+            prefill_step_ms_std=1e3 * mean_std(list(columns[3]))[1],
+            prefill_in_step=mean_std(list(columns[4]))[0],
+            prefill_in_step_std=mean_std(list(columns[4]))[1],
+            hit_rate=mean_std(list(columns[5]))[0],
+            hit_rate_std=mean_std(list(columns[5]))[1],
+            computed_tokens=computed_tokens,
+            prefill_steps=mean_std(list(columns[6]))[0],
+            prefill_steps_std=mean_std(list(columns[6]))[1],
+        )
+        return {"engine_time": stats if per_instance else None}
 
