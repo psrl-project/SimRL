@@ -591,3 +591,51 @@ class TestPreemptLoopback:
         router.reclaim_preempted(t=0.0)
         assert req.generated == 300
         assert req.instance_id == 0  # the hint survives, for reroute accounting
+
+
+class TestDecisionTraceForwarding:
+    def test_on_placed_receives_none_for_a_strategy_without_the_hook(self):
+        router = _router(_instances(1))
+        req = _req(1)
+        router.enqueue([req], t=0.0)
+        received = []
+        router.dispatch(t=0.0, on_placed=lambda r, i, trace: received.append(trace))
+        assert received == [None]
+
+    def test_on_placed_receives_the_strategy_s_trace(self):
+        class _TracingStrategy:
+            name = "tracing"
+
+            def select(self, req, candidates):
+                self.last_decision = {"branch": "scored", "chosen_instance_id": 0}
+                return 0
+
+        router = Router(_TracingStrategy(), _instances(1))
+        req = _req(1)
+        router.enqueue([req], t=0.0)
+        received = []
+        router.dispatch(t=0.0, on_placed=lambda r, i, trace: received.append(trace))
+        assert received == [{"branch": "scored", "chosen_instance_id": 0}]
+
+    def test_the_trace_is_not_reported_when_the_instance_rejects_the_placement(self):
+        class _TracingStrategy:
+            name = "tracing"
+
+            def select(self, req, candidates):
+                self.last_decision = {"branch": "scored", "chosen_instance_id": 0}
+                return 0
+
+        # A real instance, with `add_request` monkeypatched to refuse: there is
+        # no `kv_blocks` value that makes a real instance return False rather
+        # than raise (0 blocks raises "can never be admitted"; a few blocks
+        # still admit a 100-token request), so this is the direct way to
+        # exercise the rejection branch.
+        full_instance = _instances(1)[0]
+        full_instance.add_request = lambda req, t: False
+        router = Router(_TracingStrategy(), [full_instance])
+        req = _req(1)
+        router.enqueue([req], t=0.0)
+        received = []
+        placed = router.dispatch(t=0.0, on_placed=lambda r, i, trace: received.append(trace))
+        assert placed == []
+        assert received == []

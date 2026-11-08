@@ -33,6 +33,7 @@ from .strategy import (
     RoutingStrategy,
     allows_version_bypass,
     narrow_candidates,
+    pop_decision_trace,
     select_with_context,
 )
 
@@ -150,6 +151,11 @@ class Router:
         """Group id -> instance id, written once at the group's first placement."""
         self._preempt_loopbacks: set[int] = set()
         """Object ids whose current router dwell came from preemption overflow."""
+        self._last_decision_trace: dict | None = None
+        """The active strategy's diagnostic trace for the placement `_place`
+        just attempted, or None. Scratch state, not part of the router's own
+        contract: read by `dispatch` immediately after a successful
+        placement and not meaningful at any other time."""
 
         self.n_routed = 0
         self.n_reroutes = 0
@@ -287,6 +293,7 @@ class Router:
         context: RoutingContext,
     ) -> int | None:
         """Try to put `req` on an instance now. Returns the instance id or None."""
+        self._last_decision_trace = None
         candidates = self._candidates(req, context)
         if not candidates:
             return None
@@ -296,11 +303,13 @@ class Router:
             [view for _, view in candidates],
             context,
         )
+        self._last_decision_trace = pop_decision_trace(self.strategy)
         if index is None:
             return None
         instance_id = candidates[index][0]
         previous = req.instance_id
         if not self.instances[instance_id].add_request(req, t):
+            self._last_decision_trace = None
             return None
 
         self._preempt_loopbacks.discard(id(req))
@@ -319,7 +328,7 @@ class Router:
         t: float,
         *,
         can_admit: Callable[[Request], bool] | None = None,
-        on_placed: Callable[[Request, int], None] | None = None,
+        on_placed: Callable[[Request, int, dict | None], None] | None = None,
     ) -> list[tuple[Request, int]]:
         """Place as many queued requests as the instances will take.
 
@@ -359,7 +368,7 @@ class Router:
                     self.queue.remove_one(version, req)
                     placed.append((req, instance_id))
                     if on_placed is not None:
-                        on_placed(req, instance_id)
+                        on_placed(req, instance_id, self._last_decision_trace)
                     placed_one = True
                     break
                 if not allows_version_bypass(self.strategy, req, context):
