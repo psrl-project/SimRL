@@ -281,6 +281,74 @@ class TestCacheAwareV1:
         ]
         assert strategy.select(req, views) == 1
 
+    def test_no_trace_by_default(self):
+        """The compute this plan adds is paid only by a run that asks for it."""
+        strategy = CacheAwareV1()
+        req = _req(prompt_len=100)
+        strategy.select(req, [_v1_view(0, hit=0), _v1_view(1, hit=32)])
+        assert strategy.last_decision is None
+
+    def test_imbalanced_branch_is_traced_even_though_it_never_scored(self):
+        strategy = CacheAwareV1(
+            balance_abs_threshold=16, balance_rel_threshold=1.5, record_decision_trace=True
+        )
+        req = _req(prompt_len=100)
+        req.instance_id = 1
+        views = [_v1_view(0, n_running=0, hit=0), _v1_view(1, n_running=20, hit=1600)]
+        assert strategy.select(req, views) == 0
+        trace = strategy.last_decision
+        assert trace["branch"] == "imbalanced"
+        assert trace["is_imbalanced"] is True
+        assert trace["imbalance_reason"] == "load_spread"
+        assert trace["chosen_instance_id"] == 0
+        assert trace["previous_instance_id"] == 1
+        # The branch never looked at matched tokens, but the trace still
+        # reports instance 1 (1600 tokens) as the best-hit candidate -- that
+        # is the whole point of this diagnostic.
+        assert trace["best_hit_instance_id"] == 1
+        assert trace["best_hit_tokens"] == 1600
+        assert trace["chosen_matched_tokens"] == 0
+        assert {c["instance_id"] for c in trace["candidates"]} == {0, 1}
+
+    def test_scored_branch_is_traced(self):
+        strategy = CacheAwareV1(record_decision_trace=True)
+        req = _req(prompt_len=100)
+        views = [_v1_view(0, hit=0), _v1_view(1, hit=32)]
+        assert strategy.select(req, views) == 1
+        trace = strategy.last_decision
+        assert trace["branch"] == "scored"
+        assert trace["is_imbalanced"] is False
+        assert trace["imbalance_reason"] is None
+        assert trace["chosen_instance_id"] == 1
+        assert trace["best_hit_instance_id"] == 1
+        assert trace["best_hit_tokens"] == 32
+        assert trace["chosen_matched_tokens"] == 32
+
+    def test_gated_fallback_branch_is_traced(self):
+        strategy = CacheAwareV1(kv_capacity_threshold=1.0, record_decision_trace=True)
+        req = _req(prompt_len=1000)
+        views = [
+            _v1_view(0, kv_blocks=50, block_size=16, hit=160),
+            _v1_view(1, kv_blocks=1000, block_size=16, hit=0),
+        ]
+        assert strategy.select(req, views) == 1
+        trace = strategy.last_decision
+        assert trace["branch"] == "scored_gated_fallback"
+        assert trace["chosen_instance_id"] == 1
+        assert trace["best_hit_instance_id"] == 0
+        assert trace["best_hit_tokens"] == 160
+        assert trace["chosen_matched_tokens"] == 0
+
+    def test_no_score_fallback_branch_is_traced(self):
+        strategy = CacheAwareV1(record_decision_trace=True)
+        req = _req(prompt_len=100)
+        views = [_v1_view(0, n_running=2, hit=0), _v1_view(1, n_running=5, hit=0)]
+        assert strategy.select(req, views) == 0
+        trace = strategy.last_decision
+        assert trace["branch"] == "no_score_fallback"
+        assert trace["chosen_instance_id"] == 0
+        assert trace["best_hit_tokens"] == 0
+
 
 class TestThroughputBalance:
     def test_the_cheapest_marginal_step_wins(self):
