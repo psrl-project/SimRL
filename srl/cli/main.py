@@ -790,8 +790,9 @@ def run_simulate(cfg: DictConfig) -> None:
         print(f"    no candidate scored (cold start):  {cold_pct:.1%}")
     if rd is not None and rd.refused:
         print(
-            f"  Route decisions refused outright: {rd.refused} attempts "
-            f"(every candidate gated out, not counted in the percentages above)"
+            f"  Route decisions refused outright ({sim_cfg.routing_strategy}): "
+            f"{rd.refused} dispatch attempts (every candidate gated out, "
+            f"counted per retry not per request, excluded from any percentages above)"
         )
     if result.consumed:
         print(f"  Max staleness (true): {result.max_staleness_true}")

@@ -107,6 +107,17 @@ class TestPresentWhenTheStrategyTraces:
         rd = result.route_decisions
         assert rd is not None
         assert rd.refused > 0
+        # This scenario never places anything, so a regression that folds a
+        # refusal back into the placement counters (reverting the fix this
+        # test exists to lock) would show up here as decisions == refused
+        # instead of decisions == 0.
+        assert rd.decisions == 0
+        assert rd.imbalanced == 0
+        assert rd.scored == 0
+        assert rd.scored_gated_fallback == 0
+        assert rd.no_score_fallback == 0
+        assert rd.imbalanced_tokens_lost == 0.0
+        assert rd.scored_gated_fallback_tokens_lost == 0.0
 
     def test_a_refused_decision_s_row_is_in_the_stream_too(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
@@ -125,6 +136,10 @@ class TestPresentWhenTheStrategyTraces:
         refused_rows = [r for r in rows if r["chosen_instance_id"] is None]
         assert result.route_decisions.refused > 0
         assert len(refused_rows) == result.route_decisions.refused
+        # Every row in this scenario is a refusal, so the placed-row count
+        # must be exactly `decisions` (0 here) -- this is what would catch a
+        # regression that logs a refusal row as if it were a placement.
+        assert len(rows) - len(refused_rows) == result.route_decisions.decisions
 
 
 class TestAbsentByDefault:
