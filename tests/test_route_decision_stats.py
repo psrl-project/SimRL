@@ -89,3 +89,22 @@ class TestPresentWhenTheStrategyTraces:
         rows = list(store.iter("route_decision"))
         assert len(rows) == result.route_decisions.decisions
         assert {"branch", "chosen_instance_id", "best_hit_tokens"} <= set(rows[0])
+
+
+class TestAbsentByDefault:
+    def test_default_strategy_produces_no_route_decisions(self):
+        result = _sim().run()
+        assert result.route_decisions is None
+
+    def test_cache_aware_v1_without_the_trace_flag_still_reports_nothing(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        result = _sim(
+            store=store,
+            routing_strategy="cache_aware_v1",
+            routing_strategy_args={
+                "enable_kv_admission_control": False,
+                "reject_on_waiting": False,
+            },
+        ).run()
+        assert result.route_decisions is None
+        assert list(store.iter("route_decision")) == []
