@@ -639,3 +639,4 @@ class TestDecisionTraceForwarding:
         placed = router.dispatch(t=0.0, on_placed=lambda r, i, trace: received.append(trace))
         assert placed == []
         assert received == []
+        assert router._last_decision_trace is None
