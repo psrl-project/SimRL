@@ -90,6 +90,24 @@ class TestPresentWhenTheStrategyTraces:
         assert len(rows) == result.route_decisions.decisions
         assert {"branch", "chosen_instance_id", "best_hit_tokens"} <= set(rows[0])
 
+    def test_a_refused_decision_is_tallied_too(self):
+        # An essentially-zero KV-capacity threshold forces every candidate to
+        # fail the admission check, so every decision this strategy ever
+        # traces is a total refusal; this only needs to confirm refusals are
+        # now counted at all, not a specific count.
+        result = _sim(
+            routing_strategy="cache_aware_v1",
+            routing_strategy_args={
+                "enable_kv_admission_control": True,
+                "kv_capacity_threshold": 1e-9,
+                "reject_on_waiting": False,
+                "record_decision_trace": True,
+            },
+        ).run()
+        rd = result.route_decisions
+        assert rd is not None
+        assert rd.decisions > 0
+
 
 class TestAbsentByDefault:
     def test_default_strategy_produces_no_route_decisions(self):

@@ -640,3 +640,34 @@ class TestDecisionTraceForwarding:
         assert placed == []
         assert received == []
         assert router._last_decision_trace is None
+
+    def test_on_decision_refused_fires_when_the_strategy_refuses_every_candidate(self):
+        class _AlwaysRefusingStrategy:
+            name = "refusing"
+
+            def select(self, req, candidates):
+                self.last_decision = {"branch": "no_score_fallback", "chosen_instance_id": None}
+                return None
+
+        router = Router(_AlwaysRefusingStrategy(), _instances(1))
+        req = _req(1)
+        router.enqueue([req], t=0.0)
+        refused = []
+        placed = router.dispatch(
+            t=0.0,
+            on_placed=lambda r, i, trace: (_ for _ in ()).throw(AssertionError("on_placed must not fire")),
+            on_decision_refused=lambda r, trace: refused.append(trace),
+        )
+        assert placed == []
+        assert refused == [{"branch": "no_score_fallback", "chosen_instance_id": None}]
+
+    def test_on_decision_refused_does_not_fire_when_no_trace_was_built(self):
+        # A gate-driven zero-candidate case: `_candidates` comes back empty,
+        # so `select` never runs and no trace is ever built to report.
+        router = _router(_instances(1), gate=AdmissionGate(max_concurrent_seqs_per_instance=1))
+        req1, req2 = _req(1), _req(2)
+        router.enqueue([req1, req2], t=0.0)
+        router.dispatch(t=0.0)  # places req1, fills the one slot
+        refused = []
+        router.dispatch(t=0.0, on_decision_refused=lambda r, trace: refused.append(trace))
+        assert refused == []

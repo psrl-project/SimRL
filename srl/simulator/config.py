@@ -401,6 +401,11 @@ class RouteDecisionStats:
     """
 
     decisions: int
+    """Every decision a strategy's trace covered: a successful placement or
+    a total refusal (every candidate gated out). Both are folded in, so this
+    is not only "placements that happened"; see `imbalanced` etc. for the
+    branch breakdown, which already handles a refused decision the same way
+    as a placed one (its `chosen_instance_id` is simply None)."""
     imbalanced: int
     """Decisions routed by the imbalance override, which never looked at
     cache affinity at all."""

@@ -497,6 +497,7 @@ class Simulator:
             self.t,
             can_admit=self._can_place_from_router,
             on_placed=self._commit_router_placement,
+            on_decision_refused=self._commit_router_refusal,
         )
         if not placed:
             return 0
@@ -536,6 +537,18 @@ class Simulator:
             self.telemetry.write_route_decision(self.t, req, decision_trace)
             self._fold_route_decision(decision_trace)
 
+    def _commit_router_refusal(self, req: Request, trace: dict) -> None:
+        """Report a decision trace for a placement the strategy refused
+        outright: `select` returned None because every candidate was gated
+        out. Unlike `_commit_router_placement`, nothing was actually placed:
+        no group admission, no `policy.on_route`. Only the trace itself is
+        folded into the tally and (if enabled) logged, so a total refusal,
+        the most severe form of "the admission gate rejected the candidate",
+        is not invisible in `RouteDecisionStats`.
+        """
+        self.telemetry.write_route_decision(self.t, req, trace)
+        self._fold_route_decision(trace)
+
     def _fold_route_decision(self, trace: dict) -> None:
         """Add one decision trace to the run's running tally.
 
@@ -556,6 +569,8 @@ class Simulator:
             totals["scored_gated_fallback_tokens_lost"] += lost
         elif branch == "no_score_fallback":
             totals["no_score_fallback"] += 1
+        else:
+            raise ValueError(f"Unknown route-decision branch {branch!r}.")
 
     def _admit_group(self, group_id: int) -> None:
         """A staged group lands on an instance for the first time.

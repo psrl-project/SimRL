@@ -303,6 +303,10 @@ class SimTelemetry:
         strategy, and the caller only reaches this method when that was not
         None. See `component/rollout/router/strategy.py::pop_decision_trace`
         and `strategies/cache_aware_v1.py` for the one producer today.
+
+        `trace` must not supply its own `t`, `rid`, or `group_id` keys: those
+        are reserved by this method's own call to `store.write` below, and a
+        collision raises `TypeError: got multiple values for keyword argument`.
         """
         if not self.route_decisions:
             return

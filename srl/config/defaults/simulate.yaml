@@ -93,6 +93,15 @@ rollout:
   # Must be 0 or at least job.group_size, because admission is atomic per group.
   max_active_trajectories: 0
 
+  # Which sessions the agent proxy hangs and continues between turns:
+  #   passthrough    hang nothing (the behaviour before this knob existed)
+  #   thunder_agent  hold a session when its instance's KV reservation overflows,
+  #                  continue it when room reappears. See component/agent/session/.
+  session_scheduler: passthrough
+
+  # Per-scheduler keyword arguments, e.g. buffer_per_session for thunder_agent.
+  session_scheduler_args: {}
+
   # Admission gates applied when a request is offered to an instance.
   admission_control:
     # Reject new requests when reserved KV would exceed capacity. Off because
@@ -203,6 +212,11 @@ log_instance_detail: false
 # agentic timeline plot is the only consumer, and the refactor gate's event
 # trace records every telemetry call.
 log_agent_turns: false
+
+# Also write the opt-in route_decision JSONL stream: one record per placement
+# whose routing strategy produced a diagnostic trace (see pop_decision_trace).
+# Off by default and independent of the strategy's own trace-building flag.
+log_route_decisions: false
 
 # Level for the "srl" logger (DEBUG, INFO, WARNING, ERROR).
 log_level: INFO

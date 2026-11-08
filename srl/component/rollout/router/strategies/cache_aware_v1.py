@@ -111,7 +111,7 @@ class CacheAwareV1:
         """Build this decision's diagnostic trace.
 
         Only called when `record_decision_trace` is on. Queries every
-        candidate's matched tokens regardless of which branch fired -- on the
+        candidate's matched tokens regardless of which branch fired: on the
         `imbalanced` branch that is strictly more work than `select` itself
         just did, which is the cost this flag exists to gate.
         """
@@ -134,9 +134,7 @@ class CacheAwareV1:
                 best_instance_id = view.instance_id
         if chosen_index is not None:
             chosen_instance_id = candidates[chosen_index].instance_id
-            chosen_matched_tokens = next(
-                c["matched_tokens"] for c in per_candidate if c["instance_id"] == chosen_instance_id
-            )
+            chosen_matched_tokens = per_candidate[chosen_index]["matched_tokens"]
         else:
             chosen_instance_id = None
             chosen_matched_tokens = 0

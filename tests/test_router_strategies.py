@@ -303,7 +303,7 @@ class TestCacheAwareV1:
         assert trace["chosen_instance_id"] == 0
         assert trace["previous_instance_id"] == 1
         # The branch never looked at matched tokens, but the trace still
-        # reports instance 1 (1600 tokens) as the best-hit candidate -- that
+        # reports instance 1 (1600 tokens) as the best-hit candidate: that
         # is the whole point of this diagnostic.
         assert trace["best_hit_instance_id"] == 1
         assert trace["best_hit_tokens"] == 1600

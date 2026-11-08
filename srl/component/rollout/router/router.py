@@ -329,6 +329,7 @@ class Router:
         *,
         can_admit: Callable[[Request], bool] | None = None,
         on_placed: Callable[[Request, int, dict | None], None] | None = None,
+        on_decision_refused: Callable[[Request, dict], None] | None = None,
     ) -> list[tuple[Request, int]]:
         """Place as many queued requests as the instances will take.
 
@@ -336,6 +337,15 @@ class Router:
         strategy decides whether dispatch stops or continues to the next
         version. A successful placement restarts from the oldest version, so
         the router supplies ordering while the strategy owns bypass policy.
+
+        `on_decision_refused` fires once for a request whose strategy built a
+        trace (via `pop_decision_trace`) but refused every candidate: `select`
+        returned None. This is distinct from `_candidates` being empty before
+        `select` ever ran, and from `add_request` rejecting an otherwise
+        successful pick (which `_place` already clears the trace for, so it
+        never reaches here). This is the strategy's own decision, and it is
+        the most severe form of "every candidate was gated out" the trace
+        exists to measure, so it is reported even though nothing was placed.
 
         Returns:
             `(request, instance_id)` for each placement, in dispatch order.
@@ -371,6 +381,8 @@ class Router:
                         on_placed(req, instance_id, self._last_decision_trace)
                     placed_one = True
                     break
+                if instance_id is None and on_decision_refused is not None and self._last_decision_trace is not None:
+                    on_decision_refused(req, self._last_decision_trace)
                 if not allows_version_bypass(self.strategy, req, context):
                     return placed
                 blocked_versions.append(version)
