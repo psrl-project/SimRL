@@ -95,6 +95,44 @@ class TestDisabledIsNoOp:
         assert list(store.iter("train")) == []
 
 
+class TestWriteRouteDecision:
+    def test_off_by_default_writes_nothing(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        telemetry = SimTelemetry(store)
+        telemetry.write_route_decision(0.0, _make_request(), {"branch": "scored"})
+        assert store.list_streams() == []
+
+    def test_on_writes_the_trace_fields(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        telemetry = SimTelemetry(store, route_decisions=True)
+        trace = {
+            "branch": "imbalanced",
+            "is_imbalanced": True,
+            "imbalance_reason": "load_spread",
+            "chosen_instance_id": 0,
+            "previous_instance_id": 1,
+            "candidates": [{"instance_id": 0, "kv_utilization": 0.1, "n_active": 2, "matched_tokens": 0}],
+            "best_hit_instance_id": 1,
+            "best_hit_tokens": 1600,
+            "chosen_matched_tokens": 0,
+        }
+        telemetry.write_route_decision(3.5, _make_request(rid=7), trace)
+        rows = list(store.iter("route_decision"))
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["t"] == 3.5
+        assert row["rid"] == 7
+        assert row["branch"] == "imbalanced"
+        assert row["best_hit_tokens"] == 1600
+        assert row["candidates"] == trace["candidates"]
+
+    def test_disabled_telemetry_writes_nothing_even_if_requested(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        telemetry = SimTelemetry(store, enabled=False, route_decisions=True)
+        telemetry.write_route_decision(0.0, _make_request(), {"branch": "scored"})
+        assert store.list_streams() == []
+
+
 class TestEnabledWritesRichRecords:
     def test_emit_instance_writes_aggregate_schema_only(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")

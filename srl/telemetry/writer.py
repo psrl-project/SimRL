@@ -37,9 +37,11 @@ class SimTelemetry:
         store: JsonlStore | None,
         enabled: bool = True,
         instance_detail: bool = False,
+        route_decisions: bool = False,
     ):
         self.store = store if enabled else None
         self.instance_detail = instance_detail and self.store is not None
+        self.route_decisions = route_decisions and self.store is not None
         self._last_instance_key: dict[int, tuple] = {}
         self._last_detail_key: dict[int, tuple] = {}
         self._stats_cursor: dict[int, int] = {}
@@ -219,6 +221,7 @@ class SimTelemetry:
                 n_decode=stat.n_decode,
                 n_tokens=stat.n_tokens,
                 dt=stat.dt,
+                dt_prefill=stat.dt_prefill,
                 saturated=stat.saturated,
                 saturated_steps=stat.saturated_steps,
             )
@@ -288,6 +291,27 @@ class SimTelemetry:
             prefix_hit_tokens=req.prefix_hit_tokens,
             drop_reason=drop_reason,
             retry=retry,
+        )
+
+    # --- route decisions ("route_decision" stream) -----------------------
+
+    def write_route_decision(self, t: float, req: Request, trace: dict) -> None:
+        """Log one routing strategy's diagnostic trace for one placement.
+
+        Opt-in and independent of whether the strategy itself bothered to
+        build a trace: `trace` is whatever `Router._place` popped off the
+        strategy, and the caller only reaches this method when that was not
+        None. See `component/rollout/router/strategy.py::pop_decision_trace`
+        and `strategies/cache_aware_v1.py` for the one producer today.
+        """
+        if not self.route_decisions:
+            return
+        self.store.write(
+            "route_decision",
+            t=t,
+            rid=req.rid,
+            group_id=req.group_id,
+            **trace,
         )
 
     # --- train steps ("train" stream) -----------------------------------
