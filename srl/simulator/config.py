@@ -317,9 +317,11 @@ class SimConfig:
     change a calibration artifact for every agentic run.
     """
     log_route_decisions: bool = False
-    """Whether to log a `route_decision` record for every placement whose
-    strategy produced one (see `component/rollout/router/strategy.py`'s
-    `pop_decision_trace`).
+    """Whether to log a `route_decision` record for every placement or
+    outright refusal whose strategy produced one (see
+    `component/rollout/router/strategy.py`'s `pop_decision_trace`). The
+    stream carries both outcomes. Only the aggregated `RouteDecisionStats`
+    separates a refusal out.
 
     Off by default, like the other opt-in streams. Independent of whether the
     strategy itself was asked to build a trace: this flag only gates the I/O,
@@ -401,11 +403,10 @@ class RouteDecisionStats:
     """
 
     decisions: int
-    """Every decision a strategy's trace covered: a successful placement or
-    a total refusal (every candidate gated out). Both are folded in, so this
-    is not only "placements that happened"; see `imbalanced` etc. for the
-    branch breakdown, which already handles a refused decision the same way
-    as a placed one (its `chosen_instance_id` is simply None)."""
+    """Every successfully placed decision a strategy's trace covered. Does
+    not include refused attempts. See `refused`, counted separately so a
+    chronically-refused request's retries cannot dilute or inflate these
+    numbers."""
     imbalanced: int
     """Decisions routed by the imbalance override, which never looked at
     cache affinity at all."""
@@ -419,6 +420,15 @@ class RouteDecisionStats:
     scored_gated_fallback_tokens_lost: float
     no_score_fallback: int
     """Decisions where no candidate matched any prefix at all."""
+    refused: int
+    """Refusal attempts: `select` returned None because every candidate was
+    gated out. Counted per dispatch retry, not deduplicated per request.
+    A request refused on five consecutive dispatch passes contributes 5,
+    so this is retry pressure, not a request count. Kept out of `decisions`,
+    every branch counter above, and both `tokens_lost` sums. Those describe
+    placement outcomes, and folding a retry-weighted count into them would
+    let one stuck request dominate a percentage meant to describe something
+    else entirely."""
 
 
 @dataclass
@@ -448,7 +458,7 @@ class SimResult:
     """Times a scheduler readmitted a hung session."""
     route_decisions: RouteDecisionStats | None = None
     """Aggregated routing-strategy decision trace for the run, or None when
-    no placement ever produced one. See `RouteDecisionStats`.
+    no decision, placed or refused, was ever traced. See `RouteDecisionStats`.
     """
     engine_time: EngineTimeStats | None = None
     """Where the fleet's engine time went, as a per-instance mean +/- sd.

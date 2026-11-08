@@ -106,7 +106,25 @@ class TestPresentWhenTheStrategyTraces:
         ).run()
         rd = result.route_decisions
         assert rd is not None
-        assert rd.decisions > 0
+        assert rd.refused > 0
+
+    def test_a_refused_decision_s_row_is_in_the_stream_too(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs")
+        result = _sim(
+            store=store,
+            log_route_decisions=True,
+            routing_strategy="cache_aware_v1",
+            routing_strategy_args={
+                "enable_kv_admission_control": True,
+                "kv_capacity_threshold": 1e-9,
+                "reject_on_waiting": False,
+                "record_decision_trace": True,
+            },
+        ).run()
+        rows = list(store.iter("route_decision"))
+        refused_rows = [r for r in rows if r["chosen_instance_id"] is None]
+        assert result.route_decisions.refused > 0
+        assert len(refused_rows) == result.route_decisions.refused
 
 
 class TestAbsentByDefault:

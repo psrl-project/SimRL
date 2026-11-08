@@ -214,6 +214,7 @@ class Simulator:
             "scored_gated_fallback": 0,
             "scored_gated_fallback_tokens_lost": 0.0,
             "no_score_fallback": 0,
+            "refused": 0,
         }
         """Running tally folded into a `RouteDecisionStats` at `_result()`.
         Keys match `RouteDecisionStats`'s fields exactly, so building the
@@ -539,15 +540,26 @@ class Simulator:
 
     def _commit_router_refusal(self, req: Request, trace: dict) -> None:
         """Report a decision trace for a placement the strategy refused
-        outright: `select` returned None because every candidate was gated
+        outright. `select` returned None because every candidate was gated
         out. Unlike `_commit_router_placement`, nothing was actually placed:
-        no group admission, no `policy.on_route`. Only the trace itself is
-        folded into the tally and (if enabled) logged, so a total refusal,
-        the most severe form of "the admission gate rejected the candidate",
-        is not invisible in `RouteDecisionStats`.
+        no group admission, no `policy.on_route`. The trace is still logged
+        (if `log_route_decisions` is on, so a refusal is visible in the
+        stream for a deep dive, with its `chosen_instance_id` set to None),
+        but it is tallied separately from a placement's branch counts and
+        token-loss sums. See `_fold_route_refusal`.
         """
         self.telemetry.write_route_decision(self.t, req, trace)
-        self._fold_route_decision(trace)
+        self._fold_route_refusal()
+
+    def _fold_route_refusal(self) -> None:
+        """Tally one refusal attempt. Deliberately separate from
+        `_fold_route_decision`: a refusal fires once per dispatch retry for
+        a request that stays blocked, not once per request, so folding it
+        into the same counters `_fold_route_decision` maintains would let a
+        long retry streak dominate numbers meant to describe placement
+        outcomes. See `RouteDecisionStats.refused`.
+        """
+        self._route_decision_totals["refused"] += 1
 
     def _fold_route_decision(self, trace: dict) -> None:
         """Add one decision trace to the run's running tally.
@@ -1756,7 +1768,7 @@ class Simulator:
         engine = self._engine_time_split()
         route_decisions = (
             RouteDecisionStats(**self._route_decision_totals)
-            if self._route_decision_totals["decisions"]
+            if self._route_decision_totals["decisions"] or self._route_decision_totals["refused"]
             else None
         )
         return SimResult(

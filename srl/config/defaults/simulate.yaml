@@ -214,8 +214,9 @@ log_instance_detail: false
 log_agent_turns: false
 
 # Also write the opt-in route_decision JSONL stream: one record per placement
-# whose routing strategy produced a diagnostic trace (see pop_decision_trace).
-# Off by default and independent of the strategy's own trace-building flag.
+# or outright refusal whose routing strategy produced a diagnostic trace (see
+# pop_decision_trace). Off by default and independent of the strategy's own
+# trace-building flag.
 log_route_decisions: false
 
 # Level for the "srl" logger (DEBUG, INFO, WARNING, ERROR).

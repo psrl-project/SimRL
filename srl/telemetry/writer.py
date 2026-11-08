@@ -296,7 +296,8 @@ class SimTelemetry:
     # --- route decisions ("route_decision" stream) -----------------------
 
     def write_route_decision(self, t: float, req: Request, trace: dict) -> None:
-        """Log one routing strategy's diagnostic trace for one placement.
+        """Log one routing strategy's diagnostic trace for one placement or
+        outright refusal.
 
         Opt-in and independent of whether the strategy itself bothered to
         build a trace: `trace` is whatever `Router._place` popped off the

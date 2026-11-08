@@ -636,9 +636,15 @@ class TestDecisionTraceForwarding:
         req = _req(1)
         router.enqueue([req], t=0.0)
         received = []
-        placed = router.dispatch(t=0.0, on_placed=lambda r, i, trace: received.append(trace))
+        refused = []
+        placed = router.dispatch(
+            t=0.0,
+            on_placed=lambda r, i, trace: received.append(trace),
+            on_decision_refused=lambda r, trace: refused.append(trace),
+        )
         assert placed == []
         assert received == []
+        assert refused == []
         assert router._last_decision_trace is None
 
     def test_on_decision_refused_fires_when_the_strategy_refuses_every_candidate(self):

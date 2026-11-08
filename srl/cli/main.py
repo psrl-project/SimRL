@@ -788,6 +788,11 @@ def run_simulate(cfg: DictConfig) -> None:
             f"mean tokens lost: {gated_mean_lost:.1f}"
         )
         print(f"    no candidate scored (cold start):  {cold_pct:.1%}")
+    if rd is not None and rd.refused:
+        print(
+            f"  Route decisions refused outright: {rd.refused} attempts "
+            f"(every candidate gated out, not counted in the percentages above)"
+        )
     if result.consumed:
         print(f"  Max staleness (true): {result.max_staleness_true}")
         staleness_counts = Counter(result.staleness_true_values)
