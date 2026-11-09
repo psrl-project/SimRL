@@ -438,6 +438,70 @@ class GdnQuery:
 
 
 @dataclass(frozen=True)
+class GdnTrainingQuery:
+    """One HuggingFace gated-delta-net layer call to price, in one direction and one implementation.
+
+    Separate from `GdnQuery` because it prices a different kernel on a different host path.
+    `GdnQuery` is vLLM's fused GDN replayed from a captured graph, and this is the
+    `transformers` layer that runs `fla`'s chunked delta rule when it is installed and a pure
+    torch fallback otherwise. `gdn_impl` is a slice column because the two implementations are
+    different kernels, so each has its own utility surface.
+
+    A packed sequence is one row, so `total_tokens` is the only axis.
+    """
+
+    direction: str
+    num_key_heads: int
+    num_value_heads: int
+    head_dim: int
+    total_tokens: int
+    gdn_impl: str
+    attn_dtype: str = "bfloat16"
+    chunk_size: int = 64
+    backend: str | None = _HF_BACKEND
+
+    def __post_init__(self) -> None:
+        from .ops.gdn_training import GDN_TRAINING_IMPLS
+
+        if self.direction not in ("forward", "backward"):
+            raise KernelCoverageError(
+                f"GDN training direction must be 'forward' or 'backward', got {self.direction!r}."
+            )
+        if self.gdn_impl not in GDN_TRAINING_IMPLS:
+            known = ", ".join(GDN_TRAINING_IMPLS)
+            raise KernelCoverageError(
+                f"Unknown GDN training implementation {self.gdn_impl!r}. Known implementations: {known}."
+            )
+        for name in ("num_key_heads", "num_value_heads", "head_dim", "total_tokens", "chunk_size"):
+            if getattr(self, name) <= 0:
+                raise KernelCoverageError(
+                    f"GDN training {name} must be positive, got {getattr(self, name)!r}."
+                )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return f"gdn_training_{self.direction}"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in the GDN training slice order."""
+        return (
+            self.num_key_heads,
+            self.num_value_heads,
+            self.head_dim,
+            canonical_dtype(self.attn_dtype),
+            self.chunk_size,
+            self.gdn_impl,
+        )
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return interpolation coordinates in the GDN training axis order."""
+        return (float(self.total_tokens),)
+
+
+@dataclass(frozen=True)
 class MoeQuery:
     """One routed-MoE grouped-GEMM call to price, across every activated expert.
 
@@ -591,6 +655,7 @@ _AnyQuery = (
     | AttentionQuery
     | TrainingAttentionQuery
     | HfAttentionQuery
+    | GdnTrainingQuery
     | ElementwiseQuery
     | HfElementwiseQuery
     | MoeQuery
@@ -732,6 +797,21 @@ class KernelDatabase:
 
         Args:
             query (GdnQuery): Per-rank shape and phase.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_gdn_training(self, query: GdnTrainingQuery) -> float:
+        """
+        Return the predicted latency in seconds of one HF gated-delta-net layer call.
+
+        Args:
+            query (GdnTrainingQuery): Packed token total, direction and implementation.
 
         Returns:
             float: `SOL(query) / interpolated utility`, in seconds.

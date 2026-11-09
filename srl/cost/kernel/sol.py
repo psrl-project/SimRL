@@ -120,14 +120,17 @@ FALLBACK_FLOORS_S: dict[str, dict[str, float]] = {
         "training_attention_forward": 80e-6,
         "training_attention_backward": 80e-6,
     },
-    # `hf` names the `flash_attn` entry points HuggingFace `flash_attention_2` calls and the
-    # `aten` kernels eager PyTorch runs between them. These are placeholders until the first
-    # `attention_hf` and `elementwise_hf` sweeps and `srl-profile kernels fit-floor` run, and
-    # they only keep a missing floors.json from pricing a call with a zero floor.
+    # `hf` names the `flash_attn` entry points HuggingFace `flash_attention_2` calls, the
+    # `aten` kernels eager PyTorch runs between them, and the HF gated-delta-net layer. These
+    # are placeholders until the first `attention_hf`, `elementwise_hf` and `gdn_training`
+    # sweeps and `srl-profile kernels fit-floor` run, and they only keep a missing floors.json
+    # from pricing a call with a zero floor.
     "hf": {
         "hf_attention_forward": 32e-6,
         "hf_attention_backward": 32e-6,
         "elementwise_hf": 5e-6,
+        "gdn_training_forward": 100e-6,
+        "gdn_training_backward": 200e-6,
     },
 }
 
