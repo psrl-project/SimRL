@@ -270,3 +270,34 @@ def test_a_mixture_of_experts_model_is_rejected_instead_of_priced_as_dense(key):
     )
     with pytest.raises(ProfileValidationError, match="mixture of experts"):
         FsdpTrainingOps(model)
+
+
+def test_ulysses_divides_the_heads_and_globalizes_the_attention_sequence():
+    """The attention kernel sees `heads / sp` heads over the global sequence, not the local one.
+
+    A rank holds `1/sp` of every sequence, so after the scatter it owns every head of a
+    `sp`-times-longer sequence. Pricing the local length would understate attention by `sp`
+    and give it back through the all-to-all, which is the wrong side of the split.
+    """
+    ops = FsdpTrainingOps(_DENSE, sequence_parallel=2)
+    ((query, _),) = ops.attention_queries(0, (128,), "forward")
+    assert (query.num_heads, query.num_kv_heads, query.seq_len) == (2, 1, 256)
+
+
+def test_the_ulysses_all_to_all_carries_every_head_of_the_local_tokens():
+    """One rank contributes `tokens * all_heads * head_dim` to the exchange.
+
+    The message size is the full head count, not the post-split one: each rank sends every
+    head's local slice and receives every head's slice for the other ranks' sequences.
+    """
+    ops = FsdpTrainingOps(_DENSE, sequence_parallel=2)
+    query = ops.all_to_all_query(128)
+    assert query is not None
+    assert (query.op_name, query.world_size, query.backend) == ("all_to_all", 2, "nccl")
+    assert query.message_bytes == 128 * 4 * 16 * 2
+    assert FsdpTrainingOps(_DENSE).all_to_all_query(128) is None
+
+
+def test_a_ulysses_degree_that_does_not_divide_the_heads_is_refused():
+    with pytest.raises(ProfileValidationError, match="must divide"):
+        FsdpTrainingOps(_DENSE, sequence_parallel=3)

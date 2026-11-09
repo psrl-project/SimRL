@@ -38,6 +38,7 @@ from ...profiler.kernel.grid.shape import GemmShape
 from ...profiler.kernel.utils.model_dims import model_head_dim, model_intermediate_size
 from ...profiler.schema import ModelDescriptor, ProfileValidationError
 from ..kernel.database import (
+    CommQuery,
     ElementwiseQuery,
     GdnTrainingQuery,
     GemmQuery,
@@ -45,6 +46,7 @@ from ..kernel.database import (
     HfElementwiseQuery,
     OptimizerQuery,
 )
+from ..kernel.hardware import dtype_bytes
 from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
 
 ATTENTION = "attention"
@@ -83,6 +85,7 @@ class FsdpTrainingOps:
         gradient_dtype: str = "float32",
         layout: str = "thd",
         gdn_impl: str = "fla",
+        sequence_parallel: int = 1,
     ) -> None:
         """
         Build the per-block inventory for `model` at tensor parallel degree 1.
@@ -95,6 +98,9 @@ class FsdpTrainingOps:
             layout (str): ``"thd"`` prices attention per packed sequence with `flash_attn_varlen_func`.
                 ``"bshd"`` prices one padded batch with `flash_attn_func`.
             gdn_impl (str): ``"fla"`` or ``"eager"``, selecting the GDN training table.
+            sequence_parallel (int): Ulysses degree. Attention runs with ``heads / sp`` on the
+                global sequence, and one all-to-all pair is charged per pass. The GDN layers
+                are not redistributed.
 
         Raises:
             ValueError: If `recompute`, `layout` or `gdn_impl` is outside its allowed set.
@@ -107,6 +113,8 @@ class FsdpTrainingOps:
             raise ValueError(f"layout must be one of {HF_ATTENTION_LAYOUTS}, got {layout!r}.")
         if gdn_impl not in ("fla", "eager"):
             raise ValueError(f"gdn_impl must be 'fla' or 'eager', got {gdn_impl!r}.")
+        if sequence_parallel <= 0:
+            raise ValueError(f"sequence_parallel must be positive, got {sequence_parallel!r}.")
         if model.num_layers is None or model.hidden_size is None:
             raise ProfileValidationError("FSDP inventory needs num_layers and hidden_size.")
         moe_keys = [key for key in _MOE_EXPERT_KEYS if model.extra.get(key)]
@@ -123,6 +131,7 @@ class FsdpTrainingOps:
         self._gradient_dtype = gradient_dtype
         self._layout = layout
         self._gdn_impl = gdn_impl
+        self._sequence_parallel = int(sequence_parallel)
         self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
         self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
         # The GDN training layer includes its in/out projections, so only the MLP shapes are
@@ -131,6 +140,11 @@ class FsdpTrainingOps:
             shape for shape in self._gdn_shapes if shape.name in ("gate_up_proj", "down_proj")
         )
         self._num_heads, self._num_kv_heads = rank_head_counts(model, tensor_parallel=1)
+        if self._num_heads % self._sequence_parallel or self._num_kv_heads % self._sequence_parallel:
+            raise ProfileValidationError(
+                f"Ulysses degree {self._sequence_parallel} must divide the query and key/value "
+                f"heads ({self._num_heads}/{self._num_kv_heads})."
+            )
         self._head_dim = model_head_dim(model)
         self._intermediate_size = model_intermediate_size(model)
         self._qk_layernorm = bool(model.extra.get("qk_layernorm", False))
@@ -165,6 +179,7 @@ class FsdpTrainingOps:
         gradient_dtype: str = "float32",
         layout: str = "thd",
         gdn_impl: str = "fla",
+        sequence_parallel: int = 1,
         base_dir: Path | None = None,
     ) -> FsdpTrainingOps:
         """Read the architecture from a HuggingFace checkpoint and build the inventory."""
@@ -176,6 +191,7 @@ class FsdpTrainingOps:
             gradient_dtype=gradient_dtype,
             layout=layout,
             gdn_impl=gdn_impl,
+            sequence_parallel=sequence_parallel,
         )
 
     @property
@@ -306,10 +322,23 @@ class FsdpTrainingOps:
         if self.layer_kind(index) != ATTENTION:
             return ()
         if self._layout == "bshd":
-            return ((self._attention_query(direction, len(lengths), max(int(length) for length in lengths)), 1),)
+            return (
+                (
+                    self._attention_query(
+                        direction,
+                        len(lengths),
+                        max(int(length) for length in lengths) * self._sequence_parallel,
+                    ),
+                    1,
+                ),
+            )
         counts = Counter(int(length) for length in lengths)
         return tuple(
-            (self._attention_query(direction, 1, length), repeats) for length, repeats in sorted(counts.items())
+            (
+                self._attention_query(direction, 1, length * self._sequence_parallel),
+                repeats,
+            )
+            for length, repeats in sorted(counts.items())
         )
 
     def gdn_queries(
@@ -432,9 +461,7 @@ class FsdpTrainingOps:
         Returns:
             tuple[tuple[GemmQuery, int], ...]: ``(query, multiplier)`` pairs, every multiplier one.
         """
-        return (
-            (GemmQuery(m=token_count, n=self._logits_n, k=self._logits_k, dtype=self._dtype), 1),
-        )
+        return ((GemmQuery(m=token_count, n=self._logits_n, k=self._logits_k, dtype=self._dtype), 1),)
 
     def optimizer_query(self, parameter_count: int, world_size: int) -> OptimizerQuery:
         """
@@ -485,14 +512,45 @@ class FsdpTrainingOps:
         """Return one HF attention query of this inventory's heads, dtype and layout."""
         return HfAttentionQuery(
             direction=direction,
-            num_heads=self._num_heads,
-            num_kv_heads=self._num_kv_heads,
+            num_heads=self._num_heads // self._sequence_parallel,
+            num_kv_heads=self._num_kv_heads // self._sequence_parallel,
             head_dim=self._head_dim,
             batch_size=batch_size,
             seq_len=seq_len,
             layout=self._layout,
             attn_dtype=self._dtype,
         )
+
+    def all_to_all_query(self, total_tokens: int) -> CommQuery | None:
+        """
+        Return the Ulysses all-to-all for one attention pass, or None without sequence parallelism.
+
+        The collective exchanges heads for sequence across `sequence_parallel` ranks. Its
+        per-rank send buffer is the local token count times every query head times the head
+        dimension, because every rank sends one contiguous shard per peer.
+
+        Args:
+            total_tokens (int): Local tokens this rank runs through the attention block.
+
+        Returns:
+            CommQuery | None: The NCCL all-to-all query, or None at degree one.
+        """
+        if self._sequence_parallel <= 1:
+            return None
+        message_bytes = total_tokens * self._num_heads * self._head_dim * dtype_bytes(self._dtype)
+        return CommQuery(
+            op="all_to_all",
+            world_size=self._sequence_parallel,
+            nodes=1,
+            message_bytes=max(int(message_bytes), 1),
+            dtype=self._dtype,
+            backend="nccl",
+        )
+
+    @property
+    def sequence_parallel(self) -> int:
+        """Return the Ulysses degree this inventory was built for."""
+        return self._sequence_parallel
 
     def _pointwise_passes(self) -> int:
         """Return how many times a pointwise kernel runs per step."""

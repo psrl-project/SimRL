@@ -57,6 +57,7 @@ class FsdpGraphBuilder:
         *,
         world_size: int,
         gpus_per_node: int = 8,
+        sequence_parallel: int = 1,
         reshard_after_forward: bool = True,
         packing: str = "thd",
         prefetch_distance: int = 0,
@@ -73,6 +74,9 @@ class FsdpGraphBuilder:
             world_size (int): Ranks the parameters are sharded over, which sizes every collective.
             gpus_per_node (int): Ranks that share one node. The node count of every collective is
                 ``ceil(world_size / gpus_per_node)``, which selects the intra-node or cross-node table.
+            sequence_parallel (int): Ulysses degree. Attention runs with ``heads / sp`` on the global
+                sequence, and an all-to-all pair is charged around every attention pass. Degree one
+                disables the Ulysses nodes.
             reshard_after_forward (bool): Free each block after its forward, so backward gathers it again.
             packing (str): ``"thd"`` prices true tokens with attention per sequence. ``"bshd"`` prices the
                 padded batch.
@@ -96,6 +100,14 @@ class FsdpGraphBuilder:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
         if gpus_per_node <= 0:
             raise ValueError(f"gpus_per_node must be positive, got {gpus_per_node!r}.")
+        if sequence_parallel <= 0:
+            raise ValueError(f"sequence_parallel must be positive, got {sequence_parallel!r}.")
+        if world_size % sequence_parallel:
+            raise ValueError(f"sequence_parallel {sequence_parallel!r} must divide world_size {world_size!r}.")
+        if ops.sequence_parallel != sequence_parallel:
+            raise ValueError(
+                f"The ops sequence_parallel {ops.sequence_parallel!r} must equal the builder's {sequence_parallel!r}."
+            )
         if packing not in _PACKING_MODES:
             raise ValueError(f"packing must be one of {_PACKING_MODES}, got {packing!r}.")
         if ops.layout != packing:
@@ -108,11 +120,10 @@ class FsdpGraphBuilder:
         if fixed_plumbing_s < 0.0:
             raise ValueError(f"fixed_plumbing_s must be non-negative, got {fixed_plumbing_s!r}.")
         if fixed_comm_exposure_s < 0.0:
-            raise ValueError(
-                f"fixed_comm_exposure_s must be non-negative, got {fixed_comm_exposure_s!r}."
-            )
+            raise ValueError(f"fixed_comm_exposure_s must be non-negative, got {fixed_comm_exposure_s!r}.")
         self._ops = ops
         self._world_size = world_size
+        self._sequence_parallel = sequence_parallel
         self._nodes = max(1, math.ceil(world_size / gpus_per_node))
         self._reshard = reshard_after_forward
         self._packing = packing
@@ -235,13 +246,9 @@ class FsdpGraphBuilder:
         """Raise unless `parallelism` is pure data parallel over `world_size` ranks."""
         for field in ("tp", "pp", "cp", "ep"):
             if getattr(parallelism, field) != 1:
-                raise ValueError(
-                    f"FSDP graph supports only {field}=1, got {field}={getattr(parallelism, field)!r}."
-                )
+                raise ValueError(f"FSDP graph supports only {field}=1, got {field}={getattr(parallelism, field)!r}.")
         if parallelism.dp != self._world_size:
-            raise ValueError(
-                f"FSDP world_size {self._world_size!r} must equal parallelism.dp {parallelism.dp!r}."
-            )
+            raise ValueError(f"FSDP world_size {self._world_size!r} must equal parallelism.dp {parallelism.dp!r}.")
 
     def _check_workload(self, workload: TrainingWorkload) -> None:
         """Raise unless `workload` describes the FSDP schedule with this builder's recompute mode."""
@@ -249,8 +256,7 @@ class FsdpGraphBuilder:
             raise ValueError(f"FSDP graph needs schedule {_SCHEDULE!r}, got {workload.schedule!r}.")
         if workload.recompute != self._ops.recompute:
             raise ValueError(
-                f"Workload recompute {workload.recompute!r} disagrees with the ops recompute "
-                f"{self._ops.recompute!r}."
+                f"Workload recompute {workload.recompute!r} disagrees with the ops recompute {self._ops.recompute!r}."
             )
 
     def _shape(self, index: int, stats: SequenceStats) -> _MicrobatchShape:
@@ -278,9 +284,7 @@ class FsdpGraphBuilder:
         for block in range(self._ops.num_layers):
             gate = block - 1 - self._prefetch_distance
             gather = f"block{block}.ag_fwd.{shape.suffix}"
-            nodes.append(
-                self._all_gather(gather, block_parameters, (forward_tails[gate],) if gate >= 0 else ())
-            )
+            nodes.append(self._all_gather(gather, block_parameters, (forward_tails[gate],) if gate >= 0 else ()))
             section = self._forward_section(block, shape)
             nodes.extend(self._gated(section, gather))
             forward_tails.append(section[-1].name)
@@ -351,12 +355,48 @@ class FsdpGraphBuilder:
         if self._replays:
             nodes.extend(self._forward_kernels(block, shape, stage="recompute", phase=Phase.RECOMPUTE))
             nodes.extend(self._elementwise(block, shape, stage="recompute", phase=Phase.RECOMPUTE))
-        for k, (query, multiplier) in enumerate(self._ops.backward_gemm_queries(block, shape.tokens)):
-            name = f"block{block}.bwd.gemm{k}.{shape.suffix}"
-            nodes.append(self._compute(name, Phase.BACKWARD, query, "gemm_bwd", multiplier))
-        for k, (query, repeats) in enumerate(self._ops.attention_queries(block, shape.lengths, "backward")):
-            name = f"block{block}.bwd.attn{k}.{shape.suffix}"
-            nodes.append(self._compute(name, Phase.BACKWARD, query, "attn_bwd", repeats))
+        queries = list(self._ops.backward_gemm_queries(block, shape.tokens))
+        attention = self._ops.attention_queries(block, shape.lengths, "backward")
+        sp_query = self._ops.all_to_all_query(shape.tokens)
+        projections = len(queries) // 2 if queries else 0
+
+        def gemm(index: int, depends_on: tuple[str, ...] = ()) -> str:
+            query, multiplier = queries[index]
+            name = f"block{block}.bwd.gemm{index}.{shape.suffix}"
+            nodes.append(self._compute(name, Phase.BACKWARD, query, "gemm_bwd", multiplier, depends_on=depends_on))
+            return name
+
+        if sp_query is not None and attention and projections:
+            last: str | None = None
+            for index in range(len(queries)):
+                if index in (0, projections):
+                    continue
+                last = gemm(index)
+            sp1 = self._all_to_all(
+                f"block{block}.bwd.sp1.{shape.suffix}",
+                sp_query,
+                () if last is None else (last,),
+            )
+            nodes.append(sp1)
+            attention_names: list[str] = []
+            for k, (query, repeats) in enumerate(attention):
+                name = f"block{block}.bwd.attn{k}.{shape.suffix}"
+                nodes.append(self._compute(name, Phase.BACKWARD, query, "attn_bwd", repeats, depends_on=(sp1.name,)))
+                attention_names.append(name)
+            sp0 = self._all_to_all(
+                f"block{block}.bwd.sp0.{shape.suffix}",
+                sp_query,
+                (attention_names[-1],),
+            )
+            nodes.append(sp0)
+            gemm(0, (sp0.name,))
+            gemm(projections, (sp0.name,))
+        else:
+            for index in range(len(queries)):
+                gemm(index)
+            for k, (query, repeats) in enumerate(attention):
+                name = f"block{block}.bwd.attn{k}.{shape.suffix}"
+                nodes.append(self._compute(name, Phase.BACKWARD, query, "attn_bwd", repeats))
         nodes.extend(self._gdn(block, shape, stage="bwd", phase=Phase.BACKWARD))
         nodes.extend(self._elementwise(block, shape, stage="bwd", phase=Phase.BACKWARD))
         return nodes
@@ -371,13 +411,50 @@ class FsdpGraphBuilder:
     ) -> list[KernelNode]:
         """Return the forward GEMM, attention and gated delta net nodes, shared by the forward pass and the replay."""
         nodes: list[KernelNode] = []
-        for k, (query, multiplier) in enumerate(self._ops.forward_gemm_queries(block, shape.tokens)):
-            name = f"block{block}.{stage}.gemm{k}.{shape.suffix}"
-            nodes.append(self._compute(name, phase, query, "gemm_fwd", self._per_phase(name, multiplier, 1)))
-        for k, (query, repeats) in enumerate(self._ops.attention_queries(block, shape.lengths, "forward")):
+        queries = list(self._ops.forward_gemm_queries(block, shape.tokens))
+        attention = self._ops.attention_queries(block, shape.lengths, "forward")
+        sp_query = self._ops.all_to_all_query(shape.tokens)
+
+        def gemm(index: int, depends_on: tuple[str, ...] = ()) -> str:
+            query, multiplier = queries[index]
+            name = f"block{block}.{stage}.gemm{index}.{shape.suffix}"
             nodes.append(
-                self._compute(f"block{block}.{stage}.attn{k}.{shape.suffix}", phase, query, "attn_fwd", repeats)
+                self._compute(
+                    name,
+                    phase,
+                    query,
+                    "gemm_fwd",
+                    self._per_phase(name, multiplier, 1),
+                    depends_on=depends_on,
+                )
             )
+            return name
+
+        if sp_query is not None and attention and queries:
+            # The qkv projection feeds the Ulysses scatter, attention runs on the global sequence,
+            # and the gather feeds the remaining projections. Every other projection is unchanged.
+            first = gemm(0)
+            sp0 = self._all_to_all(f"block{block}.{stage}.sp0.{shape.suffix}", sp_query, (first,))
+            nodes.append(sp0)
+            attention_names: list[str] = []
+            for k, (query, repeats) in enumerate(attention):
+                name = f"block{block}.{stage}.attn{k}.{shape.suffix}"
+                nodes.append(self._compute(name, phase, query, "attn_fwd", repeats, depends_on=(sp0.name,)))
+                attention_names.append(name)
+            sp1 = self._all_to_all(
+                f"block{block}.{stage}.sp1.{shape.suffix}",
+                sp_query,
+                (attention_names[-1],),
+            )
+            nodes.append(sp1)
+            for index in range(1, len(queries)):
+                gemm(index, (sp1.name,) if index == 1 else ())
+        else:
+            for index in range(len(queries)):
+                gemm(index)
+            for k, (query, repeats) in enumerate(attention):
+                name = f"block{block}.{stage}.attn{k}.{shape.suffix}"
+                nodes.append(self._compute(name, phase, query, "attn_fwd", repeats))
         nodes.extend(self._gdn(block, shape, stage=stage, phase=phase))
         return nodes
 
@@ -392,9 +469,7 @@ class FsdpGraphBuilder:
         """Return block `block`'s gated delta net node for a single pass, empty for an attention block."""
         direction = "backward" if phase is Phase.BACKWARD else "forward"
         nodes: list[KernelNode] = []
-        for k, (query, multiplier) in enumerate(
-            self._ops.gdn_queries(block, shape.lengths, direction=direction)
-        ):
+        for k, (query, multiplier) in enumerate(self._ops.gdn_queries(block, shape.lengths, direction=direction)):
             name = f"block{block}.{stage}.gdn{k}.{shape.suffix}"
             nodes.append(self._compute(name, phase, query, "gdn", multiplier))
         return nodes
@@ -443,7 +518,15 @@ class FsdpGraphBuilder:
         return multiplier // phases
 
     @staticmethod
-    def _compute(name: str, phase: Phase, query: object, family: str, multiplier: int) -> KernelNode:
+    def _compute(
+        name: str,
+        phase: Phase,
+        query: object,
+        family: str,
+        multiplier: int,
+        *,
+        depends_on: tuple[str, ...] = (),
+    ) -> KernelNode:
         """Return a compute stream node."""
         return KernelNode(
             name=name,
@@ -452,6 +535,23 @@ class FsdpGraphBuilder:
             query=query,
             family=family,
             multiplier=multiplier,
+            depends_on=depends_on,
+        )
+
+    @staticmethod
+    def _all_to_all(
+        name: str,
+        query: CommQuery,
+        depends_on: tuple[str, ...],
+    ) -> KernelNode:
+        """Return a Ulysses all-to-all node on the communication stream."""
+        return KernelNode(
+            name=name,
+            stream=Stream.COMM,
+            phase=Phase.SYNC,
+            query=query,
+            family="all_to_all",
+            depends_on=depends_on,
         )
 
     def _all_gather(self, name: str, parameters: int, depends_on: tuple[str, ...]) -> KernelNode:

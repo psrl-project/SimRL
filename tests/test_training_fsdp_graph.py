@@ -131,10 +131,7 @@ def test_each_forward_compute_depends_on_its_parameter_all_gather():
     graph = _graph()
     by_name = {node.name: node for node in graph.nodes}
     ag = next(node for node in graph.nodes if "block0.ag_fwd" in node.name)
-    first_fwd = next(
-        node for node in graph.nodes
-        if "block0.fwd" in node.name and node.phase.value == "forward"
-    )
+    first_fwd = next(node for node in graph.nodes if "block0.fwd" in node.name and node.phase.value == "forward")
     assert ag.name in by_name[first_fwd.name].depends_on
 
 
@@ -227,10 +224,16 @@ def test_collective_queries_carry_the_per_rank_shard_dtype_and_nccl_backend():
     assert (rs.op, rs.world_size, rs.nodes, rs.message_bytes) == ("reduce_scatter", 8, 1, 1001 * 4)
     assert (rs.dtype, rs.backend) == ("float32", "nccl")
     assert (root_ag.op, root_ag.message_bytes, root_ag.dtype, root_ag.backend) == (
-        "all_gather", 4096 * 2, "bfloat16", "nccl",
+        "all_gather",
+        4096 * 2,
+        "bfloat16",
+        "nccl",
     )
     assert (root_rs.op, root_rs.message_bytes, root_rs.dtype, root_rs.backend) == (
-        "reduce_scatter", 4096 * 4, "float32", "nccl",
+        "reduce_scatter",
+        4096 * 4,
+        "float32",
+        "nccl",
     )
     assert by_name["block0.ag_fwd.mb0"].family == "ag_param"
     assert by_name["block0.rs.mb0"].family == "rs_grad"
@@ -262,7 +265,15 @@ def test_stream_assignment_and_phases():
     assert all(node.phase is Phase.RECOMPUTE for node in _named(graph, ".recompute."))
     assert all(node.phase is Phase.BACKWARD for node in _named(graph, ".bwd."))
     assert {node.family for node in graph.nodes} == {
-        "ag_param", "gemm_fwd", "attn_fwd", "elementwise", "gemm_bwd", "attn_bwd", "rs_grad", "logits", "optimizer",
+        "ag_param",
+        "gemm_fwd",
+        "attn_fwd",
+        "elementwise",
+        "gemm_bwd",
+        "attn_bwd",
+        "rs_grad",
+        "logits",
+        "optimizer",
     }
 
 
@@ -309,9 +320,17 @@ def test_attention_is_priced_per_phase_with_repeat_multipliers():
     replay = by_name["block0.recompute.attn0.mb0"]
     backward = by_name["block0.bwd.attn0.mb0"]
     assert isinstance(forward.query, HfAttentionQuery)
-    assert (forward.query.direction, forward.query.seq_len, forward.multiplier) == ("forward", 64, 2)
+    assert (forward.query.direction, forward.query.seq_len, forward.multiplier) == (
+        "forward",
+        64,
+        2,
+    )
     assert (replay.query.direction, replay.query.seq_len, replay.multiplier) == ("forward", 64, 2)
-    assert (backward.query.direction, backward.query.seq_len, backward.multiplier) == ("backward", 64, 2)
+    assert (backward.query.direction, backward.query.seq_len, backward.multiplier) == (
+        "backward",
+        64,
+        2,
+    )
     assert all(node.query.layout == "thd" and node.query.batch_size == 1 for node in (forward, replay, backward))
     assert by_name["block0.fwd.attn1.mb0"].query.seq_len == 128
     assert forward.family == replay.family == "attn_fwd"
@@ -345,7 +364,11 @@ def test_a_hybrid_gdn_block_emits_one_node_per_phase_and_no_attention():
     assert {name: node.phase for name, node in gdn_nodes.items()} == {
         f"block{block}.{stage}.gdn0.mb0": phase
         for block in (0, 2)
-        for stage, phase in (("fwd", Phase.FORWARD), ("recompute", Phase.RECOMPUTE), ("bwd", Phase.BACKWARD))
+        for stage, phase in (
+            ("fwd", Phase.FORWARD),
+            ("recompute", Phase.RECOMPUTE),
+            ("bwd", Phase.BACKWARD),
+        )
     }
     for node in gdn_nodes.values():
         assert isinstance(node.query, GdnTrainingQuery)
@@ -416,8 +439,7 @@ def test_prefetch_all_gather_only_waits_two_blocks_back():
     graph = _graph(ops=ops, prefetch_distance=1)
     by_name = {node.name: node for node in graph.nodes}
     forward_names = {
-        index: [node.name for node in graph.nodes if node.name.startswith(f"block{index}.fwd.")]
-        for index in range(4)
+        index: [node.name for node in graph.nodes if node.name.startswith(f"block{index}.fwd.")] for index in range(4)
     }
     comm_only = {"block0.ag_fwd.mb0", "root.ag.mb0"}
     assert set(by_name["block1.ag_fwd.mb0"].depends_on) <= comm_only | {"block0.ag_fwd.mb0"}
@@ -527,7 +549,10 @@ def test_the_root_reduce_scatter_follows_the_last_block_and_feeds_the_optimizer(
 def test_the_root_reduce_scatter_is_issued_for_every_microbatch():
     plan = (SequenceStats.from_lengths([128]), SequenceStats.from_lengths([64]))
     graph = _graph(plan=plan)
-    assert [node.name for node in graph.nodes if node.name.startswith("root.rs")] == ["root.rs.mb0", "root.rs.mb1"]
+    assert [node.name for node in graph.nodes if node.name.startswith("root.rs")] == [
+        "root.rs.mb0",
+        "root.rs.mb1",
+    ]
     optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
     assert "root.rs.mb1" in optimizer.depends_on
 
@@ -727,9 +752,7 @@ def test_a_token_budget_pads_each_group_under_bshd_and_packs_it_under_thd():
 
 
 def test_a_provided_planner_decides_the_grouping():
-    workload = TrainingWorkload(
-        sequence_lengths=(128, 64), micro_batch_size=2, schedule="fsdp", recompute="full"
-    )
+    workload = TrainingWorkload(sequence_lengths=(128, 64), micro_batch_size=2, schedule="fsdp", recompute="full")
     parallelism = TrainingParallelism(dp=1)
     planner = MicrobatchPlanner(BatchingMode.PAD_TO_MAX)
     planned = FsdpGraphBuilder(_OPS, world_size=1, packing="thd", planner=planner).build(workload, parallelism)
@@ -858,3 +881,36 @@ def test_fixed_plumbing_is_a_per_step_node():
     assert len(fixed) == 1
     assert fixed[0].duration_s == pytest.approx(0.057)
     assert fixed[0].family == "elementwise"
+
+
+def test_sequence_parallel_wraps_each_attention_block_in_an_all_to_all_pair():
+    """Each attention pass scatters before the kernel and gathers after it.
+
+    The pair brackets the attention kernel in the forward, in the recompute replay and in the
+    backward, so a two-layer model with full recompute carries twelve exchanges. Missing one
+    side would silently price a graph distributed over a sequence the kernel never sees.
+    """
+    ops = FsdpTrainingOps(_MODEL, sequence_parallel=2)
+    graph = FsdpGraphBuilder(ops, world_size=8, sequence_parallel=2).build_microbatches(_PLAN, _PARALLELISM)
+    attention = _named(graph, "block0.fwd.attn")
+    assert [(node.query.num_heads, node.query.num_kv_heads, node.query.seq_len) for node in attention] == [(2, 1, 256)]
+    exchanges = [node for node in graph.nodes if node.family == "all_to_all"]
+    assert len(exchanges) == 12
+    assert {node.stream for node in exchanges} == {Stream.COMM}
+    assert all(node.query.op_name == "all_to_all" and node.query.world_size == 2 for node in exchanges)
+
+
+def test_sequence_parallel_leaves_the_gated_delta_net_blocks_undistributed():
+    """The profiler never redistributes GDN state, so its blocks must not gain an exchange.
+
+    Only the softmax blocks are bracketed: a hybrid model's GDN blocks run on the local
+    tokens, and charging them an all-to-all would add traffic the real step never issues.
+    """
+    ops = FsdpTrainingOps(_HYBRID, sequence_parallel=2)
+    graph = FsdpGraphBuilder(ops, world_size=8, sequence_parallel=2).build_microbatches(_PLAN, _PARALLELISM)
+    exchanges = [node for node in graph.nodes if node.family == "all_to_all"]
+    attention_blocks = [index for index in range(_HYBRID.num_layers) if ops.layer_kind(index) == "attention"]
+    assert attention_blocks == [1, 3]
+    # Two attention blocks x two passes x two directions.
+    assert len(exchanges) == 2 * 3 * 2
+    assert not _named(graph, "block0.fwd.sp0") and not _named(graph, "block2.fwd.sp0")
