@@ -49,6 +49,16 @@ from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
 ATTENTION = "attention"
 GDN = "gdn"
 
+PLUMBING_LAUNCHES_PER_LAYER = 200
+"""Pointwise tensor-staging launches per transformer layer per step.
+
+Measured by tracing rank 0 of an FSDP step at 8192 tokens: the unmatched `aten` kernels
+(`mul`, `add`, `copy`, `cat`, `mean`, `pow`, and the torch optimizer's
+`multi_tensor_apply`) account for about 200 launches per layer. This is a measured count,
+not a derived one, and it is the weakest input in the FSDP composition. The trace that
+produced it is `outputs/profile/qwen3_8b/fsdp/raw/fsdp/0bb4f1650aabcff3/trace_step.json`.
+"""
+
 # Descriptor keys that carry a routed expert count. Any nonzero value marks a mixture-of-experts model.
 _MOE_EXPERT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 
@@ -342,6 +352,30 @@ class FsdpTrainingOps:
         return tuple(
             (ElementwiseQuery(op_kind=kind, n_elements=n_elements, dtype=self._dtype), passes)
             for kind, n_elements in kernels
+        )
+
+    def plumbing_query(self, token_count: int) -> tuple[ElementwiseQuery, int]:
+        """
+        Return the per-layer tensor-staging aggregate for one microbatch.
+
+        The trace shows about 200 `aten` elementwise and copy launches per layer that no model
+        kernel accounts for. They are charged as one aggregate query because their population
+        is launch- and bandwidth-bound around the hidden-size tensor, not because one kernel
+        has that shape. The builder multiplies this count by the layer count.
+
+        Args:
+            token_count (int): Tokens this rank runs through the model body.
+
+        Returns:
+            tuple[ElementwiseQuery, int]: The tensor-plumbing query and its per-layer count.
+        """
+        return (
+            ElementwiseQuery(
+                op_kind="tensor_plumbing",
+                n_elements=token_count * self._hidden_size,
+                dtype=self._dtype,
+            ),
+            PLUMBING_LAUNCHES_PER_LAYER,
         )
 
     def logits_queries(self, token_count: int) -> tuple[tuple[GemmQuery, int], ...]:

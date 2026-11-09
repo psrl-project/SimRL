@@ -61,6 +61,7 @@ class FsdpGraphBuilder:
         packing: str = "thd",
         prefetch_distance: int = 0,
         charge_optimizer: bool = True,
+        fixed_plumbing_s: float = 0.0,
         planner: MicrobatchPlanner | None = None,
     ) -> None:
         """
@@ -77,6 +78,9 @@ class FsdpGraphBuilder:
             prefetch_distance (int): How many blocks ahead a parameter all-gather may run. Zero issues each
                 gather only after the previous block's compute, and one lets it overlap that compute.
             charge_optimizer (bool): Whether the step ends with an optimizer node.
+            fixed_plumbing_s (float): A trace-measured per-step tensor-staging cost that does
+                not scale with tokens, such as the weight and optimizer-state concatenations.
+                Zero omits it.
             planner (MicrobatchPlanner | None): How `build` groups sequences into microbatches. When absent,
                 `build` groups by sequence count, or by token budget if the workload sets one.
 
@@ -97,6 +101,8 @@ class FsdpGraphBuilder:
             )
         if prefetch_distance not in _PREFETCH_DISTANCES:
             raise ValueError(f"prefetch_distance must be one of {_PREFETCH_DISTANCES}, got {prefetch_distance!r}.")
+        if fixed_plumbing_s < 0.0:
+            raise ValueError(f"fixed_plumbing_s must be non-negative, got {fixed_plumbing_s!r}.")
         self._ops = ops
         self._world_size = world_size
         self._nodes = max(1, math.ceil(world_size / gpus_per_node))
@@ -104,6 +110,7 @@ class FsdpGraphBuilder:
         self._packing = packing
         self._prefetch_distance = prefetch_distance
         self._charge_optimizer = charge_optimizer
+        self._fixed_plumbing_s = fixed_plumbing_s
         self._planner = planner
         # Full recompute replays the forward once, which adds one phase to every repeated kernel.
         self._replays = 1 if ops.recompute == "full" else 0
@@ -164,6 +171,18 @@ class FsdpGraphBuilder:
         nodes: list[KernelNode] = []
         for index, stats in enumerate(microbatches):
             self._emit_microbatch(nodes, index, stats, block_parameters, root_parameters)
+        if self._fixed_plumbing_s > 0.0:
+            last_compute = next((node.name for node in reversed(nodes) if node.stream == Stream.COMPUTE), None)
+            nodes.append(
+                KernelNode(
+                    name="plumbing_fixed",
+                    stream=Stream.COMPUTE,
+                    phase=Phase.FORWARD,
+                    duration_s=self._fixed_plumbing_s,
+                    family="elementwise",
+                    depends_on=() if last_compute is None else (last_compute,),
+                )
+            )
         if self._charge_optimizer:
             total_parameters = block_parameters * self._ops.num_layers + root_parameters
             # The last communication node is the root reduce-scatter, or the first block's when the root is empty.
@@ -248,7 +267,22 @@ class FsdpGraphBuilder:
             forward_tails.append(section[-1].name)
         loss = self._loss_section(shape)
         nodes.extend(loss)
-        self._emit_backward(nodes, shape, block_parameters, root_parameters, loss[-1].name)
+        plumbing = self._plumbing(shape)
+        nodes.extend(plumbing)
+        self._emit_backward(nodes, shape, block_parameters, root_parameters, plumbing[-1].name)
+
+    def _plumbing(self, shape: _MicrobatchShape) -> list[KernelNode]:
+        """Return the per-microbatch tensor-staging aggregate node."""
+        query, launches = self._ops.plumbing_query(shape.tokens)
+        return [
+            self._compute(
+                f"plumbing.{shape.suffix}",
+                Phase.FORWARD,
+                query,
+                "elementwise",
+                launches * self._ops.num_layers,
+            )
+        ]
 
     def _emit_backward(
         self,

@@ -815,3 +815,21 @@ def test_the_collective_queries_resolve_against_the_measured_nccl_tables(tree, w
     }
     assert {(query.backend, query.world_size, query.nodes) for query in queries} == {("nccl", world_size, nodes)}
     assert all(database.query_comm(query) > 0.0 for query in queries)
+
+
+def test_tensor_plumbing_is_one_aggregate_per_microbatch():
+    graph = _graph()
+    nodes = [node for node in graph.nodes if node.name.startswith("plumbing.")]
+    assert len(nodes) == 1
+    assert nodes[0].multiplier == 200 * _OPS.num_layers
+    assert nodes[0].query.op_kind == "tensor_plumbing"
+    assert nodes[0].family == "elementwise"
+
+
+def test_fixed_plumbing_is_a_per_step_node():
+    builder = _builder(fixed_plumbing_s=0.057)
+    graph = builder.build_microbatches(_PLAN, _PARALLELISM)
+    fixed = [node for node in graph.nodes if node.name == "plumbing_fixed"]
+    assert len(fixed) == 1
+    assert fixed[0].duration_s == pytest.approx(0.057)
+    assert fixed[0].family == "elementwise"
