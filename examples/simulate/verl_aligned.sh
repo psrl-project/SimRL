@@ -10,14 +10,15 @@
 # already structured JSON (verl-new's telemetry_sink.py), so this script's
 # trace extraction calls srl.telemetry.verl_log instead of srl.telemetry.psrl_log.
 #
-# Current agreement (srl-compare against output/telemetry_drop, the run's
-# own converted logs), at the MAX_OFF_POLICY_STRATEGY=drop default below,
-# which is what the launch script itself now runs by default: span +1.1%,
-# train/step +7.9%, recompute/step -16.3%, sync/step -100.0% (simulated
-# sync_time is always 0 -- weight sync is not modeled as its own phase, a
-# small, separate gap from the one this comment used to describe here),
-# peak running requests +0.0%, mean running (busy) -4.7%, peak KV util
-# +0.0%, mean KV util (busy) -5.7%, idle fraction 0.032 vs 0.015. Train/step
+# Current agreement (srl-compare against the converted run in
+# outputs/simulate/verl_aligned_drop_real), at the
+# MAX_OFF_POLICY_STRATEGY=drop default below, which is what the launch script
+# itself now runs by default: span +2.5%, train/step +7.9%, recompute/step
+# -16.3%, sync/step -100.0% (simulated sync_time is always 0 -- weight sync is
+# not modeled as its own phase, a small, separate gap from the one this
+# comment used to describe here), peak running requests +0.0%, mean running
+# (busy) -2.5%, peak KV util +0.0%, mean KV util (busy) -5.9%, idle fraction
+# 0.048 vs 0.015. Train/step
 # timing is not part of this comparison beyond what's above. convert_verl_logs
 # writes no train stream for a real verl run (see srl/telemetry/verl_log.py's
 # own docstring), so there is nothing on the real side for srl-compare's
