@@ -963,3 +963,25 @@ def test_hybrid_sharding_collects_over_the_shard_group_and_reduces_over_the_repl
 def test_pure_fsdp_emits_no_replica_all_reduce():
     graph = _graph()
     assert not [node for node in graph.nodes if node.family == "ar_grad"]
+
+
+def test_a_ulysses_group_may_not_span_replicas():
+    """Sequence parallelism redistributes one batch; replicas hold different batches.
+
+    With shard 2 and replicate 4 an all-to-all over four ranks would exchange tokens
+    between replicas, which describes no training step. The degree must fit inside the
+    shard group.
+    """
+    model = ModelDescriptor(
+        name="fsdp-replica-span-test",
+        architecture="Qwen3ForCausalLM",
+        num_layers=2,
+        hidden_size=64,
+        num_attention_heads=4,
+        num_query_groups=4,
+        parameter_count=4096,
+        extra=_MODEL.extra,
+    )
+    ops = FsdpTrainingOps(model, sequence_parallel=4)
+    with pytest.raises(ValueError, match="cannot span replicas"):
+        FsdpGraphBuilder(ops, world_size=8, replicate_size=4, sequence_parallel=4)

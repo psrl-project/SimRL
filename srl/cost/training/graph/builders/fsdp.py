@@ -113,6 +113,12 @@ class FsdpGraphBuilder:
             raise ValueError(f"sequence_parallel must be positive, got {sequence_parallel!r}.")
         if world_size % sequence_parallel:
             raise ValueError(f"sequence_parallel {sequence_parallel!r} must divide world_size {world_size!r}.")
+        if sequence_parallel > 1 and (world_size // replicate_size) % sequence_parallel:
+            raise ValueError(
+                f"sequence_parallel {sequence_parallel!r} must divide the shard group "
+                f"{world_size // replicate_size!r}: a Ulysses group cannot span replicas, "
+                f"which hold different data."
+            )
         if ops.sequence_parallel != sequence_parallel:
             raise ValueError(
                 f"The ops sequence_parallel {ops.sequence_parallel!r} must equal the builder's {sequence_parallel!r}."
