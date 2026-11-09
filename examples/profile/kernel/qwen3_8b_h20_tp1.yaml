@@ -25,6 +25,15 @@ attention:
   window_size: 0
   max_context_tokens: 262144
 
+attention_hf:
+  # HuggingFace flash-attention, the kernel an FSDP transformer actually runs.
+  # THD points are one sequence per row, so a multi-sequence pack is priced per
+  # segment. 32768 covers the longest single sequence an FSDP rank can pack.
+  batch_sizes: [1, 2, 4, 8]
+  seq_lens: [512, 1024, 2048, 4096, 8192, 16384, 32768]
+  num_heads: [16, 32]
+  layouts: [bshd, thd]
+
 elementwise:
   token_counts: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 

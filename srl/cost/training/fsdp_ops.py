@@ -348,8 +348,10 @@ class FsdpTrainingOps:
         """
         Return the logits projection queries, charged once per step.
 
-        Training computes logits for every position, so ``m`` is the token count. The forward and
-        the wgrad are charged. The dgrad has no measured table and is left out.
+        Training computes logits for every position, so ``m`` is the token count. Only the
+        forward is charged here. The logits wgrad's ``(hidden, token_count)`` slice is absent
+        from the measured GEMM table, and the Megatron composition omits it for the same
+        reason. The dgrad is also absent.
 
         Args:
             token_count (int): Tokens this rank runs through the head.
@@ -359,7 +361,6 @@ class FsdpTrainingOps:
         """
         return (
             (GemmQuery(m=token_count, n=self._logits_n, k=self._logits_k, dtype=self._dtype), 1),
-            (GemmQuery(m=self._logits_n, n=self._logits_k, k=token_count, dtype=self._dtype), 1),
         )
 
     def optimizer_query(self, parameter_count: int, world_size: int) -> OptimizerQuery:

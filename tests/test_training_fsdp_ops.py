@@ -147,11 +147,15 @@ def test_elementwise_multiplier_is_the_pass_count():
     assert all(mult == 2 for _, mult in none.elementwise_queries(0, 128))
 
 
-def test_logits_queries_charge_forward_and_wgrad_once():
+def test_logits_queries_charge_the_forward_once():
+    """The wgrad slice is absent from the measured GEMM table, so only the forward is priced."""
     ops = FsdpTrainingOps(_DENSE)
     queries = ops.logits_queries(128)
-    assert len(queries) == 2
-    assert all(mult == 1 for _, mult in queries)
+    assert len(queries) == 1
+    query, mult = queries[0]
+    assert mult == 1
+    assert query.m == 128
+    assert query.n > 0 and query.k > 0
 
 
 def test_block_and_root_parameter_counts_sum_to_the_model():
