@@ -317,6 +317,54 @@ class HfAttentionQuery:
 
 
 @dataclass(frozen=True)
+class HfElementwiseQuery:
+    """One `aten` pointwise or copy kernel the HuggingFace FSDP path runs, by kind and size.
+
+    Separate from `ElementwiseQuery` because it prices a different set of kernels from a
+    different framework. The vLLM family names model kernels (`rms_norm`, `silu_and_mul`), and
+    this one names the generic `aten` operators (`mul`, `add`, `copy`, `cat`) that eager
+    PyTorch issues around them. `op_kind` is a slice column, so each kind has its own utility
+    surface.
+
+    `n_elements` is the element count of one operand. For `cat` it is the size of each input,
+    and the result holds twice that.
+    """
+
+    op_kind: str
+    n_elements: int
+    dtype: str = "bfloat16"
+    backend: str | None = _HF_BACKEND
+
+    def __post_init__(self) -> None:
+        from .ops.elementwise_hf import HF_ELEMENTWISE_KINDS
+
+        if self.op_kind not in HF_ELEMENTWISE_KINDS:
+            known = ", ".join(HF_ELEMENTWISE_KINDS)
+            raise KernelCoverageError(
+                f"Unknown HF elementwise op_kind {self.op_kind!r}. Known kinds: {known}."
+            )
+        if self.n_elements <= 0:
+            raise KernelCoverageError(
+                f"HF elementwise n_elements must be positive, got {self.n_elements!r}."
+            )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return "elementwise_hf"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in `HF_ELEMENTWISE_OP.slice_columns` order."""
+        return (canonical_dtype(self.dtype), self.op_kind)
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return interpolation coordinates in `HF_ELEMENTWISE_OP.axis_columns` order."""
+        return (float(self.n_elements),)
+
+
+@dataclass(frozen=True)
 class GdnQuery:
     """One gated-delta-net (linear attention) call to price, in one phase.
 
@@ -544,6 +592,7 @@ _AnyQuery = (
     | TrainingAttentionQuery
     | HfAttentionQuery
     | ElementwiseQuery
+    | HfElementwiseQuery
     | MoeQuery
     | OptimizerQuery
     | CommQuery
@@ -714,6 +763,21 @@ class KernelDatabase:
         Args:
             query (ElementwiseQuery): Kind and element count. The element count is the
                 number of elements *read*. The SOL assumes an equal write.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_hf_elementwise(self, query: HfElementwiseQuery) -> float:
+        """
+        Return the predicted latency in seconds of one HF `aten` pointwise or copy kernel.
+
+        Args:
+            query (HfElementwiseQuery): Kind and per-operand element count.
 
         Returns:
             float: `SOL(query) / interpolated utility`, in seconds.
