@@ -57,3 +57,31 @@ def test_the_builder_receives_the_workload_and_parallelism():
     model = TrainingGraphLatencyModel(builder, GraphEvaluator(lambda query: 0.0))
     model.predict(_WORKLOAD, _PARALLELISM)
     assert builder.calls == [(_WORKLOAD, _PARALLELISM)]
+
+
+class _OverlapBuilder:
+    """Return two independent streams, compute 2.0 seconds and comm 3.0 seconds."""
+
+    def build(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> TrainingGraph:
+        return TrainingGraph(
+            (
+                KernelNode(name="compute", stream=Stream.COMPUTE, phase=Phase.FORWARD, duration_s=2.0),
+                KernelNode(name="comm", stream=Stream.COMM, phase=Phase.SYNC, duration_s=3.0),
+            )
+        )
+
+
+def test_predict_is_the_makespan_not_the_raw_sum_of_overlapped_streams():
+    model = TrainingGraphLatencyModel(_OverlapBuilder(), GraphEvaluator(lambda query: 0.0))
+    result = model.predict_with_result(_WORKLOAD, _PARALLELISM)
+    assert result.raw_sum_s == 5.0
+    assert model.predict(_WORKLOAD, _PARALLELISM) == 3.0
+
+
+def test_decompose_holds_only_the_critical_path_families():
+    model = TrainingGraphLatencyModel(_OverlapBuilder(), GraphEvaluator(lambda query: 0.0))
+    assert model.decompose(_WORKLOAD, _PARALLELISM) == {"comm": 3.0}

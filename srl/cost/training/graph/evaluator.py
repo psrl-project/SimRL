@@ -97,4 +97,4 @@ class GraphEvaluator:
                     f"got {base!r}."
                 )
             durations[node.name] = base
-        return StreamScheduler().schedule(graph.nodes, durations)
+        return StreamScheduler().schedule(graph, durations)

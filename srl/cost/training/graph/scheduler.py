@@ -2,8 +2,8 @@
 
 A stream executes its nodes in issue order, like a CUDA or NCCL stream. A node
 starts when every dependency has finished, and the previous node issued on its
-stream counts as a dependency. Overlap is therefore a property of the dependency
-graph, not a coefficient.
+stream counts as a dependency. `TrainingGraph` adds that edge at construction, so
+overlap is a property of the dependency graph, not a coefficient.
 """
 
 from __future__ import annotations
@@ -68,19 +68,16 @@ class StreamScheduler:
 
     def schedule(
         self,
-        nodes: Sequence[KernelNode],
+        graph: TrainingGraph,
         durations: Mapping[str, float],
     ) -> ScheduleResult:
-        """Schedule nodes and attribute the critical path.
+        """Schedule a graph and attribute the critical path.
 
-        The order of `nodes` is the issue order within each stream. Each node
-        implicitly depends on the previous node on its stream, so a node blocked on
-        a dependency also holds back every later node on that stream. A cycle
-        created by that order is rejected by `TrainingGraph`.
+        The graph already carries the per-stream issue order as dependencies, so a
+        node blocked on a dependency also holds back every later node on its stream.
 
         Args:
-            nodes (Sequence[KernelNode]): Nodes in issue order. Nodes on different
-                streams may be interleaved freely.
+            graph (TrainingGraph): Validated graph in per-stream issue order.
             durations (Mapping[str, float]): Per-call seconds keyed by node name.
                 A node's charged duration is this value times its multiplier.
 
@@ -88,15 +85,10 @@ class StreamScheduler:
             ScheduleResult: The timeline, per-family attribution and critical path.
 
         Raises:
-            ValueError: If names are duplicated, a dependency is unknown, the graph
-                or the issue order contains a cycle, or a duration is missing,
-                extra, negative or not finite.
+            ValueError: If a duration is missing, extra, negative or not finite.
             RuntimeError: If the critical path cannot be attributed exactly.
         """
-        issued = tuple(nodes)
-        # Validate the explicit graph first so names and dependencies fail clearly.
-        TrainingGraph(issued)
-        order = TrainingGraph(self._with_stream_order(issued)).topological_order()
+        order = graph.topological_order()
         names = {node.name for node in order}
         missing = sorted(names - set(durations))
         if missing:
@@ -191,7 +183,7 @@ class StreamScheduler:
         """Trace one zero-slack chain from the last finishing node.
 
         Dependencies include the implicit same-stream edges added by
-        `_with_stream_order`, so the path follows the real issue order.
+        `TrainingGraph`, so the path follows the real issue order.
 
         Args:
             by_name (Mapping[str, NodeTiming]): Timings after slack is computed.
@@ -232,24 +224,3 @@ class StreamScheduler:
             current = by_name[predecessor]
         chain.reverse()
         return tuple(chain)
-
-    @staticmethod
-    def _with_stream_order(nodes: tuple[KernelNode, ...]) -> tuple[KernelNode, ...]:
-        """Chain each node to the previous node issued on the same stream.
-
-        Args:
-            nodes (tuple[KernelNode, ...]): Nodes in issue order.
-
-        Returns:
-            tuple[KernelNode, ...]: The nodes with the stream-order dependency added.
-        """
-        previous: dict[Stream, str] = {}
-        chained: list[KernelNode] = []
-        for node in nodes:
-            prior = previous.get(node.stream)
-            chained_node = node
-            if prior is not None and prior not in node.depends_on:
-                chained_node = replace(node, depends_on=(*node.depends_on, prior))
-            previous[node.stream] = node.name
-            chained.append(chained_node)
-        return tuple(chained)

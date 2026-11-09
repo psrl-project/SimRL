@@ -8,17 +8,49 @@ construction testable without a GPU or a measured table.
 from __future__ import annotations
 
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 
-class Stream(Enum):
-    """Execution stream a kernel node runs on."""
+def _is_true_int(value: object) -> bool:
+    """Return whether `value` is an `int` that is not a `bool`."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
-    COMPUTE = "compute"
-    COMM = "comm"
-    HOST = "host"
+
+@dataclass(frozen=True)
+class Stream:
+    """Execution stream a kernel node runs on.
+
+    A stream is an open identity, so a builder can create as many streams as the
+    topology needs, for example one compute stream per pipeline stage. Nodes on
+    equal streams serialize, nodes on different streams may overlap.
+
+    Args:
+        kind (str): Stream family, such as `"compute"` or `"comm"`.
+        index (int): Instance of that family. Defaults to 0.
+
+    Raises:
+        ValueError: If `kind` is empty or `index` is not a non-negative integer.
+    """
+
+    COMPUTE: ClassVar[Stream]
+    COMM: ClassVar[Stream]
+    HOST: ClassVar[Stream]
+
+    kind: str
+    index: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or not self.kind:
+            raise ValueError(f"Stream kind must be a non-empty string, got {self.kind!r}.")
+        if not _is_true_int(self.index) or self.index < 0:
+            raise ValueError(f"Stream index must be a non-negative integer, got {self.index!r}.")
+
+
+Stream.COMPUTE = Stream("compute")
+Stream.COMM = Stream("comm")
+Stream.HOST = Stream("host")
 
 
 class Phase(Enum):
@@ -41,7 +73,8 @@ class KernelNode:
         phase (Phase): Training phase the node belongs to.
         query (Any | None): Typed kernel query resolved by `GraphEvaluator`.
         family (str | None): Attribution bucket. Defaults to `name`.
-        multiplier (int): Identical calls executed back to back on `stream`.
+        multiplier (int): Positive count of identical calls executed back to back
+            on `stream`.
         depends_on (tuple[str, ...]): Nodes that must finish before this one starts.
         duration_s (float | None): Per-call seconds when the node has no query.
 
@@ -61,9 +94,9 @@ class KernelNode:
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("Kernel node name must be non-empty.")
-        if self.multiplier <= 0:
+        if not _is_true_int(self.multiplier) or self.multiplier <= 0:
             raise ValueError(
-                f"Kernel node {self.name!r} multiplier must be positive, got "
+                f"Kernel node {self.name!r} multiplier must be a positive integer, got "
                 f"{self.multiplier!r}."
             )
         if self.query is None and self.duration_s is None:
@@ -93,48 +126,89 @@ class KernelNode:
 
 @dataclass(frozen=True)
 class TrainingGraph:
-    """A validated DAG of kernel nodes.
+    """A validated DAG of kernel nodes with explicit per-stream issue order.
+
+    The order of `nodes` is the issue order within each stream, like the order of
+    launches on a CUDA or NCCL stream. Nodes on different streams may be
+    interleaved freely. Construction chains every node to the previous node on its
+    stream, so `nodes` holds those implicit edges in `depends_on` afterwards.
 
     Args:
-        nodes (tuple[KernelNode, ...]): Nodes in any order.
+        nodes (tuple[KernelNode, ...]): Nodes in issue order.
 
     Raises:
-        ValueError: If names are duplicated, a dependency is unknown, or the graph
-            contains a cycle.
+        ValueError: If names are duplicated, a dependency is unknown, or the
+            dependencies together with the per-stream issue order contain a cycle.
     """
 
     nodes: tuple[KernelNode, ...]
 
     def __post_init__(self) -> None:
+        issued = tuple(self.nodes)
+        self._validate_references(issued)
+        object.__setattr__(self, "nodes", self._with_stream_order(issued))
         self.topological_order()
+
+    @staticmethod
+    def _validate_references(nodes: tuple[KernelNode, ...]) -> None:
+        """Reject duplicate names and dependencies on unknown nodes.
+
+        Args:
+            nodes (tuple[KernelNode, ...]): The explicit graph before chaining.
+
+        Raises:
+            ValueError: If names are duplicated or a dependency is unknown.
+        """
+        counts = Counter(node.name for node in nodes)
+        duplicates = sorted(name for name, count in counts.items() if count > 1)
+        if duplicates:
+            raise ValueError(f"Training graph node names must be unique, got duplicates: {duplicates}.")
+        names = set(counts)
+        for node in nodes:
+            for dependency in node.depends_on:
+                if dependency not in names:
+                    raise ValueError(
+                        f"Training graph node {node.name!r} depends on unknown node {dependency!r}."
+                    )
+
+    @staticmethod
+    def _with_stream_order(nodes: tuple[KernelNode, ...]) -> tuple[KernelNode, ...]:
+        """Chain each node to the previous node issued on the same stream.
+
+        Args:
+            nodes (tuple[KernelNode, ...]): Nodes in issue order.
+
+        Returns:
+            tuple[KernelNode, ...]: The nodes with the stream-order dependency added.
+        """
+        previous: dict[Stream, str] = {}
+        chained: list[KernelNode] = []
+        for node in nodes:
+            prior = previous.get(node.stream)
+            chained_node = node
+            if prior is not None and prior not in node.depends_on:
+                chained_node = replace(node, depends_on=(*node.depends_on, prior))
+            previous[node.stream] = node.name
+            chained.append(chained_node)
+        return tuple(chained)
 
     def topological_order(self) -> tuple[KernelNode, ...]:
         """Return the nodes with every dependency before its dependents.
 
         Returns:
-            tuple[KernelNode, ...]: A deterministic topological order.
+            tuple[KernelNode, ...]: A deterministic topological order. It does not
+                preserve the per-stream issue order of `nodes`, which is already
+                encoded as dependencies.
 
         Raises:
-            ValueError: If names are duplicated, a dependency is unknown, or the
-                graph contains a cycle.
+            ValueError: If the dependencies, including the per-stream issue order,
+                contain a cycle.
         """
-        counts = Counter(node.name for node in self.nodes)
-        duplicates = sorted(name for name, count in counts.items() if count > 1)
-        if duplicates:
-            raise ValueError(
-                f"Training graph node names must be unique, got duplicates: "
-                f"{duplicates}."
-            )
         by_name = {node.name: node for node in self.nodes}
         indegree = {node.name: 0 for node in self.nodes}
         dependents: dict[str, list[str]] = {node.name: [] for node in self.nodes}
         for node in self.nodes:
             for dependency in node.depends_on:
-                if dependency not in by_name:
-                    raise ValueError(
-                        f"Training graph node {node.name!r} depends on unknown node "
-                        f"{dependency!r}."
-                    )
                 indegree[node.name] += 1
                 dependents[dependency].append(node.name)
         ready = deque(node.name for node in self.nodes if indegree[node.name] == 0)

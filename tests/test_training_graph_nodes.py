@@ -41,9 +41,39 @@ def test_node_rejects_a_query_and_a_duration():
         )
 
 
-def test_node_rejects_a_non_positive_multiplier():
-    with pytest.raises(ValueError, match="multiplier must be positive"):
-        _node("x", multiplier=0)
+@pytest.mark.parametrize(
+    "multiplier",
+    [0, -1, 2.5, True, float("nan"), float("inf")],
+    ids=["zero", "negative", "fractional", "bool", "nan", "inf"],
+)
+def test_node_rejects_an_invalid_multiplier(multiplier):
+    with pytest.raises(ValueError, match="multiplier must be a positive integer"):
+        _node("x", multiplier=multiplier)
+
+
+def test_node_accepts_a_positive_integer_multiplier():
+    assert _node("x", multiplier=3).multiplier == 3
+
+
+def test_stream_constants_are_open_identities():
+    assert Stream.COMPUTE == Stream("compute")
+    assert Stream.COMM == Stream("comm", 0)
+    assert Stream.HOST == Stream("host")
+    assert Stream("compute", 0) != Stream("compute", 1)
+    assert Stream("compute", 0) != Stream("comm", 0)
+    assert len({Stream.COMPUTE, Stream("compute"), Stream("compute", 1)}) == 2
+
+
+@pytest.mark.parametrize("kind", ["", None, 3])
+def test_stream_rejects_an_invalid_kind(kind):
+    with pytest.raises(ValueError, match="Stream kind must be a non-empty string"):
+        Stream(kind)
+
+
+@pytest.mark.parametrize("index", [-1, 1.5, True])
+def test_stream_rejects_an_invalid_index(index):
+    with pytest.raises(ValueError, match="Stream index must be a non-negative integer"):
+        Stream("compute", index)
 
 
 def test_node_rejects_a_negative_duration():
@@ -87,14 +117,54 @@ def test_graph_rejects_an_unknown_dependency():
 
 
 def test_graph_rejects_a_cycle():
+    nodes = (
+        _node("a", stream=Stream.COMPUTE, depends_on=("b",)),
+        _node("b", stream=Stream.COMM, depends_on=("a",)),
+    )
     with pytest.raises(ValueError, match="contains a cycle"):
-        TrainingGraph((_node("a", depends_on=("b",)), _node("b", depends_on=("a",))))
+        TrainingGraph(nodes)
+
+
+def test_graph_rejects_an_issue_order_that_contradicts_a_dependency():
+    with pytest.raises(ValueError, match="contains a cycle"):
+        TrainingGraph((_node("a", depends_on=("b",)), _node("b")))
+
+
+def test_graph_accepts_an_empty_node_tuple():
+    graph = TrainingGraph(())
+    assert graph.nodes == ()
+    assert graph.topological_order() == ()
+
+
+def test_graph_chains_each_node_to_the_previous_node_on_its_stream():
+    graph = TrainingGraph(
+        (
+            _node("a"),
+            _node("x", stream=Stream.COMM),
+            _node("b"),
+            _node("c", depends_on=("x",)),
+            _node("y", stream=Stream("compute", 1)),
+        )
+    )
+    deps = {node.name: node.depends_on for node in graph.nodes}
+    assert deps == {"a": (), "x": (), "b": ("a",), "c": ("x", "b"), "y": ()}
+    assert [node.name for node in graph.nodes] == ["a", "x", "b", "c", "y"]
+
+
+def test_graph_does_not_repeat_an_explicit_same_stream_dependency():
+    graph = TrainingGraph((_node("a"), _node("b", depends_on=("a",))))
+    assert graph.nodes[1].depends_on == ("a",)
+
+
+def test_rebuilding_a_graph_from_its_nodes_is_idempotent():
+    graph = TrainingGraph((_node("a"), _node("b"), _node("c", stream=Stream.COMM)))
+    assert TrainingGraph(graph.nodes) == graph
 
 
 def test_topological_order_puts_dependencies_first():
     graph = TrainingGraph(
         (
-            _node("c", depends_on=("a", "b")),
+            _node("c", stream=Stream.COMM, depends_on=("a", "b")),
             _node("a"),
             _node("b"),
         )

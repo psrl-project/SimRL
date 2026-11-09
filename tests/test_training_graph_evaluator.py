@@ -180,9 +180,17 @@ def test_evaluator_rejects_an_unsupported_query_type():
         )
 
 
-def test_evaluator_rejects_a_negative_resolved_cost():
-    database = _StubDatabase(gemm=-1.0)
+@pytest.mark.parametrize("cost", [-1.0, float("nan"), float("inf")])
+def test_evaluator_rejects_an_invalid_resolved_cost(cost):
+    database = _StubDatabase(gemm=cost)
     with pytest.raises(ValueError, match="must be finite and non-negative"):
         GraphEvaluator.from_database(database).evaluate(
             TrainingGraph((_node("gemm", GemmQuery(m=8, n=16, k=32)),))
         )
+
+
+def test_evaluator_returns_zero_for_an_empty_graph():
+    result = GraphEvaluator(lambda query: 1.0).evaluate(TrainingGraph(()))
+    assert result.total_s == 0.0
+    assert result.attribution == {}
+    assert result.critical_path == ()
