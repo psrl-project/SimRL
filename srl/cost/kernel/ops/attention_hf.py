@@ -7,8 +7,9 @@ Transformer Engine `DotProductAttention` that `attention_training` measures, so 
 own family with its own `hf` backend directory and floors.
 
 `layout` is a slice column because the two entry points are different kernels, and `batch_size`
-is an axis because a BSHD batch is a real dimension. A THD pack is one row, so its rows are
-measured at `batch_size == 1` with `seq_len` the whole pack.
+is an axis because a BSHD batch is a real dimension. A THD row is one sequence from a
+`cu_seqlens` pack, so it is measured at `batch_size == 1` with `seq_len` that sequence's
+length. A multi-sequence pack is priced per sequence.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ def _hf_attention_sol(
 
     `total_tokens` is every query row in the call. The attended span is per sequence, because
     attention never crosses a batch row or a `cu_seqlens` boundary, so the FLOPs are linear in
-    `batch_size` and quadratic in `seq_len`. A THD pack is one sequence of `seq_len` tokens.
+    `batch_size` and quadratic in `seq_len`. A THD query is one sequence of `seq_len` tokens.
     """
     if min(num_heads, batch_size, seq_len, num_kv_heads, head_dim) <= 0:
         raise ValueError(

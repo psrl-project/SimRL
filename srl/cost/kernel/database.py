@@ -261,8 +261,9 @@ class HfAttentionQuery:
 
     Separate from `TrainingAttentionQuery` because it is a different entry point on a
     different framework. BSHD runs `flash_attn_func` over `(batch_size, seq_len)` rows, and THD
-    runs `flash_attn_varlen_func` over one packed row, so `thd` requires `batch_size == 1` with
-    `seq_len` the whole pack. `layout` is a slice column because the two entry points are
+    runs `flash_attn_varlen_func` over one sequence from a `cu_seqlens` pack, so `thd` requires
+    `batch_size == 1` and `seq_len` is that sequence's length. A multi-sequence pack is priced
+    as one query per sequence. `layout` is a slice column because the two entry points are
     different kernels that happen to share axes.
     """
 

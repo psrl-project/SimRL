@@ -29,8 +29,9 @@ def _validate_layouts(layouts: Any) -> None:
 class HfAttentionSweep:
     """Batch sizes, sequence lengths and head counts to measure HF attention at, both directions.
 
-    `batch_sizes` applies to `bshd` only. A `thd` point is one packed row, so it is measured at
-    batch size 1 with `seq_lens` as the pack length and the configured batches do not multiply it.
+    `batch_sizes` applies to `bshd` only. A `thd` point is one sequence from a `cu_seqlens`
+    pack, so it is measured at batch size 1 with `seq_lens` as that sequence's length and the
+    configured batches do not multiply it.
     """
 
     batch_sizes: tuple[int, ...]
