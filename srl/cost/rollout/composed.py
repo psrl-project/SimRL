@@ -121,12 +121,15 @@ softmax attention, whose prefill kernel is device-bound at the shapes that matte
 event-timed.
 
 What this model predicts is the engine iteration's GPU time, and it reproduces a measured TP2
-prefill's kernel total to within a few percent. Two things it does not price, both measured:
-the engine adds a few milliseconds per step of CPU scheduling plus the collective's wait for
-the slower rank (a non-GPU term, proportionally largest for the small prefills an agentic turn
-resumes with), and the tensor-parallel collective itself is under-priced at large messages
-because a tight-loop table keeps both ranks in lockstep. Elementwise and conv are not summed
-because the engine fuses them, so charging each measured op would double count them.
+prefill's kernel total to within a few percent. A tensor-parallel collective is priced per
+phase: a pure decode step replays a captured graph and pays only device work, so it reads the
+`vllm_graph` table, while prefill and mixed steps run theirs eagerly and read `vllm`. What is
+still missing, all measured: the engine adds a few milliseconds per step of CPU scheduling
+plus the collective's wait for the slower rank (a non-GPU term, proportionally largest for the
+small prefills an agentic turn resumes with), the large prefill messages are under-priced, and
+the fused RMSNorm that rides on one of the two reductions is not represented. Elementwise and
+conv are not summed because the engine fuses them, so charging each measured op would double
+count them.
 
 One dead end worth not repeating: amortising the routed experts' weight read over each
 expert's token share improves prefill but costs decode, the wrong trade at a 95:4 time split.

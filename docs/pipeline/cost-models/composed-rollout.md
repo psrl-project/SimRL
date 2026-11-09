@@ -251,11 +251,14 @@ end-to-end baseline, are in {doc}`/reference/limitations`.
   a real forward that host work is issued asynchronously and overlaps the step's GPU work, and a
   replay-timed row is what the step pays. Softmax attention keeps event timing for prefill
   because its context kernel is device-bound at the shapes that matter.
-- **Tensor-parallel collectives.** A collective table is timed in a tight loop, so both ranks
-  stay in lockstep; an engine step also fuses an RMSNorm into one of the two reductions. The
-  result matches at small messages and under-prices the large ones: measured on Qwen3.5-4B TP=2,
-  the model charges 1.3/3.9/12.0 ms against a real 1.2/4.2/15.4 ms at 512/2048/8192-token
-  prefills. See {doc}`/reference/limitations`.
+- **Tensor-parallel collectives are priced per phase.** The profiler writes two tables:
+  `vllm` times each collective eagerly, and `vllm_graph` times a replay of a captured CUDA
+  graph. A pure decode step runs inside a FULL graph and pays only the device work, so it
+  prices from `vllm_graph`; prefill and mixed steps run their collectives eagerly and keep the
+  `vllm` table. The two differ most where a decode step lives: on Qwen3.5-4B TP=2 one 5 KB
+  all-reduce costs about 19 us eager against 6 us captured. `ComposedRollout` selects the
+  graph table for a phase only when the artifact holds it. A step also fuses an RMSNorm into
+  one reduction, which neither table represents.
 - **GPU time, not wall clock.** The sum reproduces the engine's kernel time to within a few
   percent but not its iteration: the engine adds about 6 ms per step of CPU scheduling and
   collective waiting. That is the residual to read when a small prefill is under-predicted.

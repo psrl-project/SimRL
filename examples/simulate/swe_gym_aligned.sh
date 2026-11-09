@@ -113,6 +113,39 @@
 # matching the model. Timing that op in isolation instead records its ~500 us
 # host-side marshaling, which the engine overlaps with the step's GPU work.
 #
+# TENSOR-PARALLEL COLLECTIVES ARE PRICED PER PHASE. A decode step runs its
+# all-reduces inside a FULL CUDA graph and pays only device work, so the
+# profiler now writes a second table (`vllm_graph`) beside the eager one and
+# `ComposedRollout` reads it for `phase == "decode"`. Measured on this model at
+# TP=2, one 5 KB all-reduce costs 19-30 us eager against 6-9 us captured. With
+# that in place the composed decode step tracks a real engine to within 0.2-7%
+# across depths 1.8k-19k at batch 8.
+#
+# WHY THE END-TO-END FIT DISAGREES AT TP>1. The vLLM profile sweeps behind
+# `outputs/cost/*/rollout_psrl.json` were collected with `--no-async-scheduling`,
+# which is ~42% slower per decode step than vLLM's default (same engine, same
+# batch and depth: 4.82 ms against 3.38 ms). psrl's launch script does not set
+# that flag, so the deployment runs async. The fit therefore learned a slower
+# engine than the one being simulated, and on clean async measurements it
+# over-predicts decode by 38.5% while the composed sum lands at 0.991 of real.
+# `serve.async_scheduling` now defaults to true in the profiler, and every baseline
+# has since been re-collected under it (4B/8B TP2 and the 7B TP1 control), with the
+# psrl artifacts refit from the new data. The sync-mode baselines and artifacts are
+# kept under `outputs/profile/_sync_backup/` for the record.
+#
+# AFTER THE ASYNC REFIT the two modeling approaches agree on this run:
+#   span        10,665 s (composed) vs 10,685 s (refit psrl)   -0.2%
+#   busy                             34.5% vs 35.3%
+#   mean running (time-weighted)     1.73  vs 1.79
+#   peak KV                          0.078 vs 0.095
+# and per step against the async baselines, composed/real median ratios are 0.97-1.08
+# (4B TP2) and 0.93-1.10 (8B TP2). The 7B TP1 control still over-predicts decode by
+# 12-23%: at TP=1 the per-step interval the async engine reports is shorter than the
+# sum of its kernels, so a kernel composition cannot reproduce it without modelling
+# the overlap. That is a TP=1 property, not a TP>1 one.
+# Both runs remain far from the real window (busy 43.8%, mean running 5.00); the
+# difference is the workload-level SMG fork discard documented above.
+#
 # On 260,407 real production iterations (the psrl probe's own scheduler log,
 # 4 TP2 instances, real SWE-gym traffic) the composed model is at least as
 # accurate as the end-to-end psrl fit, and clearly better on the phases that
