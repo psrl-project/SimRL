@@ -57,6 +57,7 @@ class FsdpGraphBuilder:
         *,
         world_size: int,
         gpus_per_node: int = 8,
+        replicate_size: int = 1,
         sequence_parallel: int = 1,
         reshard_after_forward: bool = True,
         packing: str = "thd",
@@ -74,6 +75,10 @@ class FsdpGraphBuilder:
             world_size (int): Ranks the parameters are sharded over, which sizes every collective.
             gpus_per_node (int): Ranks that share one node. The node count of every collective is
                 ``ceil(world_size / gpus_per_node)``, which selects the intra-node or cross-node table.
+            replicate_size (int): Hybrid-sharding groups. Parameters are sharded across
+                ``world_size / replicate_size`` ranks and replicated across the groups, so the
+                all-gathers and reduce-scatters use the shard group and each gradient is
+                additionally all-reduced across the replicas. One is pure FSDP.
             sequence_parallel (int): Ulysses degree. Attention runs with ``heads / sp`` on the global
                 sequence, and an all-to-all pair is charged around every attention pass. Degree one
                 disables the Ulysses nodes.
@@ -100,6 +105,10 @@ class FsdpGraphBuilder:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
         if gpus_per_node <= 0:
             raise ValueError(f"gpus_per_node must be positive, got {gpus_per_node!r}.")
+        if replicate_size <= 0:
+            raise ValueError(f"replicate_size must be positive, got {replicate_size!r}.")
+        if world_size % replicate_size:
+            raise ValueError(f"replicate_size {replicate_size!r} must divide world_size {world_size!r}.")
         if sequence_parallel <= 0:
             raise ValueError(f"sequence_parallel must be positive, got {sequence_parallel!r}.")
         if world_size % sequence_parallel:
@@ -123,6 +132,8 @@ class FsdpGraphBuilder:
             raise ValueError(f"fixed_comm_exposure_s must be non-negative, got {fixed_comm_exposure_s!r}.")
         self._ops = ops
         self._world_size = world_size
+        self._shard_size = world_size // replicate_size
+        self._replicate_size = replicate_size
         self._sequence_parallel = sequence_parallel
         self._nodes = max(1, math.ceil(world_size / gpus_per_node))
         self._reshard = reshard_after_forward
@@ -352,10 +363,17 @@ class FsdpGraphBuilder:
             section = self._backward_section(block, shape)
             nodes.extend(self._gated(section, gathers.get(block)))
             backward_tails[block] = section[-1].name
-            nodes.append(self._reduce_scatter(f"block{block}.rs.{shape.suffix}", block_parameters, section[-1].name))
+            scatter = f"block{block}.rs.{shape.suffix}"
+            nodes.append(self._reduce_scatter(scatter, block_parameters, section[-1].name))
+            if self._replicate_size > 1:
+                nodes.append(self._all_reduce(f"block{block}.ar.{shape.suffix}", block_parameters, scatter))
         if root_parameters > 0:
             # The embedding gradient is final only once the first block's backward has run.
             nodes.append(self._reduce_scatter(f"root.rs.{shape.suffix}", root_parameters, backward_tails[0]))
+            if self._replicate_size > 1:
+                nodes.append(
+                    self._all_reduce(f"root.ar.{shape.suffix}", root_parameters, f"root.rs.{shape.suffix}")
+                )
 
     def _forward_section(self, block: int, shape: _MicrobatchShape) -> list[KernelNode]:
         """Return block `block`'s forward kernels."""
@@ -576,6 +594,18 @@ class FsdpGraphBuilder:
         """Return a gradient reduce-scatter node that waits for the node `after`."""
         return self._collective(name, "reduce_scatter", "rs_grad", parameters, self._ops.gradient_dtype, (after,))
 
+    def _all_reduce(self, name: str, parameters: int, after: str) -> KernelNode:
+        """Return the replica-group gradient all-reduce that follows a block's reduce-scatter."""
+        return self._collective(
+            name,
+            "all_reduce",
+            "ar_grad",
+            parameters,
+            self._ops.gradient_dtype,
+            (after,),
+            world_size=self._replicate_size,
+        )
+
     def _collective(
         self,
         name: str,
@@ -584,17 +614,24 @@ class FsdpGraphBuilder:
         parameters: int,
         dtype: str,
         depends_on: tuple[str, ...],
+        *,
+        world_size: int | None = None,
     ) -> KernelNode:
-        """Return a collective node whose per-rank shard of `parameters` elements is stored as `dtype`."""
+        """Return a collective over the shard group, or over the replica group when asked.
+
+        The message is always one rank's shard of `parameters`: a replica all-reduce moves
+        the same sharded gradient the reduce-scatter produced, not the whole tensor.
+        """
+        group = self._shard_size if world_size is None else world_size
         return KernelNode(
             name=name,
             stream=Stream.COMM,
             phase=Phase.SYNC,
             query=CommQuery(
                 op=op,
-                world_size=self._world_size,
+                world_size=group,
                 nodes=self._nodes,
-                message_bytes=_message_bytes(parameters, self._world_size, dtype),
+                message_bytes=_message_bytes(parameters, self._shard_size, dtype),
                 dtype=dtype,
                 backend=_COLLECTIVE_BACKEND,
             ),

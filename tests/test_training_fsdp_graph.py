@@ -931,3 +931,32 @@ def test_an_offloaded_optimizer_becomes_a_host_duration_not_a_table_query():
     block_parameters, root_parameters = ops.block_and_root_parameter_counts()
     total = block_parameters * ops.num_layers + root_parameters
     assert optimizer.duration_s == pytest.approx(ops.offload_optimizer_s(total, 8))
+
+
+def test_hybrid_sharding_collects_over_the_shard_group_and_reduces_over_the_replicas():
+    """HSDP shards within a group and all-reduces the sharded gradient across the groups.
+
+    Sizing the gather at the world size instead of the shard group would price a message
+    half as large as the one the kernel moves, and omitting the replica all-reduce would
+    drop the hybrid mesh's extra synchronization entirely.
+    """
+    graph = FsdpGraphBuilder(_OPS, world_size=8, replicate_size=2).build_microbatches(
+        _PLAN, _PARALLELISM
+    )
+    gathers = [node for node in graph.nodes if node.family == "ag_param"]
+    scatters = [node for node in graph.nodes if node.family == "rs_grad"]
+    reduces = [node for node in graph.nodes if node.family == "ar_grad"]
+    assert gathers and scatters and reduces
+    assert {node.query.world_size for node in gathers + scatters} == {4}
+    assert {node.query.world_size for node in reduces} == {2}
+    block_parameters, root_parameters = _OPS.block_and_root_parameter_counts()
+    for node in scatters:
+        parameters = root_parameters if node.name.startswith("root.") else block_parameters
+        assert node.query.message_bytes == -(-parameters // 4) * 4
+    optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
+    assert optimizer.depends_on == (reduces[-1].name,)
+
+
+def test_pure_fsdp_emits_no_replica_all_reduce():
+    graph = _graph()
+    assert not [node for node in graph.nodes if node.family == "ar_grad"]
