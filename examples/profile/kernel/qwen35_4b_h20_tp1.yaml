@@ -41,7 +41,7 @@ gdn:
 gdn_training:
   # The HuggingFace gated-delta-net layer the FSDP trainer calls, packed into one row, through
   # `fla` and through the pure torch fallback.
-  total_tokens: [512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768]
+  total_tokens: [512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152]
   gdn_impls: [fla, eager]
 
 attention_hf:
