@@ -126,3 +126,96 @@ def test_a_negative_duration_raises():
     nodes = (_node("a"),)
     with pytest.raises(ValueError, match="finite and non-negative"):
         StreamScheduler().schedule(nodes, {"a": -1.0})
+
+
+def test_the_longer_independent_branch_is_critical():
+    nodes = (
+        _node("compute", stream=Stream.COMPUTE),
+        _node("comm", stream=Stream.COMM),
+    )
+    result = StreamScheduler().schedule(nodes, {"compute": 2.0, "comm": 3.0})
+    assert result.critical_path == ("comm",)
+    assert result.attribution == {"comm": 3.0}
+    slack = {timing.name: timing.slack_s for timing in result.timings}
+    assert slack == {"compute": 1.0, "comm": 0.0}
+
+
+def test_a_dependency_chain_is_fully_critical():
+    nodes = (
+        _node("compute"),
+        _node("comm", stream=Stream.COMM, depends_on=("compute",)),
+        _node("after", depends_on=("comm",)),
+    )
+    result = StreamScheduler().schedule(
+        nodes,
+        {"compute": 1.0, "comm": 2.0, "after": 1.0},
+    )
+    assert result.total_s == 4.0
+    assert result.critical_path == ("compute", "comm", "after")
+    assert result.attribution == {"compute": 1.0, "comm": 2.0, "after": 1.0}
+    assert result.off_path_s == 0.0
+
+
+def test_attribution_groups_by_family():
+    from srl.cost.training.graph.nodes import KernelNode, Phase, Stream
+
+    nodes = (
+        KernelNode(
+            name="block0.gemm",
+            family="gemm_fwd",
+            stream=Stream.COMPUTE,
+            phase=Phase.FORWARD,
+            duration_s=1.0,
+        ),
+        KernelNode(
+            name="block1.gemm",
+            family="gemm_fwd",
+            stream=Stream.COMPUTE,
+            phase=Phase.FORWARD,
+            duration_s=2.0,
+        ),
+    )
+    result = StreamScheduler().schedule(nodes, {"block0.gemm": 1.0, "block1.gemm": 2.0})
+    assert result.attribution == {"gemm_fwd": 3.0}
+
+
+def test_a_non_critical_node_has_positive_slack():
+    nodes = (
+        _node("short", stream=Stream.COMM, duration_s=1.0),
+        _node("long", duration_s=4.0),
+    )
+    result = StreamScheduler().schedule(nodes, {"short": 1.0, "long": 4.0})
+    slack = {timing.name: timing.slack_s for timing in result.timings}
+    assert slack["short"] == 3.0
+    assert slack["long"] == 0.0
+
+
+def test_attribution_sums_to_the_total_on_a_branching_graph():
+    nodes = (
+        _node("a", duration_s=2.0),
+        _node("b", stream=Stream.COMM, duration_s=1.0),
+        _node("c", depends_on=("a", "b"), duration_s=1.0),
+        _node("d", stream=Stream.HOST, duration_s=4.0),
+    )
+    result = StreamScheduler().schedule(
+        nodes,
+        {"a": 2.0, "b": 1.0, "c": 1.0, "d": 4.0},
+    )
+    assert result.total_s == 4.0
+    assert sum(result.attribution.values()) == result.total_s
+    assert result.attribution == {"d": 4.0}
+
+
+def test_the_critical_path_follows_the_same_stream_issue_order():
+    nodes = (
+        _node("x", stream=Stream.COMM, duration_s=1.0),
+        _node("a", depends_on=("x",), duration_s=2.0),
+        _node("b", duration_s=3.0),
+    )
+    result = StreamScheduler().schedule(
+        nodes,
+        {"x": 1.0, "a": 2.0, "b": 3.0},
+    )
+    assert result.total_s == 6.0
+    assert result.critical_path == ("x", "a", "b")
+    assert result.attribution == {"x": 1.0, "a": 2.0, "b": 3.0}
