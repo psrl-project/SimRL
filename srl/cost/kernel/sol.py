@@ -120,6 +120,13 @@ FALLBACK_FLOORS_S: dict[str, dict[str, float]] = {
         "training_attention_forward": 80e-6,
         "training_attention_backward": 80e-6,
     },
+    # `hf` names the `flash_attn` entry points HuggingFace `flash_attention_2` calls. These two
+    # are placeholders until the first `attention_hf` sweep and `srl-profile kernels fit-floor`
+    # run, and they only keep a missing floors.json from pricing a call with a zero floor.
+    "hf": {
+        "hf_attention_forward": 32e-6,
+        "hf_attention_backward": 32e-6,
+    },
 }
 
 

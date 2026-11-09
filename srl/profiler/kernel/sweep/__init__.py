@@ -16,6 +16,7 @@ from .attention import (
     DEFAULT_MAX_GENERATION_KV_TOKENS,
     AttentionSweep,
 )
+from .attention_hf import HfAttentionSweep
 from .attention_training import TrainingAttentionSweep
 from .collective import CollectiveSweep
 from .elementwise import ElementwiseSweep
@@ -32,6 +33,7 @@ __all__ = [
     "ElementwiseSweep",
     "GdnSweep",
     "GemmSweep",
+    "HfAttentionSweep",
     "MoeSweep",
     "OptimizerSweep",
     "TrainingAttentionSweep",

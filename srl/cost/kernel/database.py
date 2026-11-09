@@ -43,6 +43,9 @@ _OPTIMIZER_BACKEND = "megatron"
 # Training attention is measured through Transformer Engine, which is what Megatron calls,
 # so it shares the `megatron` backend directory with the optimizer rather than `vllm`.
 _TRAINING_BACKEND = "megatron"
+# HF attention is measured through the `flash_attn` entry points that `transformers` calls
+# under `attn_implementation="flash_attention_2"`, so the backend names the framework.
+_HF_BACKEND = "hf"
 _PHASES = ("context", "generation")
 
 
@@ -250,6 +253,66 @@ class TrainingAttentionQuery:
     def coords(self) -> tuple[float, ...]:
         """Return interpolation coordinates in the training attention axis order."""
         return (float(self.num_heads), float(self.total_tokens))
+
+
+@dataclass(frozen=True)
+class HfAttentionQuery:
+    """One HuggingFace `flash_attention_2` call to price, in one direction and one layout.
+
+    Separate from `TrainingAttentionQuery` because it is a different entry point on a
+    different framework. BSHD runs `flash_attn_func` over `(batch_size, seq_len)` rows, and THD
+    runs `flash_attn_varlen_func` over one packed row, so `thd` requires `batch_size == 1` with
+    `seq_len` the whole pack. `layout` is a slice column because the two entry points are
+    different kernels that happen to share axes.
+    """
+
+    direction: str
+    num_heads: int
+    num_kv_heads: int
+    head_dim: int
+    batch_size: int
+    seq_len: int
+    layout: str = "bshd"
+    attn_dtype: str = "bfloat16"
+    backend: str | None = _HF_BACKEND
+
+    def __post_init__(self) -> None:
+        from .ops.attention_hf import HF_ATTENTION_LAYOUTS
+
+        if self.direction not in ("forward", "backward"):
+            raise KernelCoverageError(
+                f"HF attention direction must be 'forward' or 'backward', got {self.direction!r}."
+            )
+        for name in ("num_heads", "num_kv_heads", "head_dim", "batch_size", "seq_len"):
+            if getattr(self, name) <= 0:
+                raise KernelCoverageError(
+                    f"HF attention {name} must be positive, got {getattr(self, name)!r}."
+                )
+        if self.layout not in HF_ATTENTION_LAYOUTS:
+            known = ", ".join(HF_ATTENTION_LAYOUTS)
+            raise KernelCoverageError(
+                f"Unknown HF attention layout {self.layout!r}. Known layouts: {known}."
+            )
+        if self.layout == "thd" and self.batch_size != 1:
+            raise KernelCoverageError(
+                f"HF attention layout 'thd' packs one row, so it requires batch_size == 1, "
+                f"got {self.batch_size!r}."
+            )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return f"hf_attention_{self.direction}"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in the HF attention slice order."""
+        return (self.num_kv_heads, self.head_dim, canonical_dtype(self.attn_dtype), self.layout)
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return interpolation coordinates in the HF attention axis order."""
+        return (float(self.num_heads), float(self.batch_size), float(self.seq_len))
 
 
 @dataclass(frozen=True)
@@ -478,6 +541,7 @@ _AnyQuery = (
     GemmQuery
     | AttentionQuery
     | TrainingAttentionQuery
+    | HfAttentionQuery
     | ElementwiseQuery
     | MoeQuery
     | OptimizerQuery
@@ -664,6 +728,21 @@ class KernelDatabase:
 
         Args:
             query (TrainingAttentionQuery): Packed shape and direction.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_hf_attention(self, query: HfAttentionQuery) -> float:
+        """
+        Return the predicted latency in seconds of one HF attention call.
+
+        Args:
+            query (HfAttentionQuery): Shape, direction and layout.
 
         Returns:
             float: `SOL(query) / interpolated utility`, in seconds.
