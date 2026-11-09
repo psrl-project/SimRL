@@ -29,11 +29,14 @@ from srl.profiler.schema import SequenceStats
 _PACKING_MODES = ("thd", "bshd")
 _PREFETCH_DISTANCES = (0, 1)
 _SCHEDULE = "fsdp"
+# FSDP collectives run on NCCL, not on vLLM's custom all-reduce, which is the query default.
+_COLLECTIVE_BACKEND = "nccl"
 
 
-def _message_bytes(parameters: int, dtype: str) -> int:
-    """Return the collective payload of `parameters` elements stored as `dtype`."""
-    return max(parameters * dtype_bytes(dtype), 1)
+def _message_bytes(parameters: int, world_size: int, dtype: str) -> int:
+    """Return one rank's contribution to a collective over `parameters` elements stored as `dtype`."""
+    shard = -(-parameters // world_size)
+    return max(shard * dtype_bytes(dtype), 1)
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,7 @@ class FsdpGraphBuilder:
         packing: str = "thd",
         prefetch_distance: int = 0,
         charge_optimizer: bool = True,
+        planner: MicrobatchPlanner | None = None,
     ) -> None:
         """
         Configure the graph shape.
@@ -73,6 +77,8 @@ class FsdpGraphBuilder:
             prefetch_distance (int): How many blocks ahead a parameter all-gather may run. Zero issues each
                 gather only after the previous block's compute, and one lets it overlap that compute.
             charge_optimizer (bool): Whether the step ends with an optimizer node.
+            planner (MicrobatchPlanner | None): How `build` groups sequences into microbatches. When absent,
+                `build` groups by sequence count, or by token budget if the workload sets one.
 
         Raises:
             ValueError: If `world_size` or `gpus_per_node` is not positive, `packing` is unknown, or
@@ -93,6 +99,7 @@ class FsdpGraphBuilder:
         self._packing = packing
         self._prefetch_distance = prefetch_distance
         self._charge_optimizer = charge_optimizer
+        self._planner = planner
         # Full recompute replays the forward once, which adds one phase to every repeated kernel.
         self._replays = 1 if ops.recompute == "full" else 0
 
@@ -100,8 +107,10 @@ class FsdpGraphBuilder:
         """
         Plan the critical rank's microbatches and build the step graph.
 
-        THD concatenates each microbatch with no pad tokens, so it plans with `PACKED_NO_PAD` and prices
-        true tokens. BSHD pads each microbatch to its longest sequence, so it plans with `PAD_TO_MAX`.
+        A planner given to the constructor decides the grouping. Otherwise a workload token budget groups by
+        `TOKEN_BUDGET`, with THD packing each group and BSHD padding it. Without a budget, THD concatenates
+        each microbatch with no pad tokens (`PACKED_NO_PAD`) and BSHD pads each to its longest sequence
+        (`PAD_TO_MAX`).
 
         Args:
             workload (TrainingWorkload): The global batch's sequence lengths and micro-batch size. Its
@@ -117,9 +126,7 @@ class FsdpGraphBuilder:
         """
         self._check_parallelism(parallelism)
         self._check_workload(workload)
-        mode = BatchingMode.PACKED_NO_PAD if self._packing == "thd" else BatchingMode.PAD_TO_MAX
-        planner = MicrobatchPlanner(mode)
-        microbatches = planner.plan(
+        microbatches = self._planner_for(workload).plan(
             workload.sequence_lengths,
             parallelism.dp,
             micro_batch_size=workload.micro_batch_size,
@@ -168,9 +175,22 @@ class FsdpGraphBuilder:
             )
         return TrainingGraph(tuple(nodes))
 
+    def _planner_for(self, workload: TrainingWorkload) -> MicrobatchPlanner:
+        """Return the planner that groups `workload` into microbatches."""
+        if self._planner is not None:
+            return self._planner
+        packed = self._packing == "thd"
+        if workload.max_tokens_per_microbatch is not None:
+            return MicrobatchPlanner(
+                BatchingMode.TOKEN_BUDGET,
+                max_tokens_per_rank=workload.max_tokens_per_microbatch,
+                packed_layout=packed,
+            )
+        return MicrobatchPlanner(BatchingMode.PACKED_NO_PAD if packed else BatchingMode.PAD_TO_MAX)
+
     def _check_parallelism(self, parallelism: TrainingParallelism) -> None:
         """Raise unless `parallelism` is pure data parallel over `world_size` ranks."""
-        for field in ("tp", "pp", "cp"):
+        for field in ("tp", "pp", "cp", "ep"):
             if getattr(parallelism, field) != 1:
                 raise ValueError(
                     f"FSDP graph supports only {field}=1, got {field}={getattr(parallelism, field)!r}."
@@ -390,7 +410,7 @@ class FsdpGraphBuilder:
         dtype: str,
         depends_on: tuple[str, ...],
     ) -> KernelNode:
-        """Return a collective node over `parameters` elements of `dtype` on the communication stream."""
+        """Return a collective node whose per-rank shard of `parameters` elements is stored as `dtype`."""
         return KernelNode(
             name=name,
             stream=Stream.COMM,
@@ -399,7 +419,9 @@ class FsdpGraphBuilder:
                 op=op,
                 world_size=self._world_size,
                 nodes=self._nodes,
-                message_bytes=_message_bytes(parameters, dtype),
+                message_bytes=_message_bytes(parameters, self._world_size, dtype),
+                dtype=dtype,
+                backend=_COLLECTIVE_BACKEND,
             ),
             family=family,
             depends_on=depends_on,

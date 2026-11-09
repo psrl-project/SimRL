@@ -218,3 +218,19 @@ def test_the_parameter_split_needs_a_parameter_count():
     )
     with pytest.raises(ValueError, match="parameter_count"):
         FsdpTrainingOps(model).block_and_root_parameter_counts()
+
+
+@pytest.mark.parametrize("key", ["num_experts", "num_local_experts", "n_routed_experts"])
+def test_a_mixture_of_experts_model_is_rejected_instead_of_priced_as_dense(key):
+    model = ModelDescriptor(
+        name="moe",
+        architecture="Qwen3MoeForCausalLM",
+        num_layers=_DENSE.num_layers,
+        hidden_size=_DENSE.hidden_size,
+        num_attention_heads=_DENSE.num_attention_heads,
+        num_query_groups=_DENSE.num_query_groups,
+        parameter_count=_DENSE.parameter_count,
+        extra={**_DENSE.extra, key: 8, "moe_intermediate_size": 32},
+    )
+    with pytest.raises(ProfileValidationError, match="mixture of experts"):
+        FsdpTrainingOps(model)

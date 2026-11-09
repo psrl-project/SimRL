@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from srl.cost.kernel.database import (
@@ -9,6 +11,7 @@ from srl.cost.kernel.database import (
     ElementwiseQuery,
     GdnQuery,
     GemmQuery,
+    KernelDatabase,
     OptimizerQuery,
     TrainingAttentionQuery,
 )
@@ -19,6 +22,7 @@ from srl.cost.training.graph.evaluator import GraphEvaluator
 from srl.cost.training.graph.model import TrainingGraphLatencyModel
 from srl.cost.training.graph.nodes import Phase, Stream, TrainingGraph
 from srl.cost.training.graph.scheduler import ScheduleResult
+from srl.cost.training.microbatch import BatchingMode, MicrobatchPlanner
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
 _MODEL = ModelDescriptor(
@@ -185,18 +189,52 @@ def test_charge_optimizer_off_drops_the_optimizer_node():
     assert not any(node.phase is Phase.OPTIMIZER for node in graph.nodes)
 
 
-def test_collective_sizes_follow_the_parameter_split_and_dtypes():
-    block, root = _OPS.block_and_root_parameter_counts()
-    graph = _graph()
-    by_name = {node.name: node for node in graph.nodes}
+def test_collective_queries_carry_the_per_rank_shard_dtype_and_nccl_backend():
+    # 8003 block parameters over 8 ranks rounds up to a 1001 element shard.
+    ops = FsdpTrainingOps(
+        ModelDescriptor(
+            name="fsdp-shard-test",
+            architecture="Qwen3ForCausalLM",
+            num_layers=2,
+            hidden_size=64,
+            num_attention_heads=4,
+            num_query_groups=2,
+            parameter_count=2 * 8003 + 2 * 256 * 64,
+            extra=_MODEL.extra,
+        ),
+        recompute="full",
+    )
+    assert ops.block_and_root_parameter_counts() == (8003, 32768)
+    by_name = {node.name: node for node in _graph(ops=ops).nodes}
     ag = by_name["block0.ag_fwd.mb0"].query
     rs = by_name["block0.rs.mb0"].query
     root_ag = by_name["root.ag.mb0"].query
-    assert (ag.op, ag.world_size, ag.nodes, ag.message_bytes) == ("all_gather", 8, 1, block * 2)
-    assert (rs.op, rs.world_size, rs.nodes, rs.message_bytes) == ("reduce_scatter", 8, 1, block * 4)
-    assert (root_ag.op, root_ag.message_bytes) == ("all_gather", root * 2)
+    root_rs = by_name["root.rs.mb0"].query
+    assert (ag.op, ag.world_size, ag.nodes, ag.message_bytes) == ("all_gather", 8, 1, 1001 * 2)
+    assert (ag.dtype, ag.backend) == ("bfloat16", "nccl")
+    assert (rs.op, rs.world_size, rs.nodes, rs.message_bytes) == ("reduce_scatter", 8, 1, 1001 * 4)
+    assert (rs.dtype, rs.backend) == ("float32", "nccl")
+    assert (root_ag.op, root_ag.message_bytes, root_ag.dtype, root_ag.backend) == (
+        "all_gather", 4096 * 2, "bfloat16", "nccl",
+    )
+    assert (root_rs.op, root_rs.message_bytes, root_rs.dtype, root_rs.backend) == (
+        "reduce_scatter", 4096 * 4, "float32", "nccl",
+    )
     assert by_name["block0.ag_fwd.mb0"].family == "ag_param"
     assert by_name["block0.rs.mb0"].family == "rs_grad"
+
+
+def test_every_collective_query_runs_on_nccl_with_the_dtype_of_its_payload():
+    graph = _graph()
+    dtypes = {
+        "ag_param": _OPS.dtype,
+        "rs_grad": _OPS.gradient_dtype,
+    }
+    comm_nodes = [node for node in graph.nodes if isinstance(node.query, CommQuery)]
+    assert {node.family for node in comm_nodes} == set(dtypes)
+    for node in comm_nodes:
+        assert node.query.backend == "nccl"
+        assert node.query.dtype == dtypes[node.family]
 
 
 def test_stream_assignment_and_phases():
@@ -462,7 +500,7 @@ def test_the_root_reduce_scatter_follows_the_last_block_and_feeds_the_optimizer(
     names = [node.name for node in graph.nodes]
     by_name = {node.name: node for node in graph.nodes}
     root_rs = by_name["root.rs.mb0"]
-    assert (root_rs.query.op, root_rs.query.message_bytes) == ("reduce_scatter", root * 4)
+    assert (root_rs.query.op, root_rs.query.message_bytes) == ("reduce_scatter", -(-root // 8) * 4)
     assert (root_rs.stream, root_rs.phase, root_rs.family) == (Stream.COMM, Phase.SYNC, "rs_grad")
     last_backward = [name for name in names if name.startswith("block0.bwd.")][-1]
     assert last_backward in root_rs.depends_on
@@ -501,7 +539,7 @@ def test_collectives_span_the_nodes_the_world_occupies(world_size, gpus_per_node
     assert {query.nodes for query in queries} == {nodes}
 
 
-@pytest.mark.parametrize("field", ["tp", "pp", "cp"])
+@pytest.mark.parametrize("field", ["tp", "pp", "cp", "ep"])
 def test_model_parallel_dimensions_other_than_one_are_rejected(field):
     parallelism = TrainingParallelism(dp=8, **{field: 2})
     with pytest.raises(ValueError, match=field):
@@ -618,8 +656,146 @@ def test_decompose_returns_a_copy_of_the_schedule_attribution():
     assert fixed.attribution == original
 
 
-@pytest.mark.parametrize("field", ["tp", "pp", "cp"])
+@pytest.mark.parametrize("field", ["tp", "pp", "cp", "ep"])
 def test_the_graph_latency_model_rejects_model_parallel_meshes(field):
     parallelism = TrainingParallelism(dp=1, **{field: 2})
     with pytest.raises(ValueError, match=f"supports only {field}=1"):
         _latency_model().predict(_SMOKE_WORKLOAD, parallelism)
+
+
+def _budget_workload(lengths=(128, 128), budget=512, micro_batch_size=1):
+    return TrainingWorkload(
+        sequence_lengths=lengths,
+        micro_batch_size=micro_batch_size,
+        schedule="fsdp",
+        recompute="full",
+        max_tokens_per_microbatch=budget,
+    )
+
+
+def test_build_groups_by_the_workload_token_budget_when_one_is_set():
+    parallelism = TrainingParallelism(dp=1)
+    budgeted = FsdpGraphBuilder(_OPS, world_size=1).build(_budget_workload(), parallelism)
+    counted = FsdpGraphBuilder(_OPS, world_size=1).build(_budget_workload(budget=None), parallelism)
+    by_name = {node.name: node for node in budgeted.nodes}
+    assert len(_named(budgeted, ".ag_fwd.")) == _OPS.num_layers
+    assert by_name["block0.fwd.gemm0.mb0"].query.m == 256
+    assert "block0.fwd.gemm0.mb1" not in by_name
+    assert len(_named(counted, ".ag_fwd.")) == 2 * _OPS.num_layers
+
+
+def test_a_token_budget_splits_a_batch_that_does_not_fit_one_microbatch():
+    workload = _budget_workload(lengths=(128, 128, 128, 128), budget=256)
+    graph = FsdpGraphBuilder(_OPS, world_size=1).build(workload, TrainingParallelism(dp=1))
+    assert {node.name for node in graph.nodes if node.name.startswith("loss.gemm0")} == {
+        "loss.gemm0.mb0",
+        "loss.gemm0.mb1",
+    }
+
+
+def test_a_token_budget_pads_each_group_under_bshd_and_packs_it_under_thd():
+    workload = _budget_workload(lengths=(128, 64), budget=512)
+    parallelism = TrainingParallelism(dp=1)
+    thd = FsdpGraphBuilder(_OPS, world_size=1, packing="thd").build(workload, parallelism)
+    bshd = FsdpGraphBuilder(_OPS, world_size=1, packing="bshd").build(workload, parallelism)
+    assert next(node for node in thd.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 192
+    assert next(node for node in bshd.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
+
+
+def test_a_provided_planner_decides_the_grouping():
+    workload = TrainingWorkload(
+        sequence_lengths=(128, 64), micro_batch_size=2, schedule="fsdp", recompute="full"
+    )
+    parallelism = TrainingParallelism(dp=1)
+    planner = MicrobatchPlanner(BatchingMode.PAD_TO_MAX)
+    planned = FsdpGraphBuilder(_OPS, world_size=1, packing="thd", planner=planner).build(workload, parallelism)
+    default = FsdpGraphBuilder(_OPS, world_size=1, packing="thd").build(workload, parallelism)
+    assert next(node for node in planned.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
+    assert next(node for node in default.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 192
+
+
+def test_a_provided_planner_takes_precedence_over_the_workload_token_budget():
+    planner = MicrobatchPlanner(BatchingMode.PACKED_NO_PAD)
+    graph = FsdpGraphBuilder(_OPS, world_size=1, planner=planner).build(_budget_workload(), TrainingParallelism(dp=1))
+    assert len(_named(graph, ".ag_fwd.")) == 2 * _OPS.num_layers
+
+
+def _four_block_ops() -> FsdpTrainingOps:
+    return FsdpTrainingOps(
+        ModelDescriptor(
+            name="fsdp-four-block",
+            architecture="Qwen3ForCausalLM",
+            num_layers=4,
+            hidden_size=64,
+            num_attention_heads=4,
+            num_query_groups=2,
+            parameter_count=4096,
+            extra=_MODEL.extra,
+        ),
+        recompute="full",
+    )
+
+
+def _communication_bound_resolver(query):
+    # Every collective costs more than any single compute node, so exposed communication dominates the step.
+    return 3.0 if isinstance(query, CommQuery) else 1.0
+
+
+def test_backward_prefetch_issues_the_lookahead_all_gather_before_the_current_reduce_scatter():
+    ops = _four_block_ops()
+    graph = _graph(ops=ops, prefetch_distance=1, reshard_after_forward=True)
+    comm_order = [node.name for node in graph.nodes if node.stream == Stream.COMM]
+    for block in range(1, ops.num_layers):
+        assert comm_order.index(f"block{block - 1}.ag_bwd.mb0") < comm_order.index(f"block{block}.rs.mb0")
+    serial = _graph(ops=ops, prefetch_distance=0, reshard_after_forward=True)
+    serial_order = [node.name for node in serial.nodes if node.stream == Stream.COMM]
+    for block in range(1, ops.num_layers):
+        assert serial_order.index(f"block{block}.rs.mb0") < serial_order.index(f"block{block - 1}.ag_bwd.mb0")
+
+
+def test_backward_prefetch_hides_the_all_gather_behind_the_previous_block_backward():
+    ops = _four_block_ops()
+    evaluator = GraphEvaluator(_communication_bound_resolver)
+    serial = evaluator.evaluate(_graph(ops=ops, prefetch_distance=0, reshard_after_forward=True))
+    prefetch = evaluator.evaluate(_graph(ops=ops, prefetch_distance=1, reshard_after_forward=True))
+    assert prefetch.total_s < serial.total_s
+    prefetch_timings = {timing.name: timing for timing in prefetch.timings}
+    for block in range(ops.num_layers - 1):
+        gather = prefetch_timings[f"block{block}.ag_bwd.mb0"]
+        previous_compute = prefetch_timings[f"block{block + 1}.bwd.gemm0.mb0"]
+        assert gather.start_s < previous_compute.finish_s
+
+
+_PROFILE_ROOT = Path(__file__).resolve().parents[1] / "outputs/profile/qwen3_8b"
+_QWEN3_8B = ModelDescriptor(
+    name="qwen3-8b-shape",
+    architecture="Qwen3ForCausalLM",
+    parameter_count=8_190_735_360,
+    num_layers=36,
+    hidden_size=4096,
+    num_attention_heads=32,
+    num_query_groups=8,
+    extra={"head_dim": 128, "intermediate_size": 12288, "vocab_size": 151936, "qk_layernorm": True},
+)
+
+
+@pytest.mark.parametrize(
+    ("tree", "world_size", "nodes"),
+    [("kernel_tp8", 8, 1), ("kernel_multinode", 16, 2)],
+)
+def test_the_collective_queries_resolve_against_the_measured_nccl_tables(tree, world_size, nodes):
+    kernel_root = _PROFILE_ROOT / tree / "kernel"
+    if not kernel_root.is_dir():
+        pytest.skip(f"Needs the Qwen3-8B {tree} kernel tables under outputs/profile.")
+    database = KernelDatabase.from_root(kernel_root, gpu="h20")
+    ops = FsdpTrainingOps(_QWEN3_8B, recompute="full")
+    graph = FsdpGraphBuilder(ops, world_size=world_size).build_microbatches(
+        (SequenceStats.from_lengths([128]),), TrainingParallelism(dp=world_size)
+    )
+    queries = {node.query for node in graph.nodes if isinstance(node.query, CommQuery)}
+    assert {(query.op, query.dtype) for query in queries} == {
+        ("all_gather", "bfloat16"),
+        ("reduce_scatter", "float32"),
+    }
+    assert {(query.backend, query.world_size, query.nodes) for query in queries} == {("nccl", world_size, nodes)}
+    assert all(database.query_comm(query) > 0.0 for query in queries)

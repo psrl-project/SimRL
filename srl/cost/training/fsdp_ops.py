@@ -46,6 +46,9 @@ from ..kernel.database import (
 ATTENTION = "attention"
 GDN = "gdn"
 
+# Descriptor keys that carry a routed expert count. Any nonzero value marks a mixture-of-experts model.
+_MOE_EXPERT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
+
 
 class FsdpTrainingOps:
     """Per-block kernel queries for one FSDP rank."""
@@ -69,13 +72,19 @@ class FsdpTrainingOps:
 
         Raises:
             ValueError: If `recompute` is neither ``"full"`` nor ``"none"``.
-            ProfileValidationError: If the architecture is incomplete, or a hybrid model carries no
-                `full_attention_interval` greater than one.
+            ProfileValidationError: If the architecture is incomplete, the model is a mixture of experts,
+                or a hybrid model carries no `full_attention_interval` greater than one.
         """
         if recompute not in ("full", "none"):
             raise ValueError(f"recompute must be 'full' or 'none', got {recompute!r}.")
         if model.num_layers is None or model.hidden_size is None:
             raise ProfileValidationError("FSDP inventory needs num_layers and hidden_size.")
+        moe_keys = [key for key in _MOE_EXPERT_KEYS if model.extra.get(key)]
+        if moe_keys:
+            raise ProfileValidationError(
+                f"Model {model.name!r} is a mixture of experts ({moe_keys[0]}={model.extra[moe_keys[0]]!r}). "
+                f"The FSDP inventory prices dense blocks only and has no expert parallel path yet."
+            )
         self._model = model
         self._num_layers = int(model.num_layers)
         self._hidden_size = int(model.hidden_size)
