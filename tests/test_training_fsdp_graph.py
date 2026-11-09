@@ -953,6 +953,9 @@ def test_hybrid_sharding_collects_over_the_shard_group_and_reduces_over_the_repl
     for node in scatters:
         parameters = root_parameters if node.name.startswith("root.") else block_parameters
         assert node.query.message_bytes == -(-parameters // 4) * 4
+    for node in reduces:
+        parameters = root_parameters if node.name.startswith("root.") else block_parameters
+        assert node.query.message_bytes == parameters * 4
     optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
     assert optimizer.depends_on == (reduces[-1].name,)
 

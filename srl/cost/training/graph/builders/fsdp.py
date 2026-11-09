@@ -588,11 +588,25 @@ class FsdpGraphBuilder:
 
     def _all_gather(self, name: str, parameters: int, depends_on: tuple[str, ...]) -> KernelNode:
         """Return a parameter all-gather node on the communication stream."""
-        return self._collective(name, "all_gather", "ag_param", parameters, self._ops.dtype, depends_on)
+        return self._collective(
+            name,
+            "all_gather",
+            "ag_param",
+            _message_bytes(parameters, self._shard_size, self._ops.dtype),
+            self._ops.dtype,
+            depends_on,
+        )
 
     def _reduce_scatter(self, name: str, parameters: int, after: str) -> KernelNode:
         """Return a gradient reduce-scatter node that waits for the node `after`."""
-        return self._collective(name, "reduce_scatter", "rs_grad", parameters, self._ops.gradient_dtype, (after,))
+        return self._collective(
+            name,
+            "reduce_scatter",
+            "rs_grad",
+            _message_bytes(parameters, self._shard_size, self._ops.gradient_dtype),
+            self._ops.gradient_dtype,
+            (after,),
+        )
 
     def _all_reduce(self, name: str, parameters: int, after: str) -> KernelNode:
         """Return the replica-group gradient all-reduce that follows a block's reduce-scatter."""
@@ -600,7 +614,7 @@ class FsdpGraphBuilder:
             name,
             "all_reduce",
             "ar_grad",
-            parameters,
+            _message_bytes(parameters, 1, self._ops.gradient_dtype),
             self._ops.gradient_dtype,
             (after,),
             world_size=self._replicate_size,
@@ -611,7 +625,7 @@ class FsdpGraphBuilder:
         name: str,
         op: str,
         family: str,
-        parameters: int,
+        message_bytes: int,
         dtype: str,
         depends_on: tuple[str, ...],
         *,
@@ -619,8 +633,9 @@ class FsdpGraphBuilder:
     ) -> KernelNode:
         """Return a collective over the shard group, or over the replica group when asked.
 
-        The message is always one rank's shard of `parameters`: a replica all-reduce moves
-        the same sharded gradient the reduce-scatter produced, not the whole tensor.
+        A replica all-reduce moves the block's whole gradient, not one shard of it: FSDP
+        computes the unsharded gradient locally, syncs it across the replicas, and only
+        then reduce-scatters the result inside the shard group.
         """
         group = self._shard_size if world_size is None else world_size
         return KernelNode(
@@ -631,7 +646,7 @@ class FsdpGraphBuilder:
                 op=op,
                 world_size=group,
                 nodes=self._nodes,
-                message_bytes=_message_bytes(parameters, self._shard_size, dtype),
+                message_bytes=message_bytes,
                 dtype=dtype,
                 backend=_COLLECTIVE_BACKEND,
             ),
