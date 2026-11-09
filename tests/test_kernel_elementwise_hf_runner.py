@@ -121,8 +121,13 @@ def test_the_pointwise_kinds_and_copy_produce_one_operand_and_cat_produces_two(
     points = hf_elementwise_points(config.sweep("elementwise_hf"))
     assert len(probe.results) == len(points)
     for point, result in zip(points, probe.results):
-        expected = 2 * point.n_elements if point.op_kind == "cat" else point.n_elements
-        assert tuple(result.shape) == (expected,), point
+        if point.op_kind == "cat":
+            expected = 2 * point.n_elements
+        elif point.op_kind == "reduce":
+            expected = 1
+        else:
+            expected = point.n_elements
+        assert tuple(result.shape) == (() if point.op_kind == "reduce" else (expected,)), point
         assert result.dtype == torch.bfloat16
 
 
@@ -146,6 +151,9 @@ def test_each_callable_computes_what_its_kind_names(monkeypatch, tmp_path):
         "add": lambda a, b, out: a + b,
         "copy": lambda a, out: a,
         "cat": lambda a, b: torch.cat((a, b)),
+        "reduce": lambda a: torch.sum(a),
+        "pow": lambda a, out: torch.pow(a, 2.0),
+        "neg": lambda a, out: torch.neg(a),
     }
     for point, (result, operands) in zip(points, captured):
         assert result.dtype == torch.float32
@@ -163,7 +171,7 @@ def test_the_table_holds_the_op_columns_and_one_row_per_kind_per_size(monkeypatc
     table = _read(paths[0])
     assert set(table) == set(op_for("elementwise_hf").table_columns()) | set(_PROVENANCE)
     assert set(table["op_kind"]) == set(HF_ELEMENTWISE_KINDS)
-    assert len(HF_ELEMENTWISE_KINDS) == 4
+    assert len(HF_ELEMENTWISE_KINDS) == 7
     points = hf_elementwise_points(config.sweep("elementwise_hf"))
     assert list(zip(table["op_kind"], table["n_elements"])) == [
         (p.op_kind, p.n_elements) for p in points
@@ -176,7 +184,7 @@ def test_every_latency_is_the_timers_positive_reading(monkeypatch, tmp_path):
         monkeypatch, tmp_path, HfElementwiseSweep(n_elements=_SIZES), latency_s=2.5e-5
     )
 
-    assert _read(path)["latency_s"] == pytest.approx([2.5e-5] * (len(_SIZES) * 4))
+    assert _read(path)["latency_s"] == pytest.approx([2.5e-5] * (len(_SIZES) * len(HF_ELEMENTWISE_KINDS)))
 
 
 def test_the_dtype_is_stored_in_the_spelling_the_query_looks_up(monkeypatch, tmp_path):
@@ -246,5 +254,5 @@ def test_the_real_timer_returns_a_positive_latency_for_every_kind(tmp_path):
 
     table = _read(path)
     assert table["op_kind"] == list(HF_ELEMENTWISE_KINDS)
-    assert table["n_elements"] == [4096] * 4
+    assert table["n_elements"] == [4096] * len(HF_ELEMENTWISE_KINDS)
     assert all(latency > 0.0 for latency in table["latency_s"])

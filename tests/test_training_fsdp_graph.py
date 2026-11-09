@@ -825,15 +825,27 @@ def test_the_collective_queries_resolve_against_the_measured_nccl_tables(tree, w
 def test_tensor_plumbing_is_one_node_per_kind():
     graph = _graph()
     nodes = [node for node in graph.nodes if node.name.startswith("plumbing.")]
-    assert len(nodes) == 3
-    assert [node.query.op_kind for node in nodes] == ["mul", "add", "copy"]
+    assert len(nodes) == 6
+    assert [node.query.op_kind for node in nodes] == ["mul", "add", "copy", "reduce", "pow", "neg"]
     assert [node.multiplier for node in nodes] == [
         71 * _OPS.num_layers,
         25 * _OPS.num_layers,
         40 * _OPS.num_layers,
+        21 * _OPS.num_layers,
+        8 * _OPS.num_layers,
+        6 * _OPS.num_layers,
     ]
     assert all(isinstance(node.query, HfElementwiseQuery) for node in nodes)
     assert all(node.family == "elementwise" for node in nodes)
+
+
+def test_fixed_comm_exposure_is_a_per_step_node():
+    builder = _builder(fixed_comm_exposure_s=0.065)
+    graph = builder.build_microbatches(_PLAN, _PARALLELISM)
+    exposure = [node for node in graph.nodes if node.name == "comm_exposure"]
+    assert len(exposure) == 1
+    assert exposure[0].duration_s == pytest.approx(0.065)
+    assert exposure[0].family == "comm_exposure"
 
 
 def test_fixed_plumbing_is_a_per_step_node():

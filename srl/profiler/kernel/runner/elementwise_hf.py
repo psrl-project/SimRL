@@ -128,6 +128,14 @@ class HfElementwiseRunner(KernelRunner):
             )
         if kind == "copy":
             return self.time(lambda a=left, o=out: o.copy_(a), op_name="elementwise_hf")
+        if kind == "reduce":
+            return self.time(lambda a=left: torch.sum(a), op_name="elementwise_hf")
+        if kind == "pow":
+            return self.time(
+                lambda a=left, o=out: torch.pow(a, 2.0, out=o), op_name="elementwise_hf"
+            )
+        if kind == "neg":
+            return self.time(lambda a=left, o=out: torch.neg(a, out=o), op_name="elementwise_hf")
         raise ValueError(
             f"No measurement is implemented for HF elementwise kind {kind!r}. Add one here when "
             f"adding it to HF_ELEMENTWISE_KINDS."

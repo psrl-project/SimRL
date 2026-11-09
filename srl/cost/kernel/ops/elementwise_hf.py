@@ -24,7 +24,7 @@ from ..sol import SolComponents
 from .base import register_op
 
 # `mul` is `torch.mul`, `add` is `torch.add`, `copy` is `Tensor.copy_`, `cat` is `torch.cat`.
-HF_ELEMENTWISE_KINDS: tuple[str, ...] = ("mul", "add", "copy", "cat")
+HF_ELEMENTWISE_KINDS: tuple[str, ...] = ("mul", "add", "copy", "cat", "reduce", "pow", "neg")
 
 
 @dataclass(frozen=True)

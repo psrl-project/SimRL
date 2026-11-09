@@ -94,8 +94,8 @@ def test_the_family_is_separate_from_the_vllm_elementwise_family():
     assert op_for("elementwise") is ELEMENTWISE_OP
 
 
-def test_the_kinds_are_the_four_aten_operators():
-    assert HF_ELEMENTWISE_KINDS == ("mul", "add", "copy", "cat")
+def test_the_kinds_are_the_seven_aten_operators():
+    assert HF_ELEMENTWISE_KINDS == ("mul", "add", "copy", "cat", "reduce", "pow", "neg")
 
 
 def test_the_table_columns_are_slice_then_axis_then_latency():
@@ -140,7 +140,7 @@ def test_a_table_is_read_back_at_the_query_through_the_database(tmp_path):
         version="2.8.0",
         kernel_source="torch",
     )
-    utilities = {"mul": 0.4, "add": 0.5, "copy": 0.7, "cat": 0.3}
+    utilities = {"mul": 0.4, "add": 0.5, "copy": 0.7, "cat": 0.3, "reduce": 0.6, "pow": 0.45, "neg": 0.55}
     # These sizes are above the 5 us fallback floor, so every row's utility is the intended
     # constant rather than the SOL divided by the binding floor.
     sizes = (1 << 24, 1 << 25, 1 << 26)

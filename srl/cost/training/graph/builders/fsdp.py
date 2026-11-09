@@ -62,6 +62,7 @@ class FsdpGraphBuilder:
         prefetch_distance: int = 0,
         charge_optimizer: bool = True,
         fixed_plumbing_s: float = 0.0,
+        fixed_comm_exposure_s: float = 0.0,
         planner: MicrobatchPlanner | None = None,
     ) -> None:
         """
@@ -81,6 +82,9 @@ class FsdpGraphBuilder:
             fixed_plumbing_s (float): A trace-measured per-step tensor-staging cost that does
                 not scale with tokens, such as the weight and optimizer-state concatenations.
                 Zero omits it.
+            fixed_comm_exposure_s (float): A trace-measured per-step communication cost that
+                the perfect-overlap schedule does not expose, such as the residual
+                all-gather and reduce-scatter waits at small token counts. Zero omits it.
             planner (MicrobatchPlanner | None): How `build` groups sequences into microbatches. When absent,
                 `build` groups by sequence count, or by token budget if the workload sets one.
 
@@ -103,6 +107,10 @@ class FsdpGraphBuilder:
             raise ValueError(f"prefetch_distance must be one of {_PREFETCH_DISTANCES}, got {prefetch_distance!r}.")
         if fixed_plumbing_s < 0.0:
             raise ValueError(f"fixed_plumbing_s must be non-negative, got {fixed_plumbing_s!r}.")
+        if fixed_comm_exposure_s < 0.0:
+            raise ValueError(
+                f"fixed_comm_exposure_s must be non-negative, got {fixed_comm_exposure_s!r}."
+            )
         self._ops = ops
         self._world_size = world_size
         self._nodes = max(1, math.ceil(world_size / gpus_per_node))
@@ -111,6 +119,7 @@ class FsdpGraphBuilder:
         self._prefetch_distance = prefetch_distance
         self._charge_optimizer = charge_optimizer
         self._fixed_plumbing_s = fixed_plumbing_s
+        self._fixed_comm_exposure_s = fixed_comm_exposure_s
         self._planner = planner
         # Full recompute replays the forward once, which adds one phase to every repeated kernel.
         self._replays = 1 if ops.recompute == "full" else 0
@@ -181,6 +190,16 @@ class FsdpGraphBuilder:
                     duration_s=self._fixed_plumbing_s,
                     family="elementwise",
                     depends_on=() if last_compute is None else (last_compute,),
+                )
+            )
+        if self._fixed_comm_exposure_s > 0.0:
+            nodes.append(
+                KernelNode(
+                    name="comm_exposure",
+                    stream=Stream.COMPUTE,
+                    phase=Phase.SYNC,
+                    duration_s=self._fixed_comm_exposure_s,
+                    family="comm_exposure",
                 )
             )
         if self._charge_optimizer:

@@ -50,7 +50,14 @@ from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
 ATTENTION = "attention"
 GDN = "gdn"
 
-HF_PLUMBING_LAUNCHES_PER_LAYER: dict[str, int] = {"mul": 71, "add": 25, "copy": 40}
+HF_PLUMBING_LAUNCHES_PER_LAYER: dict[str, int] = {
+    "mul": 71,
+    "add": 25,
+    "copy": 40,
+    "reduce": 21,
+    "pow": 8,
+    "neg": 6,
+}
 """HF `aten` launch counts per transformer layer, by kind.
 
 Measured by tracing rank 0 of an FSDP step at 8192 tokens. The trace's unmatched kernels
