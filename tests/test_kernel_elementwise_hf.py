@@ -204,10 +204,13 @@ def test_sol_scales_linearly_with_element_count(op_kind):
     assert two == pytest.approx(2.0 * one, rel=1e-12)
 
 
-def test_sol_is_one_read_and_one_write_of_the_operand():
+def test_sol_counts_the_operands_each_kind_touches():
+    from srl.cost.kernel.ops.elementwise_hf import HF_ELEMENTWISE_OPERANDS
+
     spec = load_gpu_spec(_GPU)
-    expected = 2.0 * _N * 2 / spec.memory_bandwidth_bytes_per_s
-    assert _sol().memory_s == pytest.approx(expected, rel=1e-12)
+    for kind, touches in HF_ELEMENTWISE_OPERANDS.items():
+        expected = touches * _N * 2 / spec.memory_bandwidth_bytes_per_s
+        assert _sol(kind).memory_s == pytest.approx(expected, rel=1e-12), kind
 
 
 def test_a_narrower_dtype_moves_fewer_bytes():

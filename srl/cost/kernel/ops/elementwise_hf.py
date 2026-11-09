@@ -9,9 +9,8 @@ backend with its own floors.
 
 `op_kind` is a slice column because each `aten` operator is a different kernel with its own
 launch cost and bandwidth curve, while the roofline shape is shared. `n_elements` is the size of
-one operand, so kinds that touch more bytes than a single read and write (`mul` and `add` read
-two operands, `cat` reads and writes two) land on a lower utility, which the per-kind surface
-absorbs.
+one operand, and `HF_ELEMENTWISE_OPERANDS` counts how many operand-sized touches each kind
+performs, so the utility stays a physical efficiency instead of absorbing a byte-count mismatch.
 """
 
 from __future__ import annotations
@@ -25,6 +24,24 @@ from .base import register_op
 
 # `mul` is `torch.mul`, `add` is `torch.add`, `copy` is `Tensor.copy_`, `cat` is `torch.cat`.
 HF_ELEMENTWISE_KINDS: tuple[str, ...] = ("mul", "add", "copy", "cat", "reduce", "pow", "neg")
+
+HF_ELEMENTWISE_OPERANDS: dict[str, int] = {
+    "mul": 3,
+    "add": 3,
+    "copy": 2,
+    "cat": 4,
+    "reduce": 1,
+    "pow": 2,
+    "neg": 2,
+}
+"""Operand-sized memory touches per kind, in units of `n_elements`.
+
+`mul` and `add` read two operands and write one, `copy` reads and writes one, `cat` reads two
+and writes two, a full reduction reads one and writes a scalar, and `pow`/`neg` read and write
+one. The SOL uses this factor so the utility stays a physical efficiency rather than absorbing
+a byte-count mismatch. The cold-timed table exposed the mismatch when `cat` and `reduce`
+utilities reached 3.1 under the old flat two-touch roofline.
+"""
 
 
 @dataclass(frozen=True)
@@ -54,8 +71,9 @@ class HfElementwiseKernelOp:
         """
         Return the roofline of one `aten` pointwise or copy call.
 
-        The byte traffic is one read and one write of `n_elements`, the same simplification
-        `ElementwiseKernelOp` makes. The fitted utility absorbs the extra operands.
+        The byte traffic is the number of operand-sized touches this kind performs, from
+        `HF_ELEMENTWISE_OPERANDS`: three for `mul` and `add`, two for `copy`, `pow` and `neg`,
+        four for `cat`, and one for `reduce`.
 
         Args:
             spec (GpuSpec): Hardware the roofline is evaluated against.
@@ -76,7 +94,8 @@ class HfElementwiseKernelOp:
         n_elements = float(coords[0])
         if n_elements <= 0.0:
             raise ValueError(f"n_elements must be positive, got {n_elements!r}.")
-        memory_s = 2.0 * n_elements * dtype_bytes(dtype) / spec.memory_bandwidth_bytes_per_s
+        touches = float(HF_ELEMENTWISE_OPERANDS[op_kind])
+        memory_s = touches * n_elements * dtype_bytes(dtype) / spec.memory_bandwidth_bytes_per_s
         return SolComponents(math_s=0.0, memory_s=memory_s, floor_s=floor_s)
 
     def parse_sweep(self, value: dict[str, Any]) -> Any:
