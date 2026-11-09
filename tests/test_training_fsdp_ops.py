@@ -133,6 +133,11 @@ def test_optimizer_query_divides_the_shard_by_the_world_size():
     assert query.param_count == 512
 
 
+def test_recompute_mode_is_exposed():
+    assert FsdpTrainingOps(_DENSE, recompute="full").recompute == "full"
+    assert FsdpTrainingOps(_DENSE, recompute="none").recompute == "none"
+
+
 def test_recompute_must_be_full_or_none():
     with pytest.raises(ValueError, match="recompute must be"):
         FsdpTrainingOps(_DENSE, recompute="selective")

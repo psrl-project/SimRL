@@ -7,12 +7,14 @@ nodes in issue order and `TrainingGraph` chains every stream, so overlap between
 previous block's compute exists only where a node's dependencies leave it free.
 
 Per microbatch the order is the root gather (first microbatch only), the forward of every block, the
-loss head, then the backward of every block in reverse. A backward block replays its forward first
-under full recompute. The optimizer runs once on the host after the last communication node.
+loss head, then the backward of every block in reverse followed by the root reduce-scatter. A backward
+block replays its forward first under full recompute. The optimizer runs once on the host after the
+last communication node.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
@@ -26,6 +28,7 @@ from srl.profiler.schema import SequenceStats
 
 _PACKING_MODES = ("thd", "bshd")
 _PREFETCH_DISTANCES = (0, 1)
+_SCHEDULE = "fsdp"
 
 
 def _message_bytes(parameters: int, dtype: str) -> int:
@@ -50,6 +53,7 @@ class FsdpGraphBuilder:
         ops: FsdpTrainingOps,
         *,
         world_size: int,
+        gpus_per_node: int = 8,
         reshard_after_forward: bool = True,
         packing: str = "thd",
         prefetch_distance: int = 0,
@@ -61,6 +65,8 @@ class FsdpGraphBuilder:
         Args:
             ops (FsdpTrainingOps): Per-block kernel inventory, which also fixes the recompute mode.
             world_size (int): Ranks the parameters are sharded over, which sizes every collective.
+            gpus_per_node (int): Ranks that share one node. The node count of every collective is
+                ``ceil(world_size / gpus_per_node)``, which selects the intra-node or cross-node table.
             reshard_after_forward (bool): Free each block after its forward, so backward gathers it again.
             packing (str): ``"thd"`` prices true tokens with attention per sequence. ``"bshd"`` prices the
                 padded batch.
@@ -69,17 +75,20 @@ class FsdpGraphBuilder:
             charge_optimizer (bool): Whether the step ends with an optimizer node.
 
         Raises:
-            ValueError: If `world_size` is not positive, `packing` is unknown, or `prefetch_distance` is
-                not 0 or 1.
+            ValueError: If `world_size` or `gpus_per_node` is not positive, `packing` is unknown, or
+                `prefetch_distance` is not 0 or 1.
         """
         if world_size <= 0:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
+        if gpus_per_node <= 0:
+            raise ValueError(f"gpus_per_node must be positive, got {gpus_per_node!r}.")
         if packing not in _PACKING_MODES:
             raise ValueError(f"packing must be one of {_PACKING_MODES}, got {packing!r}.")
         if prefetch_distance not in _PREFETCH_DISTANCES:
             raise ValueError(f"prefetch_distance must be one of {_PREFETCH_DISTANCES}, got {prefetch_distance!r}.")
         self._ops = ops
         self._world_size = world_size
+        self._nodes = max(1, math.ceil(world_size / gpus_per_node))
         self._reshard = reshard_after_forward
         self._packing = packing
         self._prefetch_distance = prefetch_distance
@@ -91,21 +100,25 @@ class FsdpGraphBuilder:
         """
         Plan the critical rank's microbatches and build the step graph.
 
+        THD concatenates each microbatch with no pad tokens, so it plans with `PACKED_NO_PAD` and prices
+        true tokens. BSHD pads each microbatch to its longest sequence, so it plans with `PAD_TO_MAX`.
+
         Args:
-            workload (TrainingWorkload): The global batch's sequence lengths and micro-batch size.
+            workload (TrainingWorkload): The global batch's sequence lengths and micro-batch size. Its
+                schedule must be ``"fsdp"`` and its recompute mode must match the ops object.
             parallelism (TrainingParallelism): Mesh to build for. Must be pure data parallel.
 
         Returns:
             TrainingGraph: The validated step graph.
 
         Raises:
-            ValueError: If the mesh is not pure FSDP over `world_size` ranks, or the batch cannot fill it.
+            ValueError: If the mesh is not pure FSDP over `world_size` ranks, the workload's schedule or
+                recompute mode disagrees with this builder, or the batch cannot fill the mesh.
         """
         self._check_parallelism(parallelism)
-        planner = MicrobatchPlanner(
-            BatchingMode.PAD_TO_MAX,
-            packed_layout=self._packing == "thd",
-        )
+        self._check_workload(workload)
+        mode = BatchingMode.PACKED_NO_PAD if self._packing == "thd" else BatchingMode.PAD_TO_MAX
+        planner = MicrobatchPlanner(mode)
         microbatches = planner.plan(
             workload.sequence_lengths,
             parallelism.dp,
@@ -141,6 +154,7 @@ class FsdpGraphBuilder:
             self._emit_microbatch(nodes, index, stats, block_parameters, root_parameters)
         if self._charge_optimizer:
             total_parameters = block_parameters * self._ops.num_layers + root_parameters
+            # The last communication node is the root reduce-scatter, or the first block's when the root is empty.
             last_comm = next((node.name for node in reversed(nodes) if node.stream == Stream.COMM), None)
             nodes.append(
                 KernelNode(
@@ -164,6 +178,16 @@ class FsdpGraphBuilder:
         if parallelism.dp != self._world_size:
             raise ValueError(
                 f"FSDP world_size {self._world_size!r} must equal parallelism.dp {parallelism.dp!r}."
+            )
+
+    def _check_workload(self, workload: TrainingWorkload) -> None:
+        """Raise unless `workload` describes the FSDP schedule with this builder's recompute mode."""
+        if workload.schedule.lower() != _SCHEDULE:
+            raise ValueError(f"FSDP graph needs schedule {_SCHEDULE!r}, got {workload.schedule!r}.")
+        if workload.recompute != self._ops.recompute:
+            raise ValueError(
+                f"Workload recompute {workload.recompute!r} disagrees with the ops recompute "
+                f"{self._ops.recompute!r}."
             )
 
     def _shape(self, index: int, stats: SequenceStats) -> _MicrobatchShape:
@@ -199,17 +223,18 @@ class FsdpGraphBuilder:
             forward_tails.append(section[-1].name)
         loss = self._loss_section(shape)
         nodes.extend(loss)
-        self._emit_backward(nodes, shape, block_parameters, loss[-1].name)
+        self._emit_backward(nodes, shape, block_parameters, root_parameters, loss[-1].name)
 
     def _emit_backward(
         self,
         nodes: list[KernelNode],
         shape: _MicrobatchShape,
         block_parameters: int,
+        root_parameters: int,
         loss_tail: str,
     ) -> None:
         """
-        Append the backward of every block in reverse order.
+        Append the backward of every block in reverse order, then the root reduce-scatter.
 
         A backward gather waits for the compute `prefetch_distance` blocks ahead of it, which mirrors the
         forward rule. Gathers are issued ahead of their block's compute so the communication stream sees
@@ -231,32 +256,14 @@ class FsdpGraphBuilder:
             section = self._backward_section(block, shape)
             nodes.extend(self._gated(section, gathers.get(block)))
             backward_tails[block] = section[-1].name
-            nodes.append(
-                KernelNode(
-                    name=f"block{block}.rs.{shape.suffix}",
-                    stream=Stream.COMM,
-                    phase=Phase.SYNC,
-                    query=CommQuery(
-                        op="reduce_scatter",
-                        world_size=self._world_size,
-                        nodes=1,
-                        message_bytes=_message_bytes(block_parameters, self._ops.gradient_dtype),
-                    ),
-                    family="rs_grad",
-                    depends_on=(section[-1].name,),
-                )
-            )
+            nodes.append(self._reduce_scatter(f"block{block}.rs.{shape.suffix}", block_parameters, section[-1].name))
+        if root_parameters > 0:
+            # The embedding gradient is final only once the first block's backward has run.
+            nodes.append(self._reduce_scatter(f"root.rs.{shape.suffix}", root_parameters, backward_tails[0]))
 
     def _forward_section(self, block: int, shape: _MicrobatchShape) -> list[KernelNode]:
-        """Return block `block`'s forward kernels, with the gated delta net as one aggregate node."""
+        """Return block `block`'s forward kernels."""
         nodes = self._forward_kernels(block, shape, stage="fwd", phase=Phase.FORWARD)
-        # The gated delta net query already folds its forward, replay and backward into one multiplier.
-        for query, multiplier in self._ops.gdn_queries(block, shape.lengths):
-            nodes.append(
-                self._compute(
-                    f"block{block}.gdn.{shape.suffix}", Phase.FORWARD, query, "gdn", multiplier
-                )
-            )
         nodes.extend(self._elementwise(block, shape, stage="fwd", phase=Phase.FORWARD))
         return nodes
 
@@ -272,6 +279,7 @@ class FsdpGraphBuilder:
         for k, (query, repeats) in enumerate(self._ops.attention_queries(block, shape.lengths, "backward")):
             name = f"block{block}.bwd.attn{k}.{shape.suffix}"
             nodes.append(self._compute(name, Phase.BACKWARD, query, "attn_bwd", repeats))
+        nodes.extend(self._gdn(block, shape, stage="bwd", phase=Phase.BACKWARD))
         nodes.extend(self._elementwise(block, shape, stage="bwd", phase=Phase.BACKWARD))
         return nodes
 
@@ -283,7 +291,7 @@ class FsdpGraphBuilder:
         stage: str,
         phase: Phase,
     ) -> list[KernelNode]:
-        """Return the forward GEMM and attention nodes, shared by the forward pass and the replay."""
+        """Return the forward GEMM, attention and gated delta net nodes, shared by the forward pass and the replay."""
         nodes: list[KernelNode] = []
         for k, (query, multiplier) in enumerate(self._ops.forward_gemm_queries(block, shape.tokens)):
             name = f"block{block}.{stage}.gemm{k}.{shape.suffix}"
@@ -292,6 +300,22 @@ class FsdpGraphBuilder:
             nodes.append(
                 self._compute(f"block{block}.{stage}.attn{k}.{shape.suffix}", phase, query, "attn_fwd", repeats)
             )
+        nodes.extend(self._gdn(block, shape, stage=stage, phase=phase))
+        return nodes
+
+    def _gdn(
+        self,
+        block: int,
+        shape: _MicrobatchShape,
+        *,
+        stage: str,
+        phase: Phase,
+    ) -> list[KernelNode]:
+        """Return block `block`'s gated delta net node for a single pass, empty for an attention block."""
+        nodes: list[KernelNode] = []
+        for k, (query, multiplier) in enumerate(self._ops.gdn_queries(block, shape.lengths)):
+            name = f"block{block}.{stage}.gdn{k}.{shape.suffix}"
+            nodes.append(self._compute(name, phase, query, "gdn", self._per_phase(name, multiplier, 2)))
         return nodes
 
     def _elementwise(
@@ -324,7 +348,7 @@ class FsdpGraphBuilder:
             name (str): Node name, for the error message.
             multiplier (int): Per-step multiplier from the inventory.
             base_phases (int): Phases that run without recompute, which is one for a GEMM kernel and two
-                for a pointwise kernel. A replay adds one more.
+                for a pointwise or gated delta net kernel. A replay adds one more.
 
         Returns:
             int: The multiplier each phase's node carries.
@@ -351,17 +375,33 @@ class FsdpGraphBuilder:
 
     def _all_gather(self, name: str, parameters: int, depends_on: tuple[str, ...]) -> KernelNode:
         """Return a parameter all-gather node on the communication stream."""
+        return self._collective(name, "all_gather", "ag_param", parameters, self._ops.dtype, depends_on)
+
+    def _reduce_scatter(self, name: str, parameters: int, after: str) -> KernelNode:
+        """Return a gradient reduce-scatter node that waits for the node `after`."""
+        return self._collective(name, "reduce_scatter", "rs_grad", parameters, self._ops.gradient_dtype, (after,))
+
+    def _collective(
+        self,
+        name: str,
+        op: str,
+        family: str,
+        parameters: int,
+        dtype: str,
+        depends_on: tuple[str, ...],
+    ) -> KernelNode:
+        """Return a collective node over `parameters` elements of `dtype` on the communication stream."""
         return KernelNode(
             name=name,
             stream=Stream.COMM,
             phase=Phase.SYNC,
             query=CommQuery(
-                op="all_gather",
+                op=op,
                 world_size=self._world_size,
-                nodes=1,
-                message_bytes=_message_bytes(parameters, self._ops.dtype),
+                nodes=self._nodes,
+                message_bytes=_message_bytes(parameters, dtype),
             ),
-            family="ag_param",
+            family=family,
             depends_on=depends_on,
         )
 

@@ -129,17 +129,32 @@ def test_reshard_off_removes_the_backward_all_gather():
 
 
 def test_prefetch_lets_the_next_all_gather_start_before_the_previous_block_finishes():
-    serial = GraphEvaluator.from_database(_StubDatabase()).evaluate(_graph(prefetch_distance=0))
-    prefetch = GraphEvaluator.from_database(_StubDatabase()).evaluate(_graph(prefetch_distance=1))
+    # Without resharding there is no backward gather, so only the forward overlap can shorten the step.
+    serial = GraphEvaluator.from_database(_StubDatabase()).evaluate(
+        _graph(prefetch_distance=0, reshard_after_forward=False)
+    )
+    prefetch = GraphEvaluator.from_database(_StubDatabase()).evaluate(
+        _graph(prefetch_distance=1, reshard_after_forward=False)
+    )
     assert prefetch.total_s < serial.total_s
 
 
 def test_every_node_resolves_against_the_query_families():
     database = _StubDatabase()
-    result = GraphEvaluator.from_database(database).evaluate(_graph())
+    evaluator = GraphEvaluator.from_database(database)
+    result = evaluator.evaluate(_graph())
     assert result.total_s > 0.0
     assert sum(result.attribution.values()) == pytest.approx(result.total_s)
-    assert database.calls
+    assert {type(query) for query in database.calls} == {
+        GemmQuery,
+        TrainingAttentionQuery,
+        ElementwiseQuery,
+        CommQuery,
+        OptimizerQuery,
+    }
+    hybrid = evaluator.evaluate(_graph(ops=FsdpTrainingOps(_HYBRID, recompute="full")))
+    assert hybrid.total_s > 0.0
+    assert GdnQuery in {type(query) for query in database.calls}
 
 
 def test_recompute_none_removes_recompute_nodes():
@@ -160,7 +175,7 @@ def test_the_optimizer_waits_for_the_last_communication_node():
     optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
     last_comm = [node for node in graph.nodes if node.stream == Stream.COMM][-1]
     assert last_comm.name in optimizer.depends_on
-    assert last_comm.name == "block0.rs.mb0"
+    assert last_comm.name == "root.rs.mb0"
 
 
 def test_charge_optimizer_off_drops_the_optimizer_node():
@@ -267,32 +282,56 @@ def test_thd_prices_true_tokens_and_bshd_prices_the_padded_batch():
     assert bshd["block0.fwd.ew0.mb0"].query.n_elements == 256 * 64
 
 
-def test_a_hybrid_gdn_block_emits_one_aggregate_node_and_no_attention():
+def test_a_hybrid_gdn_block_emits_one_node_per_phase_and_no_attention():
     ops = FsdpTrainingOps(_HYBRID, recompute="full")
     graph = FsdpGraphBuilder(ops, world_size=8).build_microbatches(_PLAN, _PARALLELISM)
-    gdn_nodes = [node for node in graph.nodes if node.family == "gdn"]
-    assert [node.name for node in gdn_nodes] == ["block0.gdn.mb0", "block2.gdn.mb0"]
-    for node in gdn_nodes:
+    gdn_nodes = {node.name: node for node in graph.nodes if node.family == "gdn"}
+    assert {name: node.phase for name, node in gdn_nodes.items()} == {
+        f"block{block}.{stage}.gdn0.mb0": phase
+        for block in (0, 2)
+        for stage, phase in (("fwd", Phase.FORWARD), ("recompute", Phase.RECOMPUTE), ("bwd", Phase.BACKWARD))
+    }
+    for node in gdn_nodes.values():
         assert isinstance(node.query, GdnQuery)
-        assert node.multiplier == 3
-        assert node.phase is Phase.FORWARD
-    assert not any(node.name.startswith(("block0.fwd.attn", "block0.bwd.attn")) for node in graph.nodes)
-    assert not any("gdn" in node.name and node.phase is not Phase.FORWARD for node in graph.nodes)
+        assert node.stream == Stream.COMPUTE
+        assert node.multiplier == 1
+    (_, inventory), = ops.gdn_queries(0, (128,))
+    assert sum(node.multiplier for name, node in gdn_nodes.items() if name.startswith("block0.")) == inventory
+    attention_prefixes = ("block0.fwd.attn", "block0.recompute.attn", "block0.bwd.attn")
+    assert not any(node.name.startswith(attention_prefixes) for node in graph.nodes)
+    assert not any(node.family == "gdn" and node.name.startswith("block1.") for node in graph.nodes)
     assert any(node.name == "block1.fwd.attn0.mb0" for node in graph.nodes)
 
 
-def test_gdn_multiplier_is_two_without_recompute():
+def test_gdn_replay_and_backward_run_after_the_loss_head():
+    ops = FsdpTrainingOps(_HYBRID, recompute="full")
+    graph = FsdpGraphBuilder(ops, world_size=8).build_microbatches(_PLAN, _PARALLELISM)
+    order = [node.name for node in graph.nodes if node.stream == Stream.COMPUTE]
+    loss = order.index("loss.gemm0.mb0")
+    assert order.index("block0.fwd.gdn0.mb0") < order.index("block2.fwd.gdn0.mb0") < loss
+    assert loss < order.index("block2.recompute.gdn0.mb0") < order.index("block2.bwd.gdn0.mb0")
+    assert order.index("block2.bwd.gdn0.mb0") < order.index("block0.recompute.gdn0.mb0")
+
+
+def test_gdn_runs_forward_and_backward_only_without_recompute():
     ops = FsdpTrainingOps(_HYBRID, recompute="none")
     graph = FsdpGraphBuilder(ops, world_size=8).build_microbatches(_PLAN, _PARALLELISM)
-    assert {node.multiplier for node in graph.nodes if node.family == "gdn"} == {2}
+    gdn_nodes = [node for node in graph.nodes if node.family == "gdn"]
+    assert sorted(node.name for node in gdn_nodes) == [
+        "block0.bwd.gdn0.mb0",
+        "block0.fwd.gdn0.mb0",
+        "block2.bwd.gdn0.mb0",
+        "block2.fwd.gdn0.mb0",
+    ]
+    assert {node.multiplier for node in gdn_nodes} == {1}
 
 
 def test_the_root_all_gather_is_issued_once_across_microbatches():
     plan = (SequenceStats.from_lengths([128]), SequenceStats.from_lengths([64]))
     graph = _graph(plan=plan)
-    assert [node.name for node in graph.nodes if node.name.startswith("root.")] == ["root.ag.mb0"]
+    assert [node.name for node in graph.nodes if node.name.startswith("root.ag")] == ["root.ag.mb0"]
     assert len(_named(graph, ".ag_fwd.")) == 4
-    assert len(_named(graph, ".rs.")) == 4
+    assert len(_named(graph, ".rs.")) == 6
     assert len([node for node in graph.nodes if node.phase is Phase.OPTIMIZER]) == 1
     assert next(node for node in graph.nodes if node.name == "block0.rs.mb1").stream == Stream.COMM
 
@@ -341,10 +380,16 @@ def test_backward_all_gather_is_gated_by_the_prefetch_distance():
 
 
 def test_reshard_off_reuses_the_gathered_block_so_backward_starts_without_a_gather():
-    graph = _graph(reshard_after_forward=False)
-    by_name = {node.name: node for node in graph.nodes}
-    assert by_name["block1.recompute.gemm0.mb0"].depends_on
-    assert not any("ag_bwd" in name for name in by_name)
+    def first_backward(graph):
+        node = next(node for node in graph.nodes if node.name == "block1.recompute.gemm0.mb0")
+        comm = {other.name for other in graph.nodes if other.stream == Stream.COMM}
+        return node, set(node.depends_on) & comm
+
+    resharded, resharded_comm = first_backward(_graph(reshard_after_forward=True))
+    assert resharded_comm == {"block1.ag_bwd.mb0"}
+    kept, kept_comm = first_backward(_graph(reshard_after_forward=False))
+    assert kept.depends_on
+    assert not kept_comm
 
 
 def test_build_plans_microbatches_from_the_workload():
@@ -363,10 +408,95 @@ def test_build_plans_microbatches_from_the_workload():
 
 
 def test_build_uses_the_micro_batch_size_for_the_microbatch_count():
-    workload = TrainingWorkload(sequence_lengths=tuple([128] * 16), micro_batch_size=2, schedule="fsdp")
+    workload = TrainingWorkload(
+        sequence_lengths=tuple([128] * 16), micro_batch_size=2, schedule="fsdp", recompute="full"
+    )
     graph = _builder().build(workload, _PARALLELISM)
     assert len(_named(graph, ".ag_fwd.")) == 2
     assert next(node for node in graph.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
+
+
+def test_build_prices_true_tokens_for_thd_and_the_padded_batch_for_bshd():
+    workload = TrainingWorkload(
+        sequence_lengths=(256, 128, 64, 32), micro_batch_size=2, schedule="fsdp", recompute="full"
+    )
+    parallelism = TrainingParallelism(dp=1)
+    thd = FsdpGraphBuilder(_OPS, world_size=1, packing="thd").build(workload, parallelism)
+    bshd = FsdpGraphBuilder(_OPS, world_size=1, packing="bshd").build(workload, parallelism)
+    thd_by_name = {node.name: node for node in thd.nodes}
+    bshd_by_name = {node.name: node for node in bshd.nodes}
+    assert thd_by_name["block0.fwd.gemm0.mb0"].query.m == 256 + 128
+    assert thd_by_name["block0.fwd.gemm0.mb1"].query.m == 64 + 32
+    assert bshd_by_name["block0.fwd.gemm0.mb0"].query.m == 2 * 256
+    assert bshd_by_name["block0.fwd.gemm0.mb1"].query.m == 2 * 64
+    assert thd_by_name["loss.gemm0.mb1"].query.m == 64 + 32
+    assert bshd_by_name["loss.gemm0.mb1"].query.m == 2 * 64
+    assert [thd_by_name[f"block0.fwd.attn{k}.mb0"].query.total_tokens for k in range(2)] == [128, 256]
+    assert bshd_by_name["block0.fwd.attn0.mb0"].query.total_tokens == 256
+    assert bshd_by_name["block0.fwd.attn0.mb0"].multiplier == 2
+
+
+def test_build_rejects_a_workload_for_another_schedule():
+    workload = TrainingWorkload(
+        sequence_lengths=tuple([128] * 16), micro_batch_size=1, schedule="1f1b", recompute="full"
+    )
+    with pytest.raises(ValueError, match="schedule"):
+        _builder().build(workload, _PARALLELISM)
+
+
+def test_build_rejects_a_recompute_mode_that_disagrees_with_the_ops():
+    workload = TrainingWorkload(
+        sequence_lengths=tuple([128] * 16), micro_batch_size=1, schedule="fsdp", recompute="none"
+    )
+    with pytest.raises(ValueError, match="recompute"):
+        _builder().build(workload, _PARALLELISM)
+    matching = _builder(ops=FsdpTrainingOps(_MODEL, recompute="none")).build(workload, _PARALLELISM)
+    assert len(_named(matching, ".ag_fwd.")) == 4
+
+
+def test_the_root_reduce_scatter_follows_the_last_block_and_feeds_the_optimizer():
+    _, root = _OPS.block_and_root_parameter_counts()
+    graph = _graph()
+    names = [node.name for node in graph.nodes]
+    by_name = {node.name: node for node in graph.nodes}
+    root_rs = by_name["root.rs.mb0"]
+    assert (root_rs.query.op, root_rs.query.message_bytes) == ("reduce_scatter", root * 4)
+    assert (root_rs.stream, root_rs.phase, root_rs.family) == (Stream.COMM, Phase.SYNC, "rs_grad")
+    last_backward = [name for name in names if name.startswith("block0.bwd.")][-1]
+    assert last_backward in root_rs.depends_on
+    assert names.index("block0.rs.mb0") < names.index("root.rs.mb0")
+    assert "root.rs.mb0" in by_name["optimizer"].depends_on
+
+
+def test_the_root_reduce_scatter_is_issued_for_every_microbatch():
+    plan = (SequenceStats.from_lengths([128]), SequenceStats.from_lengths([64]))
+    graph = _graph(plan=plan)
+    assert [node.name for node in graph.nodes if node.name.startswith("root.rs")] == ["root.rs.mb0", "root.rs.mb1"]
+    optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
+    assert "root.rs.mb1" in optimizer.depends_on
+
+
+def test_without_root_parameters_the_optimizer_waits_for_the_last_block_scatter(monkeypatch):
+    ops = FsdpTrainingOps(_MODEL, recompute="full")
+    block, _ = ops.block_and_root_parameter_counts()
+    monkeypatch.setattr(ops, "block_and_root_parameter_counts", lambda: (block, 0))
+    graph = _graph(ops=ops)
+    assert not any(node.name.startswith("root.") for node in graph.nodes)
+    optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
+    assert "block0.rs.mb0" in optimizer.depends_on
+
+
+@pytest.mark.parametrize(
+    ("world_size", "gpus_per_node", "nodes"),
+    [(8, 8, 1), (4, 8, 1), (16, 8, 2), (12, 8, 2), (8, 4, 2), (24, 8, 3)],
+)
+def test_collectives_span_the_nodes_the_world_occupies(world_size, gpus_per_node, nodes):
+    builder = FsdpGraphBuilder(_OPS, world_size=world_size, gpus_per_node=gpus_per_node)
+    graph = builder.build_microbatches(_PLAN, TrainingParallelism(dp=world_size))
+    queries = [node.query for node in graph.nodes if isinstance(node.query, CommQuery)]
+    assert {query.op for query in queries} == {"all_gather", "reduce_scatter"}
+    assert {query.world_size for query in queries} == {world_size}
+    assert {query.nodes for query in queries} == {nodes}
 
 
 @pytest.mark.parametrize("field", ["tp", "pp", "cp"])
@@ -384,6 +514,8 @@ def test_world_size_must_agree_with_data_parallel_degree():
 def test_constructor_rejects_unsupported_settings():
     with pytest.raises(ValueError, match="world_size"):
         FsdpGraphBuilder(_OPS, world_size=0)
+    with pytest.raises(ValueError, match="gpus_per_node"):
+        _builder(gpus_per_node=0)
     with pytest.raises(ValueError, match="packing"):
         _builder(packing="padded")
     with pytest.raises(ValueError, match="prefetch_distance"):
