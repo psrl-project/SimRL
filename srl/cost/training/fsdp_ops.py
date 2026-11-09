@@ -1,0 +1,393 @@
+"""
+The per-block kernel inventory of one FSDP rank, as data.
+
+`training_ops.TrainingOps` prices a whole Megatron microbatch with layer-count multipliers. An FSDP
+step is built per transformer block instead, because each block is its own all-gather, compute and
+reduce-scatter unit. This module therefore answers one question: which kernels does block `index`
+run, and how many times per step.
+
+Differences from the Megatron inventory:
+
+- Every query is for a single block, so no multiplier carries a layer count.
+- Each block has a kind. A hybrid model alternates gated delta net blocks with softmax attention
+  blocks, and a block only pays for the kernels its kind runs.
+- Parameters are not sharded by tensor parallelism. FSDP shards state across the world instead.
+
+Recompute is a flag on the inventory. Under `recompute="full"` the forward GEMMs execute twice per
+step and every pointwise kernel executes three times, so those multipliers carry the pass count.
+Attention multipliers count repeated sequence lengths only, so the caller places the replay.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+
+from ...profiler.hf import model_descriptor_from_yaml
+from ...profiler.kernel.grid.attention import rank_head_counts
+from ...profiler.kernel.grid.gdn import gdn_head_counts
+from ...profiler.kernel.grid.gemm import (
+    linear_attention_gemm_shapes,
+    logits_gemm_shape,
+    transformer_gemm_shapes,
+)
+from ...profiler.kernel.grid.shape import GemmShape
+from ...profiler.kernel.utils.model_dims import model_head_dim, model_intermediate_size
+from ...profiler.schema import ModelDescriptor, ProfileValidationError
+from ..kernel.database import (
+    ElementwiseQuery,
+    GdnQuery,
+    GemmQuery,
+    OptimizerQuery,
+    TrainingAttentionQuery,
+)
+
+ATTENTION = "attention"
+GDN = "gdn"
+
+
+class FsdpTrainingOps:
+    """Per-block kernel queries for one FSDP rank."""
+
+    def __init__(
+        self,
+        model: ModelDescriptor,
+        *,
+        recompute: str = "full",
+        dtype: str = "bfloat16",
+        gradient_dtype: str = "float32",
+    ) -> None:
+        """
+        Build the per-block inventory for `model` at tensor parallel degree 1.
+
+        Args:
+            model (ModelDescriptor): Architecture read from a checkpoint.
+            recompute (str): ``"full"`` replays each block's forward during backward. ``"none"`` does not.
+            dtype (str): Activation dtype, which keys every pointwise and attention query.
+            gradient_dtype (str): Gradient dtype, which sizes the reduce-scatter message.
+
+        Raises:
+            ValueError: If `recompute` is neither ``"full"`` nor ``"none"``.
+            ProfileValidationError: If the architecture is incomplete.
+        """
+        if recompute not in ("full", "none"):
+            raise ValueError(f"recompute must be 'full' or 'none', got {recompute!r}.")
+        if model.num_layers is None or model.hidden_size is None:
+            raise ProfileValidationError("FSDP inventory needs num_layers and hidden_size.")
+        self._model = model
+        self._num_layers = int(model.num_layers)
+        self._hidden_size = int(model.hidden_size)
+        self._recompute = recompute
+        self._dtype = dtype
+        self._gradient_dtype = gradient_dtype
+        self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
+        self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
+        self._num_heads, self._num_kv_heads = rank_head_counts(model, tensor_parallel=1)
+        self._head_dim = model_head_dim(model)
+        self._intermediate_size = model_intermediate_size(model)
+        self._qk_layernorm = bool(model.extra.get("qk_layernorm", False))
+        self._parameter_count = model.parameter_count
+        interval = model.extra.get("full_attention_interval")
+        if self._gdn_shapes and interval and int(interval) > 1:
+            self._interval: int | None = int(interval)
+            self._attention_layers = self._num_layers // self._interval
+            self._gdn_layers = self._num_layers - self._attention_layers
+            self._gdn_heads: tuple[int, int, int] | None = gdn_head_counts(model, tensor_parallel=1)
+        else:
+            self._interval = None
+            self._attention_layers = self._num_layers
+            self._gdn_layers = 0
+            self._gdn_heads = None
+        logits = logits_gemm_shape(model, tensor_parallel=1)
+        self._logits_n = logits.n
+        self._logits_k = logits.k
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        path: str | Path,
+        *,
+        recompute: str = "full",
+        dtype: str = "bfloat16",
+        gradient_dtype: str = "float32",
+        base_dir: Path | None = None,
+    ) -> FsdpTrainingOps:
+        """Read the architecture from a HuggingFace checkpoint and build the inventory."""
+        model = model_descriptor_from_yaml(str(path), base_dir=base_dir or Path.cwd())
+        return cls(model, recompute=recompute, dtype=dtype, gradient_dtype=gradient_dtype)
+
+    @property
+    def num_layers(self) -> int:
+        """Return the transformer block count."""
+        return self._num_layers
+
+    @property
+    def attention_layers(self) -> int:
+        """Return how many blocks run softmax attention."""
+        return self._attention_layers
+
+    @property
+    def gdn_layers(self) -> int:
+        """Return how many blocks run a gated delta net (0 for a pure softmax model)."""
+        return self._gdn_layers
+
+    @property
+    def recompute(self) -> str:
+        """Return the recompute mode (``"full"`` or ``"none"``)."""
+        return self._recompute
+
+    @property
+    def dtype(self) -> str:
+        """Return the activation dtype."""
+        return self._dtype
+
+    @property
+    def gradient_dtype(self) -> str:
+        """Return the gradient dtype."""
+        return self._gradient_dtype
+
+    def layer_kind(self, index: int) -> str:
+        """
+        Return which token mixer block `index` runs.
+
+        A hybrid model runs softmax attention on every `full_attention_interval`-th block, counting
+        from one, and a gated delta net on the rest.
+
+        Args:
+            index (int): Zero-based block index.
+
+        Returns:
+            str: ``"attention"`` or ``"gdn"``.
+
+        Raises:
+            IndexError: If `index` is outside ``[0, num_layers)``.
+        """
+        if not 0 <= index < self._num_layers:
+            raise IndexError(f"Layer index {index!r} is outside [0, {self._num_layers}).")
+        if self._interval is None or (index + 1) % self._interval == 0:
+            return ATTENTION
+        return GDN
+
+    def forward_gemm_queries(self, index: int, token_count: int) -> tuple[tuple[GemmQuery, int], ...]:
+        """
+        Return block `index`'s forward GEMM queries, each with its per-step multiplier.
+
+        Under ``recompute="full"`` the multiplier is two, because the replay during backward
+        executes every forward GEMM again.
+
+        Args:
+            index (int): Zero-based block index.
+            token_count (int): Tokens this rank runs through the block.
+
+        Returns:
+            tuple[tuple[GemmQuery, int], ...]: ``(query, multiplier)`` pairs.
+        """
+        passes = 2 if self._recompute == "full" else 1
+        return tuple(
+            (GemmQuery(m=token_count, n=shape.n, k=shape.k, dtype=self._dtype), passes)
+            for shape in self._projection_shapes(index)
+        )
+
+    def backward_gemm_queries(self, index: int, token_count: int) -> tuple[tuple[GemmQuery, int], ...]:
+        """
+        Return block `index`'s dgrad and wgrad GEMM queries, one of each per projection.
+
+        The two families key different slices. A forward ``(n, k)`` projection has dgrad
+        ``(m=tok, n=k, k=n)`` and wgrad ``(m=n, n=k, k=tok)``.
+
+        Args:
+            index (int): Zero-based block index.
+            token_count (int): Tokens this rank runs through the block.
+
+        Returns:
+            tuple[tuple[GemmQuery, int], ...]: ``(query, multiplier)`` pairs, every multiplier one.
+        """
+        shapes = self._projection_shapes(index)
+        dgrad = tuple((GemmQuery(m=token_count, n=shape.k, k=shape.n, dtype=self._dtype), 1) for shape in shapes)
+        wgrad = tuple((GemmQuery(m=shape.n, n=shape.k, k=token_count, dtype=self._dtype), 1) for shape in shapes)
+        return dgrad + wgrad
+
+    def attention_queries(
+        self,
+        index: int,
+        lengths: Sequence[int],
+        direction: str,
+    ) -> tuple[tuple[TrainingAttentionQuery, int], ...]:
+        """
+        Return block `index`'s attention queries, one per distinct sequence length.
+
+        A varlen kernel never attends across a `cu_seqlens` boundary, so a packed batch is charged
+        per sequence and the multiplier counts how often a length repeats. The recompute replay is
+        not folded in, so the caller prices it with a second ``"forward"`` call.
+
+        Args:
+            index (int): Zero-based block index.
+            lengths (Sequence[int]): Per-sequence lengths this rank packs together.
+            direction (str): ``"forward"`` or ``"backward"``.
+
+        Returns:
+            tuple[tuple[TrainingAttentionQuery, int], ...]: ``(query, multiplier)`` pairs sorted by
+                length, empty when block `index` runs a gated delta net.
+
+        Raises:
+            ValueError: If `lengths` is empty.
+        """
+        self._require_lengths(lengths)
+        if self.layer_kind(index) != ATTENTION:
+            return ()
+        counts = Counter(int(length) for length in lengths)
+        return tuple(
+            (
+                TrainingAttentionQuery(
+                    direction=direction,
+                    num_heads=self._num_heads,
+                    total_tokens=length,
+                    num_kv_heads=self._num_kv_heads,
+                    head_dim=self._head_dim,
+                    attn_dtype=self._dtype,
+                ),
+                repeats,
+            )
+            for length, repeats in sorted(counts.items())
+        )
+
+    def gdn_queries(self, index: int, lengths: Sequence[int]) -> tuple[tuple[GdnQuery, int], ...]:
+        """
+        Return block `index`'s gated delta net query, empty when it runs softmax attention.
+
+        The measured table prices the forward scan only. The multiplier counts the forward, the
+        recompute replay and the backward, with the backward charged at forward cost.
+
+        Args:
+            index (int): Zero-based block index.
+            lengths (Sequence[int]): Per-sequence lengths this rank packs together.
+
+        Returns:
+            tuple[tuple[GdnQuery, int], ...]: At most one ``(query, multiplier)`` pair.
+
+        Raises:
+            ValueError: If `lengths` is empty.
+        """
+        self._require_lengths(lengths)
+        if self.layer_kind(index) != GDN or self._gdn_heads is None:
+            return ()
+        key_heads, value_heads, head_dim = self._gdn_heads
+        query = GdnQuery(
+            phase="context",
+            num_key_heads=key_heads,
+            num_value_heads=value_heads,
+            head_dim=head_dim,
+            total_tokens=int(sum(lengths)),
+            attn_dtype=self._dtype,
+        )
+        return ((query, self._pointwise_passes()),)
+
+    def elementwise_queries(self, index: int, token_count: int) -> tuple[tuple[ElementwiseQuery, int], ...]:
+        """
+        Return block `index`'s pointwise kernel queries, each charged once per pass.
+
+        Backward is charged at forward cost, so the multiplier is three under ``recompute="full"``
+        (forward, replay, backward) and two otherwise. Every block runs two RMSNorms and one SwiGLU.
+        Only softmax attention blocks add RoPE and the optional q/k norms. Residual adds and tensor
+        plumbing are not charged.
+
+        Args:
+            index (int): Zero-based block index.
+            token_count (int): Tokens this rank runs through the block.
+
+        Returns:
+            tuple[tuple[ElementwiseQuery, int], ...]: ``(query, multiplier)`` pairs.
+        """
+        norm_elements = token_count * self._hidden_size
+        kernels: list[tuple[str, int]] = [
+            ("rms_norm", norm_elements),
+            ("rms_norm", norm_elements),
+        ]
+        if self.layer_kind(index) == ATTENTION:
+            query_elements = token_count * self._num_heads * self._head_dim
+            key_elements = token_count * self._num_kv_heads * self._head_dim
+            kernels.append(("rotary_embedding", query_elements))
+            kernels.append(("rotary_embedding", key_elements))
+            if self._qk_layernorm:
+                kernels.append(("qk_norm", query_elements))
+                kernels.append(("qk_norm", key_elements))
+        kernels.append(("silu_and_mul", token_count * self._intermediate_size))
+        passes = self._pointwise_passes()
+        return tuple(
+            (ElementwiseQuery(op_kind=kind, n_elements=n_elements, dtype=self._dtype), passes)
+            for kind, n_elements in kernels
+        )
+
+    def logits_queries(self, token_count: int) -> tuple[tuple[GemmQuery, int], ...]:
+        """
+        Return the logits projection queries, charged once per step.
+
+        Training computes logits for every position, so ``m`` is the token count. The forward and
+        the wgrad are charged. The dgrad has no measured table and is left out.
+
+        Args:
+            token_count (int): Tokens this rank runs through the head.
+
+        Returns:
+            tuple[tuple[GemmQuery, int], ...]: ``(query, multiplier)`` pairs, every multiplier one.
+        """
+        return (
+            (GemmQuery(m=token_count, n=self._logits_n, k=self._logits_k, dtype=self._dtype), 1),
+            (GemmQuery(m=self._logits_n, n=self._logits_k, k=token_count, dtype=self._dtype), 1),
+        )
+
+    def optimizer_query(self, parameter_count: int, world_size: int) -> OptimizerQuery:
+        """
+        Return the fused optimizer step query over one rank's parameter shard.
+
+        FSDP shards parameters, gradients and optimizer state across the whole world, so the shard
+        a rank updates is ``parameter_count / world_size``.
+
+        Args:
+            parameter_count (int): Parameters the step updates across all ranks.
+            world_size (int): Ranks the state is sharded over.
+
+        Returns:
+            OptimizerQuery: The query for one rank's shard.
+
+        Raises:
+            ValueError: If `world_size` is not positive.
+        """
+        if world_size <= 0:
+            raise ValueError(f"world_size must be positive, got {world_size!r}.")
+        return OptimizerQuery(param_count=max(int(parameter_count) // world_size, 1))
+
+    def block_and_root_parameter_counts(self) -> tuple[int, int]:
+        """
+        Split the model's parameters into one block's share and the root's share.
+
+        The root holds the embedding and the lm head, approximated as two vocabulary-sized matrices
+        of width `hidden_size`. The remainder is divided evenly over the blocks.
+
+        Returns:
+            tuple[int, int]: ``(parameters per block, parameters in the root)``.
+
+        Raises:
+            ProfileValidationError: If the descriptor carries no parameter count.
+        """
+        if self._parameter_count is None:
+            raise ProfileValidationError("FSDP inventory needs parameter_count to split blocks from the root.")
+        vocab = int(self._model.extra.get("vocab_size", 0))
+        root = 2 * vocab * self._hidden_size if vocab else 0
+        block = max((self._parameter_count - root) // self._num_layers, 1)
+        return block, root
+
+    def _projection_shapes(self, index: int) -> tuple[GemmShape, ...]:
+        """Return the per-rank projection shapes of block `index`'s kind."""
+        return self._attention_shapes if self.layer_kind(index) == ATTENTION else self._gdn_shapes
+
+    def _pointwise_passes(self) -> int:
+        """Return how many times a pointwise kernel runs per step."""
+        return 3 if self._recompute == "full" else 2
+
+    @staticmethod
+    def _require_lengths(lengths: Sequence[int]) -> None:
+        """Raise if a microbatch holds no sequence."""
+        if not lengths:
+            raise ValueError("A training microbatch must hold at least one sequence.")
