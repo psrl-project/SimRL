@@ -1,15 +1,16 @@
 """Schedule kernel nodes on compute, communication and host streams.
 
-A node starts when its stream is free and every dependency has finished. Overlap
-is therefore a property of the dependency graph, not a coefficient. Critical-path
-attribution is added in Task 3.
+A stream executes its nodes in issue order, like a CUDA or NCCL stream. A node
+starts when every dependency has finished, and the previous node issued on its
+stream counts as a dependency. Overlap is therefore a property of the dependency
+graph, not a coefficient. Critical-path attribution is added in Task 3.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .nodes import KernelNode, Stream, TrainingGraph
 
@@ -68,8 +69,14 @@ class StreamScheduler:
     ) -> ScheduleResult:
         """Schedule nodes and report the makespan.
 
+        The order of `nodes` is the issue order within each stream. Each node
+        implicitly depends on the previous node on its stream, so a node blocked on
+        a dependency also holds back every later node on that stream. A cycle
+        created by that order is rejected by `TrainingGraph`.
+
         Args:
-            nodes (Sequence[KernelNode]): Nodes in any order.
+            nodes (Sequence[KernelNode]): Nodes in issue order. Nodes on different
+                streams may be interleaved freely.
             durations (Mapping[str, float]): Per-call seconds keyed by node name.
                 A node's charged duration is this value times its multiplier.
 
@@ -78,10 +85,14 @@ class StreamScheduler:
                 populated by Task 3.
 
         Raises:
-            ValueError: If a duration is missing, extra, negative or not finite.
+            ValueError: If names are duplicated, a dependency is unknown, the graph
+                or the issue order contains a cycle, or a duration is missing,
+                extra, negative or not finite.
         """
-        graph = TrainingGraph(tuple(nodes))
-        order = graph.topological_order()
+        issued = tuple(nodes)
+        # Validate the explicit graph first so names and dependencies fail clearly.
+        TrainingGraph(issued)
+        order = TrainingGraph(self._with_stream_order(issued)).topological_order()
         names = {node.name for node in order}
         missing = sorted(names - set(durations))
         if missing:
@@ -91,7 +102,6 @@ class StreamScheduler:
             raise ValueError(f"Durations given for unknown nodes: {extra}.")
 
         finish_by_name: dict[str, float] = {}
-        stream_free = {stream: 0.0 for stream in Stream}
         timings: list[NodeTiming] = []
         raw_sum = 0.0
         for node in order:
@@ -102,11 +112,10 @@ class StreamScheduler:
                     f"got {base!r}."
                 )
             duration = base * node.multiplier
-            dependency_finish = max(
+            start = max(
                 (finish_by_name[dependency] for dependency in node.depends_on),
                 default=0.0,
             )
-            start = max(stream_free[node.stream], dependency_finish)
             finish = start + duration
             timings.append(
                 NodeTiming(
@@ -119,7 +128,6 @@ class StreamScheduler:
                 )
             )
             finish_by_name[node.name] = finish
-            stream_free[node.stream] = finish
             raw_sum += duration
 
         total = max(finish_by_name.values(), default=0.0)
@@ -131,3 +139,24 @@ class StreamScheduler:
             attribution={},
             critical_path=(),
         )
+
+    @staticmethod
+    def _with_stream_order(nodes: tuple[KernelNode, ...]) -> tuple[KernelNode, ...]:
+        """Chain each node to the previous node issued on the same stream.
+
+        Args:
+            nodes (tuple[KernelNode, ...]): Nodes in issue order.
+
+        Returns:
+            tuple[KernelNode, ...]: The nodes with the stream-order dependency added.
+        """
+        previous: dict[Stream, str] = {}
+        chained: list[KernelNode] = []
+        for node in nodes:
+            prior = previous.get(node.stream)
+            chained_node = node
+            if prior is not None and prior not in node.depends_on:
+                chained_node = replace(node, depends_on=(*node.depends_on, prior))
+            previous[node.stream] = node.name
+            chained.append(chained_node)
+        return tuple(chained)

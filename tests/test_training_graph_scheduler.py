@@ -75,6 +75,39 @@ def test_a_multiplier_repeats_on_the_same_stream():
     result = StreamScheduler().schedule(nodes, {"gemm": 1.0})
     assert result.total_s == 3.0
     assert result.timings[0].duration_s == 3.0
+    assert result.raw_sum_s == 3.0
+
+
+def test_a_multiplier_is_applied_once_to_a_dependent_start():
+    nodes = (
+        _node("gemm", multiplier=3),
+        _node("comm", stream=Stream.COMM, depends_on=("gemm",)),
+    )
+    result = StreamScheduler().schedule(nodes, {"gemm": 1.0, "comm": 1.0})
+    by_name = {timing.name: timing for timing in result.timings}
+    assert (by_name["gemm"].start_s, by_name["gemm"].finish_s) == (0.0, 3.0)
+    assert by_name["comm"].start_s == 3.0
+    assert result.total_s == 4.0
+    assert result.raw_sum_s == 4.0
+
+
+def test_a_blocked_node_holds_back_later_nodes_on_its_stream():
+    nodes = (
+        _node("x", stream=Stream.COMM),
+        _node("a", depends_on=("x",)),
+        _node("b"),
+    )
+    result = StreamScheduler().schedule(nodes, {"x": 2.0, "a": 1.0, "b": 1.0})
+    by_name = {timing.name: timing for timing in result.timings}
+    assert by_name["a"].start_s == by_name["x"].finish_s == 2.0
+    assert by_name["b"].start_s == by_name["a"].finish_s == 3.0
+    assert result.total_s == 4.0
+
+
+def test_an_issue_order_that_contradicts_a_dependency_is_a_cycle():
+    nodes = (_node("a", depends_on=("b",)), _node("b"))
+    with pytest.raises(ValueError, match="cycle"):
+        StreamScheduler().schedule(nodes, {"a": 1.0, "b": 1.0})
 
 
 def test_a_missing_duration_raises():
