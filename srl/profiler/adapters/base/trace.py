@@ -1,0 +1,134 @@
+"""Kernel-name classification and per-family device-time totals for profiled steps.
+
+Shared by the training adapters so a Megatron step and an FSDP step are summarized
+with one family table. Imports torch only inside `kernel_totals`, so the module stays
+importable on a CPU-only machine.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+# Substring patterns mapping a CUDA kernel name onto the op family `ComposedTraining`
+# charges it under. Ordered: the first match wins, so a more specific pattern must come
+# first. Kernels matching nothing are listed under `unmatched` rather than absorbed into
+# a catch-all, because that bucket is what names a cost the composition has no term for.
+KERNEL_CATEGORIES: tuple[tuple[str, str], ...] = (
+    # Attention, before GEMM: flash kernels are matmuls too but are charged separately.
+    ("flash_fwd", "attention"),
+    ("flash_bwd", "attention"),
+    ("fmha", "attention"),
+    ("attn", "attention"),
+    # GEMM. cutlass and the cublas-internal names both appear.
+    ("cutlass", "gemm"),
+    ("gemm", "gemm"),
+    ("cublas", "gemm"),
+    # cuBLAS's Hopper-generation GEMM kernels are named `nvjet_tst_*`.
+    ("nvjet", "gemm"),
+    ("nn_", "gemm"),
+    ("s16816", "gemm"),
+    ("ampere_", "gemm"),
+    ("sm90", "gemm"),
+    # Collectives.
+    ("nccl", "collective"),
+    ("AllReduce", "collective"),
+    ("ReduceScatter", "collective"),
+    ("AllGather", "collective"),
+    ("SendRecv", "collective"),
+    # Optimizer.
+    ("multi_tensor_adam", "optimizer"),
+    ("multi_tensor_l2norm", "optimizer"),
+    ("multi_tensor_scale", "optimizer"),
+    ("adam", "optimizer"),
+    # Elementwise: norms, rope, activation, and the fused residual add.
+    ("rmsnorm", "elementwise"),
+    ("layernorm", "elementwise"),
+    ("layer_norm", "elementwise"),
+    ("rms_norm", "elementwise"),
+    ("rotary", "elementwise"),
+    ("RoPE", "elementwise"),
+    ("silu", "elementwise"),
+    ("swiglu", "elementwise"),
+    ("bias_dropout", "elementwise"),
+    ("dropout", "elementwise"),
+    ("GeluFunctor", "elementwise"),
+    # Loss and the logit path.
+    ("cross_entropy", "loss"),
+    ("softmax", "loss"),
+    ("log_softmax", "loss"),
+)
+
+_TOP_KERNELS = 40
+
+
+def categorize_kernel(name: str) -> str | None:
+    """Return the op family a CUDA kernel belongs to, or None when unrecognized."""
+    lowered = name.lower()
+    for pattern, family in KERNEL_CATEGORIES:
+        if pattern.lower() in lowered:
+            return family
+    return None
+
+
+def kernel_totals(trace: Any) -> dict[str, Any]:
+    """
+    Summarize one profiled step's CUDA kernel time by op family.
+
+    The composition sums the ops it knows about, so a cost it has no term for is
+    invisible from the cost side. Here the total is whatever the GPU actually ran, and
+    `unmatched` is the part no modelled family claims.
+
+    Device time is summed per kernel name rather than taken from the profiler's own
+    grouping, because `key_averages()` aggregates by op and a fused module appears as
+    one op spanning several kernels.
+
+    Only `DeviceType.CUDA` events are counted. `self_device_time_total` is also non-zero
+    on the CPU-side op that launched a kernel, so counting both would double every
+    collective.
+
+    The total is summed across streams, so kernels running concurrently on different
+    streams each contribute. It is occupancy and can exceed the step's wall time.
+
+    Args:
+        trace (Any): A finished `torch.profiler.profile`, or anything exposing `events()`.
+
+    Returns:
+        dict[str, Any]: `by_family_s` in seconds, `total_device_s`, `distinct_kernels`,
+            `unmatched` as a descending list of `[name, seconds, count]`, and
+            `top_kernels` in the same shape for context.
+    """
+    import torch
+
+    per_kernel: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    cuda_device = torch.autograd.DeviceType.CUDA
+    for event in trace.events():
+        if getattr(event, "device_type", None) != cuda_device:
+            continue
+        name = getattr(event, "name", "")
+        duration = getattr(event, "self_device_time_total", 0) or 0
+        if duration <= 0:
+            continue
+        entry = per_kernel[name]
+        entry[0] += float(duration) / 1e6  # microseconds -> seconds
+        entry[1] += 1
+
+    by_family: dict[str, float] = defaultdict(float)
+    unmatched: list[tuple[str, float, int]] = []
+    for name, (seconds, count) in per_kernel.items():
+        family = categorize_kernel(name)
+        if family is None:
+            unmatched.append((name, seconds, count))
+            by_family["unmatched"] += seconds
+        else:
+            by_family[family] += seconds
+
+    unmatched.sort(key=lambda item: -item[1])
+    ranked = sorted(per_kernel.items(), key=lambda item: -item[1][0])
+    return {
+        "by_family_s": {name: by_family[name] for name in sorted(by_family)},
+        "total_device_s": sum(by_family.values()),
+        "distinct_kernels": len(per_kernel),
+        "unmatched": [[name, seconds, count] for name, seconds, count in unmatched[:_TOP_KERNELS]],
+        "top_kernels": [[name, entry[0], entry[1]] for name, entry in ranked[:_TOP_KERNELS]],
+    }

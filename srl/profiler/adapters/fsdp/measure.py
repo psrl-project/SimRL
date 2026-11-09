@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 import time
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,9 @@ import torch.distributed as dist
 
 from ..base import SIDECAR_NAME
 
-__all__ = ["SIDECAR_NAME", "FsdpMeasurement", "is_nccl_memory_exhaustion", "write_oom_sidecar"]
+__all__ = ["SIDECAR_NAME", "TRACE_NAME", "FsdpMeasurement", "is_nccl_memory_exhaustion", "write_oom_sidecar"]
+
+TRACE_NAME = "trace_step.json"
 
 
 def _rank() -> int:
@@ -138,6 +141,19 @@ class FsdpMeasurement:
         """
         self._collective_timers.setdefault("all_gather", []).append(all_gather_s)
         self._collective_timers.setdefault("reduce_scatter", []).append(reduce_scatter_s)
+
+    def timed_step_wall_s(self) -> float:
+        """Return the median wall time of the recorded steps, or 0 when there are none."""
+        return statistics.median(self._step_times) if self._step_times else 0.0
+
+    def record_trace(self, payload: dict[str, Any]) -> None:
+        """
+        Write the profiled step's kernel and host-gap breakdown next to the sidecar.
+
+        Not read by the collector. It is a diagnostic for naming the part of the step
+        that no modelled kernel family accounts for.
+        """
+        _write_json_atomic(self._run_dir / TRACE_NAME, payload)
 
     def forward_begin(self) -> None:
         """Start one forward-only measurement, using the same synchronized clock."""

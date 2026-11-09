@@ -363,7 +363,50 @@ def check_optimizer_state_dtype(optimizer, spec: dict[str, Any]) -> None:
         return
 
 
-def _measure_collectives(model, batch, optimizer, measurement, num_microbatches: int) -> None:
+def build_trace_payload(
+    *,
+    step_wall_s: float,
+    totals: dict[str, Any],
+    collectives_s: dict[str, float],
+    spec: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Combine one profiled step's kernel totals with the timed wall clock.
+
+    `host_gap_s` is the wall time the device was not accounted busy for. `gpu_busy_s`
+    sums kernel time across streams, so overlapped compute and collectives make it an
+    upper bound on busy time and `host_gap_s` a lower bound on the idle gap. It can be
+    negative when overlap exceeds the idle time.
+
+    Args:
+        step_wall_s (float): Median wall time of the timed steps.
+        totals (dict[str, Any]): The output of `kernel_totals` for the profiled step.
+        collectives_s (dict[str, float]): Collective kernel occupancy by kind.
+        spec (dict[str, Any]): The launch spec, which names the candidate shape.
+    """
+    gpu_busy_s = float(totals["total_device_s"])
+    return {
+        "step_wall_s": step_wall_s,
+        "gpu_busy_s": gpu_busy_s,
+        "host_gap_s": step_wall_s - gpu_busy_s,
+        "kernel_totals": totals,
+        "collectives_s": dict(collectives_s),
+        "sequence_length": int(spec["sequence_length"]),
+        "n_seqs_per_rank": int(spec["n_seqs_per_rank"]),
+        "num_microbatches": int(spec["num_microbatches"]),
+        "packing": str(spec.get("packing", "bshd")),
+        "sequence_parallel": int(spec.get("sequence_parallel", 1)),
+    }
+
+
+def _measure_collectives(
+    model,
+    batch,
+    optimizer,
+    measurement,
+    num_microbatches: int,
+    spec: dict[str, Any],
+) -> None:
     """
     Run one step under the profiler and attribute its collective time.
 
@@ -383,10 +426,17 @@ def _measure_collectives(model, batch, optimizer, measurement, num_microbatches:
     The profiled step accumulates the same `num_microbatches` the timed loop does, so the
     recorded occupancy describes a whole step rather than a fraction of one.
 
+    When `SIMRL_TRACE_STEP` is set, rank 0 also writes the step's per-family kernel totals
+    and host gap through `measurement.record_trace`. Off by default, so a sweep writes no
+    extra file and pays for no extra summary.
+
     Runs after the timed loop, never inside it. See `main`.
     """
     import torch
+    import torch.distributed as dist
     from torch.profiler import ProfilerActivity, profile
+
+    from ..base.trace import kernel_totals
 
     with profile(activities=[ProfilerActivity.CUDA], record_shapes=False) as profiler:
         run_accumulated_step(model, batch, optimizer, num_microbatches)
@@ -401,6 +451,15 @@ def _measure_collectives(model, batch, optimizer, measurement, num_microbatches:
         all_gather_s=totals["all_gather"],
         reduce_scatter_s=totals["reduce_scatter"],
     )
+    if os.environ.get("SIMRL_TRACE_STEP") is not None and dist.get_rank() == 0:
+        measurement.record_trace(
+            build_trace_payload(
+                step_wall_s=measurement.timed_step_wall_s(),
+                totals=kernel_totals(profiler),
+                collectives_s=totals,
+                spec=spec,
+            )
+        )
 
 
 def main() -> None:
@@ -507,7 +566,7 @@ def main() -> None:
                 measurement.forward_end()
         measurement.discard_first_forward()
         optimizer.zero_grad(set_to_none=True)
-        _measure_collectives(model, batch, optimizer, measurement, num_microbatches)
+        _measure_collectives(model, batch, optimizer, measurement, num_microbatches, spec)
         measurement.on_train_end()
     except torch.OutOfMemoryError as error:
         # Caught by exact type. A driver-level CUDA failure or a NCCL error is a

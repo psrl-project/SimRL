@@ -14,10 +14,12 @@ import torch
 
 from srl.profiler.adapters.fsdp.launch import (
     build_model,
+    build_trace_payload,
     read_spec,
     synthetic_batch,
 )
 from srl.profiler.adapters.fsdp.measure import (
+    TRACE_NAME,
     FsdpMeasurement,
     is_nccl_memory_exhaustion,
     write_oom_sidecar,
@@ -270,6 +272,67 @@ def test_collectives_are_recorded_after_the_loop_ran_to_completion(tmp_path: Pat
     assert len(sidecar["step_times_s"]) == spec["train_iters"]
     assert sidecar["timers_s"]["all_gather"] == (0.02,)
     assert sidecar["timers_s"]["reduce_scatter"] == (0.03,)
+
+
+def test_timed_step_wall_is_the_median_of_the_recorded_steps(tmp_path: Path):
+    measurement = FsdpMeasurement(run_dir=tmp_path, spec=_spec(tmp_path))
+    measurement._step_times.extend([0.5, 9.0, 0.7, 0.6])
+    # An outlier must not move the figure, and an even count averages the middle pair.
+    assert measurement.timed_step_wall_s() == pytest.approx(0.65)
+
+
+def test_timed_step_wall_is_zero_before_any_step(tmp_path: Path):
+    measurement = FsdpMeasurement(run_dir=tmp_path, spec=_spec(tmp_path))
+    assert measurement.timed_step_wall_s() == 0.0
+
+
+def test_record_trace_writes_the_document_atomically(tmp_path: Path):
+    measurement = FsdpMeasurement(run_dir=tmp_path, spec=_spec(tmp_path))
+    payload = {"step_wall_s": 1.5, "kernel_totals": {"by_family_s": {"gemm": 1.0}}}
+    measurement.record_trace(payload)
+    assert json.loads((tmp_path / TRACE_NAME).read_text(encoding="utf-8")) == payload
+    assert not (tmp_path / f"{TRACE_NAME}.tmp").exists()
+
+
+def test_record_trace_replaces_an_earlier_document(tmp_path: Path):
+    measurement = FsdpMeasurement(run_dir=tmp_path, spec=_spec(tmp_path))
+    measurement.record_trace({"step_wall_s": 1.0})
+    measurement.record_trace({"step_wall_s": 2.0})
+    assert json.loads((tmp_path / TRACE_NAME).read_text(encoding="utf-8")) == {"step_wall_s": 2.0}
+
+
+def test_trace_payload_derives_the_host_gap_and_carries_the_candidate_shape(tmp_path: Path):
+    spec = _spec(tmp_path, packing="thd", sequence_parallel=2, num_microbatches=3)
+    totals = {"by_family_s": {"gemm": 0.8}, "total_device_s": 0.8, "unmatched": []}
+    payload = build_trace_payload(
+        step_wall_s=1.0,
+        totals=totals,
+        collectives_s={"all_gather": 0.1, "reduce_scatter": 0.05},
+        spec=spec,
+    )
+    assert payload["gpu_busy_s"] == pytest.approx(0.8)
+    assert payload["host_gap_s"] == pytest.approx(0.2)
+    assert payload["kernel_totals"] is totals
+    assert payload["collectives_s"] == {"all_gather": 0.1, "reduce_scatter": 0.05}
+    assert payload["sequence_length"] == spec["sequence_length"]
+    assert payload["n_seqs_per_rank"] == spec["n_seqs_per_rank"]
+    assert payload["num_microbatches"] == 3
+    assert payload["packing"] == "thd"
+    assert payload["sequence_parallel"] == 2
+
+
+def test_trace_payload_defaults_to_padded_without_sequence_parallelism(tmp_path: Path):
+    spec = _spec(tmp_path)
+    for key in ("packing", "sequence_parallel"):
+        spec.pop(key, None)
+    payload = build_trace_payload(
+        step_wall_s=1.0,
+        totals={"total_device_s": 0.0},
+        collectives_s={"all_gather": 0.0, "reduce_scatter": 0.0},
+        spec=spec,
+    )
+    assert payload["packing"] == "bshd"
+    assert payload["sequence_parallel"] == 1
 
 
 def test_the_root_module_is_never_resharded_after_forward(tmp_path: Path, monkeypatch):
