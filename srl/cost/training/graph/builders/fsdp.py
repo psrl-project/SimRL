@@ -272,16 +272,16 @@ class FsdpGraphBuilder:
         self._emit_backward(nodes, shape, block_parameters, root_parameters, plumbing[-1].name)
 
     def _plumbing(self, shape: _MicrobatchShape) -> list[KernelNode]:
-        """Return the per-microbatch tensor-staging aggregate node."""
-        query, launches = self._ops.plumbing_query(shape.tokens)
+        """Return one tensor-staging aggregate node per HF pointwise kind."""
         return [
             self._compute(
-                f"plumbing.{shape.suffix}",
+                f"plumbing.{kind}.{shape.suffix}",
                 Phase.FORWARD,
                 query,
                 "elementwise",
                 launches * self._ops.num_layers,
             )
+            for kind, (query, launches) in enumerate(self._ops.plumbing_queries(shape.tokens))
         ]
 
     def _emit_backward(

@@ -42,6 +42,7 @@ from ..kernel.database import (
     GdnQuery,
     GemmQuery,
     HfAttentionQuery,
+    HfElementwiseQuery,
     OptimizerQuery,
 )
 from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
@@ -49,14 +50,14 @@ from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
 ATTENTION = "attention"
 GDN = "gdn"
 
-PLUMBING_LAUNCHES_PER_LAYER = 200
-"""Pointwise tensor-staging launches per transformer layer per step.
+HF_PLUMBING_LAUNCHES_PER_LAYER: dict[str, int] = {"mul": 71, "add": 25, "copy": 40}
+"""HF `aten` launch counts per transformer layer, by kind.
 
-Measured by tracing rank 0 of an FSDP step at 8192 tokens: the unmatched `aten` kernels
-(`mul`, `add`, `copy`, `cat`, `mean`, `pow`, and the torch optimizer's
-`multi_tensor_apply`) account for about 200 launches per layer. This is a measured count,
-not a derived one, and it is the weakest input in the FSDP composition. The trace that
-produced it is `outputs/profile/qwen3_8b/fsdp/raw/fsdp/0bb4f1650aabcff3/trace_step.json`.
+Measured by tracing rank 0 of an FSDP step at 8192 tokens. The trace's unmatched kernels
+classify to 71 multiplies, 25 adds and 40 copies per layer. The fixed weight and
+optimizer-state concatenations are not here; they are the builder's
+`fixed_plumbing_s`. The trace that produced the counts is
+`outputs/profile/qwen3_8b/fsdp/raw/fsdp/0bb4f1650aabcff3/trace_step.json`.
 """
 
 # Descriptor keys that carry a routed expert count. Any nonzero value marks a mixture-of-experts model.
@@ -354,28 +355,30 @@ class FsdpTrainingOps:
             for kind, n_elements in kernels
         )
 
-    def plumbing_query(self, token_count: int) -> tuple[ElementwiseQuery, int]:
+    def plumbing_queries(self, token_count: int) -> tuple[tuple[HfElementwiseQuery, int], ...]:
         """
-        Return the per-layer tensor-staging aggregate for one microbatch.
+        Return the per-layer HF pointwise launch aggregates for one microbatch.
 
-        The trace shows about 200 `aten` elementwise and copy launches per layer that no model
-        kernel accounts for. They are charged as one aggregate query because their population
-        is launch- and bandwidth-bound around the hidden-size tensor, not because one kernel
-        has that shape. The builder multiplies this count by the layer count.
+        The trace's unmatched `mul`, `add` and `copy` kernels are charged from the HF table, one
+        query per kind with the measured per-layer launch count. The builder multiplies each
+        count by the layer count.
 
         Args:
             token_count (int): Tokens this rank runs through the model body.
 
         Returns:
-            tuple[ElementwiseQuery, int]: The tensor-plumbing query and its per-layer count.
+            tuple[tuple[HfElementwiseQuery, int], ...]: `(query, per-layer count)` pairs.
         """
-        return (
-            ElementwiseQuery(
-                op_kind="tensor_plumbing",
-                n_elements=token_count * self._hidden_size,
-                dtype=self._dtype,
-            ),
-            PLUMBING_LAUNCHES_PER_LAYER,
+        return tuple(
+            (
+                HfElementwiseQuery(
+                    op_kind=kind,
+                    n_elements=token_count * self._hidden_size,
+                    dtype=self._dtype,
+                ),
+                count,
+            )
+            for kind, count in HF_PLUMBING_LAUNCHES_PER_LAYER.items()
         )
 
     def logits_queries(self, token_count: int) -> tuple[tuple[GemmQuery, int], ...]:
