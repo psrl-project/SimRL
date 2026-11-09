@@ -86,17 +86,21 @@ KV-capacity probe has to run. Profiling does.
 ## 🚀 Run a simulation
 
 ```bash
-bash examples/simulate/psrl_aligned.sh
+bash examples/simulate/verl_aligned.sh
 ```
 
-This reproduces the real PSRL run SimRL is aligned against (`qwen3_8b_megatron_simulate`: 160 prompt
-groups, 5 training steps, 2 rollout instances). `examples/simulate/psrl_aligned.sh` resolves or caches
-what it needs: the workload trace, the KV capacity, and the profiled training/rollout cost artifacts
-for this mesh. See the script for the exact knobs and how to point it at a different run. This is
-`instance_load.png`, one of the six plots the run writes out: router queue depth, the training phase
-band, and per-instance request/KV occupancy over the run's 5 versions.
+This reproduces a real verl `separate_async` run on Qwen3-8B and H20: 32 prompt groups per batch,
+outputs capped at 10240 tokens, 5 training steps and 2 TP1 rollout instances. The script reads the
+workload trace the real run produced and the profiled cost artifacts for that mesh. See the script for
+the exact knobs and how to point it at a different run.
 
-![Instance load from the PSRL-aligned simulation](assets/simrl-psrl-instance-load.png)
+![Rollout-side requests of the real verl run and of its SimRL simulation](assets/simrl-verl-alignment.png)
+
+The real run is on top and the SimRL simulation below. Each solid curve counts the requests both
+rollout instances hold, the dashed curve the part of them still generating, and the gold bands mark
+the training steps, with the log-prob recompute hatched. The simulated span is 6548 s against the real
+6389 s (+2.5%), and while an instance is busy the simulation averages 98.5 generating requests against
+101.1 (-2.5%) and a KV occupancy of 0.825 against 0.877 (-5.9%).
 
 Telemetry, the run report and plots land in the run directory under `outputs/`. To simulate a different
 system preset, pick any of the presets below and point `rollout_cost`/`training_cost` at artifacts you

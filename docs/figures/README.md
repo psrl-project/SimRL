@@ -14,8 +14,20 @@ an embed and its source cannot drift apart.
 | `draw_layers.py` | the four-layer pipeline |
 | `draw_system_map.py` | one clock, one queue, three kinds of participant |
 | `draw_capabilities.py` | the four things you can do with SimRL |
+| `draw_verl_alignment.py` | a real verl run against its SimRL simulation, read from two run directories under `outputs/` and described below |
 | `replay/render_demo.py` | the keyframe sequences used by the simulator pages, redrawn from the committed traces without running a simulation |
 | `replay/replay_stages.py` | the traces in `replay/traces/`, re-recorded by running a simulation. `make -C docs figures` does not run it |
+
+## The verl alignment figure reads two runs
+
+`draw_verl_alignment.py` draws from run directories that are not committed, so on a clean clone
+`make -C docs figures` stops at it until both exist. `outputs/simulate/verl_aligned` is what
+`bash examples/simulate/verl_aligned.sh` writes. `outputs/simulate/verl_aligned_drop_real` is the real
+verl run, converted from its telemetry directory by
+`srl-verl-plot <telemetry dir> --output-dir outputs/simulate/verl_aligned_drop_real`.
+
+The script prints the span and the two busy-time means drawn in its footer, each against the real run.
+The README's `Run a simulation` section quotes them, so update it whenever the figure is redrawn.
 
 ## Replay frames are an archive
 
@@ -32,8 +44,8 @@ the one script that re-records. It exports `srl/` at the pinned commit into the 
 
 ## Style and fonts
 
-`style.json` and `fonts/` are vendored here, so a clean clone can redraw
-everything. Text is set in Kalam, which has no `→`. Characters above U+00FF go
+`style.json` and `fonts/` are vendored here, so a clean clone has every color and face the scripts
+draw with. Text is set in Kalam, which has no `→`. Characters above U+00FF go
 to the CJK slot of `style.json`, and so does any string drawn with `cjk=True`.
 
 The slot holds `WenKai-Arrow.ttf`, a subset of

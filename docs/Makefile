@@ -14,7 +14,8 @@ help:
 # named `figures` exists, so make would otherwise call this target up to date.
 figures:
 	cd figures && python draw_capabilities.py && python draw_layers.py \
-	    && python draw_system_map.py && python replay/render_demo.py
+	    && python draw_system_map.py && python draw_verl_alignment.py \
+	    && python replay/render_demo.py
 
 # Catch-all: route unknown targets to Sphinx's "make mode".
 %: Makefile
