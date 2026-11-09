@@ -6,6 +6,10 @@ from canvas import BLUE, GOLD, INK, MUTED, OUT_DIRS, PALE_BLUE, PALE_GOLD, PALE_
 W, H = 1500, 700
 VIOLET, PALE_VIOLET = "#6E5A8E", "#EFEAF5"
 
+HOOK_W, HOOK_H = 56, 42
+ROUTER_W, ROUTER_H = 110, 184
+ENGINE_W, ENGINE_H = 190, 150
+
 LX0, LX1 = 10, 282  # profilers / cost models
 SX0, SX1 = 320, 1170  # simulator frame
 RX0, RX1 = 1210, 1490  # workload / policy / analyze
@@ -46,18 +50,30 @@ def clock_icon(c, cx, cy, r):
 
 
 def hook(c, cx, cy, label):
-    c.circle(cx, cy, 24, GOLD)
-    c.text_center(cx, cy - 16, label, 27, WHITE, bold=True, cjk=True)
+    """A policy hook, centered on the boundary it gates."""
+    c.rect(cx - HOOK_W / 2, cy - HOOK_H / 2, HOOK_W, HOOK_H, fill=WHITE,
+           radius=HOOK_H, stroke=GOLD, width=3)
+    c.box_text(cx - HOOK_W / 2, cy - HOOK_H / 2, HOOK_W, HOOK_H, label, 26, GOLD,
+               bold=True, cjk=True)
+
+
+def router(c, x, y):
+    """The router, holding the requests that wait for an instance to take them."""
+    c.rect(x, y, ROUTER_W, ROUTER_H, fill=PALE_GOLD, radius=12, outline=False)
+    c.box_text(x, y + 46, ROUTER_W, 44, "Router", 31, GOLD, bold=True)
+    for k, queued in enumerate((True, True, False)):
+        c.rect(x + 10 + k * 33, y + 118, 24, 24, fill=GOLD if queued else WHITE,
+               radius=8, stroke=GOLD, width=3)
 
 
 def engine(c, x, y, k, kv, bars):
-    c.rect(x, y, 200, 150, fill=PALE_TEAL, radius=12, outline=False)
+    c.rect(x, y, ENGINE_W, ENGINE_H, fill=PALE_TEAL, radius=12, outline=False)
     c.text(x + 14, y + 8, f"engine {k}", 30, TEAL, bold=True)
     c.text(x + 14, y + 54, "KV", 28, MUTED)
-    c.rect(x + 70, y + 62, 112, 18, fill=WHITE, radius=8, outline=False)
+    c.rect(x + 70, y + 62, 100, 18, fill=WHITE, radius=8, outline=False)
     c.rect(x + 70, y + 62, kv, 18, fill=TEAL, radius=8, outline=False)
     for i, bw in enumerate(bars):
-        c.rect(x + 14, y + 100 + i * 15, bw, 9, fill=WHITE, radius=4, stroke=TEAL, width=2)
+        c.rect(x + 14, y + 96 + i * 17, bw, 11, fill=WHITE, radius=5, stroke=TEAL, width=2)
 
 
 def draw(out_dir):
@@ -85,36 +101,34 @@ def draw(out_dir):
     x, y, w, h = COMP
     c.rect(x, y, w, h, fill=WHITE, radius=16)
     c.text(x + 18, y + 12, "Components", 36, INK, bold=True)
-    c.rect(x + 115, y + 56, 270, 60, fill=PALE_VIOLET, radius=12, outline=False)
-    c.box_text(x + 115, y + 56, 270, 60, "Agent proxy", 31, VIOLET, bold=True)
-    c.rect(x + 10, y + 240, 110, 184, fill=PALE_GOLD, radius=12, outline=False)
-    c.box_text(x + 10, y + 244, 110, 50, "Router", 31, GOLD, bold=True)
-    for k in range(3):
-        c.rect(x + 20 + k * 30, y + 330, 22, 22, fill=WHITE, radius=4, stroke=GOLD, width=3)
-    engine(c, x + 150, y + 170, 0, 70, [150, 110, 130])
-    engine(c, x + 150, y + 345, 1, 40, [120, 160, 90])
-    c.rect(x + 390, y + 240, 158, 184, fill=PALE_BLUE, radius=12, outline=False)
-    c.box_text(x + 390, y + 276, 158, 50, "Training", 31, BLUE, bold=True)
-    c.box_text(x + 390, y + 318, 158, 50, "system", 31, BLUE, bold=True)
+    c.rect(x + 128, y + 56, 270, 60, fill=PALE_VIOLET, radius=12, outline=False)
+    c.box_text(x + 128, y + 56, 270, 60, "Agent proxy", 31, VIOLET, bold=True)
+    router(c, x + 12, y + 240)
+    engine(c, x + 168, y + 170, 0, 62, [150, 110, 130])
+    engine(c, x + 168, y + 345, 1, 36, [120, 160, 90])
+    c.rect(x + 404, y + 240, 142, 184, fill=PALE_BLUE, radius=12, outline=False)
+    c.box_text(x + 404, y + 286, 142, 50, "Training", 31, BLUE, bold=True)
+    c.box_text(x + 404, y + 328, 142, 50, "system", 31, BLUE, bold=True)
 
+    # The two hops are the same kind of step, so they are drawn the same length.
     cx, cy, _, _ = COMP
     for yy in (270, 400):
-        c.arrow(cx + 122, cy + yy, cx + 148, cy + yy, MUTED, 4)
-        c.arrow(cx + 352, cy + yy, cx + 388, cy + yy, MUTED, 4)
-    c.arrow_both(cx + 250, cy + 118, cx + 250, cy + 168, VIOLET, 4)
-    c.polyline([(cx + 469, cy + 426), (cx + 469, cy + 526), (cx + 250, cy + 526)], MUTED, 4)
-    c.arrow(cx + 250, cy + 526, cx + 250, cy + 497, MUTED, 4)
-    c.text(cx + 150, cy + 534, "publish weights", 28, MUTED)
-    hook(c, cx + 65, cy + 205, "L1")
-    hook(c, cx + 469, cy + 476, "L2")
-    hook(c, cx + 469, cy + 205, "L3")
+        c.arrow(cx + 124, cy + yy, cx + 166, cy + yy, MUTED, 4)
+        c.arrow(cx + 360, cy + yy, cx + 402, cy + yy, MUTED, 4)
+    c.arrow_both(cx + 263, cy + 118, cx + 263, cy + 168, VIOLET, 4)
+    c.polyline([(cx + 475, cy + 426), (cx + 475, cy + 526), (cx + 263, cy + 526)], MUTED, 4)
+    c.arrow(cx + 263, cy + 526, cx + 263, cy + 497, MUTED, 4)
+    c.text_center(cx + 369, cy + 534, "publish weights", 28, MUTED)
+    hook(c, cx + 67, cy + 240, "L1")
+    hook(c, cx + 475, cy + 476, "L2")
+    hook(c, cx + 475, cy + 240, "L3")
 
     x, _, w, _ = POLICY
     ty = header(c, POLICY, "Policy", ["typed presets"], GOLD, PALE_GOLD)
     for k, (tag, word) in enumerate((("L1", "admit groups"), ("L2", "cancel work"), ("L3", "filter batch"))):
         ry = ty + 14 + k * 66
-        hook(c, x + 40, ry + 24, tag)
-        c.text(x + 76, ry + 8, word, 29, INK, bold=True, maxw=w - 88)
+        hook(c, x + 44, ry + 21, tag)
+        c.text(x + 86, ry + 6, word, 29, INK, bold=True, maxw=w - 98)
     c.arrow(RX0 - 2, POLICY[1] + POLICY[3] / 2, SX1 + 2, POLICY[1] + POLICY[3] / 2, MUTED, 4)
 
     x, y, w, h = CLOCK
