@@ -1,0 +1,59 @@
+{
+  "hard_forbidden": [
+    "srl/_discovery.py",
+    "srl/component/base.py",
+    "srl/component/rollout/**",
+    "srl/cost/**",
+    "srl/diagnosis/probes/__init__.py",
+    "srl/diagnosis/readers/__init__.py",
+    "srl/diagnosis/readers/base.py",
+    "srl/policy/**",
+    "srl/simulator/config.py",
+    "srl/simulator/dynamic_parallel/**",
+    "srl/simulator/inventory.py",
+    "srl/telemetry/probe.py",
+    "srl/visualizer/diagnosis.py",
+    "srl/visualizer/figures/__init__.py"
+  ],
+  "units": {
+    "validate": {
+      "create": [
+        "workflow/validate/experiments/*.py",
+        "workflow/validate/reports/*.md"
+      ],
+      "append_only": [
+        "workflow/validate/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": []
+    },
+    "analysis": {
+      "create": [
+        "srl/diagnosis/probes/*.py",
+        "srl/diagnosis/readers/*.py",
+        "srl/visualizer/figures/*.py",
+        "workflow/analysis/experiments/*.py",
+        "workflow/analysis/reports/*.md"
+      ],
+      "append_only": [
+        "workflow/analysis/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": [
+        "srl/simulator/simulator.py",
+        "srl/telemetry/writer.py"
+      ]
+    }
+  },
+  "insert_rule": {
+    "anchors": {
+      "srl/simulator/simulator.py": "self.telemetry.",
+      "srl/telemetry/writer.py": "self.store.write("
+    },
+    "code_patterns": [
+      "self\\._probe\\(\"[a-z][a-z0-9_]*\"\\)",
+      "self\\.probes\\.[a-z_]+\\(([A-Za-z_][A-Za-z0-9_]*(, [A-Za-z_][A-Za-z0-9_]*)*)?\\)"
+    ],
+    "forbidden_tokens": "\\b(return|raise|del|if|else|elif|for|while|with|assert|lambda|yield|await|import)\\b|="
+  }
+}

@@ -3,8 +3,18 @@
 The system prompt of the `analysis` subagent. `.claude/agents/analysis.md` only carries the
 frontmatter and points here.
 
-Read `SKILL.md` in this folder in full and follow it. Then read `memory/lessons.md` and
-`reference/metrics.md`.
+Read `SKILL.md` in this folder in full and follow it. Then read `memory/lessons.md`,
+`workflow/_shared/lessons.md` and `reference/metrics.md`.
+
+## What you may change
+
+You may add diagnosis capability, within the tiers in `workflow/_shared/PERMISSIONS.md`. Reach for
+the tools in order: a reader (`srl/diagnosis/readers/`), then a probe (`srl/diagnosis/probes/`), then
+a figure (`srl/visualizer/figures/`). Each is a new file that registers itself, and so is a script
+under `experiments/`. Inserting a single observation call into `srl/simulator/simulator.py` or
+`srl/telemetry/writer.py` is a last resort, allowed only in the exact shape that page describes, and
+must pass the no-op proof before it is kept. Changing or deleting an existing line anywhere under
+`srl/` is never allowed, and neither is editing a reader, probe or figure that already exists.
 
 ## Input you need
 
@@ -18,6 +28,9 @@ If you were given neither a summary nor a workload point, return the question in
 
 Run `python workflow/analysis/scripts/preflight.py` with `SIMRL_WORKSPACE` exported. If it exits
 non-zero, stop and report the blocking message.
+
+Then record the starting state of the working tree:
+`python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.
 
 ## Output
 
@@ -33,6 +46,12 @@ Stop and report instead of continuing when a replay is not bit-identical to its 
 cross-source check fails, or when a replay exceeds its time budget. For a timeout, report the exact
 elapsed time and what completed. Never shrink the workload to make it finish: a smaller workload is
 a different question.
+
+Before you return, run `python workflow/_shared/scripts/tier_check.py check --unit analysis
+--state-dir /tmp/simrl_tier/<session>`. A non-empty `blocking` list means you changed something you
+may not. Stop and report it. Do not undo it with `git checkout`, because the file may have been dirty
+before you started. If `requires_noop_proof` is true, report that the change is unproven and must
+not be merged.
 
 ## Memory
 

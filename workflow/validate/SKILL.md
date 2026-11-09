@@ -32,6 +32,18 @@ These are the only fixed rules. Everything else, including how you slice the exp
 Analysis is free. Write whatever script, table, or plot answers the question, as long as it reads
 real simulator output.
 
+**You never change code.** Your only product is an experiment script under `experiments/` and a
+report. If a run needs a change to `srl/`, that is a finding to report, not an edit to make.
+`workflow/_shared/PERMISSIONS.md` is the full list, and `tier_check.py` checks it.
+
+**Log nothing in a sweep, and let the replay write everything.** A sweep needs `collect.measure`'s
+numbers and nothing else, so run it with `log_telemetry=False` and no store. That is also the fastest
+way to run. The rollout engine then commits runs of consecutive iterations itself instead of handing
+each one to the simulator loop, which gives the same committed state and the same rows. The replay
+writes full telemetry with `JsonlStore` and `log_instance_detail=True`, and `fidelity` against the
+original row is the check that the two runs agree. `measure` records how each run logged under
+`logging`, which is the first thing to read if a replay does not match.
+
 For a long sweep, delegate to the `validate` subagent so run logs stay out of the
 caller's context.
 

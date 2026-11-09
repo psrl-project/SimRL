@@ -25,3 +25,11 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Each hypothesis names the `validate` experiment that would falsify it
 - [ ] No speedup claimed anywhere
 - [ ] Unexplained waits reported with their count and total seconds
+
+## Deepening
+
+- [ ] Each round's `replay.spec` is byte-identical to round 0's
+- [ ] Each round passed `fidelity` with its probes attached, or the probe was dropped and said so
+- [ ] Each round appended to `deepen.json`, and `deepen.py decide` was run before the next
+- [ ] A stop on `progress` was made by the caller's model, not a delegated one
+- [ ] Every file added is under a create glob, and `tier_check.py check` has an empty `blocking`

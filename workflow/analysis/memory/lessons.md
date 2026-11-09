@@ -5,11 +5,9 @@ unreplayable, a command that needed a workaround, a telemetry cost worth knowing
 stream. One bullet each, newest last, with the date. **Never record result numbers.** Remove a
 bullet when it stops being true.
 
-- 2026-10-22: Running `python workflow/analysis/scripts/preflight.py` directly puts
-  `workflow/analysis/scripts/` at the front of `sys.path`, so the sibling `scripts/select.py`
-  shadows the standard library `select` module and breaks any subsequent `import subprocess` or
-  `import matplotlib`. `preflight.py` strips its own directory from `sys.path` before importing
-  anything. Keep that guard if this file is edited.
+- 2026-10-22: `workflow/analysis/scripts/preflight.py` strips its own directory from `sys.path`
+  before importing anything, because `scripts/select.py` shadows the standard library `select`.
+  Keep that guard if the file is edited. The mechanism is in the shared lessons.
 - 2026-10-22: For the extreme long-tail point (`long_tail_baseline.py`), a full-telemetry replay's
   `instance/*` streams dominate trace size, not `rollout_step`. That makes `rollout_step` a weaker
   size lever than it looks: excluding it via `JsonlStore(exclude=...)` only trades away the
@@ -38,11 +36,6 @@ bullet when it stops being true.
   `measure`, and use that as the row. It still tests the one thing that can differ between a sweep
   row and this unit's replay, namely telemetry logging and the store, and it costs about half of
   what the telemetry replay costs.
-- 2026-10-24: An ad hoc script that calls `replay.run`/`collect.measure` outside `preflight.py`
-  hits the same `select.py`-shadows-stdlib bug the first lesson here describes, if it puts
-  `workflow/analysis/scripts/` on `sys.path` via `sys.path.insert` + `import replay`. `replay.py`
-  and `workflow/validate/scripts/collect.py` have no cross-file imports of their own, so load both
-  with `importlib.util.spec_from_file_location` directly and skip `sys.path` entirely.
 - 2026-10-24: Forcing KV pressure (lower `kv_scale`) on an LPT-admission + protect-long-eviction
   pair does not necessarily grow its margin over the baseline -- it can shrink it. LPT concentrates
   deep contexts in the resident pool by design, which raises *aggregate* committed KV (and so total
@@ -56,22 +49,9 @@ bullet when it stops being true.
   "why did arm A finish before arm B" lives in `binding_decompositions[rid]` (solo/interference/
   queue seconds for the step's binding request) and `steps[i].sibling_spread` (how tightly the
   binding group's members finished together), not the fleet tables.
-- 2026-10-27: A fresh-process replay of a `validate` sweep row can silently pick up a *different*
-  `SimConfig` default than the one the sweep itself ran under, with every gated field still
-  disagreeing bit-for-bit, if a concurrent session's uncommitted edit adds a new config field
-  (with its own default) to a module the sweep process had *already imported* before the edit
-  landed on disk. The sweep's own long-lived process freezes its import of that module at start,
-  so its rows stay internally self-consistent under the old default throughout; a later,
-  freshly-started replay process imports the new on-disk default instead, which is a materially
-  different simulator even though every line of code the two processes share is identical. This
-  produced a `mean_concurrency`-and-sometimes-`span` mismatch that survived ruling out telemetry
-  on/off, `PYTHONHASHSEED`, and the native `.so` being rebuilt -- none of those is the first thing
-  to suspect; the first thing to suspect is whether a config field's *default* changed on disk
-  inside the sweep's own wall-clock execution window, found by `ls -la --time-style=full-iso` on
-  every module the driver's `build()` imports, checked against the sweep's own `summary.json`
-  mtime range. The fix is for the replay driver to pin every config field whose default could
-  plausibly have moved, explicitly, rather than rely on "the dataclass default happens to match
-  what the sweep used."
+- 2026-10-27: A replay that disagrees with its row on `mean_concurrency` or `fleet_idle_frac` by far
+  more than on `span` has been the signature of a changed `SimConfig` default, not of
+  non-determinism. Check mtimes first; the mechanism is in the shared lessons.
 - 2026-10-27: `diagnose.build()`'s cross-source check (`srl.diagnosis.timeline.request_phases`)
   can fail for a `request_num_balance`-capped control row even after that row's `replay.fidelity()`
   passes bit-for-bit -- these are two separate gates, and passing the first does not imply passing
@@ -107,25 +87,20 @@ bullet when it stops being true.
   `cadence_report`'s `train_busy` alone, diff it against `train_seconds_total` (or sum
   `train_time+sync_time+recompute_time` from the raw `train.jsonl` directly) to rule out this
   per-step residual being mistaken for a training-cost effect.
-- 2026-10-28: `examples/simulate/staleness_throughput` sweeps suppress `instance` and
-  `rollout_step`, so they have no fleet telemetry. A replay through the same `common.sh` +
-  `psrl_aligned.sh` with `EXTRA_OVERRIDES` minus the `+log_exclude` reproduces `request.jsonl`
-  and `train.jsonl` byte for byte, which is the fidelity gate for these rows.
 - 2026-10-28: A request's last `generated` in `request.jsonl` is stale for anything still in
   flight at run end (rows are written only at enqueue/admit/complete/consume). Fleet work must
   come from `rollout_step` `n_decode` or the per-resident `generated` in `instance/*`, otherwise
   the "generated but never consumed" tail is understated.
-- 2026-10-28: If the checkpoint at `rollout_cost.model_path` disappears, `resolve_kv_blocks`
-  misses `~/.cache/srl/kv_capacity.json` and tries to launch vLLM. The cache key is
-  `checkpoint_fingerprint` (config.json + safetensors index size), not the path, so any copy with
-  the same files hits the same entry. Verify with a control run before trusting it.
-- 2026-10-28: Fitting `rollout_step` segment `dt` against (steps, n_decode, n_prefill_computed)
-  by least squares gives a negative decode coefficient (steps and decode tokens are collinear, and
+- 2026-10-28: Fitting `rollout_step` segment `dt` against (steps, n_decode, n_prefill_computed) by
+  least squares gives a negative decode coefficient (steps and decode tokens are collinear, and
   decode cost depends on context). To price re-prefill, run env-gated counterfactuals instead
-  (`pause_mode=in_place`, scaled `kv_blocks`), injected via a `sitecustomize.py` on `PYTHONPATH`.
-  Patch `Simulator.__init__`, not `srl.cli.main`: `python -m srl.cli.main` executes a fresh
-  `__main__` copy that ignores patches to the imported module.
+  (`pause_mode=in_place`, scaled `kv_blocks`), injected via `sitecustomize.py` as the shared
+  lessons describe.
 - 2026-10-28: Comparing prefetch depths over a short horizon, check that both arms consume the
   same set (tokens per step). With ample KV and no abort, a deep prefetch consumes a shorter-biased
   set within the window (short groups finish first under FIFO-among-ready), so a tokens/s gap can
   appear at an identical step rate.
+- 2026-11-09: `tests/conftest.py` used to replace the real `psrl` with empty stub classes on every pytest
+  start, which made `PSRLPolicy()` fail with `StalenessInventory() takes no arguments` in about 175
+  tests. It is gone. Never `import conftest` or stub `psrl.workers.ps.staleness` in a scratch script
+  either. Check `python -c "from psrl.workers.ps.staleness import StalenessInventory"` from `/tmp` first.
