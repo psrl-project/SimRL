@@ -16,6 +16,7 @@ from srl.cost.kernel.database import (
     ElementwiseQuery,
     GdnQuery,
     GemmQuery,
+    HfAttentionQuery,
     MoeQuery,
     OptimizerQuery,
     TrainingAttentionQuery,
@@ -46,6 +47,8 @@ class _DatabaseResolver:
             return self._database.query_attention(query)
         if isinstance(query, TrainingAttentionQuery):
             return self._database.query_training_attention(query)
+        if isinstance(query, HfAttentionQuery):
+            return self._database.query_hf_attention(query)
         if isinstance(query, ElementwiseQuery):
             return self._database.query_elementwise(query)
         if isinstance(query, GdnQuery):

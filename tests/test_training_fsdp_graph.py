@@ -11,9 +11,9 @@ from srl.cost.kernel.database import (
     ElementwiseQuery,
     GdnQuery,
     GemmQuery,
+    HfAttentionQuery,
     KernelDatabase,
     OptimizerQuery,
-    TrainingAttentionQuery,
 )
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
 from srl.cost.training.fsdp_ops import FsdpTrainingOps
@@ -56,6 +56,7 @@ _HYBRID = ModelDescriptor(
     },
 )
 _OPS = FsdpTrainingOps(_MODEL, recompute="full")
+_BSHD_OPS = FsdpTrainingOps(_MODEL, recompute="full", layout="bshd")
 _PLAN = (SequenceStats.from_lengths([128]),)
 _PARALLELISM = TrainingParallelism(dp=8)
 
@@ -75,6 +76,9 @@ class _StubDatabase:
         return self._record(query)
 
     def query_training_attention(self, query) -> float:
+        return self._record(query)
+
+    def query_hf_attention(self, query: HfAttentionQuery) -> float:
         return self._record(query)
 
     def query_elementwise(self, query: ElementwiseQuery) -> float:
@@ -153,7 +157,7 @@ def test_every_node_resolves_against_the_query_families():
     assert sum(result.attribution.values()) == pytest.approx(result.total_s)
     assert {type(query) for query in database.calls} == {
         GemmQuery,
-        TrainingAttentionQuery,
+        HfAttentionQuery,
         ElementwiseQuery,
         CommQuery,
         OptimizerQuery,
@@ -296,11 +300,12 @@ def test_attention_is_priced_per_phase_with_repeat_multipliers():
     forward = by_name["block0.fwd.attn0.mb0"]
     replay = by_name["block0.recompute.attn0.mb0"]
     backward = by_name["block0.bwd.attn0.mb0"]
-    assert isinstance(forward.query, TrainingAttentionQuery)
-    assert (forward.query.direction, forward.query.total_tokens, forward.multiplier) == ("forward", 64, 2)
-    assert (replay.query.direction, replay.query.total_tokens, replay.multiplier) == ("forward", 64, 2)
-    assert (backward.query.direction, backward.query.total_tokens, backward.multiplier) == ("backward", 64, 2)
-    assert by_name["block0.fwd.attn1.mb0"].query.total_tokens == 128
+    assert isinstance(forward.query, HfAttentionQuery)
+    assert (forward.query.direction, forward.query.seq_len, forward.multiplier) == ("forward", 64, 2)
+    assert (replay.query.direction, replay.query.seq_len, replay.multiplier) == ("forward", 64, 2)
+    assert (backward.query.direction, backward.query.seq_len, backward.multiplier) == ("backward", 64, 2)
+    assert all(node.query.layout == "thd" and node.query.batch_size == 1 for node in (forward, replay, backward))
+    assert by_name["block0.fwd.attn1.mb0"].query.seq_len == 128
     assert forward.family == replay.family == "attn_fwd"
     assert backward.family == "attn_bwd"
 
@@ -308,13 +313,16 @@ def test_attention_is_priced_per_phase_with_repeat_multipliers():
 def test_thd_prices_true_tokens_and_bshd_prices_the_padded_batch():
     plan = (SequenceStats.from_lengths([64, 128]),)
     thd = {node.name: node for node in _graph(plan=plan, packing="thd").nodes}
-    bshd = {node.name: node for node in _graph(plan=plan, packing="bshd").nodes}
+    bshd = {node.name: node for node in _graph(plan=plan, ops=_BSHD_OPS, packing="bshd").nodes}
     assert thd["block0.fwd.gemm0.mb0"].query.m == 192
     assert bshd["block0.fwd.gemm0.mb0"].query.m == 256
-    assert thd["block0.fwd.attn0.mb0"].query.total_tokens == 64
-    assert thd["block0.fwd.attn1.mb0"].query.total_tokens == 128
-    assert bshd["block0.fwd.attn0.mb0"].query.total_tokens == 128
-    assert bshd["block0.fwd.attn0.mb0"].multiplier == 2
+    assert thd["block0.fwd.attn0.mb0"].query.seq_len == 64
+    assert thd["block0.fwd.attn1.mb0"].query.seq_len == 128
+    assert {thd[f"block0.fwd.attn{k}.mb0"].query.batch_size for k in range(2)} == {1}
+    assert {thd[f"block0.fwd.attn{k}.mb0"].query.layout for k in range(2)} == {"thd"}
+    padded = bshd["block0.fwd.attn0.mb0"]
+    assert (padded.query.layout, padded.query.batch_size, padded.query.seq_len) == ("bshd", 2, 128)
+    assert padded.multiplier == 1
     assert "block0.fwd.attn1.mb0" not in bshd
     assert thd["loss.gemm0.mb0"].query.m == 192
     assert bshd["loss.gemm0.mb0"].query.m == 256
@@ -462,7 +470,7 @@ def test_build_prices_true_tokens_for_thd_and_the_padded_batch_for_bshd():
     )
     parallelism = TrainingParallelism(dp=1)
     thd = FsdpGraphBuilder(_OPS, world_size=1, packing="thd").build(workload, parallelism)
-    bshd = FsdpGraphBuilder(_OPS, world_size=1, packing="bshd").build(workload, parallelism)
+    bshd = FsdpGraphBuilder(_BSHD_OPS, world_size=1, packing="bshd").build(workload, parallelism)
     thd_by_name = {node.name: node for node in thd.nodes}
     bshd_by_name = {node.name: node for node in bshd.nodes}
     assert thd_by_name["block0.fwd.gemm0.mb0"].query.m == 256 + 128
@@ -471,9 +479,9 @@ def test_build_prices_true_tokens_for_thd_and_the_padded_batch_for_bshd():
     assert bshd_by_name["block0.fwd.gemm0.mb1"].query.m == 2 * 64
     assert thd_by_name["loss.gemm0.mb1"].query.m == 64 + 32
     assert bshd_by_name["loss.gemm0.mb1"].query.m == 2 * 64
-    assert [thd_by_name[f"block0.fwd.attn{k}.mb0"].query.total_tokens for k in range(2)] == [128, 256]
-    assert bshd_by_name["block0.fwd.attn0.mb0"].query.total_tokens == 256
-    assert bshd_by_name["block0.fwd.attn0.mb0"].multiplier == 2
+    assert [thd_by_name[f"block0.fwd.attn{k}.mb0"].query.seq_len for k in range(2)] == [128, 256]
+    padded = bshd_by_name["block0.fwd.attn0.mb0"]
+    assert (padded.query.batch_size, padded.query.seq_len, padded.multiplier) == (2, 256, 1)
 
 
 def test_build_rejects_a_workload_for_another_schedule():
@@ -564,6 +572,14 @@ def test_constructor_rejects_unsupported_settings():
         _builder(prefetch_distance=-1)
 
 
+@pytest.mark.parametrize(("layout", "packing"), [("thd", "bshd"), ("bshd", "thd")])
+def test_the_ops_layout_must_match_the_packing_mode(layout, packing):
+    ops = FsdpTrainingOps(_MODEL, recompute="full", layout=layout)
+    with pytest.raises(ValueError, match="layout"):
+        FsdpGraphBuilder(ops, world_size=8, packing=packing)
+    assert FsdpGraphBuilder(ops, world_size=8, packing=layout) is not None
+
+
 def test_an_empty_microbatch_plan_is_rejected():
     with pytest.raises(ValueError, match="microbatch"):
         _builder().build_microbatches((), _PARALLELISM)
@@ -573,7 +589,7 @@ def test_thd_needs_per_sequence_lengths():
     stats = SequenceStats(count=2, sum_tokens=192, sum_squared_tokens=20480, max_tokens=128)
     with pytest.raises(ValueError, match="lengths"):
         _builder(packing="thd").build_microbatches((stats,), _PARALLELISM)
-    graph = _builder(packing="bshd").build_microbatches((stats,), _PARALLELISM)
+    graph = _builder(_BSHD_OPS, packing="bshd").build_microbatches((stats,), _PARALLELISM)
     assert next(node for node in graph.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
 
 
@@ -697,7 +713,7 @@ def test_a_token_budget_pads_each_group_under_bshd_and_packs_it_under_thd():
     workload = _budget_workload(lengths=(128, 64), budget=512)
     parallelism = TrainingParallelism(dp=1)
     thd = FsdpGraphBuilder(_OPS, world_size=1, packing="thd").build(workload, parallelism)
-    bshd = FsdpGraphBuilder(_OPS, world_size=1, packing="bshd").build(workload, parallelism)
+    bshd = FsdpGraphBuilder(_BSHD_OPS, world_size=1, packing="bshd").build(workload, parallelism)
     assert next(node for node in thd.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 192
     assert next(node for node in bshd.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
 

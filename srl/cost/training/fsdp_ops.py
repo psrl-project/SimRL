@@ -16,6 +16,8 @@ Differences from the Megatron inventory:
 Recompute is a flag on the inventory. Under `recompute="full"` the forward GEMMs execute twice per
 step and every pointwise kernel executes three times, so those multipliers carry the pass count.
 Attention multipliers count repeated sequence lengths only, so the caller places the replay.
+Attention is priced from the HF `flash_attention_2` table, because an FSDP model built on
+`transformers` runs those kernels rather than Transformer Engine's.
 """
 
 from __future__ import annotations
@@ -39,9 +41,10 @@ from ..kernel.database import (
     ElementwiseQuery,
     GdnQuery,
     GemmQuery,
+    HfAttentionQuery,
     OptimizerQuery,
-    TrainingAttentionQuery,
 )
+from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
 
 ATTENTION = "attention"
 GDN = "gdn"
@@ -60,6 +63,7 @@ class FsdpTrainingOps:
         recompute: str = "full",
         dtype: str = "bfloat16",
         gradient_dtype: str = "float32",
+        layout: str = "thd",
     ) -> None:
         """
         Build the per-block inventory for `model` at tensor parallel degree 1.
@@ -69,14 +73,19 @@ class FsdpTrainingOps:
             recompute (str): ``"full"`` replays each block's forward during backward. ``"none"`` does not.
             dtype (str): Activation dtype, which keys every pointwise and attention query.
             gradient_dtype (str): Gradient dtype, which sizes the reduce-scatter message.
+            layout (str): ``"thd"`` prices attention per packed sequence with `flash_attn_varlen_func`.
+                ``"bshd"`` prices one padded batch with `flash_attn_func`.
 
         Raises:
-            ValueError: If `recompute` is neither ``"full"`` nor ``"none"``.
+            ValueError: If `recompute` is neither ``"full"`` nor ``"none"``, or `layout` is neither
+                ``"thd"`` nor ``"bshd"``.
             ProfileValidationError: If the architecture is incomplete, the model is a mixture of experts,
                 or a hybrid model carries no `full_attention_interval` greater than one.
         """
         if recompute not in ("full", "none"):
             raise ValueError(f"recompute must be 'full' or 'none', got {recompute!r}.")
+        if layout not in HF_ATTENTION_LAYOUTS:
+            raise ValueError(f"layout must be one of {HF_ATTENTION_LAYOUTS}, got {layout!r}.")
         if model.num_layers is None or model.hidden_size is None:
             raise ProfileValidationError("FSDP inventory needs num_layers and hidden_size.")
         moe_keys = [key for key in _MOE_EXPERT_KEYS if model.extra.get(key)]
@@ -91,6 +100,7 @@ class FsdpTrainingOps:
         self._recompute = recompute
         self._dtype = dtype
         self._gradient_dtype = gradient_dtype
+        self._layout = layout
         self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
         self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
         self._num_heads, self._num_kv_heads = rank_head_counts(model, tensor_parallel=1)
@@ -126,11 +136,12 @@ class FsdpTrainingOps:
         recompute: str = "full",
         dtype: str = "bfloat16",
         gradient_dtype: str = "float32",
+        layout: str = "thd",
         base_dir: Path | None = None,
     ) -> FsdpTrainingOps:
         """Read the architecture from a HuggingFace checkpoint and build the inventory."""
         model = model_descriptor_from_yaml(str(path), base_dir=base_dir or Path.cwd())
-        return cls(model, recompute=recompute, dtype=dtype, gradient_dtype=gradient_dtype)
+        return cls(model, recompute=recompute, dtype=dtype, gradient_dtype=gradient_dtype, layout=layout)
 
     @property
     def num_layers(self) -> int:
@@ -161,6 +172,11 @@ class FsdpTrainingOps:
     def gradient_dtype(self) -> str:
         """Return the gradient dtype."""
         return self._gradient_dtype
+
+    @property
+    def layout(self) -> str:
+        """Return the attention layout (``"thd"`` or ``"bshd"``)."""
+        return self._layout
 
     def layer_kind(self, index: int) -> str:
         """
@@ -228,22 +244,25 @@ class FsdpTrainingOps:
         index: int,
         lengths: Sequence[int],
         direction: str,
-    ) -> tuple[tuple[TrainingAttentionQuery, int], ...]:
+    ) -> tuple[tuple[HfAttentionQuery, int], ...]:
         """
-        Return block `index`'s attention queries, one per distinct sequence length.
+        Return block `index`'s attention queries for this inventory's layout.
 
-        A varlen kernel never attends across a `cu_seqlens` boundary, so a packed batch is charged
-        per sequence and the multiplier counts how often a length repeats. The recompute replay is
-        not folded in, so the caller prices it with a second ``"forward"`` call.
+        Under ``"thd"`` a varlen kernel never attends across a `cu_seqlens` boundary, so a packed
+        batch is charged per sequence and the multiplier counts how often a length repeats. Under
+        ``"bshd"`` the batch is one padded call over ``len(lengths)`` rows of the longest length.
+        The recompute replay is not folded in, so the caller prices it with a second
+        ``"forward"`` call.
 
         Args:
             index (int): Zero-based block index.
-            lengths (Sequence[int]): Per-sequence lengths this rank packs together.
+            lengths (Sequence[int]): Per-sequence lengths this rank runs together.
             direction (str): ``"forward"`` or ``"backward"``.
 
         Returns:
-            tuple[tuple[TrainingAttentionQuery, int], ...]: ``(query, multiplier)`` pairs sorted by
-                length, empty when block `index` runs a gated delta net.
+            tuple[tuple[HfAttentionQuery, int], ...]: ``(query, multiplier)`` pairs, sorted by
+                length under ``"thd"`` and a single pair under ``"bshd"``. Empty when block
+                `index` runs a gated delta net.
 
         Raises:
             ValueError: If `lengths` is empty.
@@ -251,20 +270,11 @@ class FsdpTrainingOps:
         self._require_lengths(lengths)
         if self.layer_kind(index) != ATTENTION:
             return ()
+        if self._layout == "bshd":
+            return ((self._attention_query(direction, len(lengths), max(int(length) for length in lengths)), 1),)
         counts = Counter(int(length) for length in lengths)
         return tuple(
-            (
-                TrainingAttentionQuery(
-                    direction=direction,
-                    num_heads=self._num_heads,
-                    total_tokens=length,
-                    num_kv_heads=self._num_kv_heads,
-                    head_dim=self._head_dim,
-                    attn_dtype=self._dtype,
-                ),
-                repeats,
-            )
-            for length, repeats in sorted(counts.items())
+            (self._attention_query(direction, 1, length), repeats) for length, repeats in sorted(counts.items())
         )
 
     def gdn_queries(self, index: int, lengths: Sequence[int]) -> tuple[tuple[GdnQuery, int], ...]:
@@ -396,6 +406,19 @@ class FsdpTrainingOps:
     def _projection_shapes(self, index: int) -> tuple[GemmShape, ...]:
         """Return the per-rank projection shapes of block `index`'s kind."""
         return self._attention_shapes if self.layer_kind(index) == ATTENTION else self._gdn_shapes
+
+    def _attention_query(self, direction: str, batch_size: int, seq_len: int) -> HfAttentionQuery:
+        """Return one HF attention query of this inventory's heads, dtype and layout."""
+        return HfAttentionQuery(
+            direction=direction,
+            num_heads=self._num_heads,
+            num_kv_heads=self._num_kv_heads,
+            head_dim=self._head_dim,
+            batch_size=batch_size,
+            seq_len=seq_len,
+            layout=self._layout,
+            attn_dtype=self._dtype,
+        )
 
     def _pointwise_passes(self) -> int:
         """Return how many times a pointwise kernel runs per step."""

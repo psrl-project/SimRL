@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from srl.cost.kernel.database import HfAttentionQuery
 from srl.cost.training.fsdp_ops import FsdpTrainingOps
 from srl.profiler.schema import ModelDescriptor, ProfileValidationError
 
@@ -88,13 +89,45 @@ def test_backward_gemm_queries_have_one_dgrad_and_one_wgrad_per_projection():
     assert n != k
 
 
-def test_attention_queries_are_per_sequence_with_repeats():
-    ops = FsdpTrainingOps(_DENSE)
+def test_the_layout_defaults_to_thd_and_is_exposed():
+    assert FsdpTrainingOps(_DENSE).layout == "thd"
+    assert FsdpTrainingOps(_DENSE, layout="bshd").layout == "bshd"
+
+
+def test_the_layout_must_be_bshd_or_thd():
+    with pytest.raises(ValueError, match="layout must be"):
+        FsdpTrainingOps(_DENSE, layout="padded")
+
+
+def test_thd_attention_queries_are_per_sequence_with_repeats():
+    ops = FsdpTrainingOps(_DENSE, layout="thd")
     queries = ops.attention_queries(0, (256, 256, 128), "forward")
-    assert [(query.total_tokens, mult) for query, mult in queries] == [
-        (128, 1),
-        (256, 2),
+    assert all(isinstance(query, HfAttentionQuery) for query, _ in queries)
+    assert [(query.batch_size, query.seq_len, mult) for query, mult in queries] == [
+        (1, 128, 1),
+        (1, 256, 2),
     ]
+    for query, _ in queries:
+        assert query.layout == "thd"
+        assert query.direction == "forward"
+        assert query.backend == "hf"
+        assert query.attn_dtype == "bfloat16"
+        # The fixture has 4 query heads over 2 key/value groups of width 16.
+        assert (query.num_heads, query.num_kv_heads, query.head_dim) == (4, 2, 16)
+
+
+def test_bshd_attention_queries_are_one_padded_batch():
+    ops = FsdpTrainingOps(_DENSE, layout="bshd")
+    ((query, multiplier),) = ops.attention_queries(0, (256, 256, 128), "backward")
+    assert isinstance(query, HfAttentionQuery)
+    assert (query.batch_size, query.seq_len, multiplier) == (3, 256, 1)
+    assert (query.layout, query.direction, query.backend) == ("bshd", "backward", "hf")
+    assert (query.num_heads, query.num_kv_heads, query.head_dim) == (4, 2, 16)
+
+
+def test_the_attention_query_carries_the_ops_activation_dtype():
+    queries = FsdpTrainingOps(_DENSE, dtype="float16").attention_queries(0, (128,), "forward")
+    assert [query.attn_dtype for query, _ in queries] == ["float16"]
 
 
 def test_gdn_queries_are_empty_on_an_attention_layer():

@@ -81,8 +81,8 @@ class FsdpGraphBuilder:
                 `build` groups by sequence count, or by token budget if the workload sets one.
 
         Raises:
-            ValueError: If `world_size` or `gpus_per_node` is not positive, `packing` is unknown, or
-                `prefetch_distance` is not 0 or 1.
+            ValueError: If `world_size` or `gpus_per_node` is not positive, `packing` is unknown,
+                `ops.layout` differs from `packing`, or `prefetch_distance` is not 0 or 1.
         """
         if world_size <= 0:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
@@ -90,6 +90,11 @@ class FsdpGraphBuilder:
             raise ValueError(f"gpus_per_node must be positive, got {gpus_per_node!r}.")
         if packing not in _PACKING_MODES:
             raise ValueError(f"packing must be one of {_PACKING_MODES}, got {packing!r}.")
+        if ops.layout != packing:
+            raise ValueError(
+                f"The ops layout {ops.layout!r} must equal the packing {packing!r}, because the attention "
+                f"queries and the token counts are priced from the same layout."
+            )
         if prefetch_distance not in _PREFETCH_DISTANCES:
             raise ValueError(f"prefetch_distance must be one of {_PREFETCH_DISTANCES}, got {prefetch_distance!r}.")
         self._ops = ops
