@@ -22,6 +22,7 @@ from .collective import CollectiveSweep
 from .elementwise import ElementwiseSweep
 from .elementwise_hf import HfElementwiseSweep
 from .gdn import GdnSweep
+from .gdn_training import GdnTrainingSweep
 from .gemm import GemmSweep
 from .moe import MoeSweep
 from .optimizer import OptimizerSweep
@@ -33,6 +34,7 @@ __all__ = [
     "CollectiveSweep",
     "ElementwiseSweep",
     "GdnSweep",
+    "GdnTrainingSweep",
     "GemmSweep",
     "HfAttentionSweep",
     "HfElementwiseSweep",
