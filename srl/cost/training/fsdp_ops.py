@@ -366,20 +366,26 @@ class FsdpTrainingOps:
         direction: str = "forward",
     ) -> tuple[tuple[GdnTrainingQuery, int], ...]:
         """
-        Return block `index`'s gated delta net query, empty when it runs softmax attention.
+        Return block `index`'s gated delta net queries, empty when it runs softmax attention.
 
         The table prices the whole HF GDN layer, including its input and output projections,
         convolution, gated norm and delta rule. The block's remaining MLP projections stay on
         the GEMM table, so this query is charged once per phase rather than with a folded pass
         multiplier.
 
+        The layout decides the call: a packed row is one layer call over every token it holds,
+        while a padded `[batch, seq, hidden]` tensor runs the layer over each row separately.
+        The recurrence and its backward are superlinear in sequence length, so pricing the
+        padded batch as one packed call of `count * length` tokens overstates it.
+
         Args:
             index (int): Zero-based block index.
-            lengths (Sequence[int]): Per-sequence lengths this rank packs together.
+            lengths (Sequence[int]): Per-sequence lengths this rank runs together.
             direction (str): ``"forward"`` or ``"backward"``.
 
         Returns:
-            tuple[tuple[GdnTrainingQuery, int], ...]: At most one ``(query, 1)`` pair.
+            tuple[tuple[GdnTrainingQuery, int], ...]: ``(query, repeats)`` pairs, one per
+                distinct length under ``"bshd"`` and a single pair under ``"thd"``.
 
         Raises:
             ValueError: If `lengths` is empty or `direction` is unknown.
@@ -390,16 +396,24 @@ class FsdpTrainingOps:
         if self.layer_kind(index) != GDN or self._gdn_heads is None:
             return ()
         key_heads, value_heads, head_dim = self._gdn_heads
-        query = GdnTrainingQuery(
-            direction=direction,
-            num_key_heads=key_heads,
-            num_value_heads=value_heads,
-            head_dim=head_dim,
-            total_tokens=int(sum(lengths)),
-            gdn_impl=self._gdn_impl,
-            attn_dtype=self._dtype,
-        )
-        return ((query, 1),)
+
+        def query(tokens: int) -> GdnTrainingQuery:
+            return GdnTrainingQuery(
+                direction=direction,
+                num_key_heads=key_heads,
+                num_value_heads=value_heads,
+                head_dim=head_dim,
+                total_tokens=int(tokens),
+                gdn_impl=self._gdn_impl,
+                attn_dtype=self._dtype,
+            )
+
+        if self._layout == "bshd":
+            counts = Counter(int(length) for length in lengths)
+            return tuple(
+                (query(length), repeats) for length, repeats in sorted(counts.items())
+            )
+        return ((query(sum(lengths)), 1),)
 
     def elementwise_queries(self, index: int, token_count: int) -> tuple[tuple[ElementwiseQuery, int], ...]:
         """

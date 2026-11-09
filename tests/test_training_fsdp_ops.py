@@ -319,3 +319,22 @@ def test_a_device_optimizer_refuses_to_be_priced_as_an_offloaded_one():
     assert ops.optimizer_offload is False
     with pytest.raises(ValueError, match="optimizer_offload=True"):
         ops.offload_optimizer_s(4096, 8)
+
+
+def test_a_padded_gdn_batch_is_charged_once_per_row_not_once_per_token():
+    """A `[batch, seq, hidden]` GDN call runs the recurrence on each row separately.
+
+    The layer's cost is superlinear in sequence length, so pricing four padded rows of
+    8192 tokens as one packed call of 32768 tokens overstates it severalfold.
+    """
+    ops = FsdpTrainingOps(_HYBRID, layout="bshd")
+    ((query, repeats),) = ops.gdn_queries(0, (8192, 8192, 8192, 8192), direction="forward")
+    assert query.total_tokens == 8192
+    assert repeats == 4
+
+
+def test_a_packed_gdn_batch_is_one_call_over_every_token():
+    ops = FsdpTrainingOps(_HYBRID, layout="thd")
+    ((query, repeats),) = ops.gdn_queries(0, (4096, 4096, 2048), direction="forward")
+    assert query.total_tokens == 10240
+    assert repeats == 1
