@@ -19,7 +19,7 @@ parallelism:
   tensor_parallel: 1
 
 gemm:
-  token_counts: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 49152]
+  token_counts: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 49152, 65536]
 
 attention:
   batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64]
@@ -48,7 +48,7 @@ attention_hf:
   # HuggingFace flash-attention at the Qwen3.5-4B full-attention geometry:
   # 16 query heads, 4 KV heads, head_dim 256. THD points are one sequence each.
   batch_sizes: [1, 2, 4, 8]
-  seq_lens: [512, 1024, 2048, 4096, 8192, 16384, 32768]
+  seq_lens: [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
   num_heads: [4, 16]
   layouts: [bshd, thd]
 
