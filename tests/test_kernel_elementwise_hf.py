@@ -140,14 +140,16 @@ def test_a_table_is_read_back_at_the_query_through_the_database(tmp_path):
         version="2.8.0",
         kernel_source="torch",
     )
-    utility = 0.5
-    sizes = (1 << 20, 1 << 22, 1 << 24)
+    utilities = {"mul": 0.4, "add": 0.5, "copy": 0.7, "cat": 0.3}
+    # These sizes are above the 5 us fallback floor, so every row's utility is the intended
+    # constant rather than the SOL divided by the binding floor.
+    sizes = (1 << 24, 1 << 25, 1 << 26)
     rows = [
         {
             "dtype": "bfloat16",
             "op_kind": kind,
             "n_elements": n,
-            "latency_s": _sol(kind, float(n)).latency_s / utility,
+            "latency_s": _sol(kind, float(n)).latency_s / utilities[kind],
         }
         for kind in HF_ELEMENTWISE_KINDS
         for n in sizes
@@ -155,9 +157,12 @@ def test_a_table_is_read_back_at_the_query_through_the_database(tmp_path):
     writer.write("elementwise_hf", rows)
     database = KernelDatabase.from_root(tmp_path, gpu=_GPU)
 
+    off_grid = (1 << 24) + (1 << 23)
     for kind in HF_ELEMENTWISE_KINDS:
-        query = _query(op_kind=kind, n_elements=1 << 22)
-        assert database.query_hf_elementwise(query) == pytest.approx(_sol(kind, float(1 << 22)).latency_s / utility)
+        query = _query(op_kind=kind, n_elements=off_grid)
+        assert database.query_hf_elementwise(query) == pytest.approx(
+            _sol(kind, float(off_grid)).latency_s / utilities[kind]
+        )
 
     with pytest.raises(KernelCoverageError):
         database.query_hf_elementwise(_query(dtype="float32"))
