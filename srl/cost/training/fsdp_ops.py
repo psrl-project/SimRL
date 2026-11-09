@@ -69,7 +69,8 @@ class FsdpTrainingOps:
 
         Raises:
             ValueError: If `recompute` is neither ``"full"`` nor ``"none"``.
-            ProfileValidationError: If the architecture is incomplete.
+            ProfileValidationError: If the architecture is incomplete, or a hybrid model carries no
+                `full_attention_interval` greater than one.
         """
         if recompute not in ("full", "none"):
             raise ValueError(f"recompute must be 'full' or 'none', got {recompute!r}.")
@@ -89,7 +90,12 @@ class FsdpTrainingOps:
         self._qk_layernorm = bool(model.extra.get("qk_layernorm", False))
         self._parameter_count = model.parameter_count
         interval = model.extra.get("full_attention_interval")
-        if self._gdn_shapes and interval and int(interval) > 1:
+        if self._gdn_shapes and (interval is None or int(interval) <= 1):
+            raise ProfileValidationError(
+                f"Model {model.name!r} has gated delta net projections but full_attention_interval is "
+                f"{interval!r}. A hybrid model needs an interval greater than 1 to place its attention blocks."
+            )
+        if self._gdn_shapes:
             self._interval: int | None = int(interval)
             self._attention_layers = self._num_layers // self._interval
             self._gdn_layers = self._num_layers - self._attention_layers

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from srl.cost.training.fsdp_ops import FsdpTrainingOps
-from srl.profiler.schema import ModelDescriptor
+from srl.profiler.schema import ModelDescriptor, ProfileValidationError
 
 _DENSE = ModelDescriptor(
     name="qwen3-8b-test",
@@ -73,9 +73,19 @@ def test_forward_gemm_multiplier_doubles_under_full_recompute():
 
 def test_backward_gemm_queries_have_one_dgrad_and_one_wgrad_per_projection():
     ops = FsdpTrainingOps(_DENSE)
-    queries = ops.backward_gemm_queries(0, 128)
-    assert len(queries) == 2 * len(ops.forward_gemm_queries(0, 128))
-    assert all(mult == 1 for _, mult in queries)
+    forward = ops.forward_gemm_queries(0, 128)
+    backward = ops.backward_gemm_queries(0, 128)
+    assert len(backward) == 2 * len(forward)
+    assert all(mult == 1 for _, mult in backward)
+
+    # Dgrads come first, then wgrads, so the first projection's pair sits at 0 and len(forward).
+    (fwd, _), (dgrad, _), (wgrad, _) = forward[0], backward[0], backward[len(forward)]
+    n, k = fwd.n, fwd.k
+    assert (fwd.m, fwd.n, fwd.k) == (128, n, k)
+    assert (dgrad.m, dgrad.n, dgrad.k) == (128, k, n)
+    assert (wgrad.m, wgrad.n, wgrad.k) == (n, k, 128)
+    # The fixture's projections are not square, so a swapped n and k cannot pass by coincidence.
+    assert n != k
 
 
 def test_attention_queries_are_per_sequence_with_repeats():
@@ -150,6 +160,10 @@ def test_a_gdn_block_prices_different_projections_than_an_attention_block():
     gdn = [(q.n, q.k) for q, _ in ops.forward_gemm_queries(0, 128)]
     attention = [(q.n, q.k) for q, _ in ops.forward_gemm_queries(3, 128)]
     assert gdn != attention
+    # Both kinds end with the gate-up and down MLP projections, so a dropped MLP projection fails.
+    mlp = [(256, 64), (64, 128)]
+    assert gdn == [(256, 64), (8, 64), (64, 64), *mlp]
+    assert attention == [(128, 64), (64, 64), *mlp]
 
 
 def test_layer_kind_rejects_an_out_of_range_index():
@@ -166,6 +180,25 @@ def test_a_microbatch_with_no_sequence_is_rejected():
         ops.attention_queries(3, (), "forward")
     with pytest.raises(ValueError, match="at least one sequence"):
         ops.gdn_queries(0, ())
+
+
+@pytest.mark.parametrize("interval", [None, 0, 1])
+def test_a_hybrid_model_needs_a_full_attention_interval_above_one(interval):
+    extra = {key: value for key, value in _HYBRID.extra.items() if key != "full_attention_interval"}
+    if interval is not None:
+        extra["full_attention_interval"] = interval
+    model = ModelDescriptor(
+        name="no-interval",
+        architecture=_HYBRID.architecture,
+        num_layers=_HYBRID.num_layers,
+        hidden_size=_HYBRID.hidden_size,
+        num_attention_heads=_HYBRID.num_attention_heads,
+        num_query_groups=_HYBRID.num_query_groups,
+        parameter_count=_HYBRID.parameter_count,
+        extra=extra,
+    )
+    with pytest.raises(ProfileValidationError, match="full_attention_interval"):
+        FsdpTrainingOps(model)
 
 
 def test_the_parameter_split_needs_a_parameter_count():
