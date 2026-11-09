@@ -82,6 +82,15 @@ class VLLMSweepConfig:
     output_dir: Path
     experiment_name: str
     serve_args: dict[str, Any] = field(default_factory=dict)
+    async_scheduling: bool = True
+    """Whether the profiled server runs vLLM's asynchronous scheduler.
+
+    Defaults to True because that is vLLM's own default and what a deployment runs, and
+    the elapsed time an iteration reports is the cadence the simulator models. Setting it
+    False makes each logged elapsed time describe only that step's own forward pass, which
+    is cleaner for per-shape attribution, but it charges every step the CPU scheduling gap
+    a real deployment hides: measured on Qwen3.5-4B TP=2, decode costs 4.82 ms/step with it
+    off against 3.38 ms with it on, at the same batch and depth."""
     serve_parameters: tuple[dict[str, Any], ...] = ({},)
     bench_args: dict[str, Any] = field(default_factory=dict)
     phase_parameters: dict[str, tuple[dict[str, Any], ...]] = field(default_factory=dict)
@@ -129,9 +138,8 @@ class VLLMSweepConfig:
             for key in self.serve_args
         ):
             raise ProfileValidationError(
-                "serve.args must not set async scheduling. Timing collection "
-                "always disables it so each iteration's elapsed time measures "
-                "its own forward pass."
+                "serve.args must not set async scheduling. It is `serve.async_scheduling`, "
+                "so there is one place that decides how the profiled server runs."
             )
         if not self.phase_parameters:
             raise ProfileValidationError("At least one vLLM phase must be configured.")
@@ -167,6 +175,7 @@ class VLLMSweepConfig:
             output_dir=output_dir,
             experiment_name=str(value.get("experiment_name", "vllm")),
             serve_args=dict(serve.get("args", {})),
+            async_scheduling=bool(serve.get("async_scheduling", True)),
             serve_parameters=tuple(_normalized_parameters(_expand_grid(serve))),
             bench_args=dict(bench.get("args", {})),
             phase_parameters=phases,

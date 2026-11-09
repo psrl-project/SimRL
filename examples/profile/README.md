@@ -32,10 +32,13 @@ equal-length formulas (`sum_l2` from as-equal-as-possible packing of `T` tokens 
 remain in the untouched benchmark JSON for diagnostics but are not clustered into
 synthetic GPU steps.
 
-Servers always run with `--no-async-scheduling`. Async scheduling overlaps a step with
-its neighbours, so an iteration's elapsed time stops measuring its own forward pass: a
-65k-token prefill can report microseconds while its cost lands on a later step. Steps
-that still report an impossibly short elapsed time are dropped at collection.
+Servers run with vLLM's own scheduler mode by default (`serve.async_scheduling: true`),
+because that is what a deployment runs and the elapsed time an iteration reports is then the
+cadence a simulator models. Turning it off with `serve.async_scheduling: false` makes each
+step's elapsed time describe only its own forward pass, at the cost of charging the CPU
+scheduling gap a deployment hides; the two modes differ by ~40% per decode step on
+Qwen3.5-4B. A step whose elapsed time is implausibly short is dropped at collection in
+either mode.
 
 Collection also truncates a run at its first preemption. Once the KV cache fills, vLLM
 evicts requests and later re-prefills each one's prompt *plus* the tokens it already

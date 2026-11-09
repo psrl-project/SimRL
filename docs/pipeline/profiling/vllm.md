@@ -149,13 +149,20 @@ The runner forces `PYTHONUNBUFFERED=1` and overrides a `VLLM_LOGGING_LEVEL` that
 iteration logs (such as `WARN`) back to `INFO`, because vLLM only emits `Iteration(...)` lines at
 `INFO`.
 
-## Async scheduling is disabled
+## Scheduler mode follows the deployment
 
-Every server runs with `--no-async-scheduling` and `--enable-logging-iteration-details`. Async
-scheduling overlaps a step's execution with its neighbours' scheduling, so the logged elapsed
-time stops measuring that step's own forward pass: a large prefill can report almost nothing
-while its cost is absorbed into a later step. Collection also guards against any step that still
-looks impossible, as described next.
+`serve.async_scheduling` (default `true`) selects the scheduler the profiled server runs, and
+every server also runs with `--enable-logging-iteration-details`. The default matches vLLM's own
+default and what a deployment runs, because the elapsed time an iteration reports is then the
+cadence the simulator models. Turning it off (`serve.async_scheduling: false`) makes each logged
+elapsed time describe only that step's own forward pass, which is cleaner for per-shape
+attribution, but it charges every step a CPU scheduling gap a real deployment hides: measured on
+Qwen3.5-4B at TP=2, batch 8 and the same depth, decode costs 4.82 ms/step with it off against
+3.38 ms with it on. A sweep collected in one mode and a deployment run in the other disagree by
+that factor, which is large enough to swamp every other term in a fitted model.
+
+Under async scheduling a step can still report an implausibly short elapsed time while its cost
+lands on a later step. Collection drops those steps, as described next.
 
 ## Which iterations collection trusts
 

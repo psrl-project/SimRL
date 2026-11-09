@@ -109,11 +109,12 @@ def _prepare_vllm_sweep(
     serve_args = {
         **config.serve_args,
         "enable-logging-iteration-details": True,
-        # Async scheduling overlaps a step with its neighbours, so the iteration
-        # log's elapsed time stops describing that step's own forward pass: a
-        # 65k-token prefill can report microseconds while its cost lands on a
-        # later step. Timing collection needs one measurement per step.
-        "no-async-scheduling": True,
+        # The scheduler mode is the deployment's, not a measurement convenience: async
+        # scheduling is what vLLM runs by default, and the elapsed time an iteration
+        # reports is then the cadence the simulator models. Turning it off makes each
+        # step's own forward pass cleaner to attribute but charges every step a CPU
+        # scheduling gap the deployment hides.
+        ("async-scheduling" if config.async_scheduling else "no-async-scheduling"): True,
     }
     if port is not None:
         serve_args = _mapping_with_override(serve_args, "port", port)
