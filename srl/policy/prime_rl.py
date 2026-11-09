@@ -35,17 +35,17 @@ class PrimeRLPolicy(StalenessPolicy):
     same escape hatch `ConcurrencyConfig` itself documents.
 
     `_ship_index` is this policy's own analog of real prime-rl's
-    `progress.step - 1`: the count of batch windows that have finished
-    collecting `batch_size` completed groups and shipped, advanced in
-    `on_group_complete` the instant a group lands in whichever window is
-    currently collecting, independent of whether training has consumed any
-    earlier shipped window. `admit_quota` gates on this counter's lead over
-    `train_version`, not on whether the single most recent cohort finished
-    training, so multiple cohorts generate concurrently: one admitted
-    window can still be generating while an earlier one has already shipped
-    and is waiting in `ready_groups`, exactly the overlap real prime-rl's
-    `update_dispatch_gate` (`lead = (progress.step - 1) - policy.version`)
-    allows.
+    `progress.step - 1`: the count of batches actually shipped to training,
+    advanced in `take_batch` only when a batch is cut -- the same point real
+    prime-rl increments `progress.step` in `finalize_train_batch`, after
+    `TrainSink.take_batch()` has swept staleness and assembled the batch.
+    A group completing does not advance it, and neither does a group L3
+    later drops: completed-but-unshipped groups sit in the ready pool
+    exactly as traces sit in real prime-rl's `pending_batch` until a batch
+    is cut. `admit_quota` gates on this counter's lead over `train_version`,
+    matching real prime-rl's `update_dispatch_gate`
+    (`lead = (progress.step - 1) - policy.version`): waiting work does not
+    close the gate, only work actually shipped does.
 
     `max_inflight` bounds concurrent generation, not buffer residency: a
     slot frees the moment a task finishes generating, whatever its eventual
@@ -65,9 +65,9 @@ class PrimeRLPolicy(StalenessPolicy):
 
     `action` defaults to `"replace"`, not `"drop"`: the ready-pool sweep
     (`VersionWindow(refill=True)`) already backfills every group it expires,
-    and the runtime cancel matches it, so a wider `target_lag` that produces
-    more cancelled stragglers does not permanently shrink the dataset pool
-    relative to the sweep's own replacement behavior.
+    and the runtime cancel matches it, so a cancelled straggler is replaced
+    rather than permanently shrinking the dataset pool relative to the
+    sweep's own behavior.
     """
 
     name = "prime_rl"
@@ -99,7 +99,6 @@ class PrimeRLPolicy(StalenessPolicy):
         self._window = VersionWindow(threshold=max_off_policy_steps, refill=True)
 
         self._ship_index = 0
-        self._window_fill = 0
         self._inflight_groups = 0
         self._ramp_cap = float(min_inflight)
         self.gc_dropped = 0
@@ -130,14 +129,9 @@ class PrimeRLPolicy(StalenessPolicy):
             # completing unit counted.
             fraction = 1 / (self._inflight_groups + 1)
             self._ramp_cap = min(self.max_inflight, self._ramp_cap * TURNOVER_GROWTH_MAX**fraction)
-        # The completing group joins whichever window is currently
-        # collecting, not a window fixed at its own dispatch time. A full
-        # window ships immediately, advancing the counter `admit_quota` and
-        # the L2/L3 staleness floor both read.
-        self._window_fill += 1
-        if self._window_fill >= st.batch_size:
-            self._ship_index += 1
-            self._window_fill = 0
+        # A completion frees its generation slot but does not ship anything:
+        # real prime-rl's `progress.step` advances only when `take_batch`
+        # cuts a batch for the trainer, not when an episode lands.
         return CompleteAction.KEEP
 
     def peek_batch(self, st: SimState) -> list[Request] | None:
@@ -147,7 +141,15 @@ class PrimeRLPolicy(StalenessPolicy):
         # No `_inflight_groups` decrement here: every batch member already
         # freed its slot at its own `on_group_complete`, well before this
         # consumption.
-        return self.peek_batch(st)
+        batch = self.peek_batch(st)
+        if batch is not None:
+            # Only a shipped batch advances the counter `admit_quota`, L2 and
+            # L3 all read. Real prime-rl increments `progress.step` in
+            # `finalize_train_batch`, after `_drop_stale` and `process_batch`
+            # have cut this batch; a dropped or merely completed group never
+            # moves it.
+            self._ship_index += 1
+        return batch
 
     def on_publish(self, new_version: int, st: SimState) -> list[Cancel]:
         # L2 only: cancel still-generating groups too far behind the live

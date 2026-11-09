@@ -7,6 +7,7 @@ import pytest
 from srl.component.rollout.engine import Request
 from srl.cost.rollout import UnifiedRoofline
 from srl.cost.training import FixedTrainingLatency, FixedTrainingMemory, TrainingCostModel
+from srl.policy.areal import ArealPolicy
 from srl.policy.base import Cancel, CancelAction, CompleteAction, PolicyContext, SimState, StalenessPolicy
 from srl.policy.dressage import DressagePolicy
 from srl.policy.ledger import GroupView
@@ -15,6 +16,7 @@ from srl.policy.openrlhf import OpenRLHFPolicy
 from srl.policy.prime_rl import PrimeRLPolicy
 from srl.policy.rules import FIFO, WarnOnly
 from srl.policy.skyrl import SkyRLPolicy
+from srl.policy.stacked import StackedPolicy
 from srl.policy.trl import TRLPolicy
 from srl.policy.verl_v1 import VerlV1Policy
 from srl.simulator import SimConfig, Simulator
@@ -1110,30 +1112,37 @@ class TestTRLAdmissionFreesOnCompletion:
 
 
 def _advance_ship_index(policy: PrimeRLPolicy, batch_size: int, windows: int) -> None:
-    """Admit and complete filler groups until `_ship_index` advances by `windows`.
+    """Cut `windows` batches through the public `take_batch` path.
 
-    Drives the counter through the public `on_admit`/`on_group_complete` hooks
-    rather than poking it directly, the same way a real cohort of fast
-    completions would advance real prime-rl's `progress.step`.
+    `_ship_index` is this preset's analog of real prime-rl's `progress.step`,
+    which increments in `finalize_train_batch` when a batch is shipped, never
+    when an episode merely completes. Driving it here the same way keeps the
+    tests honest about which event advances the counter.
     """
-    st = SimState(batch_size=batch_size, group_size=1, train_version=0)
-    for offset in range(windows * batch_size):
-        group = _req_group(90000 + offset)
-        policy.on_admit(group, st)
-        policy.on_group_complete(group, st)
+    for window in range(windows):
+        base = 90000 + window * batch_size
+        groups = [_req_group(base + offset) for offset in range(batch_size)]
+        st = SimState(batch_size=batch_size, group_size=1, train_version=0, ready_groups=groups)
+        assert policy.take_batch(st) is not None
 
 
 class TestPrimeRLAdmission:
     def test_ship_lag_gate_closes_once_the_lookahead_is_exhausted(self) -> None:
-        """The gate now keys on `_ship_index`, prime-rl's `progress.step - 1`
-        analog, which only advances once a full window of groups has
-        *completed*, not merely been admitted. A full cohort admitted but
-        still generating must not close the gate on its own."""
+        """The gate keys on `_ship_index`, prime-rl's `progress.step - 1`
+        analog, which only advances when `take_batch` actually ships a batch,
+        not when a cohort is admitted or completes. A full cohort completed
+        but still waiting in the ready pool must not close the gate: real
+        prime-rl's `progress.step` advances in `finalize_train_batch`, after
+        the batch is cut, so unshipped work cannot make the dispatcher pause."""
         policy = PrimeRLPolicy(target_lag=1, max_inflight=100, min_inflight=100)
         st = SimState(batch_size=2, group_size=1, train_version=0)
         for group_id in range(2):
-            policy.on_admit(_req_group(group_id), st)
-        assert policy.admit_quota(st) > 0, "admission alone must not advance the ship index"
+            group = _req_group(group_id)
+            policy.on_admit(group, st)
+            policy.on_group_complete(group, st)
+        assert policy.admit_quota(st) > 0, (
+            "admission and completion must not advance the ship index; only a shipped batch does"
+        )
 
         _advance_ship_index(policy, batch_size=2, windows=1)
         assert policy.admit_quota(st) > 0, "lead(1) is not yet past target_lag(1)"
@@ -1364,13 +1373,42 @@ class _FirstCancelObservingPolicy(PrimeRLPolicy):
 
 
 class TestPrimeRLIntegration:
+    def test_horizon_one_does_not_livelock(self) -> None:
+        """`_ship_index` is `progress.step - 1`: batches actually shipped, not
+        completed windows. Advancing it on completion let L3's floor outrun
+        the data and `admit_quota` close, a lock real prime-rl cannot enter
+        because `progress.step` advances only in `finalize_train_batch`,
+        after `_drop_stale` and `process_batch` have cut the batch."""
+        workload = GroupedWorkload.from_lengths([150], [3000] + [50] * 15)
+        cfg = SimConfig(
+            batch_size=2,
+            n_versions=6,
+            workload=workload,
+            ingress_window_groups=4,
+            staleness_horizon=1,
+        )
+        policy = PrimeRLPolicy(max_off_policy_steps=1, max_inflight=4, min_inflight=4, target_lag=1)
+        sim = Simulator(
+            rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
+            training_cost=TrainingCostModel(FixedTrainingLatency(0.1), FixedTrainingMemory(0)),
+            policy=policy,
+            cfg=cfg,
+        )
+        result = sim.run()
+
+        assert not result.livelocked
+        assert result.versions_done == 6
+        assert all(req.staleness_true() <= 1 for req in result.consumed), (
+            "max_off_policy_steps(1) bounds every trained request's own staleness."
+        )
+
     def test_a_straggler_is_eventually_cancelled_and_training_never_exceeds_the_horizon(self) -> None:
-        """`max_off_policy_steps=0` is no longer a usable configuration under
-        the ship-index model: `min_fresh_version(step, 0) = step - 1` makes
-        the very first ever shipped window already one step stale by the
-        time it is checked, the same conclusion real prime-rl's own formula
-        reaches, so this run uses the smallest horizon that can actually
-        bootstrap (2) instead of the old 0."""
+        """A fast cohort and a slow straggler are dispatched together; the
+        fast cohort keeps shipping batches while the straggler is still
+        generating, so the straggler falls more than `max_off_policy_steps`
+        shipped batches behind and is cancelled. `h=2` leaves it running
+        across at least one publish, making this a genuine staleness cancel
+        rather than the first-publish flush an `h=0` run would produce."""
         workload = GroupedWorkload.from_lengths([150], [3000] + [50] * 15)
         cfg = SimConfig(
             batch_size=2, n_versions=6, workload=workload, ingress_window_groups=4, staleness_horizon=2
@@ -1433,3 +1471,225 @@ class TestPrimeRLIntegration:
             "max_off_policy_steps now that admission no longer serializes to one "
             "dispatched cohort in flight at a time."
         )
+
+
+class TestStackedAdmission:
+    """L1 is AReaL's bucket, so the switchable upper layers must not move it."""
+
+    def test_l1_only_matches_areal_quota(self) -> None:
+        budget = 2
+        stacked = StackedPolicy(budget=budget, l2=False, l3=False)
+        areal = ArealPolicy()
+        stacked_state = SimState(batch_size=4, group_size=1, train_version=0)
+        areal_state = SimState(batch_size=4, group_size=1, train_version=0, max_staleness=budget)
+
+        for group_id in range(5):
+            stacked.on_admit(_req_group(group_id), stacked_state)
+            areal.on_admit(_req_group(group_id), areal_state)
+        stacked.on_group_complete(_req_group(0), stacked_state)
+        areal.on_group_complete(_req_group(0), areal_state)
+
+        assert stacked.admit_quota(stacked_state) == areal.admit_quota(areal_state)
+        assert stacked.admit_quota(stacked_state) == (budget + 1) * 4 - 5
+
+    def test_max_inflight_caps_the_bucket(self) -> None:
+        policy = StackedPolicy(budget=8, l2=False, l3=False, max_inflight=3)
+        st = SimState(batch_size=4, group_size=1, train_version=0)
+        for group_id in range(3):
+            policy.on_admit(_req_group(group_id), st)
+
+        assert policy.admit_quota(st) == 0, "generation concurrency binds before the bucket does."
+
+
+class TestStackedL2:
+    """ROLL's runtime cancel: still-generating groups only, at gap > budget."""
+
+    def test_cancels_a_running_group_one_version_past_the_budget(self) -> None:
+        policy = StackedPolicy(budget=2, l2=True, l3=False)
+        running = _group_view(group_id=1, admit_version=0, status="running")
+        st = SimState(train_version=3, groups=(running,))
+
+        assert policy.on_publish(3, st) == [Cancel(1, CancelAction.REPLACE, reason="l2_cancel")]
+
+    def test_a_running_group_at_the_budget_survives(self) -> None:
+        policy = StackedPolicy(budget=2, l2=True, l3=False)
+        running = _group_view(group_id=1, admit_version=1, status="running")
+        st = SimState(train_version=3, groups=(running,))
+
+        assert policy.on_publish(3, st) == []
+
+    def test_finished_groups_are_left_to_l3(self) -> None:
+        policy = StackedPolicy(budget=2, l2=True, l3=False)
+        done = _group_view(group_id=0, admit_version=0, status="done")
+        st = SimState(train_version=10, groups=(done,))
+
+        assert policy.on_publish(10, st) == [], (
+            "a finished group's generation is already spent; L2 only stops work that is still running."
+        )
+
+    def test_disabled_l2_never_cancels(self) -> None:
+        policy = StackedPolicy(budget=0, l2=False, l3=False)
+        running = _group_view(group_id=0, admit_version=0, status="running")
+        st = SimState(train_version=5, groups=(running,))
+
+        assert policy.on_publish(5, st) == []
+
+
+class TestStackedL3:
+    """verl v1's done-group filter, re-checked before every batch attempt."""
+
+    def test_a_done_group_at_the_budget_survives(self) -> None:
+        policy = StackedPolicy(budget=2, l2=False, l3=True)
+        done = _group_view(group_id=0, admit_version=0, status="done")
+        st = SimState(train_version=2, groups=(done,))
+
+        assert policy.on_batch_attempt(st) == [], "span = 2 - 0 + 1 = 3 is not past threshold 3."
+
+    def test_a_done_group_one_version_past_the_budget_is_evicted(self) -> None:
+        policy = StackedPolicy(budget=2, l2=False, l3=True)
+        done = _group_view(group_id=0, admit_version=0, status="done")
+        st = SimState(train_version=3, groups=(done,))
+
+        assert policy.on_batch_attempt(st) == [Cancel(0, CancelAction.REPLACE)]
+
+    def test_a_running_group_is_immune_even_when_ancient(self) -> None:
+        policy = StackedPolicy(budget=0, l2=False, l3=True)
+        running = _group_view(group_id=0, admit_version=0, status="running")
+        st = SimState(train_version=10, groups=(running,))
+
+        assert policy.on_batch_attempt(st) == []
+
+    def test_disabled_l3_never_evicts(self) -> None:
+        policy = StackedPolicy(budget=0, l2=False, l3=False)
+        done = _group_view(group_id=0, admit_version=0, status="done")
+        st = SimState(train_version=10, groups=(done,))
+
+        assert policy.on_batch_attempt(st) == []
+
+
+class TestStackedQuotaFreesOnCancel:
+    """A cancelled group never reaches consumption, so its slot must return to the bucket."""
+
+    def test_a_done_cancel_returns_an_accepted_slot(self) -> None:
+        policy = StackedPolicy(budget=0, l2=False, l3=True)
+        st = SimState(batch_size=2, group_size=1, train_version=0)
+        for group_id in range(2):
+            policy.on_admit(_req_group(group_id), st)
+            policy.on_group_complete(_req_group(group_id), st)
+        assert policy.admit_quota(st) == 0
+
+        done = _group_view(group_id=0, admit_version=0, status="done")
+        policy.on_discard(_req_group(0), SimState(batch_size=2, group_size=1, train_version=0, groups=(done,)))
+
+        assert policy.accepted == 1
+        assert policy.admit_quota(st) == 1, "the replacement must be admittable without waiting a version."
+
+    def test_a_running_cancel_returns_a_running_slot(self) -> None:
+        policy = StackedPolicy(budget=0, l2=True, l3=False)
+        st = SimState(batch_size=2, group_size=1, train_version=0)
+        policy.on_admit(_req_group(0), st)
+        running = _group_view(group_id=0, admit_version=0, status="running")
+
+        policy.on_discard(_req_group(0), SimState(batch_size=2, group_size=1, train_version=0, groups=(running,)))
+
+        assert policy.running == 0
+        assert policy.accepted == 0
+
+    def test_a_partial_group_frees_running_not_accepted(self) -> None:
+        policy = StackedPolicy(budget=0, l2=True, l3=False)
+        st = SimState(batch_size=2, group_size=1, train_version=0)
+        policy.on_admit(_req_group(0), st)
+        partial = _group_view(group_id=0, admit_version=0, status="partial")
+
+        policy.on_discard(_req_group(0), SimState(batch_size=2, group_size=1, train_version=0, groups=(partial,)))
+
+        assert policy.running == 0 and policy.accepted == 0
+
+    def test_every_member_of_a_group_counts_once(self) -> None:
+        policy = StackedPolicy(budget=0, l2=False, l3=False)
+        st = SimState(batch_size=2, group_size=2, train_version=0)
+        policy.on_admit(_req_group(0), st)
+        policy.on_group_complete(_req_group(0), st)
+        done = _group_view(group_id=0, admit_version=0, status="done")
+        members = [
+            Request(rid=0, prompt_len=1, target_len=1, v_traj=0, group_id=0),
+            Request(rid=1, prompt_len=1, target_len=1, v_traj=0, group_id=0),
+        ]
+
+        policy.on_discard(members, SimState(batch_size=2, group_size=2, train_version=0, groups=(done,)))
+
+        assert policy.accepted == 0, "the widened cancel passes both members; the group must be counted once."
+
+
+def _stacked_sim(
+    budget: int,
+    l2: bool,
+    l3: bool,
+    lengths: list[int],
+    n_versions: int = 8,
+    batch_size: int = 2,
+) -> tuple[Simulator, StackedPolicy]:
+    workload = GroupedWorkload.from_lengths([150], lengths)
+    cfg = SimConfig(
+        batch_size=batch_size,
+        n_versions=n_versions,
+        workload=workload,
+        ingress_window_groups=(2 * budget + 1) * batch_size,
+        staleness_horizon=budget,
+    )
+    policy = StackedPolicy(budget=budget, l2=l2, l3=l3)
+    sim = Simulator(
+        rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
+        training_cost=TrainingCostModel(FixedTrainingLatency(0.1), FixedTrainingMemory(0)),
+        policy=policy,
+        cfg=cfg,
+    )
+    return sim, policy
+
+
+class TestStackedIntegration:
+    def test_l1_only_reproduces_areal(self) -> None:
+        lengths = [3000] + [50] * 31
+        stacked_sim, _ = _stacked_sim(budget=1, l2=False, l3=False, lengths=lengths, n_versions=10)
+        stacked = stacked_sim.run()
+
+        workload = GroupedWorkload.from_lengths([150], lengths)
+        areal_cfg = SimConfig(
+            batch_size=2,
+            n_versions=10,
+            workload=workload,
+            ingress_window_groups=(2 * 1 + 1) * 2,
+            staleness_horizon=1,
+        )
+        areal_sim = Simulator(
+            rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
+            training_cost=TrainingCostModel(FixedTrainingLatency(0.1), FixedTrainingMemory(0)),
+            policy=ArealPolicy(),
+            cfg=areal_cfg,
+        )
+        areal = areal_sim.run()
+
+        assert [req.rid for req in stacked.consumed] == [req.rid for req in areal.consumed]
+        assert stacked.versions_done == areal.versions_done == 10
+
+    def test_l1_l3_evicts_a_done_straggler(self) -> None:
+        lengths = [400] + [50] * 31
+        sim, policy = _stacked_sim(budget=1, l2=False, l3=True, lengths=lengths, n_versions=10)
+        result = sim.run()
+
+        assert not result.livelocked
+        assert result.versions_done == 10
+        assert policy.l3_cancelled > 0
+        assert "l3_stale" in result.staleness_report().wasted_tokens
+        assert result.staleness_report().strict is True
+
+    def test_full_stack_cancels_the_running_straggler(self) -> None:
+        lengths = [800] + [50] * 31
+        sim, policy = _stacked_sim(budget=1, l2=True, l3=True, lengths=lengths, n_versions=10)
+        result = sim.run()
+
+        assert not result.livelocked
+        assert result.versions_done == 10
+        assert policy.l2_cancelled > 0
+        assert "l2_cancel" in result.staleness_report().wasted_tokens
+        assert result.staleness_report().strict is True

@@ -11,6 +11,7 @@ from .psrl import PSRLPolicy
 from .roll import RollPolicy
 from .skyrl import SkyRLPolicy
 from .slime import SlimePolicy
+from .stacked import StackedPolicy
 from .trl import TRLPolicy
 from .verl import VerlPolicy
 from .verl_v1 import VerlV1Policy
@@ -28,4 +29,5 @@ POLICY_REGISTRY: dict[str, type] = {
     "nemo_rl": NeMoRLPolicy,
     "trl": TRLPolicy,
     "prime_rl": PrimeRLPolicy,
+    "stacked": StackedPolicy,
 }

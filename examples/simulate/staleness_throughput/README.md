@@ -55,6 +55,16 @@ staleness spread before concluding anything about a threshold.
 Staleness also cannot exceed the number of versions in the run, so a short
 `N_VERSIONS` reports the run length rather than the mechanism.
 
+## The stacked ablation
+
+`stacked_l1/`, `stacked_l1_l3/` and `stacked_l1_l2_l3/` sweep the same
+`policy.budget` and differ only in two pins. They are not a framework port:
+they compose AReaL's L1 bucket, verl v1's done-group L3 filter, and ROLL's L2
+cancel for still-generating groups, so the three rungs isolate the upper two
+layers on one admission implementation. L2 deliberately leaves finished groups
+to L3, so both layers stay active at the same budget. The `stacked` preset is
+an ablation aid, not a claim that any real system ships this exact stack.
+
 ## slime's two figures
 
 `slime_l1/` sweeps the prompt-group threshold at a fixed flush cadence.
@@ -102,9 +112,9 @@ Not optional panels. Without them the sweep is illegal or inert.
 
 ## Axis floors
 
-Axes that start above 0 at 1 each do so because 0 is rejected, inverted, or
-livelocks. Validated by running the endpoints. Do not change one without
-re-running it.
+Axes that start above 0 at 1 each do so because 0 is rejected, inverted,
+livelocks, or is deliberately out of scope. Validated by running the endpoints.
+Do not change one without re-running it.
 
 | preset | knob | why not the floor below it |
 |---|---|---|
@@ -114,6 +124,7 @@ re-running it.
 | `openrlhf` | `async_queue_size` | asserts `> 0` |
 | `dressage` | `keep_versions` | 0 means the filter is **off**, the loose end rather than a tight one, so this axis starts above it on purpose, not because 1 is broken |
 | `nemo_rl` | `max_staleness_versions` | `windowed`'s admission gate never opens, livelocks |
+| `prime_rl` | `max_off_policy_steps` | 0 is a valid on-policy setting; the grid starts at 1 to match the study's smallest positive budget |
 
 `slime`'s other axis, `flush_cache_interval`, starts at 0. A nonpositive
 interval is the valid "never flush after the first publication" setting, not a
@@ -121,12 +132,13 @@ broken one. `server_concurrency` is pinned rather than swept, because the
 worker's threshold is its product with the prefetch factor and only one of the
 two needs to move.
 
-`prime_rl_lag/grid.sh` (`target_lag`) and `nemo_rl_in_order/grid.sh`
-(`max_lookahead_versions`) also start at 1, by analogy to the same
-admission-gate shape as `verl_v1`'s warmup and `nemo_rl`'s own
-`max_staleness_versions` floor (dispatch index starts equal to train
-version, so a zero window blocks admission from the first tick) -- not
-separately validated by running their own 0 point.
+`nemo_rl_in_order/grid.sh` (`max_lookahead_versions`) also starts at 1, by
+analogy to the same admission-gate shape as `verl_v1`'s warmup and
+`nemo_rl`'s own `max_staleness_versions` floor (dispatch index starts equal to
+train version, so a zero window blocks admission from the first tick) -- not
+separately validated by running its own 0 point. `prime_rl_lag/grid.sh`
+(`target_lag`) starts at 0 because that is the only value that binds the
+dispatch gate; values at or above 1 are non-binding in this simulator.
 
 `verl.staleness_threshold` shares the 0..5 range but is a sample-overage ratio,
 not a version count. Its axis says so, and it is not commensurable with the

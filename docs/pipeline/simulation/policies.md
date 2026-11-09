@@ -183,6 +183,7 @@ Defaults are those of the dataclasses in `srl/config/policies/`. `B` is `job.bat
 | `nemo_rl` | by sampler: window, lookahead, or none | `max_buffered_rollouts + B` | abort | no |
 | `trl` | `max_staleness` (4) | `cap + B`, `cap` = `max_inflight_tasks` or `max(max_staleness, 1) * B` | in place | no |
 | `prime_rl` | `max_off_policy_steps` (8) | `min(max_inflight, max((lag + 1) * B, (steps + 2) * B))` | in place, fixed | no (own `max_inflight`) |
+| `stacked` | `budget` (8) | `(2 * budget + 1) * B` | abort | yes |
 
 Where `rollout.max_inflight` is honoured it caps concurrently generating prompt groups at
 that value. Presets that ignore it have their own caps, listed below.
@@ -388,9 +389,11 @@ groups atomic, so the whole group is dropped.
 `action: replace`.
 
 Admission has two independent gates, neither keyed on the staleness window itself: a
-dispatch-lag check, `_ship_index - train_version <= target_lag` (`_ship_index` advances once
-per `batch_size` groups completed, regardless of whether training has consumed any earlier
-shipped window), and a ramping inflight cap. The cap does not snap to `max_inflight`
+dispatch-lag check, `_ship_index - train_version <= target_lag` (`_ship_index` counts
+batches actually cut and shipped to training, advanced in `take_batch` at the same point
+real prime-rl increments `progress.step` in `finalize_train_batch`; a group completing, or
+being dropped as stale, does not advance it), and a ramping inflight cap. The cap does not
+snap to `max_inflight`
 immediately: it starts at `min_inflight` and grows multiplicatively on every group
 completion, by at most `TURNOVER_GROWTH_MAX = 1.2` per full pool turnover, until it reaches
 the `max_inflight` ceiling -- matching real prime-rl's `ConcurrencyController`, whose
@@ -411,10 +414,20 @@ merge or overlap handling between them:
   immediately before every batch-assembly attempt, over the finished, ready pool.
 
 `action` defaults to `replace`, not `drop`: L3's own sweep already backfills every group it
-expires, and matching the runtime cancel to that means a wider `target_lag`, which produces
-more cancelled stragglers, does not permanently shrink the dataset pool relative to L3's own
+expires, and matching the runtime cancel to that means a cancelled straggler is replaced
+rather than permanently shrinking the dataset pool relative to L3's own
 replacement behaviour. Generation is never interrupted by a publish except for these cancels,
 so the pause mode is always `in_place`. `gc_dropped` counts both sweeps' cancels.
+
+## The stacked ablation preset
+
+`stacked` is not a port of any system. It exists to isolate the upper two control layers
+on one admission implementation: L1 is AReaL's `ProgressQuota` plus `FIFO` selection, L3 is
+verl v1's `OffPolicySpan(threshold=budget + 1, strategy="drop")` at batch assembly, and L2
+cancels still-generating groups whose admission is more than `budget` versions behind at
+each publish. L2 deliberately leaves finished groups to L3, so both layers stay active at
+the same budget. `l2` and `l3` switch the upper layers independently; with both off the
+policy is byte-for-byte AReaL's admission behaviour.
 
 ## Writing a policy
 

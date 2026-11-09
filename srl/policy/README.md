@@ -8,7 +8,7 @@
 | `on_publish` | L2 Rollout 运行时控制 | 训练版本发布时，取消/替换哪些已准入的 group |
 | `peek_batch` / `take_batch` | L3 Training 前过滤 | 组装训练 batch 时选取或丢弃哪些已完成 group |
 
-`POLICY_REGISTRY`（见 [`registry.py`](registry.py)）把 preset 名字映射到这些类：`psrl`、`areal`、`roll`、`slime`、`verl`、`verl_v1`、`skyrl`、`openrlhf`、`dressage`、`nemo_rl`、`trl`、`prime_rl`。每个 preset 在 `srl/config/policies/` 下有对应的 Hydra/dataclass 配置，字段名与真实框架保持一致（没有统一的 `max_staleness`）；下面列的是各 **Policy 类自身构造函数**的参数。
+`POLICY_REGISTRY`（见 [`registry.py`](registry.py)）把 preset 名字映射到这些类：`psrl`、`areal`、`roll`、`slime`、`verl`、`verl_v1`、`skyrl`、`openrlhf`、`dressage`、`nemo_rl`、`trl`、`prime_rl`、`stacked`。每个 preset 在 `srl/config/policies/` 下有对应的 Hydra/dataclass 配置，字段名与真实框架保持一致（没有统一的 `max_staleness`）；下面列的是各 **Policy 类自身构造函数**的参数。
 
 部分策略（`psrl`、`areal`、`roll`）不在构造函数里接收阈值，而是读取 `SimState.max_staleness`——这个字段由 `SimConfig.staleness_horizon` 在每个训练步注入，对应各自 preset 配置里的 `staleness`、`max_head_offpolicyness`、`async_generation_ratio`。下表里这种情况会特别标出。
 
@@ -28,6 +28,7 @@
 | `nemo_rl` | `sampler="in_order"`、`max_staleness_versions=1`、`max_lookahead_versions=1`、`sample_freshest_first=False`、`max_inflight_prompts=32`、`max_buffered_rollouts=64`、`pause_mode` | 取决于 `sampler`：`windowed`/`weight_fifo` 看 **`max_staleness_versions`**，`in_order` 看 **`max_lookahead_versions`**，`ready_first` 完全不限制 staleness |
 | `trl` | `max_staleness=4`、`max_inflight_tasks=-1`（`-1` 表示自动取 `max(max_staleness,1)*batch_size`）、`pause_mode` | **`max_staleness`**，直接比较生成版本与训练版本，是本文定义下最直白的硬上界 |
 | `prime_rl` | `max_off_policy_steps=8`、`max_inflight=1024`、`target_lag=1`、`action="drop"` | **`max_off_policy_steps`**，L2、L3 共用同一个下界；`target_lag` 只影响准入提前量，不影响上界本身 |
+| `stacked` | `budget=8`、`l2=True`、`l3=True`、`pause_mode`、`max_inflight=None` | **`budget`**，同时作为 L1 额度桶宽度、L2 取消下界和 L3 过滤阈值；`l2`/`l3` 只切换上层机制 |
 
 ## 各 Policy 的 L1 / L2 / L3
 
@@ -92,3 +93,10 @@
 - **L1**：固定并发上限 `max_inflight`，外加按 `target_lag` 限制的准入提前量，二者都与 staleness 窗口本身无关。
 - **L2**：`CancelBelowVersion`——权重发布时取消生成版本早于 `max_off_policy_steps` 下界的在途 group。
 - **L3**：`VersionWindow`——同一下界再扫一遍就绪池，两处结果按 group id 去重后合并。
+
+### `stacked`（[`stacked.py`](stacked.py)）
+消融用的拼接 policy，不是对某个真实框架的复现：三层共用一个 `budget`，`l2`/`l3` 两个开关逐级打开。
+- **L1**：`ProgressQuota` + `FIFO`，与 `areal` 逐行等价。
+- **L2**（可选）：`on_publish` 取消版本差超过 `budget` 且仍在生成的 group，动作 `REPLACE`，`reason="l2_cancel"`。已完成的超限 group 不在这里动。
+- **L3**（可选）：`OffPolicySpan(threshold=budget+1, strategy="drop")`——组装 batch 前丢弃版本差超过 `budget` 的已完成 group。
+- 计数在 `on_discard` 里按 group id 去重后统一释放，避免取消路径重复扣减。

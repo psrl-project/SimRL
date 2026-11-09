@@ -10,12 +10,11 @@
 # that binds admission early on -- unlike the earlier bisected pins this
 # preset used before that ramp existed.
 #
-# 0 excluded from the sweep: `min_fresh_version(step, 0) = step - 1` makes
-# the very first ever shipped window already one step stale by the time it
-# is checked, for any max_inflight -- not a usable configuration (see
-# `TestPrimeRLIntegration`'s own docstring), so it consumes zero
-# trajectories and has nothing to plot rather than a degenerate-but-plottable
-# point.
+# 0 is a valid on-policy setting under the corrected ship-index semantics:
+# `_ship_index` advances only when a batch is actually shipped, so the L3
+# floor at `max_off_policy_steps=0` is the current training version and the
+# run completes. This grid starts at 1 to match the study's smallest positive
+# budget; the on-policy extreme is outside its range.
 PRESET=prime_rl
 PRIMARY_KNOB=policy.max_off_policy_steps
 PRIMARY_VALUES=(1 2 3 4 5)

@@ -1,9 +1,10 @@
 # Staleness-throughput sweep results
 
 150 points across 18 presets, one figure per preset (two for `slime`) under
-`<preset>/figures/staleness_throughput.png`, except `prime_rl` and
-`prime_rl_lag`, for which no figure is published. 143 points finished. 7
-livelocked, all in `prime_rl` and `prime_rl_lag` (see "Sweep execution").
+`<preset>/figures/staleness_throughput.png`. All 150 points finished; no point
+livelocked. The two `prime_rl` presets were re-run from `bb1cd77` plus the
+`_ship_index` fix described under "Sweep execution"; every other point is from
+the original `bb1cd77` sweep.
 Design: `/apdcephfs_zwfy/share_303760348/lhy/SimRL/docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md`.
 
 Every batch-dependent grid pin is expressed as a formula of `BATCH_SIZE`,
@@ -47,24 +48,21 @@ rather than the mechanism.
 
 `REUSE=false bash examples/simulate/staleness_throughput/run_all.sh`, run from
 a worktree pinned at `bb1cd77` after sourcing `blog_part2.env`, swept all 18
-presets. `run_all.sh` reported 17 `ok` and `prime_rl FAILED`. That summary
-understates the problem, because `sweep.sh` does not treat a livelocked point
-as a failure:
-
-- `prime_rl` (sweeps `max_off_policy_steps`): points 1 and 2 livelocked,
-  after 2 versions / 256 trajectories and 7 versions / 896 trajectories. Points
-  3-5 finished all 10 versions with 1280. The consumption-set gate refused the
-  preset (`Points consumed different trajectory counts: 1: 256, 2: 896, 3: 1280, 4: 1280, 5: 1280`),
-  so no figure was drawn and none is published for this preset.
-- `prime_rl_lag` (sweeps `target_lag`, pins `max_off_policy_steps=1`): all five
-  points livelocked at 2 of 10 versions and 256 of 1280 trajectories.
-  `run_all.sh` called it `ok`: the preset's own consumption gate compares points
-  against each other, and these five are uniformly short, so it did not catch
-  the livelock. No figure is published for this axis. The figure committed in
-  `aacf003` charted rates over runs that stopped early and has been removed.
-  Producing a sound one needs a working configuration, which is a separate
-  investigation. Point 1 is the same configuration as `prime_rl` point 1 and is
-  byte-identical to it.
+presets. That sweep reported 17 `ok` and `prime_rl FAILED`: `prime_rl` points
+1 and 2 livelocked after 2 versions / 256 trajectories and 7 versions / 896
+trajectories, and `prime_rl_lag` visibly stopped early at 2 versions even
+though its own uniform-consumption gate called it `ok`. Both runs exposed a
+SimRL implementation bug, not a prime-rl property. `_ship_index` advanced when
+a batch of groups completed, rather than when a batch was actually shipped to
+training, so the L3 floor could outrun the available data and admission would
+close. Real prime-rl advances `progress.step` only in
+`finalize_train_batch()`, after the batch has been shipped. The policy now
+advances the counter in `take_batch`; both presets were re-run from `bb1cd77`
+plus that one fix. All ten points finish 10 versions and 1280 trajectories.
+`prime_rl_lag` now sweeps `target_lag` 0-4: `target_lag >= 1` leaves the
+dispatch gate non-binding, so the axis checks the saturation at the top rather
+than five identical points. Point 1 is the same configuration as `prime_rl`
+point 1 and matches it.
 
 Every other point finished. Every point in those presets consumed exactly 1280
 trajectories (`BATCH_SIZE * GROUP_SIZE * N_VERSIONS = 16*8*10`), except
@@ -209,16 +207,16 @@ trl                 2           7152   2077    2    22.6  S0:0.8M S1:4.6M S2:6.1
 trl                 3           7136   2052    3    19.9  S0:0.8M S1:2.4M S2:5.4M S3:3.2M
 trl                 4           7019   2036    4    17.1  S0:0.7M S1:1.5M S2:3.4M S3:4.4M S4:1.8M
 trl                 5           7010   2023    5    14.4  S0:0.7M S1:1.1M S2:1.9M S3:2.7M S4:4.1M S5:1.5M
-prime_rl            3           7588   1808    2    10.1  S0:2.3M S1:6.1M S2:3.9M
+prime_rl            1           8498   2056    1    33.9  S0:2.7M S1:8.8M
+prime_rl            2           7544   1864    2    12.5  S0:2.3M S1:6.1M S2:3.9M
+prime_rl            3           7348   1795    3     1.4  S0:2.3M S1:5.7M S2:3.8M S3:1.2M
 prime_rl            4           7348   1769    3     0.0  S0:2.3M S1:5.7M S2:3.8M S3:1.2M
 prime_rl            5           7348   1769    3     0.0  S0:2.3M S1:5.7M S2:3.8M S3:1.2M
-prime_rl            1           3662           0          LIVELOCKED after 256 trajectories; excluded
-prime_rl            2           7742           1          LIVELOCKED after 896 trajectories; excluded
-prime_rl_lag        1           3662   1693    0    58.5  S0:2.6M  [LIVELOCKED]
-prime_rl_lag        2           4638   1749    0    68.3  S0:2.6M  [LIVELOCKED]
-prime_rl_lag        3           5150   1861    0    73.2  S0:2.6M  [LIVELOCKED]
-prime_rl_lag        4           6082   1853    0    77.2  S0:2.6M  [LIVELOCKED]
-prime_rl_lag        5           6887   1884    0    80.2  S0:2.6M  [LIVELOCKED]
+prime_rl_lag        0           7840   2081    1    31.2  S0:3.7M S1:7.5M
+prime_rl_lag        1           8498   2056    1    33.9  S0:2.7M S1:8.8M
+prime_rl_lag        2           8498   2056    1    33.9  S0:2.7M S1:8.8M
+prime_rl_lag        3           8467   2089    1    35.5  S0:2.8M S1:8.6M
+prime_rl_lag        4           8467   2089    1    35.5  S0:2.8M S1:8.6M
 ```
 
 ## Per-preset findings
@@ -357,25 +355,26 @@ synchronous floor the other presets share, because `trl` discards even at its
 tightest setting rather than simply declining to admit ahead). From knob 1 waste
 falls (non-increasing) from 22.6% to 14.4%, with span 6695s at knob 1 and 7010-7152s for 2-5.
 
-**prime_rl.** Not flat in this regime. `max_off_policy_steps` 1 and 2 livelock
-(256 and 896 trajectories consumed; 360 and 488 requests dropped as stale), so
-there is no valid measurement there. Knob 3-5 each complete 1280 trajectories
-over 10 versions and reach achieved staleness 2, 3 and 3: knob 3 gives span
-7588s, `maxS=2`, 10.1% waste (S0:2.3M S1:6.1M S2:3.9M). Knob 4 and 5 are
-byte-identical (span 7348s, `maxS=3`, 0.0% waste). So at this batch size and cap the swept
-bound does bind and discard: staleness develops at the default `target_lag`.
-The tight end of the knob does not run slowly, it does not terminate. Because
-the gate refused the preset, no figure was drawn.
+**prime_rl.** All five points finish 10 versions and 1280 trajectories.
+`max_off_policy_steps` 1 and 2 achieve `maxS` 1 and 2: span 8498s and 7544s,
+waste 33.9% and 12.5%. Knobs 3-5 all reach `maxS=3`; knob 3 still discards
+1.4% (all L3), while knobs 4 and 5 report identical numbers (span 7348s, 0.0%
+waste). Effective throughput rises from 1358 to 1632 to 1769 tokens/s and
+saturates at knob 3. The achieved bound follows the knob at the tight end and
+stops at 3 because this workload has no older data to offer. The original
+`bb1cd77` run livelocked at knobs 1 and 2; that was the ship-index bug
+described under "Sweep execution", not a property of prime-rl.
 
-**prime_rl_lag.** All five `target_lag` values (1-5, with `max_off_policy_steps`
-pinned at 1) livelock at 2 of 10 versions and 256 of 1280 consumed
-trajectories, with 360, 512, 664, 816 and 968 requests dropped. No figure is
-published for this axis. The preset's own consumption gate did not catch it,
-because the gate compares points against each other and these five are
-uniformly short, which is the one case that comparison cannot detect. The table
-rows are partial runs: `maxS=0` and waste of 58.5%-80.2% describe the stalled
-prefix, not a steady state, and the span column is the time to stall. Nothing
-about `target_lag` as a staleness knob can be concluded from this sweep.
+**prime_rl_lag.** With `max_off_policy_steps` pinned at 1, all five
+`target_lag` values (0-4) finish 10 versions, 1280 trajectories, `maxS=1`.
+At `target_lag=0` the dispatcher closes for the duration of each training
+step: span 7840s, 31.2% waste. Values 1 and 2 report identical numbers (span
+8498s, 33.9% waste); 3 and 4 report identical numbers to each other (span
+8467s, 35.5%). The dispatch gate itself is non-binding for `target_lag >= 1`
+because at most one training step is in flight; the small difference at 3-4
+comes from the preset's derived staging window (`ingress_window_groups` grows
+with `target_lag`), not from the staleness bound. `target_lag` therefore does
+not move the achieved upper bound in this regime.
 
 ## The cap marker, checked against this run
 
@@ -387,8 +386,9 @@ run's data it fires at: all 5 of `areal`'s and 5 of `skyrl`'s nonzero points
 `dressage`'s 5 (`keep_versions` 1 and 2), and 15 of `verl_v1_wait`'s 25 (every
 point with `threshold <= warmup`, by design of the wait strategy). It does not
 fire for `psrl`, `roll`, `trl`, `nemo_rl`, `nemo_rl_in_order`,
-`nemo_rl_weight_fifo`, `prime_rl` (completed points) or `verl_v1`'s drop grid,
+`nemo_rl_weight_fifo`, `prime_rl` or `verl_v1`'s drop grid,
 which holds its bound at all 25 points. It cannot fire for `verl`, `slime` or
 `openrlhf`, whose axes carry no ceiling because they limit outstanding work,
 KV lifetime or sample overage rather than a trajectory's age.
-`prime_rl_lag` shows no exceedance only because its runs stalled at `maxS=0`.
+`prime_rl_lag` reaches `maxS=1` at every point, within the pinned
+`max_off_policy_steps=1`, so it does not exceed its cap either.

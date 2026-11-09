@@ -13,6 +13,7 @@ from .psrl import PsrlPolicyConfig
 from .roll import RollPolicyConfig
 from .skyrl import SkyRLPolicyConfig
 from .slime import SlimePolicyConfig
+from .stacked import StackedPolicyConfig
 from .trl import TRLPolicyConfig
 from .verl import VerlPolicyConfig
 from .verl_v1 import VerlV1PolicyConfig
@@ -30,6 +31,7 @@ PRESETS: dict[str, type] = {
     "nemo_rl": NeMoRLPolicyConfig,
     "trl": TRLPolicyConfig,
     "prime_rl": PrimeRLPolicyConfig,
+    "stacked": StackedPolicyConfig,
 }
 
 
@@ -58,6 +60,7 @@ __all__ = [
     "RollPolicyConfig",
     "SkyRLPolicyConfig",
     "SlimePolicyConfig",
+    "StackedPolicyConfig",
     "TRLPolicyConfig",
     "VerlPolicyConfig",
     "VerlV1PolicyConfig",
