@@ -16,6 +16,7 @@ from srl.cost.training.base import TrainingParallelism, TrainingWorkload
 from srl.cost.training.fsdp_ops import FsdpTrainingOps
 from srl.cost.training.graph.builders.fsdp import FsdpGraphBuilder
 from srl.cost.training.graph.evaluator import GraphEvaluator
+from srl.cost.training.graph.model import TrainingGraphLatencyModel
 from srl.cost.training.graph.nodes import Phase, Stream
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
@@ -535,3 +536,41 @@ def test_thd_needs_per_sequence_lengths():
         _builder(packing="thd").build_microbatches((stats,), _PARALLELISM)
     graph = _builder(packing="bshd").build_microbatches((stats,), _PARALLELISM)
     assert next(node for node in graph.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
+
+
+_SMOKE_WORKLOAD = TrainingWorkload(
+    sequence_lengths=(128,), micro_batch_size=1, schedule="fsdp", recompute="full"
+)
+_SMOKE_PARALLELISM = TrainingParallelism(dp=1)
+
+
+def _latency_model() -> TrainingGraphLatencyModel:
+    return TrainingGraphLatencyModel(
+        FsdpGraphBuilder(_OPS, world_size=1),
+        GraphEvaluator.from_database(_StubDatabase()),
+    )
+
+
+def test_the_graph_latency_model_predicts_a_positive_step_time():
+    model = _latency_model()
+    result = model.predict_with_result(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM)
+    assert model.predict(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM) > 0.0
+    assert result.total_s == model.predict(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM)
+    assert result.raw_sum_s >= result.total_s
+
+
+def test_the_graph_latency_model_decomposes_into_the_fsdp_families():
+    model = _latency_model()
+    decomposition = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM)
+    result = model.predict_with_result(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM)
+    assert decomposition == result.attribution
+    assert {
+        "gemm_fwd", "gemm_bwd", "attn_fwd", "attn_bwd", "ag_param", "rs_grad", "optimizer",
+    } <= decomposition.keys()
+
+
+@pytest.mark.parametrize("field", ["tp", "pp", "cp"])
+def test_the_graph_latency_model_rejects_model_parallel_meshes(field):
+    parallelism = TrainingParallelism(dp=1, **{field: 2})
+    with pytest.raises(ValueError, match=field):
+        _latency_model().predict(_SMOKE_WORKLOAD, parallelism)
