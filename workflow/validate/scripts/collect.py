@@ -22,7 +22,7 @@ def concurrency(sim, n_instances: int) -> tuple[float, int]:
         tuple[float, int]: Mean of the per-instance averages, and the fleet peak.
     """
     spans: dict[int, list[tuple[float, float]]] = {}
-    for req in sim.consumed:
+    for req in sim.inv.consumed:
         if req.complete_time is None:
             continue
         spans.setdefault(req.instance_id, []).append((req.admit_time, req.complete_time))
@@ -50,6 +50,25 @@ def concurrency(sim, n_instances: int) -> tuple[float, int]:
     return statistics.mean(means), peak
 
 
+def logging_state(sim) -> dict[str, bool]:
+    """
+    Return how a finished run logged, in the terms that decide which engine path it took.
+
+    Args:
+        sim: A finished `Simulator`.
+
+    Returns:
+        dict[str, bool]: Whether telemetry was on, whether per-resident detail was written, and
+            whether the rollout engine batched iterations because no per-event stream was written.
+    """
+    telemetry = sim.telemetry
+    return {
+        "enabled": telemetry.enabled,
+        "instance_detail": telemetry.instance_detail,
+        "suppressed": any(telemetry.instance_stream_suppressed(inst.instance_id) for inst in sim.instances),
+    }
+
+
 def measure(sim, result, n_instances: int) -> dict[str, Any]:
     """
     Measure one finished run into a gate-ready record.
@@ -62,8 +81,8 @@ def measure(sim, result, n_instances: int) -> dict[str, Any]:
     Returns:
         dict: Span, consumed counts, tokens per group, concurrency, preemptions, and outcome flags.
     """
-    tokens = sum(req.generated for req in sim.consumed)
-    groups = len({req.group_id for req in sim.consumed})
+    tokens = sum(req.generated for req in sim.inv.consumed)
+    groups = len({req.group_id for req in sim.inv.consumed})
     mean_conc, peak_conc = concurrency(sim, n_instances)
     return {
         "span": result.sim_time,
@@ -72,10 +91,11 @@ def measure(sim, result, n_instances: int) -> dict[str, Any]:
         "tokens_per_group": tokens / groups if groups else float("nan"),
         "mean_concurrency": mean_conc,
         "peak_concurrency": peak_conc,
-        "preemptions": sum(req.num_preemptions for req in sim.consumed),
+        "preemptions": sum(req.num_preemptions for req in sim.inv.consumed),
         "versions_done": result.versions_done,
         "livelocked": result.livelocked,
         "dropped": len(result.dropped),
+        "logging": logging_state(sim),
     }
 
 

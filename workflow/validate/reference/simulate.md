@@ -93,8 +93,6 @@ process per point.
 
 ## Known gaps
 
-- Qwen3-8B TP4 and TP8 kernel trees carry collective tables only and are marked superseded. GEMM
-  and attention lookups need their own sweep at that TP.
 - The 14B tables exist but the checkpoint directory does not. Only the 8B and 35B MoE checkpoints
   are on disk.
 - Qwen3.5-35B-A3B has two KV heads, so TP4 is impossible, and its TP2 tree has no collective

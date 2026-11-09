@@ -104,14 +104,14 @@ def _mechanism_rows(sim, is_long: dict[int, bool]) -> list[dict]:
     window the way a raw admission count in `[start, end]` would be.
     """
     spans_by_instance: dict[int, list[tuple[float, float]]] = defaultdict(list)
-    for req in sim.consumed:
+    for req in sim.inv.consumed:
         if req.complete_time is None:
             continue
         spans_by_instance[req.instance_id].append((req.admit_time, req.complete_time))
 
     long_members: dict[int, list[tuple[float, float, int, int]]] = defaultdict(list)
     short_first_admit: dict[int, tuple[float, int]] = {}
-    for req in sim.consumed:
+    for req in sim.inv.consumed:
         if req.complete_time is None:
             continue
         if is_long.get(req.source_group_id, False):
@@ -162,7 +162,7 @@ def _mechanism_rows(sim, is_long: dict[int, bool]) -> list[dict]:
 def _buffer_is_long(sim, is_long: dict[int, bool]) -> dict[int, bool]:
     """Which training buffer (= consume_version) ever consumed a long-tail group."""
     by_version: dict[int, set[int]] = defaultdict(set)
-    for req in sim.consumed:
+    for req in sim.inv.consumed:
         if req.consume_version is None:
             continue
         by_version[req.consume_version].add(req.source_group_id)

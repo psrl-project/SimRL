@@ -165,7 +165,7 @@ def main() -> None:
         result = sim.run()
         rows = sim.router.strategy.rows
         (OUT_DIR / f"{name}.json").write_text(json.dumps(rows))
-        print(f"{name}: span={result.sim_time:.0f} groups={len({r.group_id for r in sim.consumed})}")
+        print(f"{name}: span={result.sim_time:.0f} groups={len({r.group_id for r in sim.inv.consumed})}")
         _summarise(name, rows)
 
 

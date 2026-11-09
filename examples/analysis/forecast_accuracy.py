@@ -423,11 +423,11 @@ class MediumRunResult:
 
 def _total_preemptions(sim: Simulator) -> int:
     """Sum `num_preemptions` over every request the simulator currently knows about."""
-    total = sum(r.num_preemptions for r in sim.consumed)
-    total += sum(r.num_preemptions for r in sim.inflight)
-    for group in sim.pending.values():
+    total = sum(r.num_preemptions for r in sim.inv.consumed)
+    total += sum(r.num_preemptions for r in sim.inv.inflight)
+    for group in sim.inv.pending.values():
         total += sum(r.num_preemptions for r in group)
-    for group in sim._staged_groups.values():
+    for group in sim.inv.staged.values():
         total += sum(r.num_preemptions for r in group)
     return total
 

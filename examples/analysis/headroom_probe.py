@@ -167,7 +167,7 @@ def _concurrency(sim, point: Point) -> tuple[float, int]:
     over the merged admit/complete events gives the concurrency curve without needing telemetry.
     """
     spans: dict[int, list[tuple[float, float]]] = {}
-    for req in sim.consumed:
+    for req in sim.inv.consumed:
         if req.complete_time is None:
             continue
         spans.setdefault(req.instance_id, []).append((req.admit_time, req.complete_time))
@@ -202,8 +202,8 @@ def run_arm(fa, point: Point, cost_model, mdt, *, arm: str, strategy: str, strat
     regime = _regime(fa, point, strategy=strategy, strategy_args=strategy_args, cap=cap)
     sim = fa._build_medium(regime, cost_model, mdt)
     result = sim.run()
-    tokens = sum(req.generated for req in sim.consumed)
-    groups = len({req.group_id for req in sim.consumed})
+    tokens = sum(req.generated for req in sim.inv.consumed)
+    groups = len({req.group_id for req in sim.inv.consumed})
     mean_conc, peak_conc = _concurrency(sim, point)
     return ArmResult(
         arm=arm,
@@ -216,7 +216,7 @@ def run_arm(fa, point: Point, cost_model, mdt, *, arm: str, strategy: str, strat
         tokens_per_group=tokens / groups if groups else float("nan"),
         mean_concurrency=mean_conc,
         peak_concurrency=peak_conc,
-        preemptions=sum(req.num_preemptions for req in sim.consumed),
+        preemptions=sum(req.num_preemptions for req in sim.inv.consumed),
     )
 
 
