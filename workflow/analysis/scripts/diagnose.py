@@ -8,86 +8,87 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from srl.diagnosis.bounds import span_solo_all, span_tail_only
-from srl.diagnosis.critical_path import decompose, steps
 from srl.diagnosis.fleet import idle_windows, instance_imbalance
-from srl.diagnosis.pricer import SoloPricer
-from srl.diagnosis.timeline import request_phases
+from srl.diagnosis.readers import DEFAULT_READERS, ReaderContext, build_context, run_readers
 from srl.telemetry.store import JsonlStore
 from srl.visualizer.diagnosis import DiagnosisPlotter
 
 
-def _tp_by_instance(sim) -> dict[int, int]:
-    return {inst.instance_id: inst.tp for inst in sim.instances}
-
-
-def build(sim, trace_dir: Path) -> dict[str, Any]:
+def context(sim, trace_dir: Path) -> ReaderContext:
     """
-    Compute the whole diagnosis for one replayed run.
+    Reconstruct a replayed run once, for every reader to read.
 
     Args:
         sim: The finished `Simulator`, still holding its cost models.
         trace_dir (Path): Directory holding the replay's telemetry streams.
 
     Returns:
-        dict: Checks, per-step attribution, bounds, fleet state, and the
-            aggregate idle breakdown.
+        ReaderContext: The reconstruction and what is derived from it.
 
     Raises:
-        RuntimeError: When a cross-source check fails, since every downstream
-            number would then be built on a reconstruction known to disagree
-            with the streams.
+        CrossSourceCheckError: When a cross-source check fails, since every downstream
+            number would then be built on a reconstruction known to disagree with the streams.
     """
-    store = JsonlStore(trace_dir)
-    timelines, checks = request_phases(store)
-    bad = [check for check in checks if not check.ok]
-    if bad:
-        raise RuntimeError(
-            "Cross-source checks failed, so the reconstruction disagrees with the streams: "
-            + "; ".join(f"{check.name}: {check.detail}" for check in bad)
-        )
-    found = steps(store, timelines)
-    tp_by_instance = _tp_by_instance(sim)
-    pricer = SoloPricer({tp: sim.rollout_cost for tp in set(tp_by_instance.values())}, sim.cfg.block_size)
-    horizon = sim.cfg.staleness_horizon or 0
-    windows = idle_windows(store, found, timelines, horizon)
+    return build_context(
+        JsonlStore(trace_dir),
+        rollout_cost=sim.rollout_cost,
+        tp_by_instance={inst.instance_id: inst.tp for inst in sim.instances},
+        block_size=sim.cfg.block_size,
+        staleness_horizon=sim.cfg.staleness_horizon or 0,
+        cfg=sim.cfg,
+    )
 
-    parts = {rid: decompose(line, pricer, tp_by_instance) for rid, line in timelines.items()}
-    idle_total = sum(step.idle for step in found)
-    binding_shares: dict[str, float] = {}
-    for step in found:
-        piece = parts.get(step.binding_rid)
-        if piece is None or idle_total <= 0:
-            continue
-        for kind, share in piece.shares().items():
-            binding_shares[kind] = binding_shares.get(kind, 0.0) + share * step.idle / idle_total
 
+def assemble(ctx: ReaderContext, readers: Sequence[str] | None = None) -> dict[str, Any]:
+    """
+    Run readers on a context and merge their sections into one diagnosis.
+
+    Args:
+        ctx (ReaderContext): The reconstruction to read.
+        readers (Sequence[str] | None): Registered reader names to run, in order.
+            None runs `DEFAULT_READERS`, which reproduce the fixed pipeline this script had before
+            readers existed.
+
+    Returns:
+        dict: Every reader's sections, the cross-source checks, and a `readers` record of which
+            ran and which were skipped with the reason.
+    """
+    run = run_readers(ctx, DEFAULT_READERS if readers is None else readers)
     return {
-        "checks": [dataclasses.asdict(check) for check in checks],
-        "span": max((step.end for step in found), default=0.0),
-        "train_seconds_total": sum(step.train_seconds for step in found),
-        "idle_seconds_total": idle_total,
-        "steps": [dataclasses.asdict(step) for step in found],
-        "bounds": [
-            dataclasses.asdict(span_solo_all(timelines, found, pricer, tp_by_instance, charge_reprefill=True)),
-            dataclasses.asdict(span_solo_all(timelines, found, pricer, tp_by_instance, charge_reprefill=False)),
-            dataclasses.asdict(span_tail_only(timelines, found, pricer, tp_by_instance)),
-        ],
-        "idle_breakdown_by_binding_phase": binding_shares,
-        "idle_windows": [dataclasses.asdict(window) for window in windows],
-        "instance_imbalance": [dataclasses.asdict(row) for row in instance_imbalance(store)],
-        "binding_decompositions": {
-            str(step.binding_rid): dataclasses.asdict(parts[step.binding_rid])
-            for step in found
-            if step.binding_rid in parts
-        },
+        "checks": [dataclasses.asdict(check) for check in [*ctx.checks, *run.checks]],
+        **run.sections,
+        "readers": {"ran": run.ran, "skipped": run.skipped},
     }
 
 
-def write(sim, trace_dir: Path, out_dir: Path, row: dict[str, Any], reason: str) -> dict[str, Any]:
+def build(sim, trace_dir: Path, readers: Sequence[str] | None = None) -> dict[str, Any]:
+    """
+    Compute the whole diagnosis for one replayed run.
+
+    Args:
+        sim: The finished `Simulator`, still holding its cost models.
+        trace_dir (Path): Directory holding the replay's telemetry streams.
+        readers (Sequence[str] | None): Registered reader names to run. None runs the defaults.
+
+    Returns:
+        dict: See `assemble`.
+    """
+    return assemble(context(sim, trace_dir), readers)
+
+
+def write(
+    sim,
+    trace_dir: Path,
+    out_dir: Path,
+    row: dict[str, Any],
+    reason: str,
+    readers: Sequence[str] | None = None,
+    figures: Sequence[str] | None = None,
+) -> dict[str, Any]:
     """
     Write `diagnosis.json` and the figures for one row, returning the diagnosis.
 
@@ -97,26 +98,28 @@ def write(sim, trace_dir: Path, out_dir: Path, row: dict[str, Any], reason: str)
         out_dir (Path): Where `diagnosis.json` and `figures/` go.
         row (dict): The original summary row.
         reason (str): Why this row was selected.
+        readers (Sequence[str] | None): Registered reader names to run. None runs the defaults.
+        figures (Sequence[str] | None): Registered figure names to draw. None draws every figure
+            that is not high cost, which leaves out the per-phase gantt that does not finish on a
+            run where requests stay resident for a long time. Name it to draw it anyway.
 
     Returns:
         dict: The diagnosis, with the row and reason attached.
     """
-    diagnosis = build(sim, trace_dir)
+    ctx = context(sim, trace_dir)
+    diagnosis = assemble(ctx, readers)
     diagnosis["row_id"] = row["row_id"]
     diagnosis["selected_because"] = reason
     diagnosis["row"] = row
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "diagnosis.json").write_text(json.dumps(diagnosis, indent=1, default=str))
 
-    store = JsonlStore(trace_dir)
-    timelines, _ = request_phases(store)
-    found = steps(store, timelines)
     DiagnosisPlotter(
-        store=store,
-        timelines=timelines,
-        steps_=found,
-        windows=idle_windows(store, found, timelines, sim.cfg.staleness_horizon or 0),
-        imbalance=instance_imbalance(store),
+        store=ctx.store,
+        timelines=ctx.timelines,
+        steps_=ctx.steps_,
+        windows=idle_windows(ctx.store, ctx.steps_, ctx.timelines, ctx.staleness_horizon),
+        imbalance=instance_imbalance(ctx.store),
         out_dir=out_dir / "figures",
-    ).plot_all()
+    ).plot(figures)
     return diagnosis

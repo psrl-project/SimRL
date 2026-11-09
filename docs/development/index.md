@@ -1,6 +1,6 @@
 # Development
 
-SimRL has six extension points. Each is a small protocol with one registry, so adding one does not
+SimRL has eight extension points. Each is a small protocol with one registry, so adding one does not
 require touching the simulator or the CLI.
 
 | Extension point | Protocol | Registry | Page |
@@ -11,9 +11,12 @@ require touching the simulator or the CLI.
 | Rollout cost model | `RolloutCostModel` | `ROLLOUT_MODEL_REGISTRY` | {doc}`/development/adapters-and-cost-models` |
 | Training cost model | `TrainingCostModel` | `TRAINING_MODEL_REGISTRY` | {doc}`/development/adapters-and-cost-models` |
 | Staleness policy | `StalenessPolicy` | `POLICY_REGISTRY` in `policy/registry.py` | {doc}`/pipeline/simulation/policies` |
+| Diagnosis reader | `Reader` | `READER_REGISTRY` in `diagnosis/readers/base.py` | {doc}`/development/diagnosis-extensions` |
+| Diagnosis probe | `Probe` | `PROBE_REGISTRY` in `telemetry/probe.py` | {doc}`/development/diagnosis-extensions` |
 
 There is also a routing strategy protocol (`RoutingStrategy`, `STRATEGY_REGISTRY`) described in
-{doc}`/pipeline/simulation/routing`.
+{doc}`/pipeline/simulation/routing`, and a figure registry (`FIGURE_REGISTRY` in
+`visualizer/diagnosis.py`) described with the diagnosis extensions.
 
 {doc}`/development/architecture` describes how the packages fit together: the four layers, the package tree,
 the dependency direction and the two engine backends. The event loop is not there.
@@ -64,6 +67,7 @@ architecture
 kernel-ops
 model-families
 adapters-and-cost-models
+diagnosis-extensions
 testing
 docs
 ```

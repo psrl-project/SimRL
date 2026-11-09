@@ -30,13 +30,24 @@ def _observed_span(steps_: list[StepWait]) -> float:
     return max((step.end for step in steps_), default=0.0)
 
 
-def _solo_lifetime(
+def solo_lifetime(
     line: RequestTimeline,
     pricer: SoloPricer,
     tp_by_instance: dict[int, int],
     charge_reprefill: bool,
 ) -> float:
-    """Return how long this request would take alone, from its own admission."""
+    """
+    Return how long this request would take alone, from its own admission.
+
+    Args:
+        line (RequestTimeline): The request's reconstructed timeline.
+        pricer (SoloPricer): Prices a phase at a batch of one.
+        tp_by_instance (dict[int, int]): Tensor-parallel degree per instance id.
+        charge_reprefill (bool): Whether the request still pays its observed re-prefill.
+
+    Returns:
+        float: Seconds from admission to completion with no contention.
+    """
     parts = decompose(line, pricer, tp_by_instance)
     solo = parts.solo_seconds + parts.weight_load_seconds
     if charge_reprefill:
@@ -80,7 +91,7 @@ def span_solo_all(
             # A request cannot start before the publish that stamped it, which
             # in this chain is the previous step's end.
             ready = max(
-                clock + _solo_lifetime(line, pricer, tp_by_instance, charge_reprefill)
+                clock + solo_lifetime(line, pricer, tp_by_instance, charge_reprefill)
                 for line in members
             )
         else:
@@ -136,7 +147,7 @@ def span_tail_only(
             finishes = []
             for line in members:
                 if line.rid == step.binding_rid:
-                    finishes.append(clock + _solo_lifetime(line, pricer, tp_by_instance, True))
+                    finishes.append(clock + solo_lifetime(line, pricer, tp_by_instance, True))
                 else:
                     finishes.append(line.complete_time)
             ready = max(finishes)

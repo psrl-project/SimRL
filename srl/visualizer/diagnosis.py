@@ -3,10 +3,14 @@
 Every figure is derived from `srl/diagnosis` outputs, which are themselves
 derived from the JSONL streams, so a figure adds no information and can be
 regenerated or deleted freely.
+
+Figures are looked up by name in `FIGURE_REGISTRY`. Adding one is adding a file under
+`srl/visualizer/figures/`, which is imported without an edit to any existing file.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,9 +33,45 @@ _PHASE_COLORS = {
 }
 
 
+COSTS = ("low", "high")
+
+
+@dataclass(frozen=True)
+class FigureSpec:
+    """One registered figure. `cost` is "high" when drawing it can take minutes on a large run."""
+
+    name: str
+    cost: str
+    render: Callable[["DiagnosisPlotter"], Path]
+
+
+FIGURE_REGISTRY: dict[str, FigureSpec] = {}
+"""Figure name -> spec. Populated by `register_figure`."""
+
+
+def register_figure(name: str, *, cost: str = "low") -> Callable[[Callable], Callable]:
+    """Function decorator adding a figure to the registry under `name`.
+
+    The decorated function takes the `DiagnosisPlotter` and returns the path it wrote.
+
+    Raises:
+        ValueError: If `name` is taken or `cost` is not one of `COSTS`.
+    """
+
+    def wrap(render: Callable) -> Callable:
+        if name in FIGURE_REGISTRY:
+            raise ValueError(f"Figure {name!r} is already registered.")
+        if cost not in COSTS:
+            raise ValueError(f"Figure {name!r} has cost {cost!r}, expected one of {COSTS}.")
+        FIGURE_REGISTRY[name] = FigureSpec(name=name, cost=cost, render=render)
+        return render
+
+    return wrap
+
+
 @dataclass
 class DiagnosisPlotter:
-    """Render the four diagnosis figures into `out_dir`."""
+    """Render registered diagnosis figures into `out_dir`."""
 
     store: object
     timelines: dict[int, RequestTimeline]
@@ -46,14 +86,16 @@ class DiagnosisPlotter:
         self.out_dir = Path(self.out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
-    def _save(self, fig, name: str) -> Path:
+    def save(self, fig, name: str) -> Path:
+        """Write `fig` as `name` under `out_dir` and close it."""
         path = self.out_dir / name
         fig.tight_layout()
         fig.savefig(path, dpi=120)
         plt.close(fig)
         return path
 
-    def _empty_placeholder(self, name: str, title: str) -> Path:
+    def placeholder(self, name: str, title: str) -> Path:
+        """Write a text-only figure, for a stream the run did not produce."""
         path = self.out_dir / name
         fig, ax = plt.subplots(figsize=(10.0, 3.0))
         ax.text(0.5, 0.5, title, ha="center", va="center", transform=ax.transAxes)
@@ -81,7 +123,7 @@ class DiagnosisPlotter:
         ax.set_ylabel("seconds")
         ax.set_title("Per-step compute and idle, idle split by the binding request's phases")
         ax.legend(fontsize=8, ncol=2)
-        return self._save(fig, "critical_path.png")
+        return self.save(fig, "critical_path.png")
 
     def plot_binding_requests(self) -> Path:
         """A gantt of each step's binding request and its group siblings."""
@@ -91,9 +133,7 @@ class DiagnosisPlotter:
         for step in self.steps_:
             if step.binding_group_id is None:
                 continue
-            siblings = [
-                line for line in self.timelines.values() if line.group_id == step.binding_group_id
-            ]
+            siblings = [line for line in self.timelines.values() if line.group_id == step.binding_group_id]
             for line in sorted(siblings, key=lambda item: item.rid):
                 for phase in line.phases:
                     ax.barh(
@@ -111,20 +151,16 @@ class DiagnosisPlotter:
         ax.set_title("Binding requests and their group siblings, by phase")
         handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in _PHASE_COLORS.values()]
         ax.legend(handles, list(_PHASE_COLORS), fontsize=8, ncol=3)
-        return self._save(fig, "binding_requests.png")
+        return self.save(fig, "binding_requests.png")
 
     def plot_buffers(self) -> Path:
         """Occupied and reserved entries per buffer over time, with train starts marked."""
         series: dict[int, list[tuple[float, int, int]]] = {}
         for rec in self.store.iter("buffer"):
             for view in rec["buffers"]:
-                series.setdefault(view["buffer_id"], []).append(
-                    (rec["t"], view["n_occupied"], view["n_reserved"])
-                )
+                series.setdefault(view["buffer_id"], []).append((rec["t"], view["n_occupied"], view["n_reserved"]))
         if not series:
-            return self._empty_placeholder(
-                "buffers.png", "No buffer stream: the policy exposes no inventory"
-            )
+            return self.placeholder("buffers.png", "No buffer stream: the policy exposes no inventory")
         fig, ax = plt.subplots(figsize=self.figsize)
         for buffer_id, points in sorted(series.items()):
             times = [point[0] for point in points]
@@ -142,7 +178,7 @@ class DiagnosisPlotter:
         ax.set_ylabel("entries")
         ax.set_title("Buffer occupancy and reservations, vertical lines are train starts")
         ax.legend(fontsize=7, ncol=2)
-        return self._save(fig, "buffers.png")
+        return self.save(fig, "buffers.png")
 
     def plot_idle_windows(self) -> Path:
         """Per-instance busy fraction and router queue depth inside each idle window."""
@@ -173,13 +209,37 @@ class DiagnosisPlotter:
         )
         bottom.set_xlabel("training version")
         bottom.set_ylabel("mean router queue depth")
-        return self._save(fig, "idle_windows.png")
+        return self.save(fig, "idle_windows.png")
+
+    def plot(self, names: Sequence[str] | None = None) -> list[Path]:
+        """
+        Render the named figures, or every registered figure that is not high cost.
+
+        Args:
+            names (Sequence[str] | None): Registered figure names. None renders each figure whose
+                cost is "low", so a figure that can take minutes is drawn only when asked for.
+
+        Returns:
+            list[Path]: The paths written, in the order rendered.
+
+        Raises:
+            KeyError: When a name is not registered, listing the ones that are.
+        """
+        if names is None:
+            names = [name for name, spec in FIGURE_REGISTRY.items() if spec.cost == "low"]
+        unknown = [name for name in names if name not in FIGURE_REGISTRY]
+        if unknown:
+            raise KeyError(f"Unknown figures {unknown}. Available: {sorted(FIGURE_REGISTRY)}.")
+        return [FIGURE_REGISTRY[name].render(self) for name in names]
 
     def plot_all(self) -> list[Path]:
-        """Render every figure, returning the paths written."""
-        return [
-            self.plot_critical_path(),
-            self.plot_binding_requests(),
-            self.plot_buffers(),
-            self.plot_idle_windows(),
-        ]
+        """Render every registered figure, including high cost ones, returning the paths written."""
+        return self.plot(list(FIGURE_REGISTRY))
+
+
+register_figure("critical_path")(DiagnosisPlotter.plot_critical_path)
+register_figure("binding_requests", cost="high")(DiagnosisPlotter.plot_binding_requests)
+register_figure("buffers")(DiagnosisPlotter.plot_buffers)
+register_figure("idle_windows")(DiagnosisPlotter.plot_idle_windows)
+
+from . import figures  # noqa: E402,F401

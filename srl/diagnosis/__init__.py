@@ -10,7 +10,7 @@ the `bounds` module for optimistic counterfactuals.
 
 from __future__ import annotations
 
-from .bounds import Bound, span_solo_all, span_tail_only
+from .bounds import Bound, solo_lifetime, span_solo_all, span_tail_only
 from .critical_path import Decomposition, StepWait, decompose, steps
 from .fleet import IdleWindow, InstanceImbalance, idle_windows, instance_imbalance
 from .pricer import SoloPricer
@@ -33,6 +33,7 @@ __all__ = [
     "decompose",
     "steps",
     "Bound",
+    "solo_lifetime",
     "span_solo_all",
     "span_tail_only",
     "IdleWindow",

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,13 @@ def _load(name: str, path: Path):
     return module
 
 
-def run(row: dict[str, Any], root: Path, trace_dir: Path):
+def run(
+    row: dict[str, Any],
+    root: Path,
+    trace_dir: Path,
+    probes: Sequence[str] = (),
+    allow_silent_probes: bool = False,
+):
     """
     Replay `row` with every telemetry stream written to `trace_dir`.
 
@@ -43,9 +50,18 @@ def run(row: dict[str, Any], root: Path, trace_dir: Path):
         root (Path): Repository root.
         trace_dir (Path): Where the replay writes its streams. Use a local
             disk: the shared filesystem runs near its quota.
+        probes (Sequence[str]): Registered probe names to attach, each writing `probe/<name>`.
+            Attaching probes does not change what is measured, and `fidelity` against the original
+            row is what shows it. A replay with probes that is not bit-identical to its row is a
+            probe that perturbed the run, and must not be used.
+        allow_silent_probes (bool): Whether a probe that wrote nothing is acceptable. By default it
+            is an error, because a probe that never fired proves nothing about itself.
 
     Returns:
         tuple: The finished simulator, its `SimResult`, and the instance count.
+
+    Raises:
+        RuntimeError: When the driver did not enable `instance_detail`, or a probe wrote no record.
     """
     script = root / row["replay"]["script"]
     driver = _load(f"replay_driver_{abs(hash(script))}", script)
@@ -56,8 +72,17 @@ def run(row: dict[str, Any], root: Path, trace_dir: Path):
             f"{script.name} did not enable instance_detail; diagnose needs it. "
             "Set log_instance_detail=True in the driver's build()."
         )
+    bus = None
+    if probes:
+        import srl.diagnosis.probes  # noqa: F401  (registers the probes)
+        from srl.telemetry.probe import attach_probes, build_probe
+
+        bus = attach_probes(sim, [build_probe(name) for name in probes])
     result = sim.run()
     sim.telemetry.close()
+    silent = [name for name, count in (bus.records if bus else {}).items() if count == 0]
+    if silent and not allow_silent_probes:
+        raise RuntimeError(f"Probes wrote no record, so they never observed anything: {silent}.")
     return sim, result, n_instances
 
 

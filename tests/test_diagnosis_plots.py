@@ -27,7 +27,8 @@ def test_every_figure_is_written(tmp_path):
         out_dir=tmp_path / "figures",
     )
     paths = plotter.plot_all()
-    assert len(paths) == 4, f"Expected 4 figures, got {len(paths)!r}: {paths!r}."
+    built_in = {"critical_path.png", "binding_requests.png", "buffers.png", "idle_windows.png"}
+    assert built_in <= {path.name for path in paths}, f"A built-in figure is missing from {paths!r}."
     for path in paths:
         assert path.exists(), f"{path} was not written."
         assert path.stat().st_size > 0, f"{path} is empty."
