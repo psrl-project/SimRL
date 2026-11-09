@@ -277,6 +277,12 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 8.29% | -8.29% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 11.12% | -8.82% | one mesh (8 ranks, shard 8) |
 
+A four-cell switch matrix (Qwen3-8B, shard 8, 2048 tokens, one microbatch) exercises gradient
+checkpointing and reshard-after-forward independently: the predictions are 1.25/1.12/1.02/0.89 s
+against measured 1.30/1.28/1.09/1.06 s for (checkpointing, reshard) on/on, on/off, off/on and
+off/off. Both switches move the prediction in the measured direction; the reshard saving is
+overstated because the graph serializes the backward all-gather.
+
 The residual on the Qwen3.5 cells is host time, not kernel time. A traced 16384-token cell runs
 26.98 s of wall clock against 20.12 s of device occupancy, and the 6.86 s gap is dispatch and
 synchronization inside the eager GDN path; the graph prices kernels only. The Qwen3-8B shard-2
