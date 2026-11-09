@@ -914,3 +914,20 @@ def test_sequence_parallel_leaves_the_gated_delta_net_blocks_undistributed():
     # Two attention blocks x two passes x two directions.
     assert len(exchanges) == 2 * 3 * 2
     assert not _named(graph, "block0.fwd.sp0") and not _named(graph, "block2.fwd.sp0")
+
+
+def test_an_offloaded_optimizer_becomes_a_host_duration_not_a_table_query():
+    """The CPU step has no kernel to price, so the node carries a measured duration.
+
+    `_StubDatabase` resolves every query to one second; without the duration path an
+    offloaded cell would silently be priced at the device optimizer's table entry, which
+    is the one kernel it never runs.
+    """
+    ops = FsdpTrainingOps(_MODEL, optimizer_offload=True)
+    graph = FsdpGraphBuilder(ops, world_size=8).build_microbatches(_PLAN, _PARALLELISM)
+    optimizer = next(node for node in graph.nodes if node.phase is Phase.OPTIMIZER)
+    assert optimizer.stream == Stream.HOST
+    assert optimizer.query is None
+    block_parameters, root_parameters = ops.block_and_root_parameter_counts()
+    total = block_parameters * ops.num_layers + root_parameters
+    assert optimizer.duration_s == pytest.approx(ops.offload_optimizer_s(total, 8))

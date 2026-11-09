@@ -301,3 +301,21 @@ def test_the_ulysses_all_to_all_carries_every_head_of_the_local_tokens():
 def test_a_ulysses_degree_that_does_not_divide_the_heads_is_refused():
     with pytest.raises(ProfileValidationError, match="must divide"):
         FsdpTrainingOps(_DENSE, sequence_parallel=3)
+
+
+def test_offload_optimizer_prices_the_host_step_per_sharded_parameter():
+    """A CPU optimizer step issues no GPU kernel, so its cost cannot come from the table."""
+    from srl.cost.training.fsdp_ops import OFFLOAD_OPTIMIZER_S_PER_PARAMETER
+
+    ops = FsdpTrainingOps(_DENSE, optimizer_offload=True)
+    expected = (4096 // 8) * OFFLOAD_OPTIMIZER_S_PER_PARAMETER
+    assert ops.offload_optimizer_s(4096, 8) == pytest.approx(expected)
+    assert ops.optimizer_offload is True
+
+
+def test_a_device_optimizer_refuses_to_be_priced_as_an_offloaded_one():
+    """Charging the host coefficient on top of the kernel query would count the step twice."""
+    ops = FsdpTrainingOps(_DENSE)
+    assert ops.optimizer_offload is False
+    with pytest.raises(ValueError, match="optimizer_offload=True"):
+        ops.offload_optimizer_s(4096, 8)

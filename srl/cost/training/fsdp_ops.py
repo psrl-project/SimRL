@@ -69,6 +69,17 @@ optimizer-state concatenations are not here; they are the builder's
 `outputs/profile/qwen3_8b/fsdp/raw/fsdp/0bb4f1650aabcff3/trace_step.json`.
 """
 
+OFFLOAD_OPTIMIZER_S_PER_PARAMETER = 3.4e-9
+"""Host seconds per sharded parameter for one `CPUOffloadPolicy` optimizer step.
+
+Measured by running one FSDP cell twice, with the policy on and off: the wall-clock
+difference is host time and the device occupancy is unchanged, which is what makes a
+single per-parameter coefficient the right shape. It covers moving the reduced gradients
+to the pinned CPU copy, `torch.optim.AdamW` over the shard, and staging the updated
+parameters back. The coefficient is per rank, so the caller divides the global parameter
+count by the world size first.
+"""
+
 # Descriptor keys that carry a routed expert count. Any nonzero value marks a mixture-of-experts model.
 _MOE_EXPERT_KEYS = ("num_experts", "num_local_experts", "n_routed_experts")
 
@@ -86,6 +97,7 @@ class FsdpTrainingOps:
         layout: str = "thd",
         gdn_impl: str = "fla",
         sequence_parallel: int = 1,
+        optimizer_offload: bool = False,
     ) -> None:
         """
         Build the per-block inventory for `model` at tensor parallel degree 1.
@@ -101,6 +113,8 @@ class FsdpTrainingOps:
             sequence_parallel (int): Ulysses degree. Attention runs with ``heads / sp`` on the
                 global sequence, and one all-to-all pair is charged per pass. The GDN layers
                 are not redistributed.
+            optimizer_offload (bool): ``torch.distributed.fsdp.CPUOffloadPolicy``, which moves the
+                optimizer step to the host. It costs the step host time and changes no GPU kernel.
 
         Raises:
             ValueError: If `recompute`, `layout` or `gdn_impl` is outside its allowed set.
@@ -132,6 +146,7 @@ class FsdpTrainingOps:
         self._layout = layout
         self._gdn_impl = gdn_impl
         self._sequence_parallel = int(sequence_parallel)
+        self._optimizer_offload = bool(optimizer_offload)
         self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
         self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
         # The GDN training layer includes its in/out projections, so only the MLP shapes are
@@ -180,6 +195,7 @@ class FsdpTrainingOps:
         layout: str = "thd",
         gdn_impl: str = "fla",
         sequence_parallel: int = 1,
+        optimizer_offload: bool = False,
         base_dir: Path | None = None,
     ) -> FsdpTrainingOps:
         """Read the architecture from a HuggingFace checkpoint and build the inventory."""
@@ -192,6 +208,7 @@ class FsdpTrainingOps:
             layout=layout,
             gdn_impl=gdn_impl,
             sequence_parallel=sequence_parallel,
+            optimizer_offload=optimizer_offload,
         )
 
     @property
@@ -483,6 +500,39 @@ class FsdpTrainingOps:
         if world_size <= 0:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
         return OptimizerQuery(param_count=max(int(parameter_count) // world_size, 1))
+
+    def offload_optimizer_s(self, parameter_count: int, world_size: int) -> float:
+        """
+        Return the host-side cost of one optimizer step over one rank's shard on the CPU.
+
+        Only meaningful with `optimizer_offload=True`: the device optimizer is priced from
+        its kernel table instead, and charging both would count one step twice.
+
+        Args:
+            parameter_count (int): Parameters the step updates across all ranks.
+            world_size (int): Ranks the state is sharded over.
+
+        Returns:
+            float: Host seconds for the copies, the CPU update and the staging back.
+
+        Raises:
+            ValueError: If the inventory does not offload the optimizer, or `world_size`
+                is not positive.
+        """
+        if not self._optimizer_offload:
+            raise ValueError(
+                "offload_optimizer_s is only defined when optimizer_offload=True; the "
+                "device optimizer is priced from the kernel table."
+            )
+        if world_size <= 0:
+            raise ValueError(f"world_size must be positive, got {world_size!r}.")
+        shard = max(int(parameter_count) // world_size, 1)
+        return shard * OFFLOAD_OPTIMIZER_S_PER_PARAMETER
+
+    @property
+    def optimizer_offload(self) -> bool:
+        """Return whether the optimizer step runs on the host."""
+        return self._optimizer_offload
 
     def block_and_root_parameter_counts(self) -> tuple[int, int]:
         """

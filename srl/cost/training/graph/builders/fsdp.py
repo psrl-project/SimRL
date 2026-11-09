@@ -217,16 +217,30 @@ class FsdpGraphBuilder:
             total_parameters = block_parameters * self._ops.num_layers + root_parameters
             # The last communication node is the root reduce-scatter, or the first block's when the root is empty.
             last_comm = next((node.name for node in reversed(nodes) if node.stream == Stream.COMM), None)
-            nodes.append(
-                KernelNode(
-                    name="optimizer",
-                    stream=Stream.HOST,
-                    phase=Phase.OPTIMIZER,
-                    query=self._ops.optimizer_query(total_parameters, self._world_size),
-                    family="optimizer",
-                    depends_on=() if last_comm is None else (last_comm,),
+            depends_on = () if last_comm is None else (last_comm,)
+            if self._ops.optimizer_offload:
+                # The CPU step issues no kernel of its own, so it is a duration rather than a query.
+                nodes.append(
+                    KernelNode(
+                        name="optimizer",
+                        stream=Stream.HOST,
+                        phase=Phase.OPTIMIZER,
+                        duration_s=self._ops.offload_optimizer_s(total_parameters, self._world_size),
+                        family="optimizer",
+                        depends_on=depends_on,
+                    )
                 )
-            )
+            else:
+                nodes.append(
+                    KernelNode(
+                        name="optimizer",
+                        stream=Stream.HOST,
+                        phase=Phase.OPTIMIZER,
+                        query=self._ops.optimizer_query(total_parameters, self._world_size),
+                        family="optimizer",
+                        depends_on=depends_on,
+                    )
+                )
         return TrainingGraph(tuple(nodes))
 
     def _planner_for(self, workload: TrainingWorkload) -> MicrobatchPlanner:
