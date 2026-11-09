@@ -63,7 +63,13 @@ class KernelRunner:
     model: ModelDescriptor
     config: KernelProfileConfig
 
-    def time(self, call: Callable[[], Any], *, op_name: str | None = None) -> float:
+    def time(
+        self,
+        call: Callable[[], Any],
+        *,
+        op_name: str | None = None,
+        cold: bool = False,
+    ) -> float:
         """
         Time one call the way the engine that will be simulated runs it.
 
@@ -75,13 +81,16 @@ class KernelRunner:
                 `graph_replayed` declaration selects the timing mode. When omitted, CUDA
                 events are used. Passing the name is how a family whose ops disagree (the
                 two attention phases, the two GDN phases) gets each one timed correctly.
+            cold (bool): Evict the L2 cache before every timed call. Used by kernels whose
+                operands are small enough to be cached across back-to-back calls but are cold
+                inside a real step.
 
         Returns:
             float: Mean per-call latency in seconds.
         """
         # Imported here rather than at module scope: `runner/` is the GPU side of the tree, but
         # a test that only constructs a runner to check its row building should not need torch.
-        from ..utils.timing import time_cuda_call, time_cuda_graph_replay
+        from ..utils.timing import time_cuda_call, time_cuda_call_cold, time_cuda_graph_replay
 
         replay = False
         if op_name is not None:
@@ -89,7 +98,12 @@ class KernelRunner:
 
             replay = op_for(op_name).graph_replayed
         measurement = self.config.measurement
-        timer = time_cuda_graph_replay if replay else time_cuda_call
+        if replay:
+            timer = time_cuda_graph_replay
+        elif cold:
+            timer = time_cuda_call_cold
+        else:
+            timer = time_cuda_call
         return timer(
             call,
             warmup_iterations=measurement.warmup_iterations,

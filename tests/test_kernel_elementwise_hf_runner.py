@@ -74,7 +74,7 @@ class _TimerProbe:
     def install(self, monkeypatch, *, latency_s: float) -> None:
         probe = self
 
-        def fake_time(self, call, *, op_name=None):
+        def fake_time(self, call, *, op_name=None, cold=False):
             # Two invocations so a callable that mutates its own inputs between iterations
             # is observable, as the CUDA timer calls the same callable many times.
             call()
@@ -135,7 +135,7 @@ def test_each_callable_computes_what_its_kind_names(monkeypatch, tmp_path):
     """A kind that timed the wrong operator would still write a plausible row."""
     captured: list[tuple[torch.Tensor, tuple[torch.Tensor, ...]]] = []
 
-    def fake_time(self, call, *, op_name=None):
+    def fake_time(self, call, *, op_name=None, cold=False):
         captured.append((call().clone(), call.__defaults__))
         return 1.0e-5
 

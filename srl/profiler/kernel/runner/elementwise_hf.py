@@ -116,7 +116,7 @@ class HfElementwiseRunner(KernelRunner):
         left = torch.randn(shape, dtype=dtype, device=self.device)
         right = torch.randn(shape, dtype=dtype, device=self.device)
         if kind == "cat":
-            return self.time(lambda a=left, b=right: torch.cat((a, b)), op_name="elementwise_hf")
+            return self.time(lambda a=left, b=right: torch.cat((a, b)), op_name="elementwise_hf", cold=True)
         out = torch.empty(shape, dtype=dtype, device=self.device)
         if kind == "mul":
             return self.time(
@@ -127,15 +127,15 @@ class HfElementwiseRunner(KernelRunner):
                 lambda a=left, b=right, o=out: torch.add(a, b, out=o), op_name="elementwise_hf"
             )
         if kind == "copy":
-            return self.time(lambda a=left, o=out: o.copy_(a), op_name="elementwise_hf")
+            return self.time(lambda a=left, o=out: o.copy_(a), op_name="elementwise_hf", cold=True)
         if kind == "reduce":
-            return self.time(lambda a=left: torch.sum(a), op_name="elementwise_hf")
+            return self.time(lambda a=left: torch.sum(a), op_name="elementwise_hf", cold=True)
         if kind == "pow":
             return self.time(
                 lambda a=left, o=out: torch.pow(a, 2.0, out=o), op_name="elementwise_hf"
             )
         if kind == "neg":
-            return self.time(lambda a=left, o=out: torch.neg(a, out=o), op_name="elementwise_hf")
+            return self.time(lambda a=left, o=out: torch.neg(a, out=o), op_name="elementwise_hf", cold=True)
         raise ValueError(
             f"No measurement is implemented for HF elementwise kind {kind!r}. Add one here when "
             f"adding it to HF_ELEMENTWISE_KINDS."

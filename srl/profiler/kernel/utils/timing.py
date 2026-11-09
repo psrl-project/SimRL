@@ -119,6 +119,54 @@ def time_cuda_call(
     return (elapsed_ms / 1000.0) / active_iterations
 
 
+def time_cuda_call_cold(
+    call: Callable[[], None],
+    *,
+    warmup_iterations: int,
+    active_iterations: int,
+    flush_bytes: int = 256 * 1024 * 1024,
+) -> float:
+    """
+    Time one callable with the L2 cache evicted before every timed iteration.
+
+    The ordinary event timer reuses the same tensors back to back, so a kernel whose operands
+    fit in L2 reads them at L2 bandwidth. A real training step runs the same kernel once per
+    layer while other tensors stream through, so its operands are cold. Flushing a large buffer
+    before each timed call makes the measurement match that regime. The flush is enqueued before
+    the start event, so its cost is not charged to the kernel.
+
+    Args:
+        call (Callable[[], None]): Zero-argument callable that launches GPU work.
+        warmup_iterations (int): Untimed calls before recording.
+        active_iterations (int): Timed calls averaged into the returned latency.
+        flush_bytes (int): Size of the buffer zeroed before each call.
+
+    Returns:
+        float: Mean per-call latency in seconds.
+
+    Raises:
+        ValueError: If `flush_bytes` is not positive.
+    """
+    if flush_bytes <= 0:
+        raise ValueError(f"flush_bytes must be positive, got {flush_bytes!r}.")
+    flush = torch.empty(flush_bytes, dtype=torch.uint8, device="cuda")
+    for _ in range(warmup_iterations):
+        flush.zero_()
+        call()
+    torch.cuda.synchronize()
+    starts = [torch.cuda.Event(enable_timing=True) for _ in range(active_iterations)]
+    ends = [torch.cuda.Event(enable_timing=True) for _ in range(active_iterations)]
+    for start, end in zip(starts, ends):
+        flush.zero_()
+        start.record()
+        call()
+        end.record()
+    torch.cuda.synchronize()
+    total_ms = sum(start.elapsed_time(end) for start, end in zip(starts, ends))
+    del flush
+    return (total_ms / 1000.0) / active_iterations
+
+
 def time_cuda_graph_replay(
     call: Callable[[], None],
     *,
