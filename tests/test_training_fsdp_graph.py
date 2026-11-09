@@ -17,7 +17,8 @@ from srl.cost.training.fsdp_ops import FsdpTrainingOps
 from srl.cost.training.graph.builders.fsdp import FsdpGraphBuilder
 from srl.cost.training.graph.evaluator import GraphEvaluator
 from srl.cost.training.graph.model import TrainingGraphLatencyModel
-from srl.cost.training.graph.nodes import Phase, Stream
+from srl.cost.training.graph.nodes import Phase, Stream, TrainingGraph
+from srl.cost.training.graph.scheduler import ScheduleResult
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
 _MODEL = ModelDescriptor(
@@ -538,94 +539,87 @@ def test_thd_needs_per_sequence_lengths():
     assert next(node for node in graph.nodes if node.name == "block0.fwd.gemm0.mb0").query.m == 256
 
 
-_SMOKE_WORKLOAD = TrainingWorkload(
-    sequence_lengths=(128,), micro_batch_size=1, schedule="fsdp", recompute="full"
-)
+_SMOKE_WORKLOAD = TrainingWorkload(sequence_lengths=(128,), micro_batch_size=1, schedule="fsdp", recompute="full")
 _SMOKE_PARALLELISM_DP1 = TrainingParallelism(dp=1)
 _SMOKE_PARALLELISM_DP2 = TrainingParallelism(dp=2)
+_TWO_RANK_WORKLOAD = TrainingWorkload(
+    sequence_lengths=(128, 128), micro_batch_size=1, schedule="fsdp", recompute="full"
+)
+# Every family on the critical path of the world_size=1 smoke graph.
+FULL_FAMILIES = frozenset(
+    {
+        "ag_param",
+        "attn_bwd",
+        "attn_fwd",
+        "elementwise",
+        "gemm_bwd",
+        "gemm_fwd",
+        "logits",
+        "optimizer",
+        "rs_grad",
+    }
+)
 
 
-def _latency_model(world_size: int = 1) -> TrainingGraphLatencyModel:
+class _FixedEvaluator:
+    """Return one prebuilt schedule for every graph, so repeated calls share the same object."""
+
+    def __init__(self, result: ScheduleResult) -> None:
+        self._result = result
+
+    def evaluate(self, graph: TrainingGraph) -> ScheduleResult:
+        return self._result
+
+
+def _latency_model(world_size: int = 1, **builder_kwargs) -> TrainingGraphLatencyModel:
     return TrainingGraphLatencyModel(
-        FsdpGraphBuilder(_OPS, world_size=world_size),
+        FsdpGraphBuilder(_OPS, world_size=world_size, **builder_kwargs),
         GraphEvaluator.from_database(_StubDatabase()),
     )
 
 
 def test_the_graph_latency_model_predicts_a_positive_step_time_at_world_size_one():
-    """World_size=1 consistency check: no comm overlap, raw_sum >= total."""
-    model = _latency_model(world_size=1)
+    model = _latency_model()
     result = model.predict_with_result(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
     assert model.predict(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1) > 0.0
     assert result.total_s == model.predict(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
     assert result.raw_sum_s >= result.total_s
 
 
-def test_the_graph_latency_model_predicts_a_positive_step_time_with_prefetch():
-    """World_size=2 with prefetch: comm overlap improves span, total < raw_sum."""
-    # Use build_microbatches directly with an explicit plan to avoid dp/batch mismatch.
-    builder = FsdpGraphBuilder(_OPS, world_size=2, prefetch_distance=1)
-    graph = builder.build_microbatches((SequenceStats.from_lengths([128]),), _SMOKE_PARALLELISM_DP2)
-    evaluator = GraphEvaluator.from_database(_StubDatabase())
-    result = evaluator.evaluate(graph)
-    assert result.total_s > 0.0
-    assert result.raw_sum_s > 0.0
-    # With prefetch and comm costs, total should be less than raw sum due to overlap.
-    assert result.total_s < result.raw_sum_s
+def test_the_graph_latency_model_overlaps_communication_with_compute_across_two_ranks():
+    serial = _latency_model(world_size=2, prefetch_distance=0)
+    prefetch = _latency_model(world_size=2, prefetch_distance=1)
+    serial_result = serial.predict_with_result(_TWO_RANK_WORKLOAD, _SMOKE_PARALLELISM_DP2)
+    prefetch_result = prefetch.predict_with_result(_TWO_RANK_WORKLOAD, _SMOKE_PARALLELISM_DP2)
+    assert prefetch.predict(_TWO_RANK_WORKLOAD, _SMOKE_PARALLELISM_DP2) == prefetch_result.total_s
+    assert prefetch_result.total_s < serial_result.total_s
+    assert prefetch_result.total_s < prefetch_result.raw_sum_s
 
 
-def test_the_graph_latency_model_decomposes_into_the_fsdp_families():
-    """All expected families are present and have positive costs."""
-    model = _latency_model(world_size=1)
+def test_the_graph_latency_model_decomposes_into_exactly_the_full_family_set():
+    model = _latency_model()
     decomposition = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
     result = model.predict_with_result(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
     assert decomposition == result.attribution
-
-    # Check that all expected families are present and have value > 0.
-    expected_families = {
-        "gemm_fwd", "gemm_bwd", "attn_fwd", "attn_bwd", "ag_param", "rs_grad", "optimizer",
-    }
-    assert expected_families <= decomposition.keys(), f"Missing families: {expected_families - decomposition.keys()}"
-    for family in expected_families:
-        assert decomposition[family] > 0.0, f"Family {family!r} has non-positive cost {decomposition[family]!r}"
+    assert set(result.attribution) == FULL_FAMILIES
+    assert all(seconds > 0.0 for seconds in decomposition.values())
+    assert sum(decomposition.values()) == pytest.approx(result.total_s)
 
 
-def test_the_graph_latency_model_decomposition_is_immutable():
-    """Decompose returns a copy; mutations do not affect subsequent calls."""
-    model = _latency_model(world_size=1)
-    decomposition1 = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
-    # Mutate the returned dict.
-    decomposition1["gemm_fwd"] = -1.0
-    # Re-decompose and verify the original value is restored.
-    decomposition2 = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
-    assert decomposition2["gemm_fwd"] > 0.0, "Mutation of previous result affected the next call"
-
-
-def test_the_graph_latency_model_decomposition_includes_the_full_family_set():
-    """Compare against the complete family set for the workload and graph."""
-    # Use build_microbatches directly to control the exact graph structure.
-    builder = FsdpGraphBuilder(_OPS, world_size=2, prefetch_distance=1)
-    plan = (SequenceStats.from_lengths([128]),)
-    graph = builder.build_microbatches(plan, _SMOKE_PARALLELISM_DP2)
-    evaluator = GraphEvaluator.from_database(_StubDatabase())
-    result = evaluator.evaluate(graph)
-    decomposition = result.attribution
-
-    # Extract the actual family set from the graph.
-    actual_families = {node.family for node in graph.nodes}
-    # The decomposition must contain all families that emit compute or comm costs.
-    assert actual_families <= decomposition.keys(), \
-        f"Decomposition missing families: {actual_families - decomposition.keys()}"
-    # All expected families should have positive costs.
-    for family in actual_families:
-        assert decomposition[family] > 0.0, \
-            f"Family {family!r} has non-positive cost {decomposition[family]!r}"
+def test_decompose_returns_a_copy_of_the_schedule_attribution():
+    graph = FsdpGraphBuilder(_OPS, world_size=1).build(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
+    fixed = GraphEvaluator.from_database(_StubDatabase()).evaluate(graph)
+    original = dict(fixed.attribution)
+    model = TrainingGraphLatencyModel(FsdpGraphBuilder(_OPS, world_size=1), _FixedEvaluator(fixed))
+    first = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
+    first["gemm_fwd"] = -1.0
+    second = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
+    assert second == original
+    assert fixed.attribution == original
 
 
 @pytest.mark.parametrize("field", ["tp", "pp", "cp"])
 def test_the_graph_latency_model_rejects_model_parallel_meshes(field):
-    """Rejection uses the actual error fragment from the builder."""
     parallelism = TrainingParallelism(dp=1, **{field: 2})
-    # Match the actual error: "FSDP graph supports only {field}=1..."
     with pytest.raises(ValueError, match=f"supports only {field}=1"):
         _latency_model().predict(_SMOKE_WORKLOAD, parallelism)
