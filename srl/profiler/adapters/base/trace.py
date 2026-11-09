@@ -132,3 +132,40 @@ def kernel_totals(trace: Any) -> dict[str, Any]:
         "unmatched": [[name, seconds, count] for name, seconds, count in unmatched[:_TOP_KERNELS]],
         "top_kernels": [[name, entry[0], entry[1]] for name, entry in ranked[:_TOP_KERNELS]],
     }
+
+
+def cpu_totals(trace: Any) -> dict[str, Any]:
+    """
+    Summarize the profiled step's CPU-side self time by operator.
+
+    `kernel_totals` says what the device ran. This says where the host spent the wall
+    time the device was idle, which a kernel-summation model cannot see at all. Summing
+    self CPU time over the CPU events measures dispatch and allocator work rather than
+    wall time: a host thread blocked on a collective is not attributed to any operator.
+
+    Args:
+        trace (Any): A finished `torch.profiler.profile` recorded with the CPU activity.
+
+    Returns:
+        dict[str, Any]: `total_cpu_s`, `distinct_ops`, and `top_ops` as descending
+            `[name, self_cpu_s, count]` triples.
+    """
+    import torch
+
+    per_op: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    cpu = torch.autograd.DeviceType.CPU
+    for event in trace.events():
+        if getattr(event, "device_type", None) != cpu:
+            continue
+        duration = getattr(event, "self_cpu_time_total", 0) or 0
+        if duration <= 0:
+            continue
+        entry = per_op[getattr(event, "name", "")]
+        entry[0] += float(duration) / 1e6  # microseconds -> seconds
+        entry[1] += 1
+    ranked = sorted(per_op.items(), key=lambda item: -item[1][0])
+    return {
+        "total_cpu_s": sum(entry[0] for entry in per_op.values()),
+        "distinct_ops": len(per_op),
+        "top_ops": [[name, entry[0], entry[1]] for name, entry in ranked[:_TOP_KERNELS]],
+    }

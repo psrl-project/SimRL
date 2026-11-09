@@ -159,3 +159,25 @@ def test_megatron_measure_keeps_its_private_aliases():
     assert measure._KERNEL_CATEGORIES is KERNEL_CATEGORIES
     assert measure._categorize_kernel is categorize_kernel
     assert measure._kernel_totals is kernel_totals
+
+
+def test_cpu_totals_rank_host_self_time_and_ignore_device_events():
+    """The host gap is invisible to `kernel_totals`, so the CPU side needs its own summary."""
+    from types import SimpleNamespace
+
+    from srl.profiler.adapters.base.trace import cpu_totals
+
+    fake = _FakeTrace(
+        [
+            SimpleNamespace(name="aten::linear", self_cpu_time_total=2_000_000, device_type=_CPU),
+            SimpleNamespace(name="aten::linear", self_cpu_time_total=1_000_000, device_type=_CPU),
+            SimpleNamespace(name="aten::mul", self_cpu_time_total=500_000, device_type=_CPU),
+            SimpleNamespace(name="flash_fwd_kernel", self_cpu_time_total=9_000_000, device_type=_CUDA),
+        ]
+    )
+    totals = cpu_totals(fake)
+    assert totals["total_cpu_s"] == pytest.approx(3.5)
+    assert totals["distinct_ops"] == 2
+    assert totals["top_ops"][0][0] == "aten::linear"
+    assert totals["top_ops"][0][1] == pytest.approx(3.0)
+    assert totals["top_ops"][0][2] == 2

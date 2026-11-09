@@ -436,9 +436,11 @@ def _measure_collectives(
     import torch.distributed as dist
     from torch.profiler import ProfilerActivity, profile
 
-    from ..base.trace import kernel_totals
+    from ..base.trace import cpu_totals, kernel_totals
 
-    with profile(activities=[ProfilerActivity.CUDA], record_shapes=False) as profiler:
+    with profile(
+        activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=False
+    ) as profiler:
         run_accumulated_step(model, batch, optimizer, num_microbatches)
         torch.cuda.synchronize()
     totals = {"all_gather": 0.0, "reduce_scatter": 0.0}
@@ -452,14 +454,14 @@ def _measure_collectives(
         reduce_scatter_s=totals["reduce_scatter"],
     )
     if os.environ.get("SIMRL_TRACE_STEP") is not None and dist.get_rank() == 0:
-        measurement.record_trace(
-            build_trace_payload(
-                step_wall_s=measurement.timed_step_wall_s(),
-                totals=kernel_totals(profiler),
-                collectives_s=totals,
-                spec=spec,
-            )
+        payload = build_trace_payload(
+            step_wall_s=measurement.timed_step_wall_s(),
+            totals=kernel_totals(profiler),
+            collectives_s=totals,
+            spec=spec,
         )
+        payload["cpu_totals"] = cpu_totals(profiler)
+        measurement.record_trace(payload)
 
 
 def main() -> None:
