@@ -37,6 +37,12 @@ attention_hf:
 elementwise:
   token_counts: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 
+elementwise_hf:
+  # The aten mul, add, copy and cat kernels the HuggingFace FSDP path runs. n_elements is the
+  # size of one operand: tokens * hidden_size at the FSDP packing sizes, so 4096 * 4096 =
+  # 16777216 is a 4096-token rank and 67108864 reaches a 16384-token one.
+  n_elements: [4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 33554432, 67108864]
+
 collective:
   # Message sizes are swept directly rather than derived from token counts: the five
   # collectives do not carry the same size at the same token count. An SP-sharded
