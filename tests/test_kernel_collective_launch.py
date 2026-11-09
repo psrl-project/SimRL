@@ -43,7 +43,7 @@ def test_a_value_needing_quoting_is_quoted(monkeypatch):
 
 @pytest.mark.parametrize(
     "op",
-    ("all_reduce", "reduce_scatter", "all_gather", "broadcast", "p2p"),
+    ("all_reduce", "reduce_scatter", "all_gather", "broadcast", "all_to_all", "p2p"),
 )
 def test_every_collective_has_a_torch_distributed_call(op):
     """Built on a CPU tensor: the callable is constructed, never invoked.
@@ -87,7 +87,7 @@ def test_the_sharded_ops_size_their_buffers_by_world_size():
 
 def test_an_unknown_op_is_refused_rather_than_silently_skipped():
     with pytest.raises(ValueError, match="Unsupported collective op"):
-        _nccl_call("all_to_all", object(), rank=0, world_size=8)
+        _nccl_call("not_a_collective", object(), rank=0, world_size=8)
 
 
 def test_rows_are_projected_per_op_and_unmeasured_points_dropped():

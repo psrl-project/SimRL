@@ -67,6 +67,7 @@ _COLLECTIVE_FALLBACK_S: dict[str, float] = {
     "reduce_scatter": 2e-6,
     "all_gather": 2e-6,
     "broadcast": 2e-6,
+    "all_to_all": 2e-6,
     "p2p": 2e-6,
 }
 

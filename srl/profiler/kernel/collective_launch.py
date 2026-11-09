@@ -96,7 +96,7 @@ def _nccl_call(op: str, tensor: Any, *, rank: int, world_size: int) -> Any:
         Any: A callable launching the collective.
 
     Raises:
-        ValueError: If the op is not one of the five measured collectives.
+        ValueError: If the op is not a registered collective.
     """
     if op == "all_reduce":
         return lambda: dist.all_reduce(tensor)
@@ -109,6 +109,9 @@ def _nccl_call(op: str, tensor: Any, *, rank: int, world_size: int) -> Any:
     if op == "all_gather":
         gathered = [torch.empty_like(tensor) for _ in range(world_size)]
         return lambda: dist.all_gather(gathered, tensor)
+    if op == "all_to_all":
+        output = torch.empty_like(tensor)
+        return lambda: dist.all_to_all_single(output, tensor)
     if op == "p2p":
         # Rank 0 sends to rank 1 and rank 1 receives, and every other rank idles. Timed on
         # rank 0, so only the send side is recorded, which is what a pipeline stage

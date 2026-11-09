@@ -45,6 +45,7 @@ def test_every_collective_the_two_backends_issue_is_registered():
         "reduce_scatter",
         "all_gather",
         "broadcast",
+        "all_to_all",
         "p2p",
     }
 
@@ -219,7 +220,7 @@ def test_a_comm_query_names_the_op_it_prices():
     """One query type for five ops, so the op must be explicit rather than implied."""
     from srl.cost.kernel.database import CommQuery
 
-    for name in ("reduce_scatter", "all_gather", "broadcast", "p2p"):
+    for name in ("reduce_scatter", "all_gather", "broadcast", "all_to_all", "p2p"):
         query = CommQuery(op=name, world_size=8, nodes=2, message_bytes=1 << 20)
         assert query.op_name == name
         assert query.slice_key == ("bfloat16", 8, 2)

@@ -204,6 +204,17 @@ class BroadcastKernelOp(_CollectiveOp):
 
 
 @dataclass(frozen=True)
+class AllToAllKernelOp(_CollectiveOp):
+    """Ulysses head redistribution: every rank sends one shard to every peer."""
+
+    name = "all_to_all"
+
+    def traffic_factor(self, world_size: int) -> float:
+        """Return `1.0`: each rank's send buffer is one message, whatever the degree."""
+        return 1.0
+
+
+@dataclass(frozen=True)
 class P2PKernelOp(_CollectiveOp):
     """A pipeline stage boundary send/recv, the one op here that is not a collective."""
 
@@ -224,10 +235,12 @@ ALL_REDUCE_OP = AllReduceKernelOp()
 REDUCE_SCATTER_OP = ReduceScatterKernelOp()
 ALL_GATHER_OP = AllGatherKernelOp()
 BROADCAST_OP = BroadcastKernelOp()
+ALL_TO_ALL_OP = AllToAllKernelOp()
 P2P_OP = P2PKernelOp()
 
 register_op(ALL_REDUCE_OP)
 register_op(REDUCE_SCATTER_OP)
 register_op(ALL_GATHER_OP)
 register_op(BROADCAST_OP)
+register_op(ALL_TO_ALL_OP)
 register_op(P2P_OP)

@@ -1,7 +1,7 @@
 """
 Driver for the collective sweep: launches torchrun, locally or across nodes, and writes tables.
 
-Five collectives are measured, not one. The original `all_reduce` covered rollout, where
+Every registered collective is measured, not one. The original `all_reduce` covered rollout, where
 vLLM issues an all-reduce after each attention and MLP block, but Megatron with sequence
 parallelism on (which its profiler enables for every `tp > 1` run) issues reduce-scatter and
 all-gather pairs instead, pipeline parallelism issues point-to-point sends, and the
@@ -299,9 +299,9 @@ def profile_collective(
     Time every registered collective at every swept topology and write the perf tables.
 
     Called once for the whole family. Process-group setup and the NCCL handshake dominate a
-    small-message measurement, and a cross-node rendezvous costs seconds, so all five ops
-    are timed inside one group per topology. That also guarantees every row describes the
-    same communicator.
+    small-message measurement, and a cross-node rendezvous costs seconds, so every
+    registered collective is timed inside one group per topology. That also guarantees
+    every row describes the same communicator.
 
     Args:
         model (ModelDescriptor): Unused. Message sizes are swept directly rather than
