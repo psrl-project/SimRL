@@ -264,6 +264,25 @@ inequality constraints raising the intercept above what the successful records a
 the model is deliberately conservative about predicting that a workload fits. It is not a fit
 failure.
 
+### Kernel-composed FSDP graph (all successful records)
+
+`FsdpTrainingOps` + `FsdpGraphBuilder` + `GraphEvaluator` price each step from kernel tables and a
+stream schedule instead of a fitted curve. The scores below are over the same successful records,
+with no fitting to them: only two structural corrections came from traces (the HSDP replica
+all-reduce message size and the per-row pricing of a padded GDN batch).
+
+| Model | Records | Pooled MRE | Signed | Per-mesh MRE |
+|---|---|---|---|---|
+| Qwen3-8B, bshd, recompute full | 73 | 3.70% | -1.65% | shard 8: 1.00%, shard 4: 2.72%, shard 2: 8.93% |
+| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 8.27% | -8.27% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 11.12% | -8.82% | one mesh (8 ranks, shard 8) |
+
+The residual on the Qwen3.5 cells is host time, not kernel time. A traced 16384-token cell runs
+26.98 s of wall clock against 20.12 s of device occupancy, and the 6.86 s gap is dispatch and
+synchronization inside the eager GDN path; the graph prices kernels only. The Qwen3-8B shard-2
+cells miss for the same reason at 512 tokens and are within a few percent at 2048 tokens and
+above. See {doc}`/reference/limitations`.
+
 ---
 
 ## Reading these numbers

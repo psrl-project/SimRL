@@ -127,6 +127,26 @@ GPUs. Simulation and `srl-regress` do not.
   block-level granularities are not distinguished.
 - Memory predictions are allocated peaks. Allocator fragmentation, CPU offload of optimizer state
   beyond the profiled `optimizer_offload` cell, and activation offload are not predicted.
+- The kernel-composed FSDP graph is reachable from Python (`FsdpTrainingOps` and
+  `FsdpGraphBuilder`) but not from `build_training_cost`, so a simulation cannot select it yet.
+- The composed graph prices device kernels only. An eager-GDN step also pays host dispatch and
+  synchronization time that no kernel table describes: a traced Qwen3.5-4B cell at 16384 tokens
+  per rank runs 25-27 s of which 4.7-6.9 s is device idle, and the idle grows with the microbatch
+  count. The graph therefore under-predicts those cells. `FsdpGraphBuilder(fixed_plumbing_s=...)`
+  accepts a per-step measured term for a cell whose trace is available, but nothing derives it.
+- The composed graph's optimizer node prices the fused Adam table, while the FSDP launcher runs
+  `torch.optim.AdamW`. The two kernels move different bytes per parameter and the measured
+  occupancy differs; the term is small on large steps and visible at 512 tokens.
+- `fsdp_inventory` divides its static state by the whole mesh, but HSDP shards by the shard group
+  and replicates the shard: measured peaks at a fixed world size scale as 1/shard_size, not
+  1/world_size. The fitted per-cell constant absorbs the difference inside the cells it was fit
+  on, so the fitted model's predictions stand, but the `static_bytes` diagnostic understates an
+  HSDP cell by its replicate degree and must not be read as a per-rank inventory.
+- With `packing="thd"` the Ulysses profiler splits the rank's packed row by the sequence-parallel
+  degree without realigning segment boundaries. The redistribution is exact when the packed token
+  count divides into one segment per rank, which is the `n_seqs == sp` cells; for other counts the
+  measured attention kernel runs over a different segmentation than the trainer's, so those
+  attention figures are lower bounds.
 
 ## Profiling
 
