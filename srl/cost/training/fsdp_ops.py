@@ -39,7 +39,7 @@ from ...profiler.kernel.utils.model_dims import model_head_dim, model_intermedia
 from ...profiler.schema import ModelDescriptor, ProfileValidationError
 from ..kernel.database import (
     ElementwiseQuery,
-    GdnQuery,
+    GdnTrainingQuery,
     GemmQuery,
     HfAttentionQuery,
     HfElementwiseQuery,
@@ -82,6 +82,7 @@ class FsdpTrainingOps:
         dtype: str = "bfloat16",
         gradient_dtype: str = "float32",
         layout: str = "thd",
+        gdn_impl: str = "fla",
     ) -> None:
         """
         Build the per-block inventory for `model` at tensor parallel degree 1.
@@ -93,10 +94,10 @@ class FsdpTrainingOps:
             gradient_dtype (str): Gradient dtype, which sizes the reduce-scatter message.
             layout (str): ``"thd"`` prices attention per packed sequence with `flash_attn_varlen_func`.
                 ``"bshd"`` prices one padded batch with `flash_attn_func`.
+            gdn_impl (str): ``"fla"`` or ``"eager"``, selecting the GDN training table.
 
         Raises:
-            ValueError: If `recompute` is neither ``"full"`` nor ``"none"``, or `layout` is neither
-                ``"thd"`` nor ``"bshd"``.
+            ValueError: If `recompute`, `layout` or `gdn_impl` is outside its allowed set.
             ProfileValidationError: If the architecture is incomplete, the model is a mixture of experts,
                 or a hybrid model carries no `full_attention_interval` greater than one.
         """
@@ -104,6 +105,8 @@ class FsdpTrainingOps:
             raise ValueError(f"recompute must be 'full' or 'none', got {recompute!r}.")
         if layout not in HF_ATTENTION_LAYOUTS:
             raise ValueError(f"layout must be one of {HF_ATTENTION_LAYOUTS}, got {layout!r}.")
+        if gdn_impl not in ("fla", "eager"):
+            raise ValueError(f"gdn_impl must be 'fla' or 'eager', got {gdn_impl!r}.")
         if model.num_layers is None or model.hidden_size is None:
             raise ProfileValidationError("FSDP inventory needs num_layers and hidden_size.")
         moe_keys = [key for key in _MOE_EXPERT_KEYS if model.extra.get(key)]
@@ -119,8 +122,14 @@ class FsdpTrainingOps:
         self._dtype = dtype
         self._gradient_dtype = gradient_dtype
         self._layout = layout
+        self._gdn_impl = gdn_impl
         self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
         self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
+        # The GDN training layer includes its in/out projections, so only the MLP shapes are
+        # charged from the GEMM table. Charging the whole linear shape set would double count.
+        self._gdn_mlp_shapes = tuple(
+            shape for shape in self._gdn_shapes if shape.name in ("gate_up_proj", "down_proj")
+        )
         self._num_heads, self._num_kv_heads = rank_head_counts(model, tensor_parallel=1)
         self._head_dim = model_head_dim(model)
         self._intermediate_size = model_intermediate_size(model)
@@ -155,11 +164,19 @@ class FsdpTrainingOps:
         dtype: str = "bfloat16",
         gradient_dtype: str = "float32",
         layout: str = "thd",
+        gdn_impl: str = "fla",
         base_dir: Path | None = None,
     ) -> FsdpTrainingOps:
         """Read the architecture from a HuggingFace checkpoint and build the inventory."""
         model = model_descriptor_from_yaml(str(path), base_dir=base_dir or Path.cwd())
-        return cls(model, recompute=recompute, dtype=dtype, gradient_dtype=gradient_dtype, layout=layout)
+        return cls(
+            model,
+            recompute=recompute,
+            dtype=dtype,
+            gradient_dtype=gradient_dtype,
+            layout=layout,
+            gdn_impl=gdn_impl,
+        )
 
     @property
     def num_layers(self) -> int:
@@ -295,36 +312,48 @@ class FsdpTrainingOps:
             (self._attention_query(direction, 1, length), repeats) for length, repeats in sorted(counts.items())
         )
 
-    def gdn_queries(self, index: int, lengths: Sequence[int]) -> tuple[tuple[GdnQuery, int], ...]:
+    def gdn_queries(
+        self,
+        index: int,
+        lengths: Sequence[int],
+        *,
+        direction: str = "forward",
+    ) -> tuple[tuple[GdnTrainingQuery, int], ...]:
         """
         Return block `index`'s gated delta net query, empty when it runs softmax attention.
 
-        The measured table prices the forward scan only. The multiplier counts the forward, the
-        recompute replay and the backward, with the backward charged at forward cost.
+        The table prices the whole HF GDN layer, including its input and output projections,
+        convolution, gated norm and delta rule. The block's remaining MLP projections stay on
+        the GEMM table, so this query is charged once per phase rather than with a folded pass
+        multiplier.
 
         Args:
             index (int): Zero-based block index.
             lengths (Sequence[int]): Per-sequence lengths this rank packs together.
+            direction (str): ``"forward"`` or ``"backward"``.
 
         Returns:
-            tuple[tuple[GdnQuery, int], ...]: At most one ``(query, multiplier)`` pair.
+            tuple[tuple[GdnTrainingQuery, int], ...]: At most one ``(query, 1)`` pair.
 
         Raises:
-            ValueError: If `lengths` is empty.
+            ValueError: If `lengths` is empty or `direction` is unknown.
         """
         self._require_lengths(lengths)
+        if direction not in ("forward", "backward"):
+            raise ValueError(f"GDN direction must be 'forward' or 'backward', got {direction!r}.")
         if self.layer_kind(index) != GDN or self._gdn_heads is None:
             return ()
         key_heads, value_heads, head_dim = self._gdn_heads
-        query = GdnQuery(
-            phase="context",
+        query = GdnTrainingQuery(
+            direction=direction,
             num_key_heads=key_heads,
             num_value_heads=value_heads,
             head_dim=head_dim,
             total_tokens=int(sum(lengths)),
+            gdn_impl=self._gdn_impl,
             attn_dtype=self._dtype,
         )
-        return ((query, self._pointwise_passes()),)
+        return ((query, 1),)
 
     def elementwise_queries(self, index: int, token_count: int) -> tuple[tuple[ElementwiseQuery, int], ...]:
         """
@@ -449,8 +478,8 @@ class FsdpTrainingOps:
         return block, root
 
     def _projection_shapes(self, index: int) -> tuple[GemmShape, ...]:
-        """Return the per-rank projection shapes of block `index`'s kind."""
-        return self._attention_shapes if self.layer_kind(index) == ATTENTION else self._gdn_shapes
+        """Return the per-rank GEMM shapes of block `index` that stay on the GEMM table."""
+        return self._attention_shapes if self.layer_kind(index) == ATTENTION else self._gdn_mlp_shapes
 
     def _attention_query(self, direction: str, batch_size: int, seq_len: int) -> HfAttentionQuery:
         """Return one HF attention query of this inventory's heads, dtype and layout."""

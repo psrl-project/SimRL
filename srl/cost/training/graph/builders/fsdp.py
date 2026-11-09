@@ -390,10 +390,13 @@ class FsdpGraphBuilder:
         phase: Phase,
     ) -> list[KernelNode]:
         """Return block `block`'s gated delta net node for a single pass, empty for an attention block."""
+        direction = "backward" if phase is Phase.BACKWARD else "forward"
         nodes: list[KernelNode] = []
-        for k, (query, multiplier) in enumerate(self._ops.gdn_queries(block, shape.lengths)):
+        for k, (query, multiplier) in enumerate(
+            self._ops.gdn_queries(block, shape.lengths, direction=direction)
+        ):
             name = f"block{block}.{stage}.gdn{k}.{shape.suffix}"
-            nodes.append(self._compute(name, phase, query, "gdn", self._per_phase(name, multiplier, 2)))
+            nodes.append(self._compute(name, phase, query, "gdn", multiplier))
         return nodes
 
     def _elementwise(

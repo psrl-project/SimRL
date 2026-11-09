@@ -9,7 +9,7 @@ import pytest
 from srl.cost.kernel.database import (
     CommQuery,
     ElementwiseQuery,
-    GdnQuery,
+    GdnTrainingQuery,
     GemmQuery,
     HfAttentionQuery,
     HfElementwiseQuery,
@@ -91,6 +91,9 @@ class _StubDatabase:
     def query_gdn(self, query) -> float:
         return self._record(query)
 
+    def query_gdn_training(self, query) -> float:
+        return self._record(query)
+
     def query_moe(self, query) -> float:
         return self._record(query)
 
@@ -169,7 +172,7 @@ def test_every_node_resolves_against_the_query_families():
     }
     hybrid = evaluator.evaluate(_graph(ops=FsdpTrainingOps(_HYBRID, recompute="full")))
     assert hybrid.total_s > 0.0
-    assert GdnQuery in {type(query) for query in database.calls}
+    assert GdnTrainingQuery in {type(query) for query in database.calls}
 
 
 def test_recompute_none_removes_recompute_nodes():
@@ -345,11 +348,11 @@ def test_a_hybrid_gdn_block_emits_one_node_per_phase_and_no_attention():
         for stage, phase in (("fwd", Phase.FORWARD), ("recompute", Phase.RECOMPUTE), ("bwd", Phase.BACKWARD))
     }
     for node in gdn_nodes.values():
-        assert isinstance(node.query, GdnQuery)
+        assert isinstance(node.query, GdnTrainingQuery)
+        assert node.query.direction == ("backward" if node.phase is Phase.BACKWARD else "forward")
         assert node.stream == Stream.COMPUTE
         assert node.multiplier == 1
-    (_, inventory), = ops.gdn_queries(0, (128,))
-    assert sum(node.multiplier for name, node in gdn_nodes.items() if name.startswith("block0.")) == inventory
+    assert sum(node.multiplier for name, node in gdn_nodes.items() if name.startswith("block0.")) == 3
     attention_prefixes = ("block0.fwd.attn", "block0.recompute.attn", "block0.bwd.attn")
     assert not any(node.name.startswith(attention_prefixes) for node in graph.nodes)
     assert not any(node.family == "gdn" and node.name.startswith("block1.") for node in graph.nodes)

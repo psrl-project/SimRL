@@ -188,23 +188,22 @@ def test_a_gdn_block_runs_no_rope_or_qk_norm():
     assert attention_kinds == {"rms_norm", "silu_and_mul", "rotary_embedding", "qk_norm"}
 
 
-def test_gdn_multiplier_counts_the_forward_replay_and_backward():
-    full = FsdpTrainingOps(_HYBRID, recompute="full")
-    none = FsdpTrainingOps(_HYBRID, recompute="none")
-    assert [mult for _, mult in full.gdn_queries(0, (64, 64))] == [3]
-    assert [mult for _, mult in none.gdn_queries(0, (64, 64))] == [2]
-    ((query, _),) = full.gdn_queries(0, (64, 64))
-    assert query.total_tokens == 128
+def test_gdn_queries_are_per_phase_and_carry_the_impl():
+    ops = FsdpTrainingOps(_HYBRID, gdn_impl="eager")
+    ((forward, _),) = ops.gdn_queries(0, (64, 64), direction="forward")
+    ((backward, _),) = ops.gdn_queries(0, (64, 64), direction="backward")
+    assert (forward.direction, forward.gdn_impl, forward.total_tokens) == ("forward", "eager", 128)
+    assert backward.direction == "backward"
 
 
-def test_a_gdn_block_prices_different_projections_than_an_attention_block():
+def test_a_gdn_block_prices_only_its_mlp_projections():
     ops = FsdpTrainingOps(_HYBRID)
     gdn = [(q.n, q.k) for q, _ in ops.forward_gemm_queries(0, 128)]
     attention = [(q.n, q.k) for q, _ in ops.forward_gemm_queries(3, 128)]
-    assert gdn != attention
-    # Both kinds end with the gate-up and down MLP projections, so a dropped MLP projection fails.
     mlp = [(256, 64), (64, 128)]
-    assert gdn == [(256, 64), (8, 64), (64, 64), *mlp]
+    # The GDN layer's in/out projections are inside the gdn_training table, so only the MLP
+    # remains on the GEMM table. Charging them again would double count.
+    assert gdn == mlp
     assert attention == [(128, 64), (64, 64), *mlp]
 
 
