@@ -274,7 +274,7 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Model | Records | Pooled MRE | Signed | Per-mesh MRE |
 |---|---|---|---|---|
 | Qwen3-8B, bshd, recompute full | 73 | 3.70% | -1.65% | shard 8: 1.00%, shard 4: 2.72%, shard 2: 8.93% |
-| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 8.27% | -8.27% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 8.29% | -8.29% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 11.12% | -8.82% | one mesh (8 ranks, shard 8) |
 
 The residual on the Qwen3.5 cells is host time, not kernel time. A traced 16384-token cell runs
