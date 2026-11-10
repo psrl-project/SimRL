@@ -550,7 +550,9 @@ def main() -> None:
         # can. Opt-in because the trace is large; rank 0 writes one step's history.
         snapshot_path = os.environ.get("SIMRL_MEMORY_SNAPSHOT")
         if snapshot_path and dist.get_rank() == 0:
-            torch.cuda.memory._record_memory_history(max_entries=1_000_000)
+            torch.cuda.memory._record_memory_history(
+                max_entries=int(os.environ.get("SIMRL_MEMORY_SNAPSHOT_ENTRIES", "1000000"))
+            )
         for step in range(int(spec["train_iters"])):
             measurement.step_begin()
             optimizer.zero_grad(set_to_none=True)
