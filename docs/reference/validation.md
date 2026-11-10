@@ -312,6 +312,14 @@ Its per-cell errors are +4.1%, +4.6%, +6.2%, -6.1%, -12.2% and +2.8%. The worst 
 smallest step (6.75 s), where the device model under-prices the kernel sum; the pooled signed mean
 is essentially zero, so the errors are scatter rather than a missing term.
 
+At the simulator level the two training models agree on a PSRL preset. The same workload (32
+groups of 1024-prompt plus 4096-8192-output samples), token budget 65536, two instances, five
+versions, and the same rollout model give 2434.3 tok/s with the fitted FSDP artifact and
+2406.4 tok/s with the composed model (-1.1%), with an identical staleness distribution
+(mean 1.48, p99 2). This is agreement between two models, not a measurement: the fitted one
+carries its own held-out error. The composed run needed `interpolate_gemm_token_axis=true`,
+because the ragged microbatches (11622 tokens) had no measured weight-gradient slice.
+
 A four-cell switch matrix (Qwen3-8B, shard 8, 2048 tokens, one microbatch) exercises gradient
 checkpointing and reshard-after-forward independently: the predictions are 1.25/1.12/1.02/0.89 s
 against measured 1.30/1.28/1.09/1.06 s for (checkpointing, reshard) on/on, on/off, off/on and
