@@ -414,6 +414,7 @@ def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
         optimizer_offload=bool(cfg.get("optimizer_offload", False)),
         recompute=recompute,
         packing=packing,
+        gdn_impl=str(cfg.get("gdn_impl", "fla")),
     )
 
 
@@ -681,8 +682,18 @@ def resolve_kv_blocks(
     )
 
 
-def run_simulate(cfg: DictConfig) -> None:
-    """Run a simulation from a resolved Hydra config."""
+def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
+    """
+    Build an unstarted `Simulator` from a resolved Hydra config.
+
+    Args:
+        cfg (DictConfig): The composed `simulate` config.
+        store (JsonlStore | None): Where telemetry goes. None writes nothing, which is also what
+            `log_telemetry=false` means.
+
+    Returns:
+        Simulator: Ready to `run()`. Nothing has been simulated yet.
+    """
     job = cfg.job
     rollout = cfg.rollout
     training = cfg.training_cost
@@ -693,10 +704,6 @@ def run_simulate(cfg: DictConfig) -> None:
     log_agent_turns = cfg.get("log_agent_turns", False)
     log_instance_detail = cfg.get("log_instance_detail", False)
     log_route_decisions = cfg.get("log_route_decisions", False)
-
-    output_dir = Path(cfg.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    setup_logging(level=cfg.get("log_level", "INFO"), log_file=output_dir / "run.log")
 
     memory_mib = training.get("gpu_memory_mib", None)
     workload = build_workload(cfg.workload)
@@ -723,7 +730,6 @@ def run_simulate(cfg: DictConfig) -> None:
         staleness_horizon=preset.horizon,
         ingress_window_groups=ingest_groups,
         ingress_lifetime_cap=job.get("ingress_lifetime_cap", False),
-        force_pause_mode=job.get("force_pause_mode", None),
         n_versions=job.n_versions,
         sync_time=cfg.sync_cost.get("sync_time", 0.0),
         weight_load_time=cfg.sync_cost.get("weight_load_time", 0.0),
@@ -801,6 +807,27 @@ def run_simulate(cfg: DictConfig) -> None:
         f"log_telemetry={log_telemetry}, log_instance_detail={log_instance_detail}."
     )
 
+    backend = os.environ.get("SIMRL_BACKEND", "cpp")
+
+    return Simulator(
+        rollout_cost=rollout_cost,
+        policy=policy,
+        cfg=sim_cfg,
+        training_cost=training_cost,
+        sync_cost=sync_cost,
+        recompute_cost=recompute_cost,
+        store=store,
+        backend=backend,
+    )
+
+
+def run_simulate(cfg: DictConfig) -> None:
+    """Run a simulation from a resolved Hydra config."""
+    log_telemetry = cfg.get("log_telemetry", True)
+    output_dir = Path(cfg.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    setup_logging(level=cfg.get("log_level", "INFO"), log_file=output_dir / "run.log")
+
     # Only create the logs directory / JSONL files at all when telemetry
     # logging is switched on. `log_telemetry=False` must not touch disk.
     # `log_exclude` drops individual streams, e.g. the large per-step ones a sweep never reads.
@@ -815,18 +842,8 @@ def run_simulate(cfg: DictConfig) -> None:
     if log_exclude:
         srl_logger.info(f"Telemetry streams suppressed: {', '.join(log_exclude)}.")
 
-    backend = os.environ.get("SIMRL_BACKEND", "cpp")
-
-    sim = Simulator(
-        rollout_cost=rollout_cost,
-        policy=policy,
-        cfg=sim_cfg,
-        training_cost=training_cost,
-        sync_cost=sync_cost,
-        recompute_cost=recompute_cost,
-        store=store,
-        backend=backend,
-    )
+    sim = build_simulator(cfg, store)
+    sim_cfg = sim.cfg
     result = sim.run()
 
     print(f"Simulation complete: {result.versions_done} versions in {result.sim_time:.2f}s")
@@ -907,7 +924,7 @@ def run_simulate(cfg: DictConfig) -> None:
         # `Consumed:` above matches before comparing.
         print("  SCG(S) = tokens from trajectories with staleness <= S, per second:")
         for staleness, value in sorted(result.scg_curve().items()):
-            marker = "  <- policy.horizon" if staleness == preset.horizon else ""
+            marker = "  <- policy.horizon" if staleness == sim_cfg.staleness_horizon else ""
             share = value / result.throughput * 100 if result.throughput > 0 else 0.0
             print(f"    S={staleness}: {value:>9.1f} tok/s ({share:>5.1f}% of throughput){marker}")
 

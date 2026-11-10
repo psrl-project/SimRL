@@ -306,6 +306,10 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Qwen3.5-4B holdout campaign, thd, SP4, eager GDN, optimizer offload | 6 | 5.99% | -0.11% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-9B, thd, SP4, eager GDN, optimizer offload | 2 | 5.08% | -5.08% | one mesh (8 ranks, shard 8) |
 
+A `fla` variant of the deployment cell (same THD/SP4/offload switches) scores 6.36% over two
+cells (+2.0% at 16384 tokens, +10.8% at 49152); its memory half is refused because the fused
+kernel's activation slope is half the eager one.
+
 The holdout campaign is six new shapes (3x4096, 3x8192, 4x6144, 2x12288, 2x2048, and 3x8192 at
 three microbatches) that took part in no correction: the structural fixes came from other cells.
 Its per-cell errors are +4.1%, +4.6%, +6.2%, -6.1%, -12.2% and +2.8%. The worst cell is the

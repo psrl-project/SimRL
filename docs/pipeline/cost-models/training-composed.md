@@ -54,7 +54,7 @@ training_cost:
 | `packing` | `thd` (packed, the trainer's `use_remove_padding`) or `bshd` |
 | `activation_recompute` | `full` replays every block's forward; the memory model covers `full` only |
 | `sequence_parallel` | Ulysses degree; must divide the shard group |
-| `gdn_impl` | `fla` (fused kernel) or `eager` (transformers' torch fallback) |
+| `gdn_impl` | `fla` (fused kernel) or `eager` (transformers' torch fallback). The analytic memory half covers `eager` only; `fla` retains a different activation set and is refused |
 | `optimizer_offload` | `CPUOffloadPolicy`, which runs the optimizer on the host |
 | `reshard_after_forward` | free each block after its forward, so backward gathers it again |
 | `batching_mode` | how real trajectory lengths become microbatches; `packed_no_pad` matches a packed trainer |
@@ -92,8 +92,10 @@ end-to-end cells, and its analytic memory 5.5% (see {doc}`/reference/validation`
 
 ## Limits
 
-- The memory model covers the packed THD layout with the fused loss and full recompute only, and
-  refuses the others; it predicts allocated bytes and not reserved bytes.
+- The memory model covers the packed THD layout, the fused loss, full recompute and the eager GDN
+  fallback only, and refuses the others; it predicts allocated bytes and not reserved bytes.
+  Latency for the `fla` path is table-driven and scored 6.4% over two THD cells, but it cannot be
+  selected until its memory terms are probed.
 - A kernel shape outside the tables raises `KernelCoverageError` naming the family and slice. It
   does not fall back to a fitted model; select `training_cost=fsdp` explicitly if that is wanted.
 - **GEMM token counts must be measured.** A weight-gradient GEMM's shape depends on the

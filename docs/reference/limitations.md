@@ -135,7 +135,9 @@ GPUs. Simulation and `srl-regress` do not.
   the nearest measured slices and was measured at 6.0% MRE (p90 19%, worst 83%) on the
   Qwen3.5-4B table; it is off by default because it is a model, not a measurement.
 - `analytic_fsdp_memory` predicts allocated peak bytes for the packed THD layout with the
-  fused loss and full recompute only; the padded records have a different slope and intercept
+  fused loss, full recompute and the **eager** GDN fallback only. The fused `fla` kernel
+  retains a different activation set (measured peak slopes 0.34 against 0.76 MB/token on
+  Qwen3.5-4B), so the model refuses it rather than over-predicting by half; the padded records have a different slope and intercept
   and the unfiltered HuggingFace loss scales with vocabulary x tokens, so both are refused
   rather than extrapolated. It is not wired into `build_training_cost`, and it does not predict
   reserved bytes: `reserved/allocated` is size-dependent (1.88 at 16384 tokens against 1.50 at

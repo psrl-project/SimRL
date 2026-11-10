@@ -92,6 +92,7 @@ def analytic_fsdp_memory(
     recompute: str = "full",
     loss: str = "fused",
     layout: str = "thd",
+    gdn_impl: str = "eager",
 ) -> FsdpMemoryPrediction:
     """
     Return the predicted peak allocation of one FSDP2 step's most loaded rank.
@@ -111,6 +112,9 @@ def analytic_fsdp_memory(
             the snapshot measures.
         loss (str): Only the fused ``"fused"`` head is modelled.
         layout (str): Only the packed ``"thd"`` layout is modelled.
+        gdn_impl (str): The GDN implementation. Only the eager fallback is modelled: its
+            measured peak slope is 0.76 MB/token on Qwen3.5-4B against 0.34 for the fused
+            kernel, so the eager terms describe neither.
 
     Returns:
         FsdpMemoryPrediction: Peak allocation split by owning term.
@@ -139,6 +143,8 @@ def analytic_fsdp_memory(
             f"Analytic FSDP memory models the packed thd layout only, got {layout!r}. The "
             "padded records have a different slope and intercept."
         )
+    if gdn_impl not in ("eager", "fla"):
+        raise ValueError(f"gdn_impl must be 'eager' or 'fla', got {gdn_impl!r}.")
 
     hidden = model.hidden_size
     intermediate = model.extra.get("intermediate_size")
@@ -148,7 +154,14 @@ def analytic_fsdp_memory(
             "Analytic FSDP memory needs num_layers, hidden_size, intermediate_size and "
             f"vocab_size. Model {model.name!r} is missing at least one."
         )
-    ops = FsdpTrainingOps(model, recompute=recompute, layout=layout)
+    ops = FsdpTrainingOps(model, recompute=recompute, layout=layout, gdn_impl=gdn_impl)
+    if ops.gdn_layers and gdn_impl != "eager":
+        raise ValueError(
+            f"Analytic FSDP memory has no probe for gdn_impl={gdn_impl!r}. The fused kernel "
+            "retains a different activation set from the eager fallback (measured peak "
+            "slopes 0.34 against 0.76 MB/token on Qwen3.5-4B), so one term set cannot "
+            "describe both."
+        )
     block_parameters, root_parameters = ops.block_and_root_parameter_counts()
 
     activation_bytes = dtype_bytes(compute_dtype)

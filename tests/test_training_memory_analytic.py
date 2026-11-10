@@ -127,3 +127,30 @@ def test_a_model_without_the_geometry_is_refused():
         analytic_fsdp_memory(
             model, tokens_per_microbatch=128, shard_size=8, optimizer_offload=True
         )
+
+
+def test_a_fused_gdn_kernel_is_refused_because_its_activations_differ():
+    """fla's measured peak slope is 0.34 MB/token against eager's 0.76 on Qwen3.5-4B."""
+    with pytest.raises(ValueError, match="no probe for gdn_impl='fla'"):
+        _prediction(gdn_impl="fla")
+
+
+def test_a_dense_model_ignores_the_gdn_implementation():
+    dense = ModelDescriptor(
+        name="dense",
+        architecture="Qwen3ForCausalLM",
+        num_layers=4,
+        hidden_size=64,
+        num_attention_heads=4,
+        num_query_groups=2,
+        parameter_count=65536,
+        extra={"head_dim": 16, "intermediate_size": 128, "vocab_size": 256, "qk_layernorm": True},
+    )
+    prediction = analytic_fsdp_memory(
+        dense,
+        tokens_per_microbatch=128,
+        shard_size=8,
+        optimizer_offload=True,
+        gdn_impl="fla",
+    )
+    assert prediction.allocated_bytes > 0

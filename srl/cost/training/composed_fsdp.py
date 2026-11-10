@@ -57,6 +57,7 @@ class AnalyticFsdpMemory(TrainingMemoryModel):
         optimizer_offload: bool = True,
         recompute: str = "full",
         packing: str = "thd",
+        gdn_impl: str = "eager",
     ) -> None:
         self._model = model
         self._builder = builder
@@ -67,6 +68,7 @@ class AnalyticFsdpMemory(TrainingMemoryModel):
         self._optimizer_offload = optimizer_offload
         self._recompute = recompute
         self._packing = packing
+        self._gdn_impl = gdn_impl
 
     def predict(
         self,
@@ -86,6 +88,7 @@ class AnalyticFsdpMemory(TrainingMemoryModel):
             optimizer_offload=self._optimizer_offload,
             recompute=self._recompute,
             layout=self._packing,
+            gdn_impl=self._gdn_impl,
         )
         return int(round(prediction.allocated_bytes))
 
@@ -103,6 +106,7 @@ def build_composed_fsdp_cost(
     optimizer_offload: bool = True,
     recompute: str = "full",
     packing: str = "thd",
+    gdn_impl: str = "eager",
 ) -> TrainingCostModel:
     """
     Compose the graph latency and the analytic memory into one training cost model.
@@ -145,5 +149,6 @@ def build_composed_fsdp_cost(
         optimizer_offload=optimizer_offload,
         recompute=recompute,
         packing=packing,
+        gdn_impl=gdn_impl,
     )
     return TrainingCostModel(latency, memory, model=model)
