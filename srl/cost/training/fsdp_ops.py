@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from ...profiler.hf import model_descriptor_from_yaml
@@ -69,6 +70,57 @@ optimizer-state concatenations are not here; they are the builder's
 `outputs/profile/qwen3_8b/fsdp/raw/fsdp/0bb4f1650aabcff3/trace_step.json`.
 """
 
+GDN_CHUNK_TOKENS = 64
+"""Tokens per recurrence chunk. Both the `fla` kernel and the eager fallback chunk at 64."""
+
+@dataclass(frozen=True)
+class HostStall:
+    """Host time a GDN layer adds beyond its kernels, split by what the dispatch loops over.
+
+    Args:
+        per_pass_s (float): Fixed cost of one layer pass, independent of its shape.
+        per_chunk_pass_s (float): Additional cost per 64-token recurrence chunk.
+    """
+
+    per_pass_s: float = 0.0
+    per_chunk_pass_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.per_pass_s < 0.0 or self.per_chunk_pass_s < 0.0:
+            raise ValueError("Host stall coefficients must be non-negative.")
+
+    def seconds(self, layers: int, passes: int, chunks: int) -> float:
+        """Return the stall over `layers` GDN layers, `passes` each, `chunks` per pass."""
+        return layers * passes * (self.per_pass_s + self.per_chunk_pass_s * chunks)
+
+
+HOST_STALL_BY_GDN_IMPL: dict[str, HostStall] = {
+    # The eager fallback issues a Python recurrence step per 64-token chunk, and that
+    # dispatch does not overlap with the device.
+    "eager": HostStall(per_chunk_pass_s=2.45e-4),
+    # `fla` runs the chunk loop inside one fused kernel, so only the per-layer call costs
+    # host time.
+    "fla": HostStall(per_pass_s=3.5e-3),
+}
+"""Device idle one GDN layer costs beyond its kernels, by implementation.
+
+Measured on Qwen3.5-4B by sampling NVML utilization against the sidecar's step starts,
+never by the profiler, across three shapes that separate the loops:
+
+- eager, packed row of 16384 tokens: 4.5 s per microbatch over 24 layers and three
+  passes, i.e. 256 chunks each. 49152 tokens pays 13.7 s. Both give 0.24-0.25 ms per
+  chunk-pass.
+- eager, padded `[4, 8192, hidden]` batch: 2.2 s. The batch dimension is vectorized and
+  only the sequence dimension is chunked, so its 128 chunks predict 2.26 s, which bounds
+  the same coefficient from a different layout.
+- fla, the same padded batch: 0.25 s, which is one fixed cost per layer pass.
+
+The offloaded optimizer's own idle is excluded: it is charged separately. This is host
+time and belongs in series with the device schedule, not inside another kernel.
+Re-measure it for a different model family or transformers version: the number describes
+this implementation's dispatch, not the GPU.
+"""
+
 OFFLOAD_OPTIMIZER_S_PER_PARAMETER = 3.4e-9
 """Host seconds per sharded parameter for one `CPUOffloadPolicy` optimizer step.
 
@@ -98,6 +150,7 @@ class FsdpTrainingOps:
         gdn_impl: str = "fla",
         sequence_parallel: int = 1,
         optimizer_offload: bool = False,
+        host_stall: HostStall | None = None,
     ) -> None:
         """
         Build the per-block inventory for `model` at tensor parallel degree 1.
@@ -115,6 +168,9 @@ class FsdpTrainingOps:
                 are not redistributed.
             optimizer_offload (bool): ``torch.distributed.fsdp.CPUOffloadPolicy``, which moves the
                 optimizer step to the host. It costs the step host time and changes no GPU kernel.
+            host_stall (HostStall | None): Device idle the GDN layer adds beyond its kernels.
+                None takes the calibrated value for `gdn_impl`; pass an explicit one for a
+                different model family or transformers version.
 
         Raises:
             ValueError: If `recompute`, `layout` or `gdn_impl` is outside its allowed set.
@@ -147,6 +203,7 @@ class FsdpTrainingOps:
         self._gdn_impl = gdn_impl
         self._sequence_parallel = int(sequence_parallel)
         self._optimizer_offload = bool(optimizer_offload)
+        self._host_stall = HOST_STALL_BY_GDN_IMPL[gdn_impl] if host_stall is None else host_stall
         self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
         self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
         # The GDN training layer includes its in/out projections, so only the MLP shapes are
@@ -514,6 +571,37 @@ class FsdpTrainingOps:
         if world_size <= 0:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
         return OptimizerQuery(param_count=max(int(parameter_count) // world_size, 1))
+
+    def host_stall_s(self, lengths: Sequence[int]) -> float:
+        """
+        Return the host stall one microbatch pays beyond its device schedule.
+
+        The recurrence loops over chunks of the sequence dimension. A packed `thd` row is
+        one sequence, so its chunks are its token count; a padded `bshd` batch chunks each
+        row and vectorizes the batch, so only the longest row counts. The value covers
+        every GDN layer pass, including the recompute replay.
+
+        Args:
+            lengths (Sequence[int]): Per-sequence lengths this rank runs together.
+
+        Returns:
+            float: Host seconds for this microbatch. Zero for a dense model and for an
+                implementation whose dispatch overlaps.
+
+        Raises:
+            ValueError: If `lengths` is empty.
+        """
+        if self._gdn_layers == 0:
+            return 0.0
+        self._require_lengths(lengths)
+        per_row = (
+            sum(int(length) for length in lengths)
+            if self._layout == "thd"
+            else max(int(length) for length in lengths)
+        )
+        chunks = -(-per_row // GDN_CHUNK_TOKENS)
+        passes = 3 if self._recompute == "full" else 2
+        return self._host_stall.seconds(self._gdn_layers, passes, chunks)
 
     def offload_optimizer_s(self, parameter_count: int, world_size: int) -> float:
         """

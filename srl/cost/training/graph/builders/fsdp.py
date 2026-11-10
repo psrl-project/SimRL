@@ -324,6 +324,19 @@ class FsdpGraphBuilder:
         plumbing = self._plumbing(shape)
         nodes.extend(plumbing)
         self._emit_backward(nodes, shape, block_parameters, root_parameters, plumbing[-1].name)
+        stall = self._ops.host_stall_s(shape.lengths)
+        if stall > 0.0:
+            # Host time the GPU waits out, so it belongs on the compute stream after this
+            # microbatch rather than on the optimizer's host stream, which overlaps others.
+            nodes.append(
+                KernelNode(
+                    name=f"host_stall.{shape.suffix}",
+                    stream=Stream.COMPUTE,
+                    phase=Phase.SYNC,
+                    duration_s=stall,
+                    family="host_stall",
+                )
+            )
 
     def _plumbing(self, shape: _MicrobatchShape) -> list[KernelNode]:
         """Return one tensor-staging aggregate node per HF pointwise kind."""

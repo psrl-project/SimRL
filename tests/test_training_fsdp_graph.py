@@ -985,3 +985,19 @@ def test_a_ulysses_group_may_not_span_replicas():
     ops = FsdpTrainingOps(model, sequence_parallel=4)
     with pytest.raises(ValueError, match="cannot span replicas"):
         FsdpGraphBuilder(ops, world_size=8, replicate_size=4, sequence_parallel=4)
+
+
+def test_a_hybrid_model_adds_one_host_stall_node_per_microbatch():
+    """The stall is charged in series with compute once per microbatch, not once per step."""
+    ops = FsdpTrainingOps(_HYBRID, gdn_impl="eager")
+    plan = (SequenceStats.from_lengths([128]), SequenceStats.from_lengths([128]))
+    graph = FsdpGraphBuilder(ops, world_size=8).build_microbatches(plan, _PARALLELISM)
+    stalls = [node for node in graph.nodes if node.family == "host_stall"]
+    expected = ops.host_stall_s((128,))
+    assert [node.name for node in stalls] == ["host_stall.mb0", "host_stall.mb1"]
+    assert all(node.query is None and node.duration_s == pytest.approx(expected) for node in stalls)
+    assert all(node.stream == Stream.COMPUTE for node in stalls)
+
+
+def test_a_dense_model_has_no_host_stall_node():
+    assert not [node for node in _graph().nodes if node.family == "host_stall"]

@@ -338,3 +338,40 @@ def test_a_packed_gdn_batch_is_one_call_over_every_token():
     ((query, repeats),) = ops.gdn_queries(0, (4096, 4096, 2048), direction="forward")
     assert query.total_tokens == 10240
     assert repeats == 1
+
+
+def test_the_eager_gdn_path_pays_a_stall_per_recurrence_chunk():
+    """Eager GDN dispatches a Python recurrence step per 64-token chunk, per layer pass."""
+    ops = FsdpTrainingOps(_HYBRID, gdn_impl="eager", recompute="full")
+    assert ops.gdn_layers == 6
+    chunks = -(-(128 + 128) // 64)
+    assert ops.host_stall_s((128, 128)) == pytest.approx(6 * 3 * chunks * 2.45e-4)
+    replayless = FsdpTrainingOps(_HYBRID, gdn_impl="eager", recompute="none")
+    assert replayless.host_stall_s((128, 128)) == pytest.approx(6 * 2 * chunks * 2.45e-4)
+
+
+def test_a_padded_batch_chunks_only_its_longest_row():
+    """The batch dimension is vectorized, so four 8192-token rows pay one row of chunks."""
+    ops = FsdpTrainingOps(_HYBRID, gdn_impl="eager", layout="bshd")
+    assert ops.host_stall_s((8192, 8192, 8192, 8192)) == pytest.approx(
+        ops.host_stall_s((8192,))
+    )
+
+
+def test_a_dense_model_pays_no_gdn_stall():
+    assert FsdpTrainingOps(_DENSE, gdn_impl="eager").host_stall_s((128,)) == 0.0
+
+
+def test_the_stall_model_is_overridable_for_another_family():
+    from srl.cost.training.fsdp_ops import HostStall
+
+    ops = FsdpTrainingOps(_HYBRID, gdn_impl="eager", host_stall=HostStall(per_pass_s=0.01))
+    assert ops.host_stall_s((128, 128)) == pytest.approx(6 * 3 * 0.01)
+
+
+def test_a_fla_layer_charges_a_fixed_cost_per_pass_not_per_chunk():
+    """The fused kernel loops over chunks internally, so only the layer call is host time."""
+    ops = FsdpTrainingOps(_HYBRID, gdn_impl="fla", layout="bshd")
+    short = ops.host_stall_s((8192, 8192, 8192, 8192))
+    long = ops.host_stall_s((32768, 32768, 32768, 32768))
+    assert short == long == pytest.approx(6 * 3 * 3.5e-3)
