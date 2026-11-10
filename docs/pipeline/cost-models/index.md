@@ -32,6 +32,7 @@ regression to load. `psrl` requires one.
 | `linear` | analytic | nothing | no |
 | `hydraulis` | fitted | Megatron-Bridge JSONL | yes |
 | `fsdp` | fitted | FSDP JSONL | yes |
+| `composed` | kernel sum + analytic memory | kernel parquet tables | no. Needs `kernel_table_root`, `gpu`, `model_path` |
 
 `fixed`, `analytical` and `linear` carry hand-set constants, which is what makes
 {doc}`/getting-started/walkthrough/00-first-simulation` runnable without a GPU. The two fitted
@@ -39,12 +40,15 @@ models fall under `TRAINING_MODEL_REGISTRY` and are interchangeable only within 
 a `hydraulis` model fits records from Megatron-Bridge, and an `fsdp` model fits records from the
 FSDP launcher, and neither accepts the other's records.
 
-There is also a **kernel-composed training latency model**, `ComposedTraining` in
-`srl/cost/training/composed.py`. It sums measured kernels like `ComposedRollout` does, carries no
-coefficients, and can be paired with `HydraulisMemoryModel` for memory. It is a library class
-rather than a Hydra default, so it is constructed in Python and scored through
-`srl/cost/training/validate.py`. It is not selectable as `training_cost=composed` and is not
-exposed by `srl-regress`. {doc}`/pipeline/cost-models/training-megatron` describes it and its per-term decomposition.
+The `composed` training model builds each FSDP step as a stream graph and prices it from the
+measured kernel tables, with no regression artifact; peak memory comes from the analytic
+live-set terms. {doc}`/pipeline/cost-models/training-composed` covers it.
+
+There is also an older **Megatron kernel-composed latency model**, `ComposedTraining` in
+`srl/cost/training/composed.py`. It sums pre-multiplied terms like `ComposedRollout` does, can be
+paired with `HydraulisMemoryModel` for memory, and is constructed in Python and scored through
+`srl/cost/training/validate.py`. It is a library class rather than a Hydra default.
+{doc}`/pipeline/cost-models/training-megatron` describes it and its per-term decomposition.
 
 ## Which regress subcommand applies
 

@@ -42,9 +42,9 @@ GPUs. Simulation and `srl-regress` do not.
 
 ## Configuration
 
-- `ComposedTraining` is not selectable. `build_training_cost` in `srl/cli/main.py` builds `fixed`,
-  `analytical`, `linear`, `hydraulis` and `fsdp`. `ComposedTraining` is reachable from Python and
-  from `score_composed_training`.
+- `build_training_cost` in `srl/cli/main.py` builds `fixed`, `analytical`, `linear`, `hydraulis`,
+  `fsdp` and `composed` (the FSDP graph model). The older Megatron `ComposedTraining` is not
+  selectable: it is reachable from Python and from `score_composed_training`.
 - `recompute_cost.hidden_size`, `vocab_size` and `parameter_count` appear in `simulate.yaml` and are
   never read. The `training_forward` geometry comes from the training artifact or the checkpoint.
 - Only the `policy` group is type-checked against its dataclass. A value of the wrong type in
