@@ -285,6 +285,8 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
             cfg.get("time_per_token", 1e-4),
             cfg.get("base_memory_bytes", 0),
         )
+    if name == "composed":
+        return _build_composed_fsdp(cfg)
     model_type = TRAINING_MODEL_REGISTRY.get(name)
     if model_type is not None:
         artifact_path = cfg.get("artifact_path", "")
@@ -329,6 +331,89 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
             selectors["allow_pp_extrapolation"] = cfg.get("allow_pp_extrapolation", False)
         return model_type.from_artifact(artifact_path, **selectors)
     raise ValueError(f"Unknown training cost model: {name!r}.")
+
+
+def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
+    """Build the kernel-composed FSDP cost from measured kernel tables."""
+    from ..cost.kernel.database import KernelDatabase
+    from ..cost.kernel.hardware import canonical_dtype
+    from ..cost.training.composed_fsdp import build_composed_fsdp_cost
+    from ..cost.training.fsdp_ops import FsdpTrainingOps
+    from ..cost.training.graph.builders.fsdp import FsdpGraphBuilder
+    from ..cost.training.microbatch import BatchingMode, MicrobatchPlanner
+
+    for field in ("kernel_table_root", "gpu", "model_path"):
+        if not cfg.get(field, ""):
+            raise ValueError(f"training_cost.{field} is required for the composed model.")
+    parallelism = cfg.get("parallelism", {})
+    dp = int(parallelism.get("dp", 1))
+    replicate = int(cfg.get("replicate_size", 1) or 1)
+    shard = cfg.get("shard_size", None)
+    if shard is not None and int(shard) * replicate != dp:
+        raise ValueError(
+            f"training_cost.shard_size {shard!r} x replicate_size {replicate!r} must equal "
+            f"parallelism.dp {dp!r}."
+        )
+    mode = str(cfg.get("batching_mode", "pad_to_max"))
+    if mode not in ("pad_to_max", "token_budget", "packed_no_pad"):
+        raise ValueError(f"Unknown training_cost.batching_mode {mode!r}.")
+    if mode == "token_budget" and not cfg.get("max_tokens_per_rank", None):
+        raise ValueError("training_cost.batching_mode=token_budget needs max_tokens_per_rank.")
+    model = load_hf_model_descriptor(cfg.model_path)
+    packing = str(cfg.get("packing", "thd"))
+    recompute = str(cfg.get("activation_recompute", "none"))
+    sequence_parallel = int(cfg.get("sequence_parallel", 1) or 1)
+    compute_dtype = canonical_dtype(str(cfg.get("parameter_dtype", "bf16")))
+    gradient_dtype = canonical_dtype(str(cfg.get("gradient_dtype", "fp32")))
+    state_dtype = canonical_dtype(str(cfg.get("optimizer_state_dtype", "fp32")))
+    ops = FsdpTrainingOps(
+        model,
+        recompute=recompute,
+        dtype=compute_dtype,
+        gradient_dtype=gradient_dtype,
+        layout=packing,
+        gdn_impl=str(cfg.get("gdn_impl", "fla")),
+        sequence_parallel=sequence_parallel,
+        optimizer_offload=bool(cfg.get("optimizer_offload", False)),
+    )
+    planner: MicrobatchPlanner | None = None
+    if mode == "token_budget":
+        planner = MicrobatchPlanner(
+            BatchingMode.TOKEN_BUDGET,
+            max_tokens_per_rank=int(cfg.max_tokens_per_rank),
+            packed_layout=packing == "thd",
+        )
+    elif mode == "pad_to_max":
+        planner = MicrobatchPlanner(BatchingMode.PAD_TO_MAX)
+    else:
+        planner = MicrobatchPlanner(BatchingMode.PACKED_NO_PAD)
+    builder = FsdpGraphBuilder(
+        ops,
+        world_size=dp,
+        replicate_size=replicate,
+        sequence_parallel=sequence_parallel,
+        reshard_after_forward=bool(cfg.get("reshard_after_forward", True)),
+        packing=packing,
+        planner=planner,
+    )
+    database = KernelDatabase.from_root(
+        cfg.kernel_table_root,
+        gpu=cfg.gpu,
+        utility_surface=str(cfg.get("utility_surface", "pchip")),
+    )
+    return build_composed_fsdp_cost(
+        model,
+        database=database,
+        builder=builder,
+        world_size=dp,
+        replicate_size=replicate,
+        compute_dtype=compute_dtype,
+        gradient_dtype=gradient_dtype,
+        state_dtype=state_dtype,
+        optimizer_offload=bool(cfg.get("optimizer_offload", False)),
+        recompute=recompute,
+        packing=packing,
+    )
 
 
 def build_training_parallelism(cfg: DictConfig) -> TrainingParallelism:
@@ -465,14 +550,20 @@ def _length_cap(value) -> int | None:
 
 
 def _max_model_len(job: DictConfig | None) -> int:
-    """The longest sequence the engine must hold, from the job's own limits.
+    """The longest sequence the engine must hold.
 
-    vLLM sizes its activation peak against `max_model_len`, so this has to be the
-    deployment's value rather than a separately configured one. Falls back to
-    vLLM's own 32768 default when the job leaves its limits open.
+    vLLM sizes its activation peak against `max_model_len`, and an agentic
+    trajectory spends it turn by turn, so this has to be the deployment's own
+    value. `job.max_model_len` states it directly; zero falls back to the sum of
+    the per-dimension caps, which is only correct when those caps were chosen to
+    add up to the engine's limit. Falls back to vLLM's own 32768 default when the
+    job leaves every limit open.
     """
     if job is None:
         return 32768
+    stated = int(job.get("max_model_len", 0) or 0)
+    if stated > 0:
+        return stated
     prompt = job.get("max_prompt_length", None)
     output = job.get("max_output_length", None)
     if prompt is None or output is None:
@@ -524,7 +615,7 @@ def resolve_kv_blocks(
             model_path,
             tensor_parallel=int(sizing.get("tp_size", 1)),
             gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
-            max_model_len=_max_model_len(job),
+            max_model_len=int(job.get("max_model_len", 0) or 0),
             dtype=_rollout_dtype(rollout_cost),
             block_size=int(rollout.get("block_size", 16)),
             max_num_batched_tokens=int(rollout.get("token_budget", 0) or 0),
@@ -631,6 +722,7 @@ def run_simulate(cfg: DictConfig) -> None:
         staleness_horizon=preset.horizon,
         ingress_window_groups=ingest_groups,
         ingress_lifetime_cap=job.get("ingress_lifetime_cap", False),
+        force_pause_mode=job.get("force_pause_mode", None),
         n_versions=job.n_versions,
         sync_time=cfg.sync_cost.get("sync_time", 0.0),
         weight_load_time=cfg.sync_cost.get("weight_load_time", 0.0),
@@ -676,6 +768,7 @@ def run_simulate(cfg: DictConfig) -> None:
         **workload_kwargs,
         max_prompt_length=_length_cap(job.get("max_prompt_length", None)),
         max_output_length=_length_cap(job.get("max_output_length", None)),
+        max_model_len=_max_model_len(job),
         livelock_rounds=rollout.get("livelock_rounds", 50),
         log_telemetry=log_telemetry,
         log_agent_turns=log_agent_turns,

@@ -186,6 +186,11 @@ class TrainingCostConfig:
 
     name: str = "fixed"
     artifact_path: str = ""
+    # Composed FSDP: predict from measured kernel tables instead of a fitted artifact.
+    kernel_table_root: str = ""
+    gpu: str = ""
+    model_path: str = ""
+    utility_surface: str = "pchip"
     latency_s: float = 1.0
     peak_memory_bytes: int = 0
     parallelism: ParallelismConfig = field(default_factory=ParallelismConfig)

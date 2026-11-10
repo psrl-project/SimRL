@@ -173,14 +173,43 @@ class FsdpGraphBuilder:
             ValueError: If the mesh is not pure FSDP over `world_size` ranks, the workload's schedule or
                 recompute mode disagrees with this builder, or the batch cannot fill the mesh.
         """
+        microbatches = self.plan(workload, parallelism)
+        return self.build_microbatches(microbatches, parallelism)
+
+    def plan(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> tuple[SequenceStats, ...]:
+        """Return the critical rank's microbatch plan for `workload`.
+
+        Public so a memory model can price the same microbatches the graph builds: the
+        retained checkpoints scale with the largest one, and two plans that disagree
+        would describe two different steps.
+        """
         self._check_parallelism(parallelism)
         self._check_workload(workload)
-        microbatches = self._planner_for(workload).plan(
+        replicas = parallelism.dp // self._sequence_parallel
+        if replicas * self._sequence_parallel != parallelism.dp:
+            raise ValueError(
+                f"sequence_parallel {self._sequence_parallel!r} does not divide dp "
+                f"{parallelism.dp!r}: the mesh is (dp//sp, sp)."
+            )
+        planned = self._planner_for(workload).plan(
             workload.sequence_lengths,
-            parallelism.dp,
+            replicas,
             micro_batch_size=workload.micro_batch_size,
         )
-        return self.build_microbatches(microbatches, parallelism)
+        if self._sequence_parallel == 1:
+            return planned
+        # Ulysses splits each sequence across the group, so the rank's model body sees a
+        # 1/sp slice while the attention query keeps the global length.
+        return tuple(
+            SequenceStats.from_lengths(
+                [max(1, length // self._sequence_parallel) for length in stats.lengths]
+            )
+            for stats in planned
+        )
 
     def build_microbatches(
         self,

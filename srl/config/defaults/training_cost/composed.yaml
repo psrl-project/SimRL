@@ -1,0 +1,59 @@
+# Kernel-composed FSDP2 training cost. No regression artifact: latency comes from the
+# measured kernel tables scheduled as a stream graph, and memory from the analytic
+# live-set terms. Needs the kernel tables of the model's TP=1 tree.
+name: composed
+
+# Directory holding `{gpu}/{family}/{backend}/{version}/`, i.e. the profile output's
+# `kernel/` tree. Run `examples/profile/kernel/profile_<model>.sh all` to produce it.
+kernel_table_root: ""
+
+# GPU slug of the measured tables, e.g. H20.
+gpu: ""
+
+# HuggingFace checkpoint the graph's shapes are derived from. Its config.json is read,
+# not its weights.
+model_path: ""
+
+# Interpolation surface for the kernel utility tables.
+utility_surface: pchip
+
+parallelism:
+  tp: 1
+  pp: 1
+  dp: 8
+  cp: 1
+
+# FSDP has no pipeline schedule.
+schedule: fsdp
+
+# Hybrid sharding: parameters are sharded across dp // replicate_size ranks and
+# replicated across the groups. 1 is pure FSDP.
+replicate_size: 1
+
+# Batch layout. The analytic memory model covers the packed THD path only.
+packing: thd
+
+# The memory model covers full recompute only.
+activation_recompute: full
+
+# Ulysses sequence-parallel degree; must divide the shard group.
+sequence_parallel: 1
+
+# Qwen3.5 gated-delta-net backend. `eager` is transformers' torch fallback and carries a
+# measured host-dispatch idle; `fla` is the fused kernel.
+gdn_impl: fla
+
+# CPUOffloadPolicy: the optimizer runs on the host.
+optimizer_offload: true
+
+# Free each block after its forward, so backward gathers it again.
+reshard_after_forward: true
+
+# How real trajectory lengths become microbatches.
+batching_mode: pad_to_max
+max_tokens_per_rank: null
+
+# Dtypes the kernel queries and the memory terms use.
+parameter_dtype: bf16
+gradient_dtype: fp32
+optimizer_state_dtype: fp32
