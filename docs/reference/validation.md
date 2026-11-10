@@ -275,6 +275,7 @@ full recompute, which is the deployment's contract, and refuses other combinatio
 | Model | Records | MRE | Signed | Max |
 |---|---|---|---|---|
 | Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 3.61% | +3.04% | +7.7% |
+| Qwen3.5-4B holdout campaign (same contract) | 6 | 4.99% | +4.99% | +6.5% |
 
 Every error is positive, so the model is conservative about peak allocation: it never
 predicted a step would fit when the measured peak was larger. It predicts allocated bytes
@@ -299,6 +300,13 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 3.48% | +3.19% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 7.66% | -3.38% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, fla GDN, SP1/SP4, optimizer offload | 50 | 15.61% | -14.71% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B holdout campaign, thd, SP4, eager GDN, optimizer offload | 6 | 5.99% | -0.11% | one mesh (8 ranks, shard 8) |
+
+The holdout campaign is six new shapes (3x4096, 3x8192, 4x6144, 2x12288, 2x2048, and 3x8192 at
+three microbatches) that took part in no correction: the structural fixes came from other cells.
+Its per-cell errors are +4.1%, +4.6%, +6.2%, -6.1%, -12.2% and +2.8%. The worst cell is the
+smallest step (6.75 s), where the device model under-prices the kernel sum; the pooled signed mean
+is essentially zero, so the errors are scatter rather than a missing term.
 
 A four-cell switch matrix (Qwen3-8B, shard 8, 2048 tokens, one microbatch) exercises gradient
 checkpointing and reshard-after-forward independently: the predictions are 1.25/1.12/1.02/0.89 s
