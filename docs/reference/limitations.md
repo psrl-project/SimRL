@@ -129,11 +129,16 @@ GPUs. Simulation and `srl-regress` do not.
   beyond the profiled `optimizer_offload` cell, and activation offload are not predicted.
 - The kernel-composed FSDP graph is reachable from Python (`FsdpTrainingOps` and
   `FsdpGraphBuilder`) but not from `build_training_cost`, so a simulation cannot select it yet.
-- The composed graph prices device kernels only. An eager-GDN step also pays host dispatch and
-  synchronization time that no kernel table describes: a traced Qwen3.5-4B cell at 16384 tokens
-  per rank runs 25-27 s of which 4.7-6.9 s is device idle, and the idle grows with the microbatch
-  count. The graph therefore under-predicts those cells. `FsdpGraphBuilder(fixed_plumbing_s=...)`
-  accepts a per-step measured term for a cell whose trace is available, but nothing derives it.
+- The composed graph's GDN idle term is a calibration, not a prediction. It is measured on
+  Qwen3.5-4B with this transformers version by sampling NVML against the sidecar's step starts:
+  0.245 ms per eager recurrence chunk-pass and 3.5 ms per fused `fla` layer call. A different
+  model family or framework version needs its own probe; the code cannot tell that its number
+  is stale. The `fla` coefficient rests on one shape, and the padded layout's batch scaling is
+  only partly captured, because the GDN table prices one row at a time while the real kernel
+  vectorizes the batch: the padded eager set still spans -17% (one row) to +8% (four rows).
+- The composed graph prices the kernel tables' device time plus the GDN idle. Host stalls
+  outside the GDN loop, such as a slow Python dispatch in another module, are not represented;
+  `FsdpGraphBuilder(fixed_plumbing_s=...)` accepts a per-step measured term for those.
 - The composed graph's optimizer node prices the fused Adam table, while the FSDP launcher runs
   `torch.optim.AdamW`. The two kernels move different bytes per parameter and the measured
   occupancy differs; the term is small on large steps and visible at 512 tokens.

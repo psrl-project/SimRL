@@ -274,8 +274,9 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Model | Records | Pooled MRE | Signed | Per-mesh MRE |
 |---|---|---|---|---|
 | Qwen3-8B, bshd, recompute full | 73 | 3.70% | -1.65% | shard 8: 1.00%, shard 4: 2.72%, shard 2: 8.93% |
-| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 8.29% | -8.29% | one mesh (8 ranks, shard 8) |
-| Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 11.12% | -8.82% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 3.48% | +3.19% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 7.66% | -3.38% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B, bshd, fla GDN, SP1/SP4, optimizer offload | 50 | 15.61% | -14.71% | one mesh (8 ranks, shard 8) |
 
 A four-cell switch matrix (Qwen3-8B, shard 8, 2048 tokens, one microbatch) exercises gradient
 checkpointing and reshard-after-forward independently: the predictions are 1.25/1.12/1.02/0.89 s
@@ -283,11 +284,15 @@ against measured 1.30/1.28/1.09/1.06 s for (checkpointing, reshard) on/on, on/of
 off/off. Both switches move the prediction in the measured direction; the reshard saving is
 overstated because the graph serializes the backward all-gather.
 
-The residual on the Qwen3.5 cells is host time, not kernel time. A traced 16384-token cell runs
-26.98 s of wall clock against 20.12 s of device occupancy, and the 6.86 s gap is dispatch and
-synchronization inside the eager GDN path; the graph prices kernels only. The Qwen3-8B shard-2
-cells miss for the same reason at 512 tokens and are within a few percent at 2048 tokens and
-above. See {doc}`/reference/limitations`.
+The Qwen3.5 residual used to be host time the graph could not price: a 16384-token cell ran
+26.98 s of wall clock against 20.12 s of device occupancy. NVML probes aligned with each step's
+wall-clock start show the idle is a property of the GDN loop, not of launch count: eager torch
+issues one Python recurrence step per 64-token chunk and pays about 0.245 ms per chunk-pass,
+while the fused fla kernel pays a fixed cost per layer call. The graph now charges that idle in
+series with each microbatch, which moved the deployment-shaped THD set from 8.3% to 3.5% with
+every record inside 6%. The padded set keeps a batch-scaling gap: four rows amortize dispatch
+that one row cannot, and a table measured one row at a time prices the row, not the batch. See
+{doc}`/reference/limitations`.
 
 ---
 
