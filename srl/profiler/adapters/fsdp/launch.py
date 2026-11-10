@@ -546,6 +546,11 @@ def main() -> None:
         )
         measurement.on_train_start()
         num_microbatches = int(spec["num_microbatches"])
+        # Allocation history names which tensors own the peak, which no aggregate figure
+        # can. Opt-in because the trace is large; rank 0 writes one step's history.
+        snapshot_path = os.environ.get("SIMRL_MEMORY_SNAPSHOT")
+        if snapshot_path and dist.get_rank() == 0:
+            torch.cuda.memory._record_memory_history(max_entries=1_000_000)
         for step in range(int(spec["train_iters"])):
             measurement.step_begin()
             optimizer.zero_grad(set_to_none=True)
@@ -553,6 +558,9 @@ def main() -> None:
             # `per_step_overhead` is defined as the cost paid once per step.
             run_accumulated_step(model, batch, optimizer, num_microbatches)
             measurement.step_end()
+            if snapshot_path and step == 0 and dist.get_rank() == 0:
+                torch.cuda.memory._dump_snapshot(snapshot_path)
+                torch.cuda.memory._record_memory_history(enabled=None)
             if step == 0:
                 # AdamW allocates `exp_avg` and `exp_avg_sq` lazily on the first step, so
                 # neither the static-pool diagnostic nor the dtype check can be taken
