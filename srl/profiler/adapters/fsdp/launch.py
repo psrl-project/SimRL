@@ -436,12 +436,18 @@ def _measure_collectives(
     import torch.distributed as dist
     from torch.profiler import ProfilerActivity, profile
 
-    from ..base.trace import cpu_totals, kernel_totals, sync_stack_totals
+    from ..base.trace import cpu_totals, kernel_totals, sync_neighbours, sync_stack_totals
 
     # Stacks are opt-in: they answer where the host time goes but multiply the trace size.
     with_stack = os.environ.get("SIMRL_TRACE_STACKS") is not None
+    # CPU activity is only needed by the trace summary. Recording it costs one host event
+    # per operator, and at a long sequence that is hundreds of millions of events: the
+    # profiled step turns CPU-bound and post-processing takes minutes per candidate.
+    activities = [ProfilerActivity.CUDA]
+    if os.environ.get("SIMRL_TRACE_STEP") is not None:
+        activities.append(ProfilerActivity.CPU)
     with profile(
-        activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+        activities=activities,
         record_shapes=False,
         with_stack=with_stack,
     ) as profiler:
@@ -465,6 +471,7 @@ def _measure_collectives(
             spec=spec,
         )
         payload["cpu_totals"] = cpu_totals(profiler)
+        payload["sync_neighbours"] = sync_neighbours(profiler)
         if with_stack:
             payload["sync_stacks"] = sync_stack_totals(profiler)
         measurement.record_trace(payload)
