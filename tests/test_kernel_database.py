@@ -370,3 +370,41 @@ def test_query_at_exact_positive_step_matches_measured_latency(step_zero_root):
     )
     latency = database.query_attention(query)
     assert latency == pytest.approx(1.0e-4)
+
+
+def _write_gemm_token_slices(root: Path, ks: tuple[int, ...]) -> None:
+    """Write three m points per k slice, each measured at exactly 2x SOL."""
+    spec = load_gpu_spec("h20")
+    shapes = []
+    for k in ks:
+        for m in (1024, 2048, 4096):
+            sol = gemm_sol(spec, m=m, n=2560, k=k, dtype="bfloat16").latency_s
+            shapes.append((m, 2560, k, 2.0 * sol))
+    _write_gemm(root, shapes)
+
+
+def test_an_unmeasured_token_slice_is_refused_without_the_size_fallback(tmp_path):
+    """The token count of a weight-gradient GEMM is a slice, so a ragged batch can miss it."""
+    _write_gemm_token_slices(tmp_path, (128, 512))
+    query = GemmQuery(m=2048, n=2560, k=320)
+    with pytest.raises(KernelCoverageError, match="No gemm rows"):
+        KernelDatabase.from_root(tmp_path, gpu="h20").query_gemm(query)
+
+
+def test_the_size_fallback_interpolates_between_the_bracketing_slices(tmp_path):
+    spec = load_gpu_spec("h20")
+    _write_gemm_token_slices(tmp_path, (128, 512))
+    database = KernelDatabase.from_root(tmp_path, gpu="h20", interpolate_gemm_k_axis=True)
+    low = 2.0 * gemm_sol(spec, m=2048, n=2560, k=128, dtype="bfloat16").latency_s
+    high = 2.0 * gemm_sol(spec, m=2048, n=2560, k=512, dtype="bfloat16").latency_s
+    expected = low + (high - low) * (320 - 128) / (512 - 128)
+    assert database.query_gemm(GemmQuery(m=2048, n=2560, k=320)) == pytest.approx(
+        expected, rel=1e-6
+    )
+
+
+def test_the_size_fallback_refuses_a_shape_with_no_bracket(tmp_path):
+    _write_gemm_token_slices(tmp_path, (128, 512))
+    database = KernelDatabase.from_root(tmp_path, gpu="h20", interpolate_gemm_k_axis=True)
+    with pytest.raises(KernelCoverageError, match="bracket"):
+        database.query_gemm(GemmQuery(m=2048, n=2560, k=64))

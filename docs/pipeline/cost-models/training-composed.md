@@ -58,6 +58,7 @@ training_cost:
 | `optimizer_offload` | `CPUOffloadPolicy`, which runs the optimizer on the host |
 | `reshard_after_forward` | free each block after its forward, so backward gathers it again |
 | `batching_mode` | how real trajectory lengths become microbatches; `packed_no_pad` matches a packed trainer |
+| `interpolate_gemm_token_axis` | price a weight-gradient GEMM whose token count was not swept, by interpolating between the nearest measured slices; off by default |
 
 ## What it prices
 
@@ -87,8 +88,10 @@ positive.
 - **GEMM token counts must be measured.** A weight-gradient GEMM's shape depends on the
   microbatch's token count, and the table keys that count as a slice column, so a ragged batch
   whose count was never swept raises a coverage error. The profiled grids cover the deployment's
-  shapes (powers of two plus the packed microbatch sizes), not arbitrary lengths. Interpolating
-  across token slices instead of refusing was measured at 6.0% MRE on the Qwen3.5-4B table
-  (p90 19%, worst 83%), so it is a possible opt-in fallback rather than a silent one.
+  shapes (powers of two plus the packed microbatch sizes), not arbitrary lengths. Setting
+  `interpolate_gemm_token_axis: true` prices a missing slice by interpolating linearly in the
+  token axis between the nearest measured slices; it was measured at 6.0% MRE on the Qwen3.5-4B
+  table (p90 19%, worst 83%). It is off by default: a size-axis interpolation is a model, and
+  the sweep can cover the deployment's shapes instead.
 - The GDN idle coefficients are calibrated for Qwen3.5-4B with this transformers version, and the
   padded layout's batch scaling is only partly captured.

@@ -400,6 +400,7 @@ def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
         cfg.kernel_table_root,
         gpu=cfg.gpu,
         utility_surface=str(cfg.get("utility_surface", "pchip")),
+        interpolate_gemm_k_axis=bool(cfg.get("interpolate_gemm_token_axis", False)),
     )
     return build_composed_fsdp_cost(
         model,

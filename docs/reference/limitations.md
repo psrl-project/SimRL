@@ -130,9 +130,10 @@ GPUs. Simulation and `srl-regress` do not.
 - The kernel-composed FSDP graph is reachable from Python (`FsdpTrainingOps` and
   `FsdpGraphBuilder`) but not from `build_training_cost`, so a simulation cannot select it yet.
 - The composed FSDP model's GEMM table keys the token count of a weight-gradient projection as a
-  slice, so a microbatch whose token count was not swept raises `KernelCoverageError` instead of
-  interpolating. Interpolating along that axis was measured at 6.0% MRE (p90 19%, worst 83%) on
-  the Qwen3.5-4B table and is not implemented.
+  slice, so a microbatch whose token count was not swept raises `KernelCoverageError` unless
+  `training_cost.interpolate_gemm_token_axis` is set. That fallback interpolates linearly between
+  the nearest measured slices and was measured at 6.0% MRE (p90 19%, worst 83%) on the
+  Qwen3.5-4B table; it is off by default because it is a model, not a measurement.
 - `analytic_fsdp_memory` predicts allocated peak bytes for the packed THD layout with the
   fused loss and full recompute only; the padded records have a different slope and intercept
   and the unfiltered HuggingFace loss scales with vocabulary x tokens, so both are refused

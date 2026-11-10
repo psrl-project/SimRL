@@ -191,6 +191,9 @@ class TrainingCostConfig:
     gpu: str = ""
     model_path: str = ""
     utility_surface: str = "pchip"
+    # Price a weight-gradient GEMM whose token count was not swept by interpolating between
+    # the nearest measured slices. 6.0% MRE on the Qwen3.5 table; opt-in.
+    interpolate_gemm_token_axis: bool = False
     latency_s: float = 1.0
     peak_memory_bytes: int = 0
     parallelism: ParallelismConfig = field(default_factory=ParallelismConfig)

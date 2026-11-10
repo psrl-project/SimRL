@@ -14,7 +14,7 @@ alternative so backend choices can be compared without moving the default.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -677,6 +677,7 @@ class KernelDatabase:
         default_backend: str = _DEFAULT_BACKEND,
         versions: dict[str, str] | None = None,
         utility_surface: str = "shepard",
+        interpolate_gemm_k_axis: bool = False,
     ) -> None:
         self._root = root
         self._gpu = gpu
@@ -687,6 +688,7 @@ class KernelDatabase:
         self._default_backend = default_backend
         self._versions = dict(versions or {})
         self._utility_surface = utility_surface
+        self._interpolate_gemm_k_axis = interpolate_gemm_k_axis
         self._tables: dict[tuple[str, str], KernelTable] = {}
         # Cache sol_fn closures so KernelTable.grid() memoization can match on identity.
         # Keyed on the table object itself (not id(table)) so the cache holds a strong
@@ -709,6 +711,7 @@ class KernelDatabase:
         default_backend: str = _DEFAULT_BACKEND,
         versions: dict[str, str] | None = None,
         utility_surface: str = "shepard",
+        interpolate_gemm_k_axis: bool = False,
     ) -> KernelDatabase:
         """
         Open the perf-table tree under `root` for one GPU.
@@ -723,6 +726,12 @@ class KernelDatabase:
             versions (dict[str, str] | None): Pin `{backend: version}` when a backend
                 directory holds more than one version.
             utility_surface (str): Interpolation strategy name. See `SURFACE_REGISTRY`.
+            interpolate_gemm_k_axis (bool): Price a GEMM whose `k` slice was never measured
+                by interpolating, linearly in `k`, between the nearest measured slices that
+                share its dtype and `n`. A weight-gradient GEMM's `k` is the microbatch's
+                token count, so this lets a ragged batch be priced from a swept grid. It is
+                off by default because it is a size-axis interpolation, not a measurement;
+                it was measured at 6.0% MRE (p90 19%) on the Qwen3.5-4B table.
 
         Returns:
             KernelDatabase: Ready for queries. No parquet is read until one arrives.
@@ -737,6 +746,7 @@ class KernelDatabase:
             default_backend=default_backend,
             versions=versions,
             utility_surface=utility_surface,
+            interpolate_gemm_k_axis=interpolate_gemm_k_axis,
         )
 
     @property
@@ -772,9 +782,15 @@ class KernelDatabase:
             float: `SOL(query) / interpolated utility`, in seconds.
 
         Raises:
-            KernelCoverageError: If no table or slice covers the query.
+            KernelCoverageError: If no table or slice covers the query, including when the
+                size-axis fallback is off or has no bracket.
         """
-        return self._price(query)
+        try:
+            return self._price(query)
+        except KernelCoverageError:
+            if not self._interpolate_gemm_k_axis:
+                raise
+        return self._interpolate_gemm_k(query)
 
     def query_attention(self, query: AttentionQuery) -> float:
         """
@@ -911,6 +927,40 @@ class KernelDatabase:
             KernelCoverageError: If no table or slice covers the query.
         """
         return self._price(query)
+
+    def _interpolate_gemm_k(self, query: GemmQuery) -> float:
+        """
+        Price a GEMM between the measured slices bracketing its `k`, linearly in `k`.
+
+        Only slices that share the query's dtype and `n` are candidates: they differ in a
+        size, so the latency is smooth between them, unlike a topology change. Each
+        neighbour is priced through its own utility surface, so the interpolation is
+        between two modelled latencies rather than between two raw measurements.
+
+        Args:
+            query (GemmQuery): The uncovered query.
+
+        Returns:
+            float: The interpolated latency in seconds.
+
+        Raises:
+            KernelCoverageError: If no measured slice brackets `k`.
+        """
+        table = self._table("gemm", query.backend)
+        dtype, n, k = query.slice_key
+        candidates = sorted(
+            key[2] for key in table.slice_keys() if key[0] == dtype and key[1] == n
+        )
+        lower = max((value for value in candidates if value < k), default=None)
+        upper = min((value for value in candidates if value > k), default=None)
+        if lower is None or upper is None:
+            raise KernelCoverageError(
+                f"No measured GEMM slices bracket k={k!r} for n={n!r}; the size-axis "
+                f"fallback cannot interpolate it."
+            )
+        low = self._price(replace(query, k=int(lower)))
+        high = self._price(replace(query, k=int(upper)))
+        return low + (high - low) * (k - lower) / (upper - lower)
 
     def utility(self, query: _AnyQuery) -> float:
         """

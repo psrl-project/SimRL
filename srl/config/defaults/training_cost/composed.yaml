@@ -17,6 +17,13 @@ model_path: ""
 # Interpolation surface for the kernel utility tables.
 utility_surface: pchip
 
+# A weight-gradient GEMM keys the microbatch's token count as a slice, so a ragged batch
+# whose count was never swept has no slice. Enabling this prices it by interpolating
+# linearly in the token axis between the nearest measured slices (6.0% MRE, p90 19% on
+# the Qwen3.5-4B table). Off by default: it is a size-axis interpolation, not a
+# measurement, and the sweep can cover the deployment's shapes instead.
+interpolate_gemm_token_axis: false
+
 parallelism:
   tp: 1
   pp: 1
