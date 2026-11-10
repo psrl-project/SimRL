@@ -181,3 +181,42 @@ def test_cpu_totals_rank_host_self_time_and_ignore_device_events():
     assert totals["top_ops"][0][0] == "aten::linear"
     assert totals["top_ops"][0][1] == pytest.approx(3.0)
     assert totals["top_ops"][0][2] == 2
+
+
+def test_sync_stacks_group_host_wait_time_by_call_site():
+    """`cpu_totals` names the wait; this names what waits, which decides whether it is modelable."""
+    from types import SimpleNamespace
+
+    from srl.profiler.adapters.base.trace import sync_stack_totals
+
+    class _AveragedTrace:
+        def key_averages(self, group_by_stack_n=0):
+            assert group_by_stack_n > 0
+            return [
+                SimpleNamespace(
+                    key="cudaStreamSynchronize",
+                    stack=["train.py:40 in step", "fsdp.py:90 in unshard"],
+                    self_cpu_time_total=2_000_000,
+                    count=4,
+                ),
+                SimpleNamespace(
+                    key="cudaDeviceSynchronize",
+                    stack=["train.py:80 in main"],
+                    self_cpu_time_total=500_000,
+                    count=1,
+                ),
+                SimpleNamespace(
+                    key="aten::linear",
+                    stack=["model.py:10 in forward"],
+                    self_cpu_time_total=9_000_000,
+                    count=100,
+                ),
+            ]
+
+    totals = sync_stack_totals(_AveragedTrace())
+    assert totals["total_sync_s"] == pytest.approx(2.5)
+    assert totals["top_sync_stacks"][0] == [
+        "fsdp.py:90 in unshard <- train.py:40 in step",
+        pytest.approx(2.0),
+        4,
+    ]

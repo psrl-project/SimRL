@@ -60,6 +60,8 @@ KERNEL_CATEGORIES: tuple[tuple[str, str], ...] = (
 )
 
 _TOP_KERNELS = 40
+# Longest tail of a stack frame kept in the summary; full paths vary by checkout.
+_TOP_FRAME_CHARS = 160
 
 
 def categorize_kernel(name: str) -> str | None:
@@ -168,4 +170,38 @@ def cpu_totals(trace: Any) -> dict[str, Any]:
         "total_cpu_s": sum(entry[0] for entry in per_op.values()),
         "distinct_ops": len(per_op),
         "top_ops": [[name, entry[0], entry[1]] for name, entry in ranked[:_TOP_KERNELS]],
+    }
+
+
+def sync_stack_totals(trace: Any) -> dict[str, Any]:
+    """
+    Summarize host time spent in device synchronizations, grouped by call site.
+
+    `cpu_totals` says a step spends seconds in `cudaStreamSynchronize`; this says from
+    where, which is the difference between a framework that waits on a collective and a
+    kernel loop that drains its queue. Requires a trace recorded with `with_stack=True`;
+    the stacks are the only reason that option costs memory.
+
+    Args:
+        trace (Any): A finished `torch.profiler.profile` recorded with CPU activity and
+            stacks.
+
+    Returns:
+        dict[str, Any]: `total_sync_s` and `top_sync_stacks`, each entry
+            `[stack, self_cpu_s, count]` in descending time.
+    """
+    per_stack: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    for item in trace.key_averages(group_by_stack_n=8):
+        name = item.key
+        if "cudaStreamSynchronize" not in name and "cudaDeviceSynchronize" not in name:
+            continue
+        frames = tuple(frame[-_TOP_FRAME_CHARS:] for frame in (getattr(item, "stack", None) or ()))
+        label = " <- ".join(reversed(frames)) if frames else "<no stack>"
+        entry = per_stack[label]
+        entry[0] += float(item.self_cpu_time_total) / 1e6
+        entry[1] += int(item.count)
+    ranked = sorted(per_stack.items(), key=lambda item: -item[1][0])
+    return {
+        "total_sync_s": sum(entry[0] for _, entry in ranked),
+        "top_sync_stacks": [[stack, entry[0], entry[1]] for stack, entry in ranked[:_TOP_KERNELS]],
     }

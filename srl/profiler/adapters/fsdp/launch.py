@@ -436,10 +436,14 @@ def _measure_collectives(
     import torch.distributed as dist
     from torch.profiler import ProfilerActivity, profile
 
-    from ..base.trace import cpu_totals, kernel_totals
+    from ..base.trace import cpu_totals, kernel_totals, sync_stack_totals
 
+    # Stacks are opt-in: they answer where the host time goes but multiply the trace size.
+    with_stack = os.environ.get("SIMRL_TRACE_STACKS") is not None
     with profile(
-        activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=False
+        activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+        record_shapes=False,
+        with_stack=with_stack,
     ) as profiler:
         run_accumulated_step(model, batch, optimizer, num_microbatches)
         torch.cuda.synchronize()
@@ -461,6 +465,8 @@ def _measure_collectives(
             spec=spec,
         )
         payload["cpu_totals"] = cpu_totals(profiler)
+        if with_stack:
+            payload["sync_stacks"] = sync_stack_totals(profiler)
         measurement.record_trace(payload)
 
 
