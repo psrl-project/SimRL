@@ -264,6 +264,28 @@ inequality constraints raising the intercept above what the successful records a
 the model is deliberately conservative about predicting that a workload fits. It is not a fit
 failure.
 
+### Analytic FSDP memory (allocation peak)
+
+`analytic_fsdp_memory` in `srl/cost/training/fsdp_memory.py` sums five structural terms --
+the device-resident shard, the checkpointed hidden and intermediate tensors, one full
+output-head weight copy, the unsharded gradient reduction buffers, and one 512-token loss
+chunk -- with no fitted coefficient. It covers the packed THD path with the fused loss and
+full recompute, which is the deployment's contract, and refuses other combinations.
+
+| Model | Records | MRE | Signed | Max |
+|---|---|---|---|---|
+| Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 3.61% | +3.04% | +7.7% |
+
+Every error is positive, so the model is conservative about peak allocation: it never
+predicted a step would fit when the measured peak was larger. It predicts allocated bytes
+only; reserved bytes and OOM safety are not modelled.
+
+The slope is the load-bearing part: the checkpoint term predicts 0.759 MB per token in a
+packed microbatch against 0.764 measured across the 16384 and 49152-token records. The
+constant term is resolved by an allocator snapshot of the 16384-token cell, which names the
+checkpoint blocks (9.2 GiB), the head-weight copies (2 x 1.27 GiB), the root gradient
+reduction (2.4 GiB) and one block's buffer (0.41 GiB).
+
 ### Kernel-composed FSDP graph (all successful records)
 
 `FsdpTrainingOps` + `FsdpGraphBuilder` + `GraphEvaluator` price each step from kernel tables and a

@@ -129,6 +129,12 @@ GPUs. Simulation and `srl-regress` do not.
   beyond the profiled `optimizer_offload` cell, and activation offload are not predicted.
 - The kernel-composed FSDP graph is reachable from Python (`FsdpTrainingOps` and
   `FsdpGraphBuilder`) but not from `build_training_cost`, so a simulation cannot select it yet.
+- `analytic_fsdp_memory` predicts allocated peak bytes for the packed THD layout with the
+  fused loss and full recompute only; the padded records have a different slope and intercept
+  and the unfiltered HuggingFace loss scales with vocabulary x tokens, so both are refused
+  rather than extrapolated. It is not wired into `build_training_cost`, and it does not predict
+  reserved bytes: `reserved/allocated` is size-dependent (1.88 at 16384 tokens against 1.50 at
+  49152 across the measured cells), so one ratio cannot serve OOM decisions.
 - The composed graph's GDN idle term is a calibration, not a prediction. It is measured on
   Qwen3.5-4B with this transformers version by sampling NVML against the sidecar's step starts:
   0.245 ms per eager recurrence chunk-pass and 3.5 ms per fused `fla` layer call. A different

@@ -21,6 +21,7 @@ from .fixed import (
 )
 from .fsdp import FsdpLatencyModel, FsdpMemoryModel, FsdpTrainingCost
 from .fsdp_inventory import FsdpInventory, fsdp_inventory
+from .fsdp_memory import FsdpMemoryPrediction, analytic_fsdp_memory
 from .hydraulis import (
     HydraulisLatencyModel,
     HydraulisMemoryModel,
@@ -50,6 +51,7 @@ __all__ = [
     "FsdpInventory",
     "FsdpLatencyModel",
     "FsdpMemoryModel",
+    "FsdpMemoryPrediction",
     "FsdpTrainingCost",
     "HydraulisLatencyModel",
     "HydraulisMemoryModel",
@@ -60,6 +62,7 @@ __all__ = [
     "MicrobatchPlanner",
     "ParameterInventory",
     "TRAINING_MODEL_REGISTRY",
+    "analytic_fsdp_memory",
     "TrainingCostEstimate",
     "TrainingCostModel",
     "TrainingLatencyModel",
