@@ -274,12 +274,12 @@ full recompute, which is the deployment's contract, and refuses other combinatio
 
 | Model | Records | MRE | Signed | Max |
 |---|---|---|---|---|
-| Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 3.61% | +3.04% | +7.7% |
+| Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 3.77% | +3.28% | +8.1% (worst -1.0%) |
 | Qwen3.5-4B holdout campaign (same contract) | 6 | 4.99% | +4.99% | +11.2% |
 
-Every error is positive, so the model is conservative about peak allocation: it never
-predicted a step would fit when the measured peak was larger. It predicts allocated bytes
-only; reserved bytes and OOM safety are not modelled.
+Eleven of the twelve errors are positive and the worst is -1.0%, so the model is
+conservative about peak allocation without being systematically so. It predicts allocated
+bytes only; reserved bytes and OOM safety are not modelled.
 
 The slope is the load-bearing part: the checkpoint term predicts 0.759 MB per token in a
 packed microbatch against 0.764 measured across the 16384 and 49152-token records. The
