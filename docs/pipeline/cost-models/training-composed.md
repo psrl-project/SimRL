@@ -84,5 +84,11 @@ positive.
   refuses the others; it predicts allocated bytes and not reserved bytes.
 - A kernel shape outside the tables raises `KernelCoverageError` naming the family and slice. It
   does not fall back to a fitted model; select `training_cost=fsdp` explicitly if that is wanted.
+- **GEMM token counts must be measured.** A weight-gradient GEMM's shape depends on the
+  microbatch's token count, and the table keys that count as a slice column, so a ragged batch
+  whose count was never swept raises a coverage error. The profiled grids cover the deployment's
+  shapes (powers of two plus the packed microbatch sizes), not arbitrary lengths. Interpolating
+  across token slices instead of refusing was measured at 6.0% MRE on the Qwen3.5-4B table
+  (p90 19%, worst 83%), so it is a possible opt-in fallback rather than a silent one.
 - The GDN idle coefficients are calibrated for Qwen3.5-4B with this transformers version, and the
   padded layout's batch scaling is only partly captured.
