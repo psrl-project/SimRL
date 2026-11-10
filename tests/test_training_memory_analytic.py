@@ -14,6 +14,7 @@ from srl.cost.training.fsdp_memory import (
     LOSS_CHUNK_TOKENS,
     analytic_fsdp_memory,
 )
+from srl.cost.training.fsdp_ops import FsdpTrainingOps
 from srl.profiler.schema import ModelDescriptor
 
 _HYBRID = ModelDescriptor(
@@ -54,10 +55,12 @@ def test_the_terms_are_tensor_widths_and_counts():
     assert prediction.base_bytes == 65536 // 8 * 4
     # One hidden input and one intermediate per block, at the activation dtype.
     assert prediction.checkpoint_bytes == 4 * 64 * 2 * 128 + 4 * 128 * 2 * 128
-    # One full output-head weight copy, materialized by the fused loss.
-    assert prediction.head_bytes == 256 * 64 * 2
-    # The reduction materializes each top-level wrap's unsharded gradient.
-    assert prediction.gradient_buffer_bytes > 0
+    # The fused loss materializes the head weight and then casts it: two copies.
+    assert prediction.head_bytes == 2 * 256 * 64 * 2
+    # Each wrap's unsharded gradient is materialized for the reduction; the root's is in
+    # the compute dtype and a block's in the gradient dtype.
+    block, root = FsdpTrainingOps(_HYBRID).block_and_root_parameter_counts()
+    assert prediction.gradient_buffer_bytes == root * 2 + block * 4
     # The loss works one constant-size chunk, independent of the token count.
     assert prediction.loss_bytes == LOSS_CHUNK_TOKENS * 256 * LOSS_BYTES_PER_ELEMENT
     assert prediction.allocated_bytes == pytest.approx(

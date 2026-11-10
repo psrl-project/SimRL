@@ -88,7 +88,7 @@ change with the model: `attention_hf` keys the head geometry, and `collective`, 
 `elementwise_hf` and `optimizer` key hardware, element counts or shard sizes. Their tables can
 be copied between models whose slice keys match, which is how Qwen3.5-9B was added: one gemm
 sweep and one GDN sweep, then floors. Its composed prediction scored 5.1% over two unseen
-end-to-end cells (see {doc}`/reference/validation`).
+end-to-end cells, and its analytic memory 5.5% (see {doc}`/reference/validation`).
 
 ## Limits
 

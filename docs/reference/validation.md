@@ -274,13 +274,15 @@ full recompute, which is the deployment's contract, and refuses other combinatio
 
 | Model | Records | MRE | Signed | Max |
 |---|---|---|---|---|
-| Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 3.77% | +3.28% | +8.1% (worst -1.0%) |
-| Qwen3.5-4B holdout campaign (same contract) | 6 | 4.99% | +4.99% | +11.2% |
-| Qwen3.5-9B (same contract) | 2 | 11.30% | +11.30% | +11.9% |
+| Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 1.98% | -0.89% | +2.2% (worst -3.6%) |
+| Qwen3.5-4B holdout campaign (same contract) | 6 | 2.11% | -0.73% | +4.2% (worst -7.3%) |
+| Qwen3.5-9B (same contract) | 2 | 5.46% | +5.46% | +5.6% |
 
-Eleven of the twelve errors are positive and the worst is -1.0%, so the model is
-conservative about peak allocation without being systematically so. It predicts allocated
-bytes only; reserved bytes and OOM safety are not modelled.
+Errors span -3.6% to +2.2% on the twelve THD records, and the holdout's worst under-prediction
+is -7.3% at its smallest step, so the model is neither systematically conservative nor
+optimistic. It predicts allocated bytes only; reserved bytes and OOM safety are not modelled.
+The two terms a 9B snapshot settled: the root's unsharded reduction buffer is in the compute
+dtype, and the fused loss holds two head-weight copies.
 
 The slope is the load-bearing part: the checkpoint term predicts 0.759 MB per token in a
 packed microbatch against 0.764 measured across the 16384 and 49152-token records. The

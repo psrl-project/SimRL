@@ -16,11 +16,12 @@ Terms, all measured on the 16384-token Qwen3.5-4B cell with an allocator snapsho
   `hidden`-width tensor per block plus one `intermediate`-width tensor per block, at the
   activation dtype.
 - `head_bytes`: the fused loss materializes the output-head weight with `full_tensor()`
-  and casts it, so every rank holds one full `vocab x hidden` copy at the activation
-  dtype.
+  and then casts it, so the peak holds two full `vocab x hidden` copies at the activation
+  dtype. Both appear in the Qwen3.5-9B snapshot as 1.94 GiB blocks.
 - `gradient_buffer_bytes`: FSDP's post-backward reduction materializes each top-level
-  wrap's unsharded gradient. The root (embedding and head) is the largest and is live at
-  the peak alongside one block's buffer.
+  wrap's unsharded gradient. The root's buffer is in the **compute** dtype (the snapshot's
+  3.88 GiB clone for a 2.03B-parameter root) while a block's is in the gradient dtype
+  (0.78 GiB for 238M parameters).
 - `loss_bytes`: the fused log-prob head works one 512-token chunk at a time, and the
   chunk's logits pass through bf16, fp32 logits, fp32 log-softmax and an fp32 gradient:
   14 bytes per `(token x vocab)` element. That term is constant, not per token.
@@ -167,8 +168,8 @@ def analytic_fsdp_memory(
         model.num_layers * hidden * activation_bytes * tokens
         + model.num_layers * int(intermediate) * activation_bytes * tokens
     )
-    head = int(vocab) * hidden * activation_bytes
-    buffers = (root_parameters + block_parameters) * gradient_bytes
+    head = 2 * int(vocab) * hidden * activation_bytes
+    buffers = root_parameters * activation_bytes + block_parameters * gradient_bytes
     loss_bytes = LOSS_CHUNK_TOKENS * int(vocab) * LOSS_BYTES_PER_ELEMENT
     return FsdpMemoryPrediction(
         base_bytes=float(base),
