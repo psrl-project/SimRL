@@ -276,6 +276,7 @@ full recompute, which is the deployment's contract, and refuses other combinatio
 |---|---|---|---|---|
 | Qwen3.5-4B, thd, SP4, optimizer offload | 12 | 3.77% | +3.28% | +8.1% (worst -1.0%) |
 | Qwen3.5-4B holdout campaign (same contract) | 6 | 4.99% | +4.99% | +11.2% |
+| Qwen3.5-9B (same contract) | 2 | 11.30% | +11.30% | +11.9% |
 
 Eleven of the twelve errors are positive and the worst is -1.0%, so the model is
 conservative about peak allocation without being systematically so. It predicts allocated
@@ -301,6 +302,7 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 7.66% | -3.38% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, fla GDN, SP1/SP4, optimizer offload | 50 | 15.61% | -14.71% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B holdout campaign, thd, SP4, eager GDN, optimizer offload | 6 | 5.99% | -0.11% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-9B, thd, SP4, eager GDN, optimizer offload | 2 | 5.08% | -5.08% | one mesh (8 ranks, shard 8) |
 
 The holdout campaign is six new shapes (3x4096, 3x8192, 4x6144, 2x12288, 2x2048, and 3x8192 at
 three microbatches) that took part in no correction: the structural fixes came from other cells.
