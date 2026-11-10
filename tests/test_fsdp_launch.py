@@ -114,6 +114,18 @@ def test_measurement_reports_one_time_per_step(tmp_path: Path):
     assert all(value > 0 for value in sidecar["step_times_s"])
 
 
+def test_each_step_records_a_wall_clock_start_for_external_samplers(tmp_path: Path):
+    """A GPU-utilization sampler needs an epoch to align its samples with a step."""
+    measurement = FsdpMeasurement(run_dir=tmp_path, spec=_spec(tmp_path))
+    for _ in range(2):
+        measurement.step_begin()
+        measurement.step_end()
+    starts = measurement.sidecar([])["step_started_at_unix"]
+    assert len(starts) == 2
+    assert starts[0] > 1.7e9
+    assert starts[1] >= starts[0]
+
+
 def test_measurement_keeps_warmup_steps_for_the_collector(tmp_path: Path):
     """The launcher is a pure measurer: the collector owns the warmup policy."""
     spec = _spec(tmp_path, train_iters=5, warmup_steps=2)

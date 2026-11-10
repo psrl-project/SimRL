@@ -57,6 +57,7 @@ class FsdpMeasurement:
         self._n_seqs_per_rank = int(spec["n_seqs_per_rank"])
         self._num_microbatches = int(spec["num_microbatches"])
         self._step_times: list[float] = []
+        self._step_started_unix: list[float] = []
         self._forward_times: list[float] = []
         self._started_at: float | None = None
         self._static_allocated_bytes: int | None = None
@@ -119,6 +120,9 @@ class FsdpMeasurement:
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         self._started_at = time.perf_counter()
+        # Wall-clock start, so an external GPU-utilization sampler can align its samples
+        # with each step. The perf-counter duration is monotonic but shares no epoch.
+        self._step_started_unix.append(time.time())
 
     def record_collective_time(
         self,
@@ -220,6 +224,7 @@ class FsdpMeasurement:
         """
         payload: dict[str, Any] = {
             "step_times_s": list(self._step_times),
+            "step_started_at_unix": list(self._step_started_unix),
             "forward_times_s": list(self._forward_times),
             "timers_s": {
                 name: tuple(values) for name, values in self._collective_timers.items()
