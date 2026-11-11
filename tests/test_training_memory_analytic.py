@@ -129,10 +129,35 @@ def test_a_model_without_the_geometry_is_refused():
         )
 
 
-def test_a_fused_gdn_kernel_is_refused_because_its_activations_differ():
-    """fla's measured peak slope is 0.34 MB/token against eager's 0.76 on Qwen3.5-4B."""
-    with pytest.raises(ValueError, match="no probe for gdn_impl='fla'"):
-        _prediction(gdn_impl="fla")
+def test_the_fused_gdn_kernel_holds_fewer_intermediates_at_the_peak():
+    """fla's recompute frees them sooner, so the peak holds a fixed count, not every layer."""
+    from srl.cost.training.fsdp_memory import FLA_PEAK_MLP_LAYERS
+
+    deep = ModelDescriptor(
+        name="deep",
+        architecture="Qwen3_5ForCausalLM",
+        num_layers=32,
+        hidden_size=64,
+        num_attention_heads=4,
+        num_query_groups=2,
+        parameter_count=1_000_000,
+        extra=dict(_HYBRID.extra),
+    )
+    tokens = 128
+    for impl, mlp_layers in (("eager", 32), ("fla", FLA_PEAK_MLP_LAYERS)):
+        prediction = analytic_fsdp_memory(
+            deep,
+            tokens_per_microbatch=tokens,
+            shard_size=8,
+            optimizer_offload=True,
+            gdn_impl=impl,
+        )
+        assert prediction.checkpoint_bytes == (
+            32 * 64 * 2 * tokens + mlp_layers * 128 * 2 * tokens
+        )
+    # A model shallower than the live count keeps every layer's intermediate.
+    short = _prediction(gdn_impl="fla")
+    assert short.checkpoint_bytes == _prediction(gdn_impl="eager").checkpoint_bytes
 
 
 def test_a_dense_model_ignores_the_gdn_implementation():

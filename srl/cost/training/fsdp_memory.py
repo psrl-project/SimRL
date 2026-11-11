@@ -12,9 +12,10 @@ Terms, all measured on the 16384-token Qwen3.5-4B cell with an allocator snapsho
   is the full master-dtype inventory.
 - `checkpoint_bytes`: with `gradient_checkpointing_enable(use_reentrant=False)` every
   block keeps its input hidden state, and the recompute of the block being differentiated
-  keeps one intermediate per block. The snapshot shows both live at the peak: one
-  `hidden`-width tensor per block plus one `intermediate`-width tensor per block, at the
-  activation dtype.
+  keeps one intermediate per block. Both snapshots show one `hidden`-width tensor per
+  block live at the peak; the eager path also holds one `intermediate`-width tensor per
+  block there, while the fused `fla` kernel's recompute frees them sooner and only
+  `FLA_PEAK_MLP_LAYERS` remain.
 - `head_bytes`: the fused loss materializes the output-head weight with `full_tensor()`
   and then casts it, so the peak holds two full `vocab x hidden` copies at the activation
   dtype. Both appear in the Qwen3.5-9B snapshot as 1.94 GiB blocks.
@@ -46,6 +47,10 @@ LOSS_CHUNK_TOKENS = 512
 # bf16 logits (2) + fp32 logits (4) + fp32 log-softmax (4) + fp32 gradient (4), measured
 # with a standalone head probe.
 LOSS_BYTES_PER_ELEMENT = 14
+# Recomputing fla intermediates frees them sooner than the eager fallback's do, so the
+# peak sits later in backward with fewer of them alive. The 16384-token snapshot holds
+# 2.88 GiB of 403 MiB blocks; the two padded THD cells bracket 12 (-1.5% and +1.4%).
+FLA_PEAK_MLP_LAYERS = 12
 
 
 @dataclass(frozen=True)
@@ -112,9 +117,8 @@ def analytic_fsdp_memory(
             the snapshot measures.
         loss (str): Only the fused ``"fused"`` head is modelled.
         layout (str): Only the packed ``"thd"`` layout is modelled.
-        gdn_impl (str): The GDN implementation. Only the eager fallback is modelled: its
-            measured peak slope is 0.76 MB/token on Qwen3.5-4B against 0.34 for the fused
-            kernel, so the eager terms describe neither.
+        gdn_impl (str): The GDN implementation. It changes how many of the per-block
+            intermediates are live at the peak, not the rest of the terms.
 
     Returns:
         FsdpMemoryPrediction: Peak allocation split by owning term.
@@ -155,13 +159,6 @@ def analytic_fsdp_memory(
             f"vocab_size. Model {model.name!r} is missing at least one."
         )
     ops = FsdpTrainingOps(model, recompute=recompute, layout=layout, gdn_impl=gdn_impl)
-    if ops.gdn_layers and gdn_impl != "eager":
-        raise ValueError(
-            f"Analytic FSDP memory has no probe for gdn_impl={gdn_impl!r}. The fused kernel "
-            "retains a different activation set from the eager fallback (measured peak "
-            "slopes 0.34 against 0.76 MB/token on Qwen3.5-4B), so one term set cannot "
-            "describe both."
-        )
     block_parameters, root_parameters = ops.block_and_root_parameter_counts()
 
     activation_bytes = dtype_bytes(compute_dtype)
@@ -177,9 +174,12 @@ def analytic_fsdp_memory(
         base = sharded // shard_size * (state_bytes + gradient_bytes + 2 * state_bytes)
 
     tokens = int(tokens_per_microbatch)
+    mlp_layers = (
+        min(FLA_PEAK_MLP_LAYERS, model.num_layers) if ops.gdn_layers and gdn_impl == "fla" else model.num_layers
+    )
     checkpoint = (
         model.num_layers * hidden * activation_bytes * tokens
-        + model.num_layers * int(intermediate) * activation_bytes * tokens
+        + mlp_layers * int(intermediate) * activation_bytes * tokens
     )
     head = 2 * int(vocab) * hidden * activation_bytes
     buffers = root_parameters * activation_bytes + block_parameters * gradient_bytes
