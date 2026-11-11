@@ -319,25 +319,36 @@ is essentially zero, so the errors are scatter rather than a missing term.
 
 #### Qwen3.8-27B (outside the gate)
 
-Two cells on four H20s, shard 4, Ulysses 4, THD, eager GDN, full recompute, optimizer offload:
+Two cells on four H20s, shard 4, Ulysses 4, THD, eager GDN, full recompute, optimizer offload, and
+one on eight H20s without offloading (the mode the 4B/9B calibration was taken in):
 
-| Cell (local tokens/rank) | Measured step | Predicted | Error | Measured peak | Predicted peak |
-|---|---|---|---|---|---|
-| 2 x 4096 = 8192 | 75.34 s | 54.03 s | -28.3% | 21.65 GiB | 60.47 GiB |
-| 3 x 4096 = 12288 | 85.48 s | 73.77 s | -13.7% | 28.14 GiB | 71.47 GiB |
+| Cell (local tokens/rank) | Offload | Measured step | Predicted | Error | Measured peak | Predicted peak |
+|---|---|---|---|---|---|---|
+| 2 x 4096 = 8192 | yes | 75.34 s | 54.03 s | -28.3% | 21.65 GiB | 60.47 GiB |
+| 3 x 4096 = 12288 | yes | 85.48 s | 73.77 s | -13.7% | 28.14 GiB | 71.47 GiB |
+| 1 x 4096, shard 8 | no | 17.97 s | 16.39 s | -8.8% | 61.45 GiB | 75.30 GiB |
 
-Both residuals have the same cause and it is the execution mode, not the graph. 27.8B parameters
-at fp32 is 111 GB, so the launcher cannot materialize the master copy on one card: it builds on
-the meta device, shards, and materializes on the host, and `CPUOffloadPolicy` keeps every
-parameter there. Each step then stages block parameters to the card, which the graph has no term
-for; the 4B and 9B records kept the master copy resident (static pool 4.80 GiB against the 27B's
-0.06 GiB), so their calibration never saw it. The optimizer is ruled out as the missing term:
-isolated CPU Adam at the 27B shard size runs at 1.7e-9 s/parameter, half the model's 3.4e-9
-coefficient.
+The non-offloaded cell is the one to read against the 4B/9B records: its static pool is 48.77 GiB
+(parameters, gradients and moments on the card) against the offloaded cells' 0.06 GiB. It lands
+within 9% on latency, so the graph and the clean tables carry to this model; the residual is
+partly GPU5, which measures up to 21% slower than GPU0 at 16k tokens on this node (identical at
+8k) and sets the pace of every collective.
 
-The memory terms fail for the same reason (the device-resident shard and one intermediate per
-block describe on-card residency), and additionally overprice the checkpointed MLP width: 22 GiB
-of the 60.47 GiB prediction is per-block MLP intermediates, more than the whole measured peak.
+The two offloaded cells fail for a mode reason, not a table reason. 27.8B parameters at fp32 is
+111 GB, so the launcher cannot materialize the master copy on one card: it builds on the meta
+device, shards, and materializes on the host, and `CPUOffloadPolicy` keeps every parameter there.
+Each step then stages block parameters to the card, which the graph has no term for. The
+optimizer is ruled out as the missing term: isolated CPU Adam at the 27B shard size runs at
+1.7e-9 s/parameter, half the model's 3.4e-9 coefficient. The forward is priced correctly (model
+6.5 s against 5.57 s measured at 8k), so the residual is backward and host staging.
+
+The memory terms overpredict in both modes, by 23% without offload and by 155-179% with it. The
+no-offload case is informative: its base term is close (51.7 GiB predicted against 48.77 GiB of
+static pool), but the transient terms add up to 23.6 GiB where the measured peak holds only
+12.7 GiB above static. The checkpoint and loss terms account for that; the head copies and
+reduction buffers do not coexist with them at the peak. The offloaded case also charges a device
+shard that lives on the host. Fixing this needs an allocator snapshot that covers a whole step:
+the 300k-entry trace taken for this model filled before the peak.
 
 An earlier sweep of this model ran on a shared card. Its GDN backward rows were 2.2x a standalone
 layer (forward 1.6x), and against those tables the same two cells read -3.9% and +25%. The

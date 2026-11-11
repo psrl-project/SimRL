@@ -114,7 +114,9 @@ builds it on the meta device, shards it, and materializes the shards on the host
 `CPUOffloadPolicy` every parameter then stays on the host and each step stages the blocks to the
 card. That staging is not in the model, and the two cells above underpredict by 14-28%. The
 optimizer is not the gap: isolated CPU Adam at the 27B shard size measures 1.7e-9 s/parameter
-against the model's 3.4e-9 coefficient.
+against the model's 3.4e-9 coefficient. Using shard 8 without offloading instead keeps the
+shards on the card (static pool 48.77 GiB) and lands within 8.8%, so the staging is the whole
+residual of the offloaded cells.
 
 ## Limits
 
@@ -133,10 +135,10 @@ against the model's 3.4e-9 coefficient.
   the sweep can cover the deployment's shapes instead.
 - The GDN idle coefficients are calibrated for Qwen3.5-4B with this transformers version, and the
   padded layout's batch scaling is only partly captured.
-- Qwen3.8-27B is priced but not validated to the 5% gate. Its two end-to-end cells (8k and 12k
-  local tokens, shard 4, SP4, full offload) score -28% and -14% with clean tables, and its
-  memory +179% and +154%. Both residuals come from the same place: the analytic terms and the
-  host calibration describe a model whose shard stays on the card, while a fully-offloaded 27B
-  keeps it on the host and stages it every step. The checkpoint's per-block intermediate term is
-  also larger than the measured peak allows; one allocator snapshot of the 8k cell should settle
-  which intermediates are actually live before the term is changed.
+- Qwen3.8-27B is priced but not validated to the 5% gate. In the calibrated mode (shard 8, no
+  offload, static pool 48.77 GiB) one end-to-end cell scores -8.8% latency and +22.6% memory. In
+  the fully-offloaded mode two cells score -28.3%/-13.7% and +179%/+154%: the analytic terms and
+  the host calibration describe a model whose shard stays on the card, while a fully-offloaded
+  27B keeps it on the host and stages it every step. The memory model also adds transient terms
+  (head copies, reduction buffers) that do not coexist with the checkpoint peak; an allocator
+  snapshot that covers a whole step is needed before those terms are changed.
