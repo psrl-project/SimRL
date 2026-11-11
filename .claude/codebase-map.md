@@ -356,6 +356,21 @@ for the same reason `AgentProxy` has none.
 - Fitted variants add `fit(records, ...)` and `from_artifact(path, **selectors)`. Unknown selectors
   raise.
 
+### Training cost package layout (`srl/cost/training/`)
+- `graph/`: backend-agnostic IR. `KernelNode` (query or duration, stream, phase, family,
+  multiplier, `scale`), `TrainingGraph` (per-stream issue order as dependencies),
+  `StreamScheduler` (list scheduling, critical path, slack), `GraphEvaluator` (typed query
+  dispatch). `TrainingGraphLatencyModel` adapts a builder plus evaluator to `TrainingLatencyModel`.
+- `fsdp/`: `ops.py` (`FsdpTrainingOps`), `builder.py` (`FsdpGraphBuilder`), `inventory.py`,
+  `memory.py` (analytic live-set terms), `host.py` (`HostCalibration`), `cost.py`
+  (`build_composed_fsdp_cost`), `fitted.py` (the regression `fsdp` model).
+- `megatron/`: `ops.py` (`MegatronTrainingOps`, one pass per direction), `builder.py`
+  (`MegatronGraphBuilder`, pp compute streams plus p2p handoffs, 1F1B order, recompute replay
+  inside the backward), `composed.py` (`ComposedTraining` graph model), `cost.py`, `fitted.py`
+  (`hydraulis`).
+- Shared at the package root: `base.py`, `latency.py`, `fitting.py`, `inventory.py`,
+  `activation.py`, `microbatch.py`, `validate.py`, and the constant/linear/analytic models.
+
 ### PythonRolloutInstance (`srl/component/rollout/engine/instance.py`)
 Renamed from `NativeInstance`. The C++ backend's equivalent is `CppRolloutInstance`
 (`srl/component/rollout/engine_cpp/bindings.cc`), selected by `Simulator(backend=...)`.

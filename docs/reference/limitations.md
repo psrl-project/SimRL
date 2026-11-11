@@ -228,3 +228,17 @@ Not implemented, with the condition that would justify building each:
 5. Cross-model DistServe calibration of `C3` and `C4`.
 6. Automatic GPU allocation between rollout and training that rejects unsupported cells instead of
    extrapolating.
+
+
+## Composed Megatron on Qwen3.5 (BSHD)
+
+- The gated-delta-net layer in this Megatron build refuses packed sequences, so Qwen3.5 cells
+  are BSHD. The BSHD p2p/attention kernels are a different dispatch from the THD tables the
+  Qwen3-8B validation used, and the composed model under-predicts them by 7.5-17% (all negative,
+  growing with sequence length). The isolated kernel tables match direct measurements, so the
+  residual is in the dispatch, not the tables.
+- A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
+  placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
+- MTP must be disabled for Qwen3.5 cells in this environment: the bridge shadows the embedding
+  module while MTP is active, which breaks tied-embedding checkpoints, and RL does not train the
+  MTP head anyway.

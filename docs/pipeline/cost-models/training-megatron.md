@@ -375,3 +375,44 @@ Against the 22 pinned THD records the graph scores **4.47% MRE (signed -4.47%)**
 pre-graph 8.13%. Most of the gain is one corrected term: the old model charged the logits GEMM
 once per step, and Megatron runs it for every microbatch, so the nmb=4 and nmb=64 records were
 under-priced by `nmb`. The traced 12288-token record still predicts to -0.10%.
+
+### Qwen3.5 models are BSHD, and that needs its own tables
+
+Two of Qwen3.5's properties decide how a cell is measured:
+
+- **The gated-delta-net layer refuses packed sequences** (`NotImplementedError` in
+  `megatron/core/ssm/gated_delta_net.py`), so every Qwen3.5 Megatron cell is BSHD. Qwen3-8B's
+  THD validation does not transfer: attention is a different kernel and the GEMM token basis is
+  the padded one.
+- **MTP must be off.** An RL step does not train the multi-token-prediction head, and this bridge
+  build shadows `text_model.embedding` with a function while MTP is active, which breaks
+  `shared_embedding_or_output_weight` on a tied-embedding checkpoint (Qwen3.5-4B). Set
+  `training.mtp_num_layers: 0`, as `qwen35_27b_nomtp.yaml` already does.
+
+The BSHD path also places `tokens` and `position_ids` on every stage: the VL text model derives
+mrope from `input_ids` when position ids are absent, and Bridge otherwise hands a non-first stage
+nothing. A cell with a *middle* pipeline stage (`pp > 2`) still receives an empty batch from
+Bridge and is not supported yet; `pp2` cells are.
+
+Tables a Qwen3.5 Megatron cell needs beyond the 8B set: `attention_training` measured at the
+model's head geometry (a THD flash-attention sweep, reused as the BSHD proxy), `gdn` at the
+per-rank head counts for the target TP, and the model-independent `optimizer` table. The examples
+are `examples/profile/kernel/qwen35_4b_h20_tp2.yaml` and `qwen35_9b_h20_tp1.yaml`, and the cells
+are `examples/profile/megatron/qwen35_{4b,9b}_*_bshd.yaml`.
+
+Composed against those cells:
+
+| Model / mesh | Cells | MRE | Signed |
+|---|---|---|---|
+| Qwen3.5-4B, tp2/pp2, bshd | 6 (4k-49k tokens) | 17.1% | -17.1% |
+| Qwen3.5-9B, tp1/pp2, bshd | 2 (4k tokens) | 7.5% | -7.5% |
+
+Both under-predict uniformly. A traced 4B cell (12288 tokens, 4 microbatches) shows the gap is
+not a missing call: the composed and traced GEMM call counts agree (1024 against 1008 launches),
+the tables match direct matmuls to 1.01-1.02, and yet the traced kernel time is 3.40 s against
+2.50 s composed. Attention is 0.718 s traced against 0.541 s. The isolated-kernel tables are right
+and the THD Qwen3-8B cell matches them to 0.98/1.00, so the residual is a BSHD/Transformer-Engine
+dispatch effect (mrope attention and the fp32 gradient path are the named suspects), not a table
+error. It grows with sequence length: the 4B 4096-token cell is within about 10%, while 49152
+tokens is -29%.
+

@@ -228,6 +228,20 @@ shares are pinned too, because a pooled error cannot distinguish an improvement 
 growing to cover another's omission; entering a new term moves every share, and the 1pp tolerance
 still catches composition drift.
 
+On Qwen3.5 the same model is run in its only viable Megatron layout, BSHD, and it is not yet
+within the gate:
+
+| Cells | Model / mesh | MRE | Signed | Range |
+|---|---|---|---|---|
+| 6 | Qwen3.5-4B, tp2/pp2, bshd | 17.10% | -17.10% | -10.9% at 8k to -28.8% at 196k total tokens |
+| 2 | Qwen3.5-9B, tp1/pp2, bshd | 7.52% | -7.52% | 4096-token cells only; longer shapes OOM |
+
+A traced 4B cell rules out a missing call: the composed and traced GEMM counts are 1024 against
+1008 launches, the gemm/dgrad/wgrad table rows match direct matmuls to 1.01-1.02, and the traced
+kernel time is still 3.40 s against 2.50 s composed (attention 0.718 against 0.541). The residual
+is a BSHD dispatch effect and grows with sequence length; see
+{doc}`/pipeline/cost-models/training-megatron`.
+
 ### Megatron training model (held-out split)
 
 From `outputs/cost/qwen3_8b/training_hydraulis.json`, fitted from
