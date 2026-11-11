@@ -17,6 +17,11 @@ model_path: ""
 # Interpolation surface for the kernel utility tables.
 utility_surface: pchip
 
+# JSON with this host's GDN dispatch stall and offloaded-optimizer coefficient. The kernel
+# and collective tables transfer between H20 nodes; these two do not. Empty keeps the
+# in-code defaults, which describe the host they were measured on.
+host_calibration_path: ""
+
 # A weight-gradient GEMM keys the microbatch's token count as a slice, so a ragged batch
 # whose count was never swept has no slice. Enabling this prices it by interpolating
 # linearly in the token axis between the nearest measured slices (6.0% MRE, p90 19% on
