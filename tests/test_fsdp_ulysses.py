@@ -38,6 +38,44 @@ class TestSplitHeads:
         assert key.shape[3] == 1
 
 
+class TestUlyssesAttentionLayout:
+    """The wrapper must speak the HF attention interface's `(b, h, s, d)` -> `(b, s, h, d)`."""
+
+    def test_returns_the_slice_layout_the_model_body_reshapes(self, monkeypatch):
+        # A 24-query-head, 4-KV-head model at sp=4 is the Qwen3.5-27B geometry: h/sp = 6,
+        # which sp does not divide, so a transposed return would fail to reshape.
+        import torch.distributed as dist
+        from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+        from srl.profiler.adapters.fsdp import ulysses
+
+        calls = {}
+
+        def fake_attention(module, query, key, value, attention_mask=None, **kwargs):
+            # HF's interface receives `(b, h, s, d)` and returns `(b, s, h, d)`.
+            calls["query_shape"] = tuple(query.shape)
+            batch, _, _, dim = value.shape
+            return torch.zeros(batch, 2048, 6, dim), None
+
+        ALL_ATTENTION_FUNCTIONS.register("fake_attn", fake_attention)
+        group = SimpleNamespace()
+        ulysses.enable_attention(group, sp=4, implementation="fake_attn", packing="bshd")
+        wrapped = ALL_ATTENTION_FUNCTIONS.get_interface("fake_attn", None)
+
+        class _IdentityAllToAll:
+            @staticmethod
+            def apply(tensor, _group):
+                return tensor
+
+        monkeypatch.setattr(ulysses, "_AllToAll", _IdentityAllToAll)
+        monkeypatch.setattr(dist, "all_gather", lambda *a, **k: None)
+        query = torch.zeros(1, 24, 512, 256)
+        output, weights = wrapped(None, query, query[:, :4], query[:, :4], None)
+        assert calls["query_shape"] == (1, 6, 2048, 256)
+        assert tuple(output.shape) == (1, 512, 24, 256)
+        assert weights is None
+
+
 class TestDecoderLayers:
     def test_walks_a_text_only_model(self):
         model = nn.Module()

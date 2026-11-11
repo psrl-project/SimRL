@@ -222,8 +222,11 @@ def enable_attention(
             *args,
             **gathered_kwargs,
         )
-        output = gather_heads_scatter_seq(output.transpose(1, 2), group, sp)
-        return output.transpose(1, 2), None
+        # The HF interface takes `(b, h, s, d)` and returns `(b, s, h, d)`; the model body
+        # then reshapes that straight into `(b, s_local, h * d)`. Redistribute in the
+        # interface's own layout, and hand it back in the same one.
+        output = gather_heads_scatter_seq(output, group, sp)
+        return output, None
 
     ALL_ATTENTION_FUNCTIONS.register(implementation, ulysses_attention)
 
