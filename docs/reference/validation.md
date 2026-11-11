@@ -342,13 +342,25 @@ optimizer is ruled out as the missing term: isolated CPU Adam at the 27B shard s
 1.7e-9 s/parameter, half the model's 3.4e-9 coefficient. The forward is priced correctly (model
 6.5 s against 5.57 s measured at 8k), so the residual is backward and host staging.
 
-The memory terms overpredict in both modes, by 23% without offload and by 155-179% with it. The
-no-offload case is informative: its base term is close (51.7 GiB predicted against 48.77 GiB of
-static pool), but the transient terms add up to 23.6 GiB where the measured peak holds only
-12.7 GiB above static. The checkpoint and loss terms account for that; the head copies and
-reduction buffers do not coexist with them at the peak. The offloaded case also charges a device
-shard that lives on the host. Fixing this needs an allocator snapshot that covers a whole step:
-the 300k-entry trace taken for this model filled before the peak.
+The memory terms overpredict in both modes, by 23% without offload and by 155-179% with it. A
+full-step allocator history of the 8k offloaded cell (1.65M events, peak 21.62 GiB against the
+21.65 GiB measured) names the live set at the peak:
+
+| Blocks | Bytes | What |
+|---|---|---|
+| 2 | 2 x 2425 MiB | the fused head's `full_tensor()` copy and its cast |
+| ~63 | ~5.0 GiB | hidden-width checkpoint inputs, one per layer |
+| 44 | 5.23 GiB | per-layer intermediates: 272 MiB MLP width, 192 MiB attention width |
+| 7 | ~2.8 GiB | FSDP gradient reduction and prefetch buffers |
+| - | 0 | no device-resident shard: under full offload it lives on the host |
+
+Three corrections follow. The offloaded mode must not charge the device shard (the predicted
+60.47 GiB is 25.87 GiB of base). The per-layer intermediate term should count the measured live
+blocks (44 here) rather than one MLP width per layer (64). The reduction-buffer term is about
+twice the measured 2.8 GiB. The head copies do coexist with the checkpoint peak, so that term is
+right. Applying these would change the 4B/9B predictions too, whose records were taken with the
+master copy resident on the card, so the residency has to become an explicit argument of the
+memory model rather than a change to the current terms.
 
 An earlier sweep of this model ran on a shared card. Its GDN backward rows were 2.2x a standalone
 layer (forward 1.6x), and against those tables the same two cells read -3.9% and +25%. The
