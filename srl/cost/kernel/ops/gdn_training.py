@@ -85,6 +85,9 @@ class _GdnTrainingOp:
     fits_floor = True
     # HF training runs no CUDA graphs, so every launch cost here is on the critical path.
     graph_replayed = False
+    # A layer pass runs for seconds at the deployment's token counts, so the mean over a
+    # loop lets one thermal excursion move the row; take a per-call median instead.
+    median_timed = True
 
     @property
     def flop_multiplier(self) -> float:

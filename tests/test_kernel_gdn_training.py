@@ -156,6 +156,7 @@ def test_the_ops_fit_a_floor_and_run_eager(op):
     """HF training runs no CUDA graphs, so the launch cost is on the critical path."""
     assert op.fits_floor is True
     assert op.graph_replayed is False
+    assert op.median_timed is True
 
 
 def test_the_implementation_set_is_fla_and_the_torch_fallback():

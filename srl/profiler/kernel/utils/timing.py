@@ -82,6 +82,46 @@ def torch_dtype(name: str) -> torch.dtype:
         raise ValueError(f"Unsupported dtype {name!r}.") from exc
 
 
+def time_cuda_call_median(
+    call: Callable[[], None],
+    *,
+    warmup_iterations: int,
+    active_iterations: int,
+) -> float:
+    """
+    Time one callable with one event pair per call and return the median.
+
+    `time_cuda_call` brackets a whole loop with two events and divides, so one slow call
+    moves every iteration's reported latency. At a shape where a single call runs for
+    seconds, a thermal or clock excursion inside the loop swings the row by more than ten
+    percent; two sweeps of the same grid disagreed by that much on GDN at 32768 tokens.
+    One event pair per call costs one recorded event per iteration and lets the median
+    reject such an excursion.
+
+    Args:
+        call (Callable[[], None]): Zero-argument callable that launches GPU work.
+        warmup_iterations (int): Untimed calls before recording.
+        active_iterations (int): Timed calls the median is taken over.
+
+    Returns:
+        float: Median per-call latency in seconds.
+    """
+    import statistics
+
+    for _ in range(warmup_iterations):
+        call()
+    torch.cuda.synchronize()
+    starts = [torch.cuda.Event(enable_timing=True) for _ in range(active_iterations)]
+    ends = [torch.cuda.Event(enable_timing=True) for _ in range(active_iterations)]
+    for start, end in zip(starts, ends):
+        start.record()
+        call()
+        end.record()
+    torch.cuda.synchronize()
+    samples = [start.elapsed_time(end) / 1000.0 for start, end in zip(starts, ends)]
+    return float(statistics.median(samples))
+
+
 def time_cuda_call(
     call: Callable[[], None],
     *,

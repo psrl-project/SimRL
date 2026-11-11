@@ -300,11 +300,11 @@ all-reduce message size and the per-row pricing of a padded GDN batch).
 | Model | Records | Pooled MRE | Signed | Per-mesh MRE |
 |---|---|---|---|---|
 | Qwen3-8B, bshd, recompute full | 73 | 3.70% | -1.65% | shard 8: 1.00%, shard 4: 2.72%, shard 2: 8.93% |
-| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 3.48% | +3.19% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B, thd, SP4, eager GDN, optimizer offload | 12 | 3.19% | +2.93% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, eager GDN, optimizer offload | 9 | 7.66% | -3.38% | one mesh (8 ranks, shard 8) |
 | Qwen3.5-4B, bshd, fla GDN, SP1/SP4, optimizer offload | 50 | 15.61% | -14.71% | one mesh (8 ranks, shard 8) |
-| Qwen3.5-4B holdout campaign, thd, SP4, eager GDN, optimizer offload | 6 | 5.99% | -0.11% | one mesh (8 ranks, shard 8) |
-| Qwen3.5-9B, thd, SP4, eager GDN, optimizer offload | 2 | 5.08% | -5.08% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-4B holdout campaign, thd, SP4, eager GDN, optimizer offload | 6 | 5.25% | -0.28% | one mesh (8 ranks, shard 8) |
+| Qwen3.5-9B, thd, SP4, eager GDN, optimizer offload | 2 | 4.95% | -4.95% | one mesh (8 ranks, shard 8) |
 
 A `fla` variant of the deployment cell (same THD/SP4/offload switches) scores 6.36% over two
 cells (+2.0% at 16384 tokens, +10.8% at 49152); its memory half is refused because the fused
@@ -312,7 +312,7 @@ kernel's activation slope is half the eager one.
 
 The holdout campaign is six new shapes (3x4096, 3x8192, 4x6144, 2x12288, 2x2048, and 3x8192 at
 three microbatches) that took part in no correction: the structural fixes came from other cells.
-Its per-cell errors are +4.1%, +4.6%, +6.2%, -6.1%, -12.2% and +2.8%. The worst cell is the
+Its per-cell errors span -12% to +6%. The worst cell is the
 smallest step (6.75 s), where the device model under-prices the kernel sum; the pooled signed mean
 is essentially zero, so the errors are scatter rather than a missing term.
 
@@ -335,8 +335,9 @@ The Qwen3.5 residual used to be host time the graph could not price: a 16384-tok
 wall-clock start show the idle is a property of the GDN loop, not of launch count: eager torch
 issues one Python recurrence step per 64-token chunk and pays about 0.245 ms per chunk-pass,
 while the fused fla kernel pays a fixed cost per layer call. The graph now charges that idle in
-series with each microbatch, which moved the deployment-shaped THD set from 8.3% to 3.5% with
-every record inside 6%. The padded set keeps a batch-scaling gap: four rows amortize dispatch
+series with each microbatch, which moved the deployment-shaped THD set from 8.3% to 3.2%.
+GDN rows are timed by a per-call median: at 32768 tokens a loop mean and the median differed
+by 13%, and the mean inflated that row. The padded set keeps a batch-scaling gap: four rows amortize dispatch
 that one row cannot, and a table measured one row at a time prices the row, not the batch. See
 {doc}`/reference/limitations`.
 

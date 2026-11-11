@@ -86,20 +86,32 @@ class KernelRunner:
                 inside a real step.
 
         Returns:
-            float: Mean per-call latency in seconds.
+            float: Per-call latency in seconds: a mean over one event-bracketed loop, a
+                median of per-call spans for an op that declares `median_timed`, or a
+                captured-graph replay for an op that declares `graph_replayed`.
         """
         # Imported here rather than at module scope: `runner/` is the GPU side of the tree, but
         # a test that only constructs a runner to check its row building should not need torch.
-        from ..utils.timing import time_cuda_call, time_cuda_call_cold, time_cuda_graph_replay
+        from ..utils.timing import (
+            time_cuda_call,
+            time_cuda_call_cold,
+            time_cuda_call_median,
+            time_cuda_graph_replay,
+        )
 
         replay = False
+        median = False
         if op_name is not None:
             from ....cost.kernel.ops.base import op_for
 
-            replay = op_for(op_name).graph_replayed
+            op = op_for(op_name)
+            replay = op.graph_replayed
+            median = getattr(op, "median_timed", False)
         measurement = self.config.measurement
         if replay:
             timer = time_cuda_graph_replay
+        elif median:
+            timer = time_cuda_call_median
         elif cold:
             timer = time_cuda_call_cold
         else:

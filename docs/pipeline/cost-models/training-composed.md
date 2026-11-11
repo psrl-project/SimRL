@@ -75,7 +75,7 @@ reduction buffers, and one 512-token fused-loss chunk.
 
 ## Accuracy
 
-See {doc}`/reference/validation`. On the deployment-shaped cells the graph scores 3.5% MRE over the
+See {doc}`/reference/validation`. On the deployment-shaped cells the graph scores 3.2% MRE over the
 twelve Qwen3.5-4B THD records, and the memory model 3.6% over the same twelve with every error
 positive.
 
@@ -87,7 +87,7 @@ projections that its slice key does not name). The other families key things tha
 change with the model: `attention_hf` keys the head geometry, and `collective`, `elementwise`,
 `elementwise_hf` and `optimizer` key hardware, element counts or shard sizes. Their tables can
 be copied between models whose slice keys match, which is how Qwen3.5-9B was added: one gemm
-sweep and one GDN sweep, then floors. Its composed prediction scored 5.1% over two unseen
+sweep and one GDN sweep, then floors. Its composed prediction scored 5.0% over two unseen
 end-to-end cells, and its analytic memory 5.5% (see {doc}`/reference/validation`).
 
 ## Limits
