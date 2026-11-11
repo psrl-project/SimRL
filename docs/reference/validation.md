@@ -316,13 +316,19 @@ Its per-cell errors span -12% to +6%. The worst cell is the
 smallest step (6.75 s), where the device model under-prices the kernel sum; the pooled signed mean
 is essentially zero, so the errors are scatter rather than a missing term.
 
-At the simulator level the two training models agree on a PSRL preset. The same workload (32
+At the simulator level the two training models agree across policies. The same workload (32
 groups of 1024-prompt plus 4096-8192-output samples), token budget 65536, two instances, five
-versions, and the same rollout model give 2434.3 tok/s with the fitted FSDP artifact and
-2406.4 tok/s with the composed model (-1.1%), with an identical staleness distribution
-(mean 1.48, p99 2). This is agreement between two models, not a measurement: the fitted one
-carries its own held-out error. The composed run needed `interpolate_gemm_token_axis=true`,
-because the ragged microbatches (11622 tokens) had no measured weight-gradient slice.
+versions and the same rollout model:
+
+| Policy | Fitted tok/s | Composed tok/s | Difference | Staleness mean (fitted / composed) |
+|---|---|---|---|---|
+| `psrl` | 2434.3 | 2406.4 | -1.1% | 1.48 / 1.48 |
+| `verl` | 2432.6 | 2441.7 | +0.4% | 1.47 / 1.45 |
+| `nemo_rl` | 1802.3 | 1818.1 | +0.9% | 0 / 0 |
+
+This is agreement between two models, not a measurement: the fitted one carries its own
+held-out error. The composed run needed `interpolate_gemm_token_axis=true`, because the ragged
+microbatches (11622 tokens) had no measured weight-gradient slice.
 
 The same preset with the Qwen3.5-9B composed model runs end to end at 2481 tok/s (mean
 staleness 1.48). At this batch the rollout, not the training step, sets the pace: the 9B step
