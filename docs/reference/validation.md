@@ -317,6 +317,34 @@ Its per-cell errors span -12% to +6%. The worst cell is the
 smallest step (6.75 s), where the device model under-prices the kernel sum; the pooled signed mean
 is essentially zero, so the errors are scatter rather than a missing term.
 
+#### Qwen3.8-27B (outside the gate)
+
+Two cells on four H20s, shard 4, Ulysses 4, THD, eager GDN, full recompute, optimizer offload:
+
+| Cell (local tokens/rank) | Measured step | Predicted | Error | Measured peak | Predicted peak |
+|---|---|---|---|---|---|
+| 2 x 4096 = 8192 | 75.34 s | 54.03 s | -28.3% | 21.65 GiB | 60.47 GiB |
+| 3 x 4096 = 12288 | 85.48 s | 73.77 s | -13.7% | 28.14 GiB | 71.47 GiB |
+
+Both residuals have the same cause and it is the execution mode, not the graph. 27.8B parameters
+at fp32 is 111 GB, so the launcher cannot materialize the master copy on one card: it builds on
+the meta device, shards, and materializes on the host, and `CPUOffloadPolicy` keeps every
+parameter there. Each step then stages block parameters to the card, which the graph has no term
+for; the 4B and 9B records kept the master copy resident (static pool 4.80 GiB against the 27B's
+0.06 GiB), so their calibration never saw it. The optimizer is ruled out as the missing term:
+isolated CPU Adam at the 27B shard size runs at 1.7e-9 s/parameter, half the model's 3.4e-9
+coefficient.
+
+The memory terms fail for the same reason (the device-resident shard and one intermediate per
+block describe on-card residency), and additionally overprice the checkpointed MLP width: 22 GiB
+of the 60.47 GiB prediction is per-block MLP intermediates, more than the whole measured peak.
+
+An earlier sweep of this model ran on a shared card. Its GDN backward rows were 2.2x a standalone
+layer (forward 1.6x), and against those tables the same two cells read -3.9% and +25%. The
+re-measured tables are the ones in the tree; the contaminated copy is kept under
+`kernel_tp1_contaminated/` as evidence. The accident is worth remembering: inflated tables can
+land closer to an end-to-end step than clean ones when a different term is missing.
+
 At the simulator level the two training models agree across policies. The same workload (32
 groups of 1024-prompt plus 4096-8192-output samples), token budget 65536, two instances, five
 versions and the same rollout model:

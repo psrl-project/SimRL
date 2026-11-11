@@ -99,6 +99,23 @@ be copied between models whose slice keys match, which is how Qwen3.5-9B was add
 sweep and one GDN sweep, then floors. Its composed prediction scored 5.0% over two unseen
 end-to-end cells, and its analytic memory 5.5% (see {doc}`/reference/validation`).
 
+Qwen3.8-27B needs three sweeps, because its head geometry (24 query, 4 KV heads of 256) is not
+the 4B's: `gemm`, `attention_hf`, and `gdn_training`. Measure them on a card with nothing else
+running. The first 27B sweep shared the card with another tenant and its GDN backward rows came
+out 2.2x the isolated layer (forward 1.6x); a clean re-measure reproduced the standalone probe
+to 0.2% and replaced the tables, whose superseded copy is under `kernel_tp1_contaminated/`.
+**An inflated table can still score well by accident**: against the contaminated tables the two
+27B cells read -3.9% and +25%, against the clean ones -28% and -14%. Check a suspicious row
+against a standalone layer before trusting either number.
+
+The 27B also runs in an execution mode the 4B calibration never exercised. Its master copy is
+27.8B parameters at fp32 (111 GB), which cannot be materialized on a 95 GB card, so the launcher
+builds it on the meta device, shards it, and materializes the shards on the host; with
+`CPUOffloadPolicy` every parameter then stays on the host and each step stages the blocks to the
+card. That staging is not in the model, and the two cells above underpredict by 14-28%. The
+optimizer is not the gap: isolated CPU Adam at the 27B shard size measures 1.7e-9 s/parameter
+against the model's 3.4e-9 coefficient.
+
 ## Limits
 
 - The memory model covers the packed THD layout, the fused loss and full recompute, and refuses
@@ -116,3 +133,10 @@ end-to-end cells, and its analytic memory 5.5% (see {doc}`/reference/validation`
   the sweep can cover the deployment's shapes instead.
 - The GDN idle coefficients are calibrated for Qwen3.5-4B with this transformers version, and the
   padded layout's batch scaling is only partly captured.
+- Qwen3.8-27B is priced but not validated to the 5% gate. Its two end-to-end cells (8k and 12k
+  local tokens, shard 4, SP4, full offload) score -28% and -14% with clean tables, and its
+  memory +179% and +154%. Both residuals come from the same place: the analytic terms and the
+  host calibration describe a model whose shard stays on the card, while a fully-offloaded 27B
+  keeps it on the host and stages it every step. The checkpoint's per-block intermediate term is
+  also larger than the measured peak allows; one allocator snapshot of the 8k cell should settle
+  which intermediates are actually live before the term is changed.
