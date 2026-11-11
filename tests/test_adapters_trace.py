@@ -220,3 +220,36 @@ def test_sync_stacks_group_host_wait_time_by_call_site():
         pytest.approx(2.0),
         4,
     ]
+
+
+def test_sync_neighbours_names_the_ops_around_each_device_wait():
+    """The runtime call carries no Python stack, so its neighbours are the evidence."""
+    from types import SimpleNamespace
+
+    from srl.profiler.adapters.base.trace import sync_neighbours
+
+    def event(name, start, cpu_us=0.0):
+        return SimpleNamespace(
+            name=name,
+            device_type=_CPU,
+            time_range=SimpleNamespace(start=start),
+            self_cpu_time_total=cpu_us,
+        )
+
+    trace = _FakeTrace(
+        [
+            event("aten::item", 1),
+            event("cudaStreamSynchronize", 2, 1_000_000),
+            event("aten::copy_", 3),
+            event("aten::linear", 4),
+            event("cudaDeviceSynchronize", 5, 500_000),
+            event("aten::mm", 6),
+        ]
+    )
+    totals = sync_neighbours(trace)
+    assert totals["total_sync_s"] == pytest.approx(1.5)
+    assert totals["top_neighbours"][0] == [
+        "aten::item -> aten::copy_",
+        pytest.approx(1.0),
+        1,
+    ]

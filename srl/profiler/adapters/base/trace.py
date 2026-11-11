@@ -205,3 +205,42 @@ def sync_stack_totals(trace: Any) -> dict[str, Any]:
         "total_sync_s": sum(entry[0] for _, entry in ranked),
         "top_sync_stacks": [[stack, entry[0], entry[1]] for stack, entry in ranked[:_TOP_KERNELS]],
     }
+
+
+def sync_neighbours(trace: Any) -> dict[str, Any]:
+    """
+    Name the CPU ops immediately before and after each device synchronization.
+
+    The profiler attaches no Python stack to a CUDA runtime call, so the call site is
+    not directly visible. Its neighbours are: a synchronization preceded by
+    `aten::item` or a blocking collective is a scalar read or a barrier, while one
+    preceded by a kernel launch is a drained queue. The pair is a correlation, not a
+    stack, so read it as evidence rather than as attribution.
+
+    Args:
+        trace (Any): A finished `torch.profiler.profile` recorded with CPU activity.
+
+    Returns:
+        dict[str, Any]: `total_sync_s` and `top_neighbours`, each entry
+            `[before -> after, self_cpu_s, count]` in descending time.
+    """
+    import torch
+
+    cpu = torch.autograd.DeviceType.CPU
+    events = [event for event in trace.events() if getattr(event, "device_type", None) == cpu]
+    events.sort(key=lambda event: event.time_range.start)
+    pairs: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    for index, event in enumerate(events):
+        name = getattr(event, "name", "")
+        if "cudaStreamSynchronize" not in name and "cudaDeviceSynchronize" not in name:
+            continue
+        before = getattr(events[index - 1], "name", "<none>") if index else "<none>"
+        after = getattr(events[index + 1], "name", "<none>") if index + 1 < len(events) else "<none>"
+        entry = pairs[f"{before} -> {after}"]
+        entry[0] += float(getattr(event, "self_cpu_time_total", 0) or 0) / 1e6
+        entry[1] += 1
+    ranked = sorted(pairs.items(), key=lambda item: -item[1][0])
+    return {
+        "total_sync_s": sum(entry[0] for _, entry in ranked),
+        "top_neighbours": [[pair, entry[0], entry[1]] for pair, entry in ranked[:_TOP_KERNELS]],
+    }
