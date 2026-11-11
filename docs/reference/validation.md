@@ -324,6 +324,10 @@ versions, and the same rollout model give 2434.3 tok/s with the fitted FSDP arti
 carries its own held-out error. The composed run needed `interpolate_gemm_token_axis=true`,
 because the ragged microbatches (11622 tokens) had no measured weight-gradient slice.
 
+The same preset with the Qwen3.5-9B composed model runs end to end at 2481 tok/s (mean
+staleness 1.48). At this batch the rollout, not the training step, sets the pace: the 9B step
+is roughly twice the 4B one but the throughput moves by 3%.
+
 A four-cell switch matrix (Qwen3-8B, shard 8, 2048 tokens, one microbatch) exercises gradient
 checkpointing and reshard-after-forward independently: the predictions are 1.25/1.12/1.02/0.89 s
 against measured 1.30/1.28/1.09/1.06 s for (checkpointing, reshard) on/on, on/off, off/on and
