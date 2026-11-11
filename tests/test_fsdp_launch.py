@@ -15,6 +15,8 @@ import torch
 from srl.profiler.adapters.fsdp.launch import (
     build_model,
     build_trace_payload,
+    materialize_model,
+    needs_meta_build,
     read_spec,
     synthetic_batch,
 )
@@ -102,6 +104,79 @@ def test_build_model_honours_the_layer_override(tmp_path: Path, monkeypatch):
     assert len(model.model.layers) == 2
     # The override must reach the built module, not just the config it was read from.
     assert model.config.use_cache is False
+
+
+def test_meta_build_is_reserved_for_models_that_cannot_fit():
+    """The 27B master copy is 111 GB at fp32 against a 95 GB card; the 4B one is 18 GB."""
+    qwen35_27b = 27_781_427_952
+    qwen35_4b = 4_539_265_536
+    card = 102_010_650_624
+    assert needs_meta_build(qwen35_27b, 4, card)
+    assert not needs_meta_build(qwen35_4b, 4, card)
+
+
+def test_meta_build_allocates_no_storage_and_initializes_after_materializing(
+    tmp_path: Path, monkeypatch
+):
+    """FSDP can only shard unmaterialized storage, so the launcher builds on meta."""
+    from transformers import AutoConfig
+
+    def fake_from_pretrained(path, **kwargs):
+        return AutoConfig.for_model(
+            "qwen3",
+            num_hidden_layers=2,
+            hidden_size=64,
+            intermediate_size=128,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            vocab_size=256,
+        )
+
+    monkeypatch.setattr(AutoConfig, "from_pretrained", fake_from_pretrained)
+    spec = _spec(tmp_path, num_layers_override=2, attn_implementation="sdpa")
+    model = build_model(spec, device="meta")
+    assert {parameter.device.type for parameter in model.parameters()} == {"meta"}
+
+    model.to_empty(device="cpu")
+    model.init_weights()
+    # A real allocation with initialized values, not a meta placeholder.
+    weight = next(iter(model.parameters()))
+    assert weight.device.type == "cpu"
+    assert torch.isfinite(weight.to_local() if hasattr(weight, "to_local") else weight).all()
+
+
+def test_materialize_model_keeps_shards_on_the_host_when_offloading(
+    tmp_path: Path, monkeypatch
+):
+    """`CPUOffloadPolicy` validates host residency at the first forward."""
+    from transformers import AutoConfig
+
+    def fake_from_pretrained(path, **kwargs):
+        return AutoConfig.for_model(
+            "qwen3",
+            num_hidden_layers=1,
+            hidden_size=64,
+            intermediate_size=128,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            vocab_size=256,
+        )
+
+    monkeypatch.setattr(AutoConfig, "from_pretrained", fake_from_pretrained)
+    spec = _spec(
+        tmp_path,
+        num_layers_override=1,
+        attn_implementation="sdpa",
+        optimizer_offload=True,
+    )
+    model = build_model(spec, device="meta")
+    materialize_model(model, spec, compute_device="cpu")
+    assert {parameter.device.type for parameter in model.parameters()} == {"cpu"}
+    frequencies = [
+        module.inv_freq for module in model.modules() if hasattr(module, "inv_freq")
+    ]
+    assert frequencies, "the meta build left no rotary embedding to re-initialize"
+    assert all(torch.isfinite(values).all() for values in frequencies)
 
 
 def test_measurement_reports_one_time_per_step(tmp_path: Path):

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -104,7 +105,7 @@ def decoder_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
     return layers
 
 
-def build_model(spec: dict[str, Any]) -> torch.nn.Module:
+def build_model(spec: dict[str, Any], *, device: str | None = None) -> torch.nn.Module:
     """
     Construct the model from its HuggingFace config, with no weights loaded.
 
@@ -112,12 +113,27 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     billion parameters per candidate would dominate the sweep. The architecture is
     what determines both, so the config alone is faithful.
 
+    `device="meta"` constructs the same modules without allocating storage. A model whose
+    master dtype cannot fit on one card has to be built this way, because FSDP can only
+    shard storage that has not been allocated yet; the caller materializes the shards
+    after `fully_shard`.
+
     A multimodal checkpoint names a ConditionalGeneration architecture whose outer
     config carries no `vocab_size` or `hidden_size`; the language backbone lives in
     its `text_config`. The real trainer builds that same conditional-generation
     class and optimizes the vision tower's parameters alongside the text ones, so
     the profiling launcher must build it too rather than the text-only class.
+
+    Args:
+        spec (dict[str, Any]): The launch spec.
+        device (str | None): Default device for the constructed parameters, or `None`
+            for torch's normal default.
+
+    Returns:
+        torch.nn.Module: The trainable model.
     """
+    import torch
+
     import transformers
     from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -129,6 +145,9 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
         target_config.num_hidden_layers = int(override)
     # Caching is a decode-time concern and would only add allocator noise here.
     target_config.use_cache = False
+    # A meta build still runs the constructor's `post_init`, which skips initialization
+    # when the default device is meta; `materialize_model` re-runs it once storage exists.
+    device_context = torch.device(device) if device is not None else nullcontext()
     # The module dtype is the master-weight dtype: the storage the optimizer operates on
     # and from which the static inventory is sized. AdamW inherits its moment dtype from
     # the parameter dtype it is handed: verified experimentally: a bf16 module produces
@@ -138,25 +157,26 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     # not part of the static pool at all. The analytic inventory (`16p/world_size`) was fitted
     # on a module built in fp32 (4p params + 4p grads + 8p Adam moments, all sharded), so
     # building in any other dtype would make the measured pool disagree with that formula.
-    if text_config is not None:
-        architecture = (config.architectures or [None])[0]
-        model_class = getattr(transformers, architecture or "", None)
-        if model_class is None:
-            raise ValueError(
-                f"The multimodal config names architecture {architecture!r}, which this "
-                "transformers build does not export at the top level."
+    with device_context:
+        if text_config is not None:
+            architecture = (config.architectures or [None])[0]
+            model_class = getattr(transformers, architecture or "", None)
+            if model_class is None:
+                raise ValueError(
+                    f"The multimodal config names architecture {architecture!r}, which this "
+                    "transformers build does not export at the top level."
+                )
+            model = model_class._from_config(
+                config,
+                dtype=_torch_dtype(spec["optimizer_state_dtype"]),
+                attn_implementation=spec["attn_implementation"],
             )
-        model = model_class._from_config(
-            config,
-            dtype=_torch_dtype(spec["optimizer_state_dtype"]),
-            attn_implementation=spec["attn_implementation"],
-        )
-    else:
-        model = AutoModelForCausalLM.from_config(
-            config,
-            dtype=_torch_dtype(spec["optimizer_state_dtype"]),
-            attn_implementation=spec["attn_implementation"],
-        )
+        else:
+            model = AutoModelForCausalLM.from_config(
+                config,
+                dtype=_torch_dtype(spec["optimizer_state_dtype"]),
+                attn_implementation=spec["attn_implementation"],
+            )
     if spec["gradient_checkpointing"]:
         # Non-reentrant checkpointing is what composes with FSDP2's per-layer hooks.
         model.gradient_checkpointing_enable(
@@ -168,6 +188,140 @@ def build_model(spec: dict[str, Any]) -> torch.nn.Module:
     # 2.4x memory error that looks entirely plausible in the fitted model.
     model.train()
     return model
+
+
+def needs_meta_build(parameter_count: int, element_size: int, free_bytes: int) -> bool:
+    """Return whether the full master-dtype model cannot be materialized on the card."""
+    return parameter_count * element_size > free_bytes
+
+
+def build_model_for_sharding(
+    spec: dict[str, Any], sp_group: Any, sequence_parallel: int
+) -> tuple[torch.nn.Module, int]:
+    """
+    Build the model in the state FSDP can shard, with the GDN and loss patches applied.
+
+    A master-dtype copy that fits on the card is built there and moved over, which is how
+    every existing record was measured. One that does not fit is built on the meta device:
+    FSDP can shard storage that was never allocated, and `materialize_model` allocates the
+    local shards afterwards. Qwen3.5-27B is 27.8B parameters at fp32, 111 GB against a
+    95 GB device, so the eager build died inside `.cuda()` before FSDP saw it, at the same
+    point for every sequence length.
+
+    Args:
+        spec (dict[str, Any]): The launch spec.
+        sp_group (Any): This rank's Ulysses group, or `None` without sequence parallel.
+        sequence_parallel (int): The Ulysses degree.
+
+    Returns:
+        tuple[torch.nn.Module, int]: The model, on the device or still on meta, and its
+            parameter count.
+
+    Raises:
+        ValueError: If a model that does not fit is requested without offloading, which
+            could not materialize its shards on the card either.
+    """
+    import torch
+
+    from .ulysses import enable_local_loss
+
+    probe = build_model(spec, device="meta")
+    parameter_count = sum(parameter.numel() for parameter in probe.parameters())
+    element_size = torch.empty(
+        (), dtype=_torch_dtype(spec["optimizer_state_dtype"])
+    ).element_size()
+    free_bytes, _ = torch.cuda.mem_get_info()
+    fits = not needs_meta_build(parameter_count, element_size, free_bytes)
+    if fits:
+        del probe
+        model = build_model(spec).cuda()
+    else:
+        if not spec["optimizer_offload"]:
+            raise ValueError(
+                f"{parameter_count} parameters at {spec['optimizer_state_dtype']} do not fit "
+                f"on this device ({free_bytes} bytes free), and FSDP can only materialize "
+                "shards from the meta device when the parameters are offloaded."
+            )
+        model = probe
+    apply_gdn_impl(model, str(spec.get("gdn_impl", "fla")))
+    # The trainer's head path is the fused local projection whether or not the run
+    # shards the sequence, so the harness uses it unconditionally: a cell must not
+    # silently depend on which loss the harness happened to install.
+    enable_local_loss(model, sp_group, sequence_parallel)
+    return model, parameter_count
+
+
+def model_is_meta(model: torch.nn.Module) -> bool:
+    """Return whether the model's parameters still have no storage."""
+    return next(model.parameters()).device.type == "meta"
+
+
+def materialize_model(
+    model: torch.nn.Module, spec: dict[str, Any], *, compute_device: str = "cuda"
+) -> None:
+    """
+    Allocate storage for an FSDP-sharded meta build and initialize its values.
+
+    FSDP2 shards DTensors that have no storage; the shards are materialized by
+    `to_empty`, which allocates only the local shard rather than the full parameter.
+    With `CPUOffloadPolicy` the shards must land on the host, because FSDP validates
+    that placement at the first forward and all-gathers them from there.
+
+    Buffers are not managed by FSDP's offload policy and take no part in the
+    all-gather, so they always go on the compute device: a meta build otherwise leaves
+    the rotary frequencies on the host while the parameters compute on the card, which
+    is a device mismatch in the first `bmm`. Their values are recomputed rather than
+    copied, because a meta build never computed them.
+
+    Values do not affect kernel timing, but they must be finite: an uninitialized
+    allocator region can hold NaN, and a NaN path is not a kernel-cost measurement.
+
+    Args:
+        model (torch.nn.Module): A model already passed through `fully_shard`.
+        spec (dict[str, Any]): The launch spec, read for the offload policy.
+        compute_device (str): Device the step runs on, where the buffers belong.
+    """
+    import torch
+
+    device = "cpu" if spec["optimizer_offload"] else compute_device
+    model.to_empty(device=device)
+    # `initialize_weights`, not `init_weights`: the latter would also re-tie embeddings
+    # after sharding, which the meta build already did when the parameters had no storage.
+    model.initialize_weights()
+    for module in model.modules():
+        for name, buffer in module.named_buffers(recurse=False):
+            if buffer is not None and buffer.device.type != torch.device(compute_device).type:
+                module._buffers[name] = buffer.to(device=compute_device)
+    _recompute_rotary_frequencies(model)
+
+
+def _recompute_rotary_frequencies(model: torch.nn.Module) -> None:
+    """Fill the rotary `inv_freq` buffers a meta build left without values.
+
+    The HF rotary contract is a `config`, a `rope_type`, and `inv_freq`/`original_inv_freq`
+    buffers; module classes that expose it either carry `compute_default_rope_parameters`
+    or are found in `ROPE_INIT_FUNCTIONS`. Anything else is left alone.
+    """
+    import torch
+    from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+
+    for module in model.modules():
+        config = getattr(module, "config", None)
+        buffer = getattr(module, "inv_freq", None)
+        rope_type = getattr(module, "rope_type", None)
+        if config is None or buffer is None or rope_type is None:
+            continue
+        init_fn = getattr(module, "compute_default_rope_parameters", None)
+        if init_fn is None or rope_type != "default":
+            init_fn = ROPE_INIT_FUNCTIONS[rope_type]
+        frequencies, scaling = init_fn(config, device=buffer.device)
+        with torch.no_grad():
+            buffer.copy_(frequencies)
+            original = getattr(module, "original_inv_freq", None)
+            if original is not None:
+                original.copy_(frequencies)
+            if hasattr(module, "attention_scaling"):
+                module.attention_scaling = scaling
 
 
 def apply_gdn_impl(model: torch.nn.Module, implementation: str) -> None:
@@ -518,17 +672,11 @@ def main() -> None:
         )
         group_index = dist.get_rank() // sequence_parallel
     try:
-        model = build_model(spec).cuda()
-        apply_gdn_impl(model, str(spec.get("gdn_impl", "fla")))
-        # The trainer's head path is the fused local projection whether or not the run
-        # shards the sequence, so the harness uses it unconditionally: a cell must not
-        # silently depend on which loss the harness happened to install.
-        from .ulysses import enable_local_loss
-
-        enable_local_loss(model, sp_group, sequence_parallel)
-        parameter_count = sum(p.numel() for p in model.parameters())
+        model, parameter_count = build_model_for_sharding(spec, sp_group, sequence_parallel)
         mesh = build_mesh(spec)
         model = apply_fsdp(model, spec, mesh)
+        if model_is_meta(model):
+            materialize_model(model, spec)
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5)
         batch = synthetic_batch(
             spec,
