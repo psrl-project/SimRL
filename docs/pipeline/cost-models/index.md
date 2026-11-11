@@ -45,7 +45,7 @@ measured kernel tables, with no regression artifact; peak memory comes from the 
 live-set terms. {doc}`/pipeline/cost-models/training-composed` covers it.
 
 There is also an older **Megatron kernel-composed latency model**, `ComposedTraining` in
-`srl/cost/training/composed.py`. It sums pre-multiplied terms like `ComposedRollout` does, can be
+`srl/cost/training/megatron/composed.py`. It sums pre-multiplied terms like `ComposedRollout` does, can be
 paired with `HydraulisMemoryModel` for memory, and is constructed in Python and scored through
 `srl/cost/training/validate.py`. It is a library class rather than a Hydra default.
 {doc}`/pipeline/cost-models/training-megatron` describes it and its per-term decomposition.

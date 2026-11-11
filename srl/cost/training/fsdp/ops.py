@@ -27,18 +27,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from ...profiler.hf import model_descriptor_from_yaml
-from ...profiler.kernel.grid.attention import rank_head_counts
-from ...profiler.kernel.grid.gdn import gdn_head_counts
-from ...profiler.kernel.grid.gemm import (
+from ....profiler.hf import model_descriptor_from_yaml
+from ....profiler.kernel.grid.attention import rank_head_counts
+from ....profiler.kernel.grid.gdn import gdn_head_counts
+from ....profiler.kernel.grid.gemm import (
     linear_attention_gemm_shapes,
     logits_gemm_shape,
     transformer_gemm_shapes,
 )
-from ...profiler.kernel.grid.shape import GemmShape
-from ...profiler.kernel.utils.model_dims import model_head_dim, model_intermediate_size
-from ...profiler.schema import ModelDescriptor, ProfileValidationError
-from ..kernel.database import (
+from ....profiler.kernel.grid.shape import GemmShape
+from ....profiler.kernel.utils.model_dims import model_head_dim, model_intermediate_size
+from ....profiler.schema import ModelDescriptor, ProfileValidationError
+from ...kernel.database import (
     CommQuery,
     ElementwiseQuery,
     GdnTrainingQuery,
@@ -47,8 +47,8 @@ from ..kernel.database import (
     HfElementwiseQuery,
     OptimizerQuery,
 )
-from ..kernel.hardware import dtype_bytes
-from ..kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
+from ...kernel.hardware import dtype_bytes
+from ...kernel.ops.attention_hf import HF_ATTENTION_LAYOUTS
 
 ATTENTION = "attention"
 GDN = "gdn"

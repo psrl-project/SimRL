@@ -309,14 +309,14 @@ partitions are not modelled. Coverage gaps are listed in {doc}`/reference/limita
 
 ## The kernel-composed alternative
 
-`srl/cost/training/composed.py` defines `ComposedTraining`, a `TrainingLatencyModel` that sums
+`srl/cost/training/megatron/composed.py` defines `ComposedTraining`, a `TrainingLatencyModel` that sums
 measured kernels instead of fitting a polynomial. It carries no coefficients and is not a Hydra
 default: construct it in Python and pair it with a memory model, typically
 `HydraulisMemoryModel` loaded from an artifact.
 
 ```python
 from srl.cost.kernel.database import KernelDatabase
-from srl.cost.training.composed import ComposedTraining
+from srl.cost.training.megatron.composed import ComposedTraining
 
 db = KernelDatabase.from_root("outputs/profile/qwen3_8b/kernel_tp2/kernel", gpu="h20")
 model = ComposedTraining.from_checkpoint(

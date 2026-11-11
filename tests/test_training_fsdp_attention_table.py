@@ -21,7 +21,7 @@ from srl.cost.kernel.hardware import load_gpu_spec
 from srl.cost.kernel.interp import KernelCoverageError
 from srl.cost.kernel.ops.base import op_for
 from srl.cost.kernel.sol import FALLBACK_FLOORS_S
-from srl.cost.training.fsdp_ops import FsdpTrainingOps
+from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.profiler.kernel.config import KernelProfileConfig, MeasurementConfig
 from srl.profiler.kernel.grid.attention_hf import HfAttentionPoint, hf_attention_points
 from srl.profiler.kernel.measurements import PerfTableWriter

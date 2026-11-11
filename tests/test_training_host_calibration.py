@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from srl.cost.training.fsdp_ops import HOST_STALL_BY_GDN_IMPL, FsdpTrainingOps, HostStall
-from srl.cost.training.host_calibration import HostCalibration
+from srl.cost.training.fsdp.ops import HOST_STALL_BY_GDN_IMPL, FsdpTrainingOps, HostStall
+from srl.cost.training.fsdp.host import HostCalibration
 from srl.profiler.schema import ModelDescriptor
 
 _HYBRID = ModelDescriptor(

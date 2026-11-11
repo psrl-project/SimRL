@@ -16,16 +16,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from ...profiler.schema import ModelDescriptor, SequenceStats
-from .base import (
+from ....profiler.schema import ModelDescriptor, SequenceStats
+from ..base import (
     TrainingCostModel,
     TrainingMemoryModel,
     TrainingParallelism,
     TrainingWorkload,
 )
-from .fsdp_memory import analytic_fsdp_memory
-from .graph.builders.fsdp import FsdpGraphBuilder
-from .graph.model import TrainingGraphLatencyModel
+from .memory import analytic_fsdp_memory
+from .builder import FsdpGraphBuilder
+from ..graph.model import TrainingGraphLatencyModel
 
 
 class AnalyticFsdpMemory(TrainingMemoryModel):
@@ -130,7 +130,7 @@ def build_composed_fsdp_cost(
     Raises:
         ValueError: If `world_size` is not `shard_size * replicate_size`.
     """
-    from .graph.evaluator import GraphEvaluator
+    from ..graph.evaluator import GraphEvaluator
 
     if world_size <= 0 or replicate_size <= 0 or world_size % replicate_size:
         raise ValueError(

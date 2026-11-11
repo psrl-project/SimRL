@@ -15,8 +15,8 @@ from srl.cost.training.base import (
     TrainingParallelism,
     TrainingWorkload,
 )
-from srl.cost.training.fsdp import FsdpTrainingCost
-from srl.cost.training.fsdp_inventory import fsdp_inventory
+from srl.cost.training.fsdp.fitted import FsdpTrainingCost
+from srl.cost.training.fsdp.inventory import fsdp_inventory
 from srl.profiler.schema import (
     HardwareDescriptor,
     ModelDescriptor,

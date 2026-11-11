@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import pytest
 
-from srl.cost.training.fsdp_memory import (
+from srl.cost.training.fsdp.memory import (
     LOSS_BYTES_PER_ELEMENT,
     LOSS_CHUNK_TOKENS,
     analytic_fsdp_memory,
 )
-from srl.cost.training.fsdp_ops import FsdpTrainingOps
+from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.profiler.schema import ModelDescriptor
 
 _HYBRID = ModelDescriptor(
@@ -131,7 +131,7 @@ def test_a_model_without_the_geometry_is_refused():
 
 def test_the_fused_gdn_kernel_holds_fewer_intermediates_at_the_peak():
     """fla's recompute frees them sooner, so the peak holds a fixed count, not every layer."""
-    from srl.cost.training.fsdp_memory import FLA_PEAK_MLP_LAYERS
+    from srl.cost.training.fsdp.memory import FLA_PEAK_MLP_LAYERS
 
     deep = ModelDescriptor(
         name="deep",

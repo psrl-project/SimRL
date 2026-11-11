@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .inventory import dtype_bytes
+from ..inventory import dtype_bytes
 
 
 @dataclass(frozen=True)

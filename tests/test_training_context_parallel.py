@@ -318,14 +318,14 @@ class TestTrainingOpsGdnHeadDivision:
         )
 
     def test_cp_one_matches_tp_only_division(self):
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.ops import TrainingOps
 
         ops = TrainingOps(self._hybrid_model(), tensor_parallel=2, context_parallel=1)
         (query, _mult), = ops.gdn_queries([256])
         assert (query.num_key_heads, query.num_value_heads) == (8, 16)
 
     def test_cp_two_further_divides_the_tp_local_head_count(self):
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.ops import TrainingOps
 
         ops = TrainingOps(self._hybrid_model(), tensor_parallel=2, context_parallel=2)
         (query, _mult), = ops.gdn_queries([256])
@@ -334,7 +334,7 @@ class TestTrainingOpsGdnHeadDivision:
 
     def test_total_tokens_is_not_divided_by_cp(self):
         """The GDN scan processes the FULL local sequence for its share of heads."""
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.ops import TrainingOps
 
         ops_cp1 = TrainingOps(self._hybrid_model(), tensor_parallel=1, context_parallel=1)
         ops_cp2 = TrainingOps(self._hybrid_model(), tensor_parallel=1, context_parallel=2)
@@ -343,7 +343,7 @@ class TestTrainingOpsGdnHeadDivision:
         assert q1.total_tokens == q2.total_tokens == 256
 
     def test_non_divisible_cp_is_refused(self):
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.ops import TrainingOps
         from srl.profiler.schema import ProfileValidationError
 
         with pytest.raises(ProfileValidationError, match="context_parallel"):
@@ -399,8 +399,8 @@ class TestComposedTrainingContextParallel:
     result, by `cp`, consistent with the documented ring-attention approximation."""
 
     def _terms(self, cp: int):
-        from srl.cost.training.composed import ComposedTraining
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.composed import ComposedTraining
+        from srl.cost.training.megatron.ops import TrainingOps
 
         ops = TrainingOps(
             _dense_model(), tensor_parallel=1, context_parallel=cp, recompute="none"
@@ -412,8 +412,8 @@ class TestComposedTrainingContextParallel:
         )
 
     def test_mismatched_cp_is_refused(self):
-        from srl.cost.training.composed import ComposedTraining
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.composed import ComposedTraining
+        from srl.cost.training.megatron.ops import TrainingOps
 
         ops = TrainingOps(_dense_model(), tensor_parallel=1, context_parallel=1)
         composed = ComposedTraining(_FakeKernelDatabase(), ops, charge_optimizer=False)
@@ -442,8 +442,8 @@ class TestComposedTrainingContextParallel:
 
     def test_cp_one_is_unaffected(self):
         """A dense model's cp=1 decomposition must be identical before and after this change."""
-        from srl.cost.training.composed import ComposedTraining
-        from srl.cost.training.training_ops import TrainingOps
+        from srl.cost.training.megatron.composed import ComposedTraining
+        from srl.cost.training.megatron.ops import TrainingOps
 
         ops = TrainingOps(_dense_model(), tensor_parallel=1, recompute="none")
         composed = ComposedTraining(_FakeKernelDatabase(), ops, charge_optimizer=False)

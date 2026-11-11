@@ -19,10 +19,10 @@ from .fixed import (
     FixedTrainingLatency,
     FixedTrainingMemory,
 )
-from .fsdp import FsdpLatencyModel, FsdpMemoryModel, FsdpTrainingCost
-from .fsdp_inventory import FsdpInventory, fsdp_inventory
-from .fsdp_memory import FsdpMemoryPrediction, analytic_fsdp_memory
-from .hydraulis import (
+from .fsdp.fitted import FsdpLatencyModel, FsdpMemoryModel, FsdpTrainingCost
+from .fsdp.inventory import FsdpInventory, fsdp_inventory
+from .fsdp.memory import FsdpMemoryPrediction, analytic_fsdp_memory
+from .megatron.fitted import (
     HydraulisLatencyModel,
     HydraulisMemoryModel,
     HydraulisTrainingCost,

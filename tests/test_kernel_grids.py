@@ -2,7 +2,7 @@
 
 These three enumerations used to live inside `profile_elementwise`, `profile_optimizer` and
 `profile_training_attention`, where the only way to check them was to run a sweep on a device.
-That mattered most for `elementwise`: `cost/training/training_ops.py` derives the same
+That mattered most for `elementwise`: `cost/training/megatron/ops.py` derives the same
 `n_elements` on the query side, and a disagreement means a query lands on a point of the surface
 the sweep never measured. The tests below are what that extraction buys.
 """

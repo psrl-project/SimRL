@@ -14,8 +14,8 @@ from srl.cost.artifact import ArtifactEntry, CostArtifact, FitMetrics
 from srl.profiler.io import profile_digest
 from srl.profiler.schema import ModelDescriptor, Parallelism, ProfileRecord, TrainingPayload
 
-from .activation import ActivationGeometry, activation_bytes
-from .base import (
+from ..activation import ActivationGeometry, activation_bytes
+from ..base import (
     TrainingCostEstimate,
     TrainingCostModel,
     TrainingLatencyModel,
@@ -23,15 +23,15 @@ from .base import (
     TrainingParallelism,
     TrainingWorkload,
 )
-from .fitting import (
+from ..fitting import (
     check_feature_range,
     scaled_nonnegative_fit,
     split_records_by_run,
     validate_extrapolate_names,
     validation_is_in_sample,
 )
-from .inventory import dtype_bytes, heaviest_stage_parameters, parameter_inventory
-from .latency import (
+from ..inventory import dtype_bytes, heaviest_stage_parameters, parameter_inventory
+from ..latency import (
     LATENCY_TERM_COUNT,
     LatencyFeatures,
     check_latency_rank,

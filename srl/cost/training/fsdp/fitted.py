@@ -81,7 +81,7 @@ from srl.profiler.schema import (
     TrainingPayload,
 )
 
-from .base import (
+from ..base import (
     TrainingCostEstimate,
     TrainingCostModel,
     TrainingLatencyModel,
@@ -90,15 +90,15 @@ from .base import (
     TrainingParallelism,
     TrainingWorkload,
 )
-from .fitting import (
+from ..fitting import (
     check_feature_range,
     scaled_nonnegative_fit,
     split_records_by_run,
     validate_extrapolate_names,
     validation_is_in_sample,
 )
-from .fsdp_inventory import fsdp_inventory
-from .latency import (
+from .inventory import fsdp_inventory
+from ..latency import (
     LATENCY_TERM_COUNT,
     LatencyFeatures,
     check_latency_rank,
@@ -109,7 +109,7 @@ from .latency import (
     robust_step_time,
     step_time_dispersion,
 )
-from .microbatch import BatchingMode, MicrobatchPlanner
+from ..microbatch import BatchingMode, MicrobatchPlanner
 
 FSDP_SCHEDULE = "fsdp"
 # Candidate memory targets, allocated first so a tie resolves to the physically

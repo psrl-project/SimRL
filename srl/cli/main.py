@@ -337,9 +337,9 @@ def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
     """Build the kernel-composed FSDP cost from measured kernel tables."""
     from ..cost.kernel.database import KernelDatabase
     from ..cost.kernel.hardware import canonical_dtype
-    from ..cost.training.composed_fsdp import build_composed_fsdp_cost
-    from ..cost.training.fsdp_ops import FsdpTrainingOps
-    from ..cost.training.graph.builders.fsdp import FsdpGraphBuilder
+    from ..cost.training.fsdp.cost import build_composed_fsdp_cost
+    from ..cost.training.fsdp.ops import FsdpTrainingOps
+    from ..cost.training.fsdp.builder import FsdpGraphBuilder
     from ..cost.training.microbatch import BatchingMode, MicrobatchPlanner
 
     for field in ("kernel_table_root", "gpu", "model_path"):
@@ -371,7 +371,7 @@ def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
     offload_s_per_parameter = None
     calibration_path = str(cfg.get("host_calibration_path", ""))
     if calibration_path:
-        from ..cost.training.host_calibration import HostCalibration
+        from ..cost.training.fsdp.host import HostCalibration
 
         calibration = HostCalibration.from_json(calibration_path)
         host_stall = calibration.stall_for(gdn_impl)

@@ -186,7 +186,7 @@ def test_a_fully_allocated_state_passes():
 
 def test_the_shard_divides_by_every_parallelism_degree_that_splits_parameters():
     """tp, pp and (under the distributed optimizer) dp each reduce what one rank updates."""
-    from srl.cost.training.training_ops import TrainingOps
+    from srl.cost.training.megatron.ops import TrainingOps
     from srl.profiler.schema import ModelDescriptor
 
     model = ModelDescriptor(
@@ -218,7 +218,7 @@ def test_an_unknown_parameter_count_omits_the_term_rather_than_refusing_to_predi
     Refusing the whole prediction over a term measured at 0.3% would trade a small known
     error for a total one. The decomposition reports the zero.
     """
-    from srl.cost.training.training_ops import TrainingOps
+    from srl.cost.training.megatron.ops import TrainingOps
     from srl.profiler.schema import ModelDescriptor
 
     model = ModelDescriptor(

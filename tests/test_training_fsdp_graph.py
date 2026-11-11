@@ -17,8 +17,8 @@ from srl.cost.kernel.database import (
     OptimizerQuery,
 )
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.fsdp_ops import FsdpTrainingOps
-from srl.cost.training.graph.builders.fsdp import FsdpGraphBuilder
+from srl.cost.training.fsdp.ops import FsdpTrainingOps
+from srl.cost.training.fsdp.builder import FsdpGraphBuilder
 from srl.cost.training.graph.evaluator import GraphEvaluator
 from srl.cost.training.graph.model import TrainingGraphLatencyModel
 from srl.cost.training.graph.nodes import Phase, Stream, TrainingGraph

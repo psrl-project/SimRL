@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from srl.cost.kernel.database import HfAttentionQuery
-from srl.cost.training.fsdp_ops import FsdpTrainingOps
+from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.profiler.schema import ModelDescriptor, ProfileValidationError
 
 _DENSE = ModelDescriptor(
@@ -305,7 +305,7 @@ def test_a_ulysses_degree_that_does_not_divide_the_heads_is_refused():
 
 def test_offload_optimizer_prices_the_host_step_per_sharded_parameter():
     """A CPU optimizer step issues no GPU kernel, so its cost cannot come from the table."""
-    from srl.cost.training.fsdp_ops import OFFLOAD_OPTIMIZER_S_PER_PARAMETER
+    from srl.cost.training.fsdp.ops import OFFLOAD_OPTIMIZER_S_PER_PARAMETER
 
     ops = FsdpTrainingOps(_DENSE, optimizer_offload=True)
     expected = (4096 // 8) * OFFLOAD_OPTIMIZER_S_PER_PARAMETER
@@ -363,7 +363,7 @@ def test_a_dense_model_pays_no_gdn_stall():
 
 
 def test_the_stall_model_is_overridable_for_another_family():
-    from srl.cost.training.fsdp_ops import HostStall
+    from srl.cost.training.fsdp.ops import HostStall
 
     ops = FsdpTrainingOps(_HYBRID, gdn_impl="eager", host_stall=HostStall(per_pass_s=0.01))
     assert ops.host_stall_s((128, 128)) == pytest.approx(6 * 3 * 0.01)

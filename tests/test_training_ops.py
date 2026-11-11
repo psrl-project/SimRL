@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from srl.cost.kernel.database import ElementwiseQuery
-from srl.cost.training.training_ops import TrainingOps
+from srl.cost.training.megatron.ops import TrainingOps
 from srl.profiler.schema import ModelDescriptor, ProfileValidationError
 
 # Qwen3-8B. `qk_layernorm` is in `extra` because that is where `load_hf_model_descriptor`
@@ -244,7 +244,7 @@ def test_the_plumbing_multiplier_is_a_traced_count_not_a_derived_one():
     stage their buffers rather than anything about the architecture, and so does not transfer
     to another framework or version. Asserted explicitly for that reason.
     """
-    from srl.cost.training.training_ops import PLUMBING_LAUNCHES_PER_LAYER
+    from srl.cost.training.megatron.ops import PLUMBING_LAUNCHES_PER_LAYER
 
     for recompute in ("full", "none"):
         ops = _ops(recompute=recompute)

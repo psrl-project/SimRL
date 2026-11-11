@@ -266,7 +266,7 @@ failure.
 
 ### Analytic FSDP memory (allocation peak)
 
-`analytic_fsdp_memory` in `srl/cost/training/fsdp_memory.py` sums five structural terms --
+`analytic_fsdp_memory` in `srl/cost/training/fsdp/memory.py` sums five structural terms --
 the device-resident shard, the checkpointed hidden and intermediate tensors, one full
 output-head weight copy, the unsharded gradient reduction buffers, and one 512-token loss
 chunk -- with no fitted coefficient. It covers the packed THD path with the fused loss and

@@ -114,7 +114,7 @@ floor the successes never reached.
 
 ## Static inventory
 
-`srl/cost/training/fsdp_inventory.py`:
+`srl/cost/training/fsdp/inventory.py`:
 
 ```text
 local = parameter_count / world_size

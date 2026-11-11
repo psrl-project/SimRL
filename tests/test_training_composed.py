@@ -23,8 +23,8 @@ from srl.cost.kernel.database import (
 )
 from srl.cost.kernel.interp import KernelCoverageError
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.composed import ComposedTraining
-from srl.cost.training.training_ops import TrainingOps
+from srl.cost.training.megatron.composed import ComposedTraining
+from srl.cost.training.megatron.ops import TrainingOps
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
 _MODEL = ModelDescriptor(

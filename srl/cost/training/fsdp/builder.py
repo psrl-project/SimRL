@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 
 from srl.cost.kernel.database import CommQuery
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.fsdp_ops import FsdpTrainingOps
+from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.cost.training.graph.nodes import KernelNode, Phase, Stream, TrainingGraph
 from srl.cost.training.inventory import dtype_bytes
 from srl.cost.training.microbatch import BatchingMode, MicrobatchPlanner

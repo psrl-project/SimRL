@@ -24,7 +24,7 @@ cache must be emptied between points rather than merely dropping references, bec
 block from one shape is not reusable for a differently-shaped next one.
 
 The element counts come from `grid/elementwise.py`, which keeps them checkable against the
-same arithmetic `cost/training/training_ops.py` applies on the query side.
+same arithmetic `cost/training/megatron/ops.py` applies on the query side.
 """
 
 from __future__ import annotations

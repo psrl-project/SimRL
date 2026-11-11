@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .fsdp_ops import HOST_STALL_BY_GDN_IMPL, OFFLOAD_OPTIMIZER_S_PER_PARAMETER, HostStall
+from .ops import HOST_STALL_BY_GDN_IMPL, OFFLOAD_OPTIMIZER_S_PER_PARAMETER, HostStall
 
 
 @dataclass(frozen=True)

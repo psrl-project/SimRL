@@ -38,9 +38,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ...profiler.schema import ModelDescriptor
-from .fsdp_ops import FsdpTrainingOps
-from .inventory import dtype_bytes
+from ....profiler.schema import ModelDescriptor
+from .ops import FsdpTrainingOps
+from ..inventory import dtype_bytes
 
 # The fused head works 512 tokens at a time; `ulysses._LOSS_CHUNK_TOKENS`.
 LOSS_CHUNK_TOKENS = 512

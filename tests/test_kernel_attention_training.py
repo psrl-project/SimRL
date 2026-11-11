@@ -263,7 +263,7 @@ def test_training_ops_builds_queries_against_the_training_family():
     The mis-sharding this guards against is subtle: both queries carry `num_heads` and a
     token count, so a composition reading the wrong family produces a plausible number.
     """
-    from srl.cost.training.training_ops import TrainingOps
+    from srl.cost.training.megatron.ops import TrainingOps
     from srl.profiler.schema import ModelDescriptor
 
     model = ModelDescriptor(

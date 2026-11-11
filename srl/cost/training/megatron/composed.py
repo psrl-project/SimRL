@@ -77,13 +77,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from ...profiler.schema import SequenceStats
-from ..kernel.database import KernelDatabase
-from ..kernel.interp import KernelCoverageError
-from .base import TrainingLatencyModel, TrainingParallelism, TrainingWorkload
-from .latency import pipeline_slots
-from .microbatch import BatchingMode, MicrobatchPlanner
-from .training_ops import TrainingOps
+from ....profiler.schema import SequenceStats
+from ...kernel.database import KernelDatabase
+from ...kernel.interp import KernelCoverageError
+from ..base import TrainingLatencyModel, TrainingParallelism, TrainingWorkload
+from ..latency import pipeline_slots
+from ..microbatch import BatchingMode, MicrobatchPlanner
+from .ops import TrainingOps
 
 
 class ComposedTraining(TrainingLatencyModel):
