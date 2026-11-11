@@ -84,11 +84,14 @@ class ComposedTraining(TrainingLatencyModel):
         database: Any,
         ops: MegatronTrainingOps,
         *,
+        packing: str = "thd",
         charge_optimizer: bool = True,
     ) -> None:
         self._ops = ops
         self._charge_optimizer = charge_optimizer
-        self._builder = MegatronGraphBuilder(ops, charge_optimizer=charge_optimizer)
+        self._builder = MegatronGraphBuilder(
+            ops, packing=packing, charge_optimizer=charge_optimizer
+        )
         self._evaluator = GraphEvaluator.from_database(database)
 
     @classmethod
@@ -105,6 +108,7 @@ class ComposedTraining(TrainingLatencyModel):
         gradient_dtype: str = "float32",
         distributed_optimizer: bool = True,
         utility_surface: str = "pchip",
+        packing: str = "thd",
         charge_optimizer: bool = True,
         base_dir: Path | None = None,
     ) -> ComposedTraining:
@@ -124,7 +128,7 @@ class ComposedTraining(TrainingLatencyModel):
             distributed_optimizer=distributed_optimizer,
             base_dir=base_dir,
         )
-        return cls(database, ops, charge_optimizer=charge_optimizer)
+        return cls(database, ops, packing=packing, charge_optimizer=charge_optimizer)
 
     def predict(
         self,

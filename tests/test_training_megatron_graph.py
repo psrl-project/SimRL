@@ -177,6 +177,34 @@ def test_tensor_and_context_parallelism_must_match_the_ops():
         builder.build_microbatches(_plan(4096), TrainingParallelism(tp=2, pp=1, dp=1, cp=2))
 
 
+def test_bshd_pads_every_sequence_to_the_longest():
+    """A padded microbatch runs its kernels at `count x max_len`, and attention sees a
+    batch of equal-length rows rather than the real segments."""
+    ragged = SequenceStats.from_lengths((6144, 4096))
+    parallelism = TrainingParallelism(tp=2, pp=1, dp=1)
+    padded = MegatronGraphBuilder(
+        MegatronTrainingOps(_MODEL, tensor_parallel=2, recompute="none"), packing="bshd"
+    ).build_microbatches((ragged,), parallelism)
+    packed = MegatronGraphBuilder(
+        MegatronTrainingOps(_MODEL, tensor_parallel=2, recompute="none"), packing="thd"
+    ).build_microbatches((ragged,), parallelism)
+
+    padded_attention = [
+        node for node in padded.nodes
+        if node.attribution == "attn_fwd" and node.phase is Phase.FORWARD
+    ]
+    packed_attention = [
+        node for node in packed.nodes
+        if node.attribution == "attn_fwd" and node.phase is Phase.FORWARD
+    ]
+    # BSHD: one query at the padded length, repeated once per sequence.
+    assert len(padded_attention) == 1
+    assert padded_attention[0].query.total_tokens == 6144
+    assert padded_attention[0].multiplier == 2 * 36
+    # THD: one query per real segment.
+    assert {node.query.total_tokens for node in packed_attention} == {6144, 4096}
+
+
 def test_a_single_stage_pipeline_is_one_stream_of_work():
     graph, result = _schedule(_builder(), _plan(4096, 4096), pp=1)
     assert {node.stream for node in graph.nodes if node.stream.kind == "compute"} == {

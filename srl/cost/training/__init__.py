@@ -22,16 +22,16 @@ from .fixed import (
 from .fsdp.fitted import FsdpLatencyModel, FsdpMemoryModel, FsdpTrainingCost
 from .fsdp.inventory import FsdpInventory, fsdp_inventory
 from .fsdp.memory import FsdpMemoryPrediction, analytic_fsdp_memory
-from .megatron.fitted import (
-    HydraulisLatencyModel,
-    HydraulisMemoryModel,
-    HydraulisTrainingCost,
-)
 from .inventory import ParameterInventory, dtype_bytes, parameter_inventory
 from .linear import (
     LinearTrainingCost,
     LinearTrainingLatency,
     LinearTrainingMemory,
+)
+from .megatron.fitted import (
+    HydraulisLatencyModel,
+    HydraulisMemoryModel,
+    HydraulisTrainingCost,
 )
 from .microbatch import BatchingMode, MicrobatchPlanner, verl_workload
 

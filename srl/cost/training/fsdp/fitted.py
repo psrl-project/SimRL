@@ -97,7 +97,6 @@ from ..fitting import (
     validate_extrapolate_names,
     validation_is_in_sample,
 )
-from .inventory import fsdp_inventory
 from ..latency import (
     LATENCY_TERM_COUNT,
     LatencyFeatures,
@@ -110,6 +109,7 @@ from ..latency import (
     step_time_dispersion,
 )
 from ..microbatch import BatchingMode, MicrobatchPlanner
+from .inventory import fsdp_inventory
 
 FSDP_SCHEDULE = "fsdp"
 # Candidate memory targets, allocated first so a tie resolves to the physically

@@ -405,6 +405,7 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
         database=database,
         ops=ops,
         memory_model=fitted.memory_model,
+        packing=str(cfg.get("packing", "thd")),
         charge_optimizer=bool(cfg.get("charge_optimizer", True)),
     )
 

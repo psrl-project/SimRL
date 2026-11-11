@@ -345,3 +345,40 @@ def test_a_dense_provider_has_no_expert_fields_touched():
         model.expert_model_parallel_size = 99
 
     assert not hasattr(model, "expert_model_parallel_size")
+
+
+def test_a_vl_batch_reaches_every_pipeline_stage():
+    """The Qwen3.5-VL text model derives mrope from `tokens`, so non-first stages need them.
+
+    Bridge's bshd dataset supplies no position ids, and its placement gives a non-first
+    stage nothing; the forward then calls `get_rope_index(None)`.
+    """
+    from types import SimpleNamespace
+
+    from srl.profiler.adapters.megatron.launch import _patch_vl_batch_placement
+
+    seen: dict[str, bool] = {}
+
+    def original(iterator, use_mtp=False, skip=True, *, is_first_pp_stage, is_last_pp_stage):
+        seen["first"] = is_first_pp_stage
+        return {
+            "tokens": 1,
+            "position_ids": 2,
+            "labels": 3 if is_last_pp_stage else None,
+        }
+
+    module = SimpleNamespace(get_batch_from_iterator=original)
+    _patch_vl_batch_placement(module)
+    middle = module.get_batch_from_iterator(
+        None, is_first_pp_stage=False, is_last_pp_stage=False
+    )
+    assert seen["first"] is True, "the wrapper must ask for the full placement"
+    # mrope is computed from `tokens` on a stage that does not embed them, so they stay.
+    assert middle["tokens"] == 1
+    assert middle["position_ids"] == 2
+    assert middle["labels"] is None, "only the last stage carries labels"
+
+    first = module.get_batch_from_iterator(
+        None, is_first_pp_stage=True, is_last_pp_stage=True
+    )
+    assert first["tokens"] == 1 and first["labels"] == 3

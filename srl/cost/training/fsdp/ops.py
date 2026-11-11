@@ -1,7 +1,7 @@
 """
 The per-block kernel inventory of one FSDP rank, as data.
 
-`training_ops.TrainingOps` prices a whole Megatron microbatch with layer-count multipliers. An FSDP
+`megatron/ops.MegatronTrainingOps` prices a whole Megatron microbatch with layer-count multipliers. An FSDP
 step is built per transformer block instead, because each block is its own all-gather, compute and
 reduce-scatter unit. This module therefore answers one question: which kernels does block `index`
 run, and how many times per step.

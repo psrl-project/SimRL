@@ -22,6 +22,7 @@ def build_composed_megatron_cost(
     database: object,
     ops: MegatronTrainingOps,
     memory_model: TrainingMemoryModel,
+    packing: str = "thd",
     charge_optimizer: bool = True,
 ) -> TrainingCostModel:
     """Compose the Megatron graph latency with a fitted memory model.
@@ -31,10 +32,13 @@ def build_composed_megatron_cost(
         database (object): Kernel tables for the target GPU.
         ops (MegatronTrainingOps): Per-microbatch kernels sharded for the intended TP/CP.
         memory_model (TrainingMemoryModel): The measured memory model to pair with it.
+        packing (str): ``"thd"`` or ``"bshd"``, matching the cells being priced.
         charge_optimizer (bool): Emit the fused Adam node in the latency graph.
 
     Returns:
         TrainingCostModel: Latency from the graph, memory from `memory_model`.
     """
-    latency = ComposedTraining(database, ops, charge_optimizer=charge_optimizer)
+    latency = ComposedTraining(
+        database, ops, packing=packing, charge_optimizer=charge_optimizer
+    )
     return TrainingCostModel(latency, memory_model, model=model)

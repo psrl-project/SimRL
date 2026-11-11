@@ -19,7 +19,8 @@ parallelism:
   tensor_parallel: 2
 
 gemm:
-  token_counts: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
+  # 12288 is a Megatron cell's wgrad `k`; without the slice, that cell is a coverage error.
+  token_counts: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 12288, 16384, 32768]
 
 attention:
   batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64]
@@ -37,6 +38,20 @@ gdn:
   # recurrent state is fixed size, so sweeping history there would fit noise.
   total_tokens: [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 49152]
   batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256]
+
+attention_training:
+  # THD-packed attention as Transformer Engine runs it, both directions. Megatron's
+  # training step reads this family, not `attention_hf` (the HuggingFace path) and not the
+  # rollout `context_attention` table. A packed microbatch is one row with `cu_seqlens`, so
+  # `total_tokens` is the axis and there is no batch dimension.
+  #
+  # Per-rank query head counts: 16 is tp=1, 8 is tp=2. The KV head count is
+  # derived in the 4:1 ratio the architecture uses. The token grid covers every pack size
+  # the Megatron cells run (4096-32768) plus the non-power-of-two pack totals.
+  total_tokens: [512, 1024, 2048, 3072, 4096, 6144, 8192, 10240, 11264, 12288, 16384,
+     22528, 32768]
+  num_heads: [8, 16]
+  mask_types: [padding_causal]
 
 elementwise:
   token_counts: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]

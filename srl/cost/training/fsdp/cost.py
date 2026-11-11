@@ -23,9 +23,9 @@ from ..base import (
     TrainingParallelism,
     TrainingWorkload,
 )
-from .memory import analytic_fsdp_memory
-from .builder import FsdpGraphBuilder
 from ..graph.model import TrainingGraphLatencyModel
+from .builder import FsdpGraphBuilder
+from .memory import analytic_fsdp_memory
 
 
 class AnalyticFsdpMemory(TrainingMemoryModel):

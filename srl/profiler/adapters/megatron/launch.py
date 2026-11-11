@@ -275,8 +275,15 @@ def _patch_thd_batches(gpt_step_module, spec: dict[str, Any]) -> None:
         batch = next(iterator)
         device_keys = {"cu_seqlens"}
         host_keys = {"cu_seqlens_argmin", "max_seqlen"}
+        # `position_ids` are metadata rather than activations, and every stage needs them:
+        # the Qwen3.5-VL text model recomputes mrope positions from them when its forward
+        # receives no `input_ids`, which is exactly the middle-stage case. Bridge's own
+        # placement nulls them on later stages, so a pp>1 VL cell crashed in
+        # `get_rope_index(None)` until they were placed unconditionally. They are B x S
+        # int64, negligible next to an activation.
+        device_keys.add("position_ids")
         if is_first_pp_stage or use_mtp:
-            device_keys.update(("tokens", "position_ids"))
+            device_keys.add("tokens")
         if is_last_pp_stage:
             device_keys.update(("labels", "loss_mask"))
 
@@ -293,6 +300,42 @@ def _patch_thd_batches(gpt_step_module, spec: dict[str, Any]) -> None:
         return placed
 
     gpt_step_module.get_batch_from_iterator = patched_get_batch_from_iterator
+
+
+def _patch_vl_batch_placement(gpt_step_module: Any) -> None:
+    """Give every pipeline stage of a vision-language model the full text batch.
+
+    The Qwen3.5-VL text model computes its mrope positions from `input_ids` whenever the
+    caller does not supply them, and Bridge's bshd dataset supplies none. On a stage that
+    is neither first nor last Bridge therefore hands the model nothing, and the forward
+    crashes in `get_rope_index(None)`. Placing the batch as if for the first stage fixes
+    that: `tokens` are metadata for the mrope arithmetic on later stages (they are not
+    embedded there — `pre_process` is false), and the tensors are one `B x S` int64 each,
+    negligible next to an activation. Bridge's own MTP path places the same tensors on
+    every stage, which is why a pp>1 cell only failed with MTP disabled.
+
+    Args:
+        gpt_step_module (Any): The Bridge training module whose batch placement is wrapped.
+    """
+    original = gpt_step_module.get_batch_from_iterator
+
+    def get_batch_for_every_stage(
+        data_iterator: Any,
+        use_mtp: bool = False,
+        skip_getting_attention_mask_from_dataset: bool = True,
+        *,
+        is_first_pp_stage: bool,
+        is_last_pp_stage: bool,
+    ) -> dict[str, Any]:
+        return original(
+            data_iterator,
+            use_mtp,
+            skip_getting_attention_mask_from_dataset,
+            is_first_pp_stage=True,
+            is_last_pp_stage=is_last_pp_stage,
+        )
+
+    gpt_step_module.get_batch_from_iterator = get_batch_for_every_stage
 
 
 def build_config(spec: dict[str, Any]) -> ConfigContainer:
@@ -508,6 +551,8 @@ def main() -> None:
 
     if str(spec.get("packing", "bshd")) == "thd":
         _patch_thd_batches(gpt_step_module, spec)
+    elif str(spec.get("recipe", {}).get("family", "")) == "qwen_vl":
+        _patch_vl_batch_placement(gpt_step_module)
 
     callback = SrlMeasurementCallback(run_dir=run_dir, spec=spec)
     try:

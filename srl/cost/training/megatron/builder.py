@@ -38,11 +38,15 @@ class MegatronGraphBuilder:
 
     Args:
         ops (MegatronTrainingOps): Per-microbatch kernels sharded for this TP/CP degree.
+        packing (str): ``"thd"`` (packed behind `cu_seqlens`) or ``"bshd"`` (padded to the
+            longest sequence). Qwen3.5 cannot run packed with Megatron's gated-delta-net
+            layer, so its cells are BSHD.
         charge_optimizer (bool): Emit the fused Adam node. False leaves the term out
             rather than charging zero silently; the decomposition reports the omission.
     """
 
     ops: MegatronTrainingOps
+    packing: str = "thd"
     charge_optimizer: bool = True
 
     def build(
@@ -92,6 +96,10 @@ class MegatronGraphBuilder:
         pp = int(parallelism.pp)
         if pp < 1:
             raise ValueError(f"parallelism.pp must be positive, got {pp}.")
+        if self.packing not in ("thd", "bshd"):
+            raise ValueError(
+                f"packing must be 'thd' or 'bshd', got {self.packing!r}."
+            )
 
         full_tokens = self._slot_token_count(microbatches)
         token_count = max(full_tokens // parallelism.cp, 1)
@@ -301,19 +309,36 @@ class MegatronGraphBuilder:
             depends_on=depends_on,
         )
 
-    @staticmethod
-    def _slot_token_count(microbatches: Sequence[SequenceStats]) -> int:
-        """Return the mean tokens per microbatch. See the pre-graph model's note."""
-        return int(sum(mb.sum_tokens for mb in microbatches) / len(microbatches))
+    def _slot_token_count(self, microbatches: Sequence[SequenceStats]) -> int:
+        """Return the mean tokens per microbatch, on the basis the kernels see.
 
-    @staticmethod
+        THD packs the real lengths, so the basis is `sum_tokens`. BSHD pads every sequence
+        to the longest, so the basis is `count * max_tokens`.
+        """
+        if self.packing == "thd":
+            basis = [mb.sum_tokens for mb in microbatches]
+        else:
+            basis = [mb.count * mb.max_tokens for mb in microbatches]
+        return int(sum(basis) / len(basis))
+
     def _slot_pack_lengths(
-        microbatches: Sequence[SequenceStats], token_count: int
+        self, microbatches: Sequence[SequenceStats], token_count: int
     ) -> tuple[int, ...]:
-        """Return the per-sequence lengths one slot's attention is priced over."""
+        """Return the per-sequence lengths one slot's attention is priced over.
+
+        THD uses the pack's real segments. BSHD repeats the padded length once per
+        sequence, so `attention_queries` charges `count` separate `max_tokens` calls:
+        that is the measured `batch x THD(seq)` approximation, within 0.87-1.15 of the
+        real BSHD kernel across batch 1-4 and 4k-12k tokens.
+        """
         reference = microbatches[0]
-        lengths = reference.lengths or (reference.sum_tokens,)
-        if reference.sum_tokens == token_count:
+        if self.packing == "thd":
+            basis = reference.sum_tokens
+            lengths = reference.lengths or (reference.sum_tokens,)
+        else:
+            basis = reference.count * reference.max_tokens
+            lengths = (reference.max_tokens,) * reference.count
+        if basis == token_count:
             return tuple(lengths)
-        scale = token_count / reference.sum_tokens
+        scale = token_count / basis
         return tuple(max(int(length * scale), 1) for length in lengths)
