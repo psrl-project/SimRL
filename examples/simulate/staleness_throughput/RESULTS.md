@@ -3,8 +3,11 @@
 150 points across 18 presets, one figure per preset (two for `slime`) under
 `<preset>/figures/staleness_throughput.png`. All 150 points finished; no point
 livelocked. The two `prime_rl` presets were re-run from `bb1cd77` plus the
-`_ship_index` fix described under "Sweep execution"; every other point is from
-the original `bb1cd77` sweep.
+`_ship_index` fix described under "Sweep execution". The `trl`, `dressage` and
+`openrlhf` grids were re-swept on 2026-11-11 from the working tree at
+`e1558ad`, after those three presets' pause defaults were corrected to match
+the real frameworks' cache reset. Every other point is from the original
+`bb1cd77` sweep.
 Design: `/apdcephfs_zwfy/share_303760348/lhy/SimRL/docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md`.
 
 Every batch-dependent grid pin is expressed as a formula of `BATCH_SIZE`,
@@ -171,16 +174,16 @@ skyrl               2           6386   2048    4     0.0  S0:0.7M S1:3.1M S2:5.2
 skyrl               3           6524   1992    6     0.0  S0:0.7M S1:1.5M S2:3.8M S3:4.1M S4:2.0M S5:0.7M S6:0.3M
 skyrl               4           6524   1992    6     0.0  S0:0.7M S1:1.1M S2:2.0M S3:3.3M S4:3.5M S5:1.9M S6:0.4M
 skyrl               5           6554   1998    8     0.0  S0:0.7M S1:1.3M S2:2.7M S3:2.1M S4:2.8M S5:2.4M S6:0.2M S7:0.4M S8:0.3M
-openrlhf            1           9595   1403    0     0.0  S0:13.5M
-openrlhf            2           6320   2080    3     0.0  S0:1.9M S1:7.2M S2:3.3M S3:0.8M
-openrlhf            3           6386   2048    4     0.0  S0:0.7M S1:3.1M S2:5.2M S3:2.9M S4:1.2M
-openrlhf            4           6524   1992    6     0.0  S0:0.7M S1:1.5M S2:3.8M S3:4.1M S4:2.0M S5:0.7M S6:0.3M
-openrlhf            5           6524   1992    6     0.0  S0:0.7M S1:1.1M S2:2.0M S3:3.3M S4:3.5M S5:1.9M S6:0.4M
-dressage            1           8906   2147    2    27.6  S0:2.5M S1:9.6M S2:1.7M
-dressage            2           6117   2157    3     0.0  S0:1.2M S1:5.5M S2:5.1M S3:1.4M
-dressage            3           6117   2157    3     0.0  S0:1.2M S1:5.5M S2:5.1M S3:1.4M
-dressage            4           6117   2157    3     0.0  S0:1.2M S1:5.5M S2:5.1M S3:1.4M
-dressage            5           6117   2157    3     0.0  S0:1.2M S1:5.5M S2:5.1M S3:1.4M
+openrlhf            1           9592   1404    0     0.0  S0:13.5M
+openrlhf            2           6690   1951    3     0.0  S0:2.0M S1:7.1M S2:3.2M S3:0.8M
+openrlhf            3           7095   1832    4     0.0  S0:0.8M S1:2.8M S2:5.4M S3:2.8M S4:1.2M
+openrlhf            4           7102   1828    6     0.0  S0:0.7M S1:1.4M S2:3.8M S3:4.1M S4:2.0M S5:0.7M S6:0.3M
+openrlhf            5           7003   1854    6     0.0  S0:0.7M S1:1.1M S2:2.2M S3:3.3M S4:3.2M S5:2.0M S6:0.4M
+dressage            1           9200   2082    3    31.1  S0:2.5M S1:9.3M S2:1.1M S3:0.2M
+dressage            2           6557   2012    3     0.0  S0:1.2M S1:5.7M S2:4.6M S3:1.8M
+dressage            3           6557   2012    3     0.0  S0:1.2M S1:5.7M S2:4.6M S3:1.8M
+dressage            4           6557   2012    3     0.0  S0:1.2M S1:5.7M S2:4.6M S3:1.8M
+dressage            5           6557   2012    3     0.0  S0:1.2M S1:5.7M S2:4.6M S3:1.8M
 nemo_rl             1           9595   1403    0     0.0  S0:13.5M
 nemo_rl             2           6848   1954    2     5.6  S0:2.4M S1:7.4M S2:2.8M
 nemo_rl             3           7280   1866    3     7.7  S0:0.8M S1:3.7M S2:5.1M S3:2.9M
@@ -201,12 +204,12 @@ nemo_rl_weight_fifo 2           7378   1825    1     0.0  S0:0.8M S1:12.7M
 nemo_rl_weight_fifo 3           7701   1748    2     0.0  S0:0.7M S1:1.1M S2:11.6M
 nemo_rl_weight_fifo 4           7649   1760    3     0.0  S0:0.7M S1:1.1M S2:2.8M S3:8.8M
 nemo_rl_weight_fifo 5           7634   1764    4     0.0  S0:0.7M S1:1.1M S2:1.5M S3:3.6M S4:6.5M
-trl                 0          11227   2250    0    59.4  S0:10.3M
-trl                 1           6695   2207    1    22.6  S0:2.8M S1:8.6M
-trl                 2           7152   2077    2    22.6  S0:0.8M S1:4.6M S2:6.1M
-trl                 3           7136   2052    3    19.9  S0:0.8M S1:2.4M S2:5.4M S3:3.2M
-trl                 4           7019   2036    4    17.1  S0:0.7M S1:1.5M S2:3.4M S3:4.4M S4:1.8M
-trl                 5           7010   2023    5    14.4  S0:0.7M S1:1.1M S2:1.9M S3:2.7M S4:4.1M S5:1.5M
+trl                 0          11434   2189    0    59.8  S0:10.1M
+trl                 1           7133   2071    1    22.2  S0:2.9M S1:8.6M
+trl                 2           7668   1964    2    23.0  S0:0.9M S1:4.7M S2:6.0M
+trl                 3           7664   1892    3    20.1  S0:0.7M S1:2.1M S2:5.5M S3:3.2M
+trl                 4           7644   1883    4    17.0  S0:0.7M S1:1.6M S2:3.4M S3:4.5M S4:1.7M
+trl                 5           7597   1869    5    14.8  S0:0.7M S1:1.1M S2:1.8M S3:2.8M S4:4.0M S5:1.7M
 prime_rl            1           8498   2056    1    33.9  S0:2.7M S1:8.8M
 prime_rl            2           7544   1864    2    12.5  S0:2.3M S1:6.1M S2:3.9M
 prime_rl            3           7348   1795    3     1.4  S0:2.3M S1:5.7M S2:3.8M S3:1.2M
@@ -281,12 +284,14 @@ from 9595s at 0 to 6320s at 1 and sits at 6386-6554s for 2-5.
 **openrlhf.** `async_queue_size` counts whole-batch lumps rather than
 per-sample age. It limits outstanding work and never claims to bound a
 trajectory's age, so no ceiling is drawn for it and the cap marker cannot fire.
-Knob 1 is the synchronous floor (9595s, `maxS=0`). Knob 2-5 give `maxS` 3, 4,
-6, 6 with 0.0% waste. Span is 6320s at knob 2 and 6386-6524s for 3-5.
+Knob 1 is the synchronous floor (9592s, `maxS=0`). Knob 2-5 give `maxS` 3, 4,
+6, 6 with 0.0% waste. Span is 6690s at knob 2 and 7003-7102s for 3-5. A
+weight publish aborts in-flight work here, so overlap bought with knobs 2-5
+also pays a re-prefill at every publish.
 
-**dressage.** `keep_versions=1` is its own point: span 8906s, `maxS=2`, 27.6%
-waste. Knob 2 through 5 are byte-identical (span 6117s, `maxS=3`, 0.0% waste),
-a plateau past `keep_versions=2`. The cap marker fires at knob 1 (achieved 2
+**dressage.** `keep_versions=1` is its own point: span 9200s, `maxS=3`, 31.1%
+waste. Knob 2 through 5 are byte-identical (span 6557s, `maxS=3`, 0.0% waste),
+a plateau past `keep_versions=2`. The cap marker fires at knob 1 (achieved 3
 against a cap of 1) and knob 2 (achieved 3 against 2); knob 3-5 stay inside it.
 
 **nemo_rl (windowed).** `max_staleness_versions` 1 is the synchronous floor
@@ -350,10 +355,10 @@ brackets is the `windowed` figure (the other two are 0.0% at every knob).
 
 **trl.** The most direct and the only strictly costly bound: `maxS` equals the
 knob at every point (0 through 5) and waste is never 0. At knob 0 the strict S0
-bound discards 59.4% of generated tokens (span 11227s, higher than the 9595s
+bound discards 59.8% of generated tokens (span 11434s, higher than the 9592s
 synchronous floor the other presets share, because `trl` discards even at its
 tightest setting rather than simply declining to admit ahead). From knob 1 waste
-falls (non-increasing) from 22.6% to 14.4%, with span 6695s at knob 1 and 7010-7152s for 2-5.
+falls (non-increasing) from 22.2% to 14.8%, with span 7133s at knob 1 and 7597-7668s for 2-5.
 
 **prime_rl.** All five points finish 10 versions and 1280 trajectories.
 `max_off_policy_steps` 1 and 2 achieve `maxS` 1 and 2: span 8498s and 7544s,
