@@ -40,7 +40,7 @@ _RECORDS = (
     / "profiles"
     / "megatron_bridge.jsonl"
 )
-_CHECKPOINT = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
+_CHECKPOINT = "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B"
 
 pytestmark = pytest.mark.skipif(
     not _TABLES.is_dir() or not _RECORDS.is_file() or not Path(_CHECKPOINT).is_dir(),
@@ -60,6 +60,7 @@ _RECORD_COUNT = 22
 #    7.62%   +0.30%  + pipeline p2p sends                 (-0.01pp)
 #   12.63%  -12.63%  + per-sequence attention             (+5.01pp)
 #    8.13%   -8.13%  + traced tensor-plumbing launches    (-4.50pp)
+#    4.47%   -4.47%  + graph IR, logits per microbatch    (-3.66pp)
 #
 # The last row *raises* the pooled MRE and is still the right change, which is the one case
 # where this file's pinned number must not be read as a quality score. Attention does not
@@ -80,28 +81,39 @@ _RECORD_COUNT = 22
 # The signed error is the reason this was findable. A uniform under-prediction across a 192x
 # token range is a missing additive term, and the per-term shares said which terms were large
 # enough to be it. Attention was 15.2% of the prediction and needed to grow 2.4x.
-_MRE_PERCENT = 8.13
-_SIGNED_PERCENT = -8.13
+#
+# The last row is the graph migration. Scheduling the step as pp stage streams plus 1F1B
+# handoffs reproduces the traced record to -0.10% and, with one corrected term, cuts the
+# pooled error by 3.66pp. The correction: the pre-graph model charged the logits GEMM once
+# per *step*; Megatron computes logits for every microbatch, so the term is `nmb` times
+# larger. Charging it correctly and improving MRE together is evidence for the physics
+# rather than for a coefficient. Because a new term entered, every share moves; the shares
+# below are the post-graph ones and the 1pp tolerance still catches composition drift.
+_MRE_PERCENT = 4.47
+_SIGNED_PERCENT = -4.47
 _TOLERANCE_PP = 0.5
 
 # Mean share of the prediction per term. Pinned because a pooled MRE cannot distinguish
 # "the composition improved" from "one term grew to cover another term's omission".
 _TERM_SHARES = {
-    # The bubble is the largest single term, which the trace confirms rather than
-    # contradicts: at nmb=1, pp=3 rank 0 spends 2.859 s of a 4.29 s step inside a blocking
-    # `ncclDevKernel_SendRecv` at the stage boundary. 48 MiB at 35 MB/s on a 450 GB/s link
-    # is a wait, not a transfer.
-    "bubble": 36.1,
-    "gemm_bwd": 20.8,
-    "gemm_fwd": 20.7,
-    "attn_bwd": 6.2,
-    "attn_fwd": 5.4,
-    "tp_collective": 4.7,
+    # Still the largest term. The graph derives it as idle time in the schedule rather than
+    # as `(slots - nmb) x stage cost`, and it lands where the trace put it: at nmb=1, pp=3
+    # rank 0 spends 2.859 s of a 4.29 s step inside a blocking `ncclDevKernel_SendRecv` at
+    # the stage boundary. 48 MiB at 35 MB/s on a 450 GB/s link is a wait, not a transfer.
+    "bubble": 35.5,
+    "gemm_bwd": 19.7,
+    "gemm_fwd": 19.6,
+    "attn_bwd": 5.9,
+    # 1.7% before the graph. The pre-graph model charged the loss projection once per step;
+    # Megatron runs it for every microbatch, which is `nmb` times more on the nmb=4 and
+    # nmb=64 records. Correcting it is where the 3.66pp came from.
+    "logits": 5.5,
+    "attn_fwd": 5.1,
+    "tp_collective": 4.5,
     # 1.0% before `tensor_plumbing` was measured. The trace found 158.7 staging launches per
     # layer-microbatch against the 7 model kernels the inventory named, at ~8.7 us of launch
     # floor each. Adding them closed 4.50pp of the pooled error.
-    "elementwise": 4.1,
-    "logits": 1.7,
+    "elementwise": 3.9,
     "optimizer": 0.2,
     # The bytes actually moving at a stage boundary, as distinct from `bubble`, which is
     # the stage waiting. 57-270 us per crossing against step times of 1.06-72 s.
@@ -115,11 +127,11 @@ _SHARE_TOLERANCE_PP = 1.0
 def _scored():
     from srl.cost.kernel.database import KernelDatabase
     from srl.cost.training.megatron.composed import ComposedTraining
-    from srl.cost.training.megatron.ops import TrainingOps
+    from srl.cost.training.megatron.ops import MegatronTrainingOps
     from srl.cost.training.validate import load_training_records, score_composed_training
 
     database = KernelDatabase.from_root(_TABLES, gpu="h20", utility_surface="pchip")
-    ops = TrainingOps.from_checkpoint(
+    ops = MegatronTrainingOps.from_checkpoint(
         _CHECKPOINT, tensor_parallel=2, recompute="full", base_dir=_REPO
     )
     model = ComposedTraining(database, ops)
@@ -275,7 +287,7 @@ def test_the_traced_record_itself_predicts_almost_exactly():
     """The strongest single check available: the record whose kernels were counted.
 
     12288 tokens at nmb=1 is the step that was traced, so every term in it was compared
-    against real kernels rather than inferred. It predicts to -0.12%. That is not a general
+    against real kernels rather than inferred. It predicts to -0.10%. That is not a general
     accuracy claim. The per-microbatch residual below still affects the nmb=4 and nmb=64
     records, but it does establish that when the inventory is right, the tables are too.
     """

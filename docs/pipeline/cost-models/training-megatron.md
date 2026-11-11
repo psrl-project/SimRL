@@ -309,10 +309,28 @@ partitions are not modelled. Coverage gaps are listed in {doc}`/reference/limita
 
 ## The kernel-composed alternative
 
-`srl/cost/training/megatron/composed.py` defines `ComposedTraining`, a `TrainingLatencyModel` that sums
-measured kernels instead of fitting a polynomial. It carries no coefficients and is not a Hydra
-default: construct it in Python and pair it with a memory model, typically
-`HydraulisMemoryModel` loaded from an artifact.
+`training_cost.name: composed` with `schedule: 1f1b` builds the step as a kernel graph instead of
+summing terms: `srl/cost/training/megatron/builder.py` gives each pipeline stage a compute stream
+carrying its share of every microbatch's kernels in 1F1B issue order, and the stage boundaries are
+`p2p` handoffs on communication streams. `srl/cost/training/megatron/composed.py` schedules that
+graph and reports the critical path. The bubble is the idle time the schedule derives, not a
+formula applied to a sum, and the graph IR is the same one the FSDP path uses.
+
+```yaml
+training_cost:
+  name: composed
+  schedule: 1f1b
+  kernel_table_root: outputs/profile/qwen3_8b/kernel_tp2/kernel
+  gpu: H20
+  model_path: $MODEL_PATH
+  artifact_path: outputs/cost/qwen3_8b_tp2_pp3_thd/training_hydraulis.json
+  parallelism: {tp: 2, pp: 3, dp: 1, cp: 1}
+  activation_recompute: full
+```
+
+`artifact_path` is required: latency is graph-built, but memory still comes from the fitted
+Hydraulis model, because the 1F1B peak depends on stage occupancy and no analytic treatment of it
+is validated. The latency half can also be constructed directly:
 
 ```python
 from srl.cost.kernel.database import KernelDatabase
@@ -335,25 +353,25 @@ What it prices, and where its input comes from:
 |---|---|
 | `gemm_fwd`, `gemm_bwd` | the `gemm` table. Backward includes dgrad and wgrad, whose `(n, k)` slices differ from the forward's |
 | `attn_fwd`, `attn_bwd` | the `attention_training` table, both directions measured. THD over `cu_seqlens`, not the rollout `context_attention` table |
-| `elementwise` | the `elementwise` table, including the `tensor_plumbing` kind |
-| `tp_collective` | `reduce_scatter` and `all_gather` from the `collective` table |
-| `pp_comm` | `p2p` per microbatch per boundary |
-| `bubble` | `(slots - num_microbatches)` idle slots at one stage-pass each |
-| `logits` | the `gemm` table, once per step. A missing dgrad slice is skipped rather than clamped onto a neighbour |
+| `elementwise` | the `elementwise` table, including a traced `tensor_plumbing` count that spans every pass |
+| `tp_collective` | `reduce_scatter` and `all_gather` from the `collective` table, one node per direction plus the replay |
+| `pp_comm` | `p2p` per microbatch per boundary, one handoff node each way |
+| `bubble` | idle time in the schedule. For a uniform plan it is `pp - 1` stage passes |
+| `logits` | the `gemm` table, **per microbatch** on the last stage; the wgrad is charged with the backward |
 | `optimizer` | the `optimizer_step` table over one rank's parameter shard. Disable with `charge_optimizer=False` |
 
-Per-layer work is charged **per microbatch**, and only the bubble is charged per slot. Each slot
-is one pipeline stage's work, so a per-model multiplier is scaled by `1 / PP`. Attention is priced
+Per-layer work is charged **per microbatch** and scaled by `1 / pp` per stage. Attention is priced
 per sequence in the pack rather than over the pack total, and the token count one slot is priced
-at is the mean across the plan, which reproduces the true sum for a uniform plan and stays linear
-for a ragged one.
+at is the mean across the plan. Full recompute is a replay group inserted at the start of each
+backward, after the upstream-gradient handoff, which is where Megatron issues it.
 
-`decompose_microbatches` returns the terms as a dict, and `predict_microbatches` is defined as
-their sum, so the decomposition can never drift from the prediction. `predict` plans microbatches
-first. Validation calls `predict_microbatches` with the plan the measured run actually executed,
-so a planning disagreement is not folded into a composition error.
-`srl/cost/training/validate.py` scores it against training records with `score_composed_training`
-and reports MRE, signed mean, worst candidate, and mean per-term shares.
+`decompose_microbatches` returns one rank's seconds per term: work every stage executes is divided
+by `pp`, the step-level terms are not, and `bubble` is the makespan beyond that work. Its values
+sum to `predict_microbatches`, so the decomposition cannot drift from the prediction. Validation
+calls `predict_microbatches` with the plan the measured run actually executed, so a planning
+disagreement is not folded into a composition error.
 
-The model is not wired into the Hydra training-cost group, and `srl-regress` does not produce an
-artifact for it.
+Against the 22 pinned THD records the graph scores **4.47% MRE (signed -4.47%)**, down from the
+pre-graph 8.13%. Most of the gain is one corrected term: the old model charged the logits GEMM
+once per step, and Megatron runs it for every microbatch, so the nmb=4 and nmb=64 records were
+under-priced by `nmb`. The traced 12288-token record still predicts to -0.10%.

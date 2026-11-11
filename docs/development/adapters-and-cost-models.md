@@ -162,8 +162,10 @@ GEMMs, attention and collectives. It does not read the elementwise table, which 
 training path. Its decode segment is integrated with `LatticeIntegrator` by default, or with the
 closed form described in {doc}`/pipeline/simulation/how-it-works/single-instance`.
 
-`ComposedTraining` is only reachable from Python. It is not in `TRAINING_MODEL_REGISTRY` and is
-not selectable from the `training_cost` group.
+`ComposedTraining` is selected with `training_cost.name: composed` and `schedule: 1f1b`. The
+`composed` name dispatches on the schedule: `fsdp` builds the FSDP graph and analytic memory,
+`1f1b` builds the Megatron graph and pairs it with a Hydraulis memory artifact. Neither is in
+`TRAINING_MODEL_REGISTRY`, because both need more than an artifact to construct.
 
 ---
 

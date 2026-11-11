@@ -44,8 +44,8 @@ The `composed` training model builds each FSDP step as a stream graph and prices
 measured kernel tables, with no regression artifact; peak memory comes from the analytic
 live-set terms. {doc}`/pipeline/cost-models/training-composed` covers it.
 
-There is also an older **Megatron kernel-composed latency model**, `ComposedTraining` in
-`srl/cost/training/megatron/composed.py`. It sums pre-multiplied terms like `ComposedRollout` does, can be
+There is also a **Megatron kernel-composed latency model**, `ComposedTraining` in
+`srl/cost/training/megatron/composed.py`, now scheduled as a 1F1B graph. It can be
 paired with `HydraulisMemoryModel` for memory, and is constructed in Python and scored through
 `srl/cost/training/validate.py`. It is a library class rather than a Hydra default.
 {doc}`/pipeline/cost-models/training-megatron` describes it and its per-term decomposition.

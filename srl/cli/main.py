@@ -286,7 +286,7 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
             cfg.get("base_memory_bytes", 0),
         )
     if name == "composed":
-        return _build_composed_fsdp(cfg)
+        return _build_composed(cfg)
     model_type = TRAINING_MODEL_REGISTRY.get(name)
     if model_type is not None:
         artifact_path = cfg.get("artifact_path", "")
@@ -333,13 +333,89 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
     raise ValueError(f"Unknown training cost model: {name!r}.")
 
 
+def _build_composed(cfg: DictConfig) -> TrainingCostModel:
+    """Dispatch the kernel-composed cost to the framework the schedule names."""
+    schedule = str(cfg.get("schedule", "fsdp")).lower()
+    if schedule == "fsdp":
+        return _build_composed_fsdp(cfg)
+    if schedule == "1f1b":
+        return _build_composed_megatron(cfg)
+    raise ValueError(
+        f"training_cost.name=composed covers schedule 'fsdp' and '1f1b', got {schedule!r}."
+    )
+
+
+def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
+    """Build the graph-composed Megatron cost from measured kernel tables.
+
+    Latency is the scheduled 1F1B graph; memory comes from the fitted Hydraulis artifact,
+    because the 1F1B peak depends on stage occupancy and no analytic treatment of it is
+    validated. `artifact_path` is therefore required, as the Hydraulis preset requires it.
+    """
+    import inspect
+
+    from ..cost.kernel.database import KernelDatabase
+    from ..cost.kernel.hardware import canonical_dtype
+    from ..cost.training.megatron.cost import build_composed_megatron_cost
+    from ..cost.training.megatron.fitted import HydraulisTrainingCost
+    from ..cost.training.megatron.ops import MegatronTrainingOps
+
+    for field in ("kernel_table_root", "gpu", "model_path", "artifact_path"):
+        if not cfg.get(field, ""):
+            raise ValueError(f"training_cost.{field} is required for composed 1F1B.")
+    parallelism = cfg.get("parallelism", {})
+    tp = int(parallelism.get("tp", 1))
+    dp = int(parallelism.get("dp", 1))
+    cp = int(parallelism.get("cp", 1))
+    if cp > 1 and dp % cp != 0:
+        raise ValueError(
+            f"parallelism.cp {cp!r} must divide parallelism.dp {dp!r}: context parallelism "
+            "is a subdivision of the data-parallel group."
+        )
+    model = load_hf_model_descriptor(cfg.model_path)
+    ops = MegatronTrainingOps(
+        model,
+        tensor_parallel=tp,
+        context_parallel=cp,
+        dp=dp,
+        recompute=str(cfg.get("activation_recompute", "none")),
+        dtype=canonical_dtype(str(cfg.get("parameter_dtype", "bf16"))),
+        gradient_dtype=canonical_dtype(str(cfg.get("gradient_dtype", "fp32"))),
+        distributed_optimizer=bool(cfg.get("distributed_optimizer", True)),
+    )
+    database = KernelDatabase.from_root(
+        cfg.kernel_table_root,
+        gpu=cfg.gpu,
+        utility_surface=str(cfg.get("utility_surface", "pchip")),
+    )
+    selectors = {
+        "parameter_dtype": cfg.get("parameter_dtype", "bf16"),
+        "gradient_dtype": cfg.get("gradient_dtype", "fp32"),
+        "optimizer_state_dtype": cfg.get("optimizer_state_dtype", "fp32"),
+        "extrapolate": list(cfg.get("extrapolate", [])) or None,
+    }
+    parameters = inspect.signature(HydraulisTrainingCost.from_artifact).parameters
+    if "distributed_optimizer" in parameters:
+        selectors["distributed_optimizer"] = cfg.get("distributed_optimizer", True)
+    if "allow_pp_extrapolation" in parameters:
+        selectors["allow_pp_extrapolation"] = cfg.get("allow_pp_extrapolation", False)
+    fitted = HydraulisTrainingCost.from_artifact(cfg.artifact_path, **selectors)
+    return build_composed_megatron_cost(
+        model,
+        database=database,
+        ops=ops,
+        memory_model=fitted.memory_model,
+        charge_optimizer=bool(cfg.get("charge_optimizer", True)),
+    )
+
+
 def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
     """Build the kernel-composed FSDP cost from measured kernel tables."""
     from ..cost.kernel.database import KernelDatabase
     from ..cost.kernel.hardware import canonical_dtype
+    from ..cost.training.fsdp.builder import FsdpGraphBuilder
     from ..cost.training.fsdp.cost import build_composed_fsdp_cost
     from ..cost.training.fsdp.ops import FsdpTrainingOps
-    from ..cost.training.fsdp.builder import FsdpGraphBuilder
     from ..cost.training.microbatch import BatchingMode, MicrobatchPlanner
 
     for field in ("kernel_table_root", "gpu", "model_path"):

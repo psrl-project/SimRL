@@ -116,7 +116,7 @@ class TrainingCommOp:
     """Per-rank bytes, sized for the given token count and hidden size."""
 
 
-class TrainingOps:
+class MegatronTrainingOps:
     """
     The kernels one Megatron training microbatch executes, sharded for one parallelism degree.
 
@@ -250,7 +250,7 @@ class TrainingOps:
         distributed_optimizer: bool = True,
         nodes_per_tp_group: int = 1,
         base_dir: Path | None = None,
-    ) -> TrainingOps:
+    ) -> MegatronTrainingOps:
         """Read architecture from a HuggingFace checkpoint and shard it."""
         model = model_descriptor_from_yaml(str(path), base_dir=base_dir or Path.cwd())
         return cls(
@@ -299,15 +299,12 @@ class TrainingOps:
         self, token_count: int
     ) -> tuple[tuple[GemmQuery, int], ...]:
         """
-        Return forward GEMM queries, each with its per-step multiplier.
+        Return forward GEMM queries for one forward pass, each with its per-layer multiplier.
 
-        Under ``recompute="full"`` the multiplier is doubled: Megatron's
-        ``CheckpointFunction.backward`` re-runs the entire forward pass under
-        ``enable_grad`` to rebuild activations, so every forward GEMM executes twice per
-        step. Verified against ``tensor_parallel/random.py:621``.
-
-        Measured consequence of omitting it: the composed prediction was 43% low at
-        12288 tokens. Charging the second forward pass brought that to 29% low.
+        One pass only: Megatron's ``CheckpointFunction.backward`` re-runs the entire
+        forward under ``enable_grad``, and the graph builder emits that replay as its own
+        phase, so folding a second pass into this multiplier would double it. Verified
+        against ``tensor_parallel/random.py:621``.
 
         Args:
             token_count (int): Tokens per microbatch after the SP all_gather. Under THD
@@ -318,26 +315,15 @@ class TrainingOps:
         Returns:
             tuple[tuple[GemmQuery, int], ...]: ``(query, multiplier)`` pairs.
         """
-        passes = 2 if self._recompute == "full" else 1
         queries = [
-            (GemmQuery(m=token_count, n=s.n, k=s.k), self._attention_layers * passes)
+            (GemmQuery(m=token_count, n=s.n, k=s.k), self._attention_layers)
             for s in self._projection_shapes
         ]
         queries.extend(
-            (GemmQuery(m=token_count, n=s.n, k=s.k), self._gdn_layers * passes)
+            (GemmQuery(m=token_count, n=s.n, k=s.k), self._gdn_layers)
             for s in self._linear_projection_shapes
         )
         return tuple(queries)
-
-    def attention_passes(self) -> int:
-        """
-        Return how many times attention forward runs per step.
-
-        One for the forward pass, one more for the recompute replay, and one for the
-        backward. The backward is priced separately by ``ComposedTraining`` through
-        ``attn_bwd_fwd_ratio``, so this counts only the forward-shaped passes.
-        """
-        return 2 if self._recompute == "full" else 1
 
     def backward_gemm_queries(
         self, token_count: int
@@ -399,11 +385,8 @@ class TrainingOps:
             (GemmQuery(m=self._logits_n, n=self._logits_k, k=token_count), 1),
         )
 
-    def elementwise_queries(
-        self, token_count: int
-    ) -> tuple[tuple[ElementwiseQuery, float], ...]:
-        """
-        Return the pointwise kernel queries per step, each with its per-step multiplier.
+    def _elementwise_kernels(self, token_count: int) -> list[tuple[str, int]]:
+        """Return `(op_kind, n_elements)` for one layer's pointwise kernels.
 
         Where the sequence is sharded matters, and the two groups shard differently:
 
@@ -415,13 +398,6 @@ class TrainingOps:
           `self._num_heads` and `self._num_kv_heads` are already the per-rank counts from
           `rank_head_counts`, so the token count passed here is the full one.
         - SwiGLU likewise runs inside the TP region on ``intermediate_size / tp`` columns.
-
-        The multiplier counts forward, recompute replay, and backward. Backward is charged
-        at the same cost as forward, which is the same approximation
-        `ComposedTraining` makes for attention and for the same reason: a pointwise
-        kernel's backward reads and writes comparable traffic to its forward. RoPE backward
-        is the exception, being a transpose-free rotation with no saved-tensor read, so it
-        is charged at forward cost rather than attempting a separate ratio.
 
         Not charged: the two residual adds, which Megatron fuses into one
         `bias_dropout_add_fused_train` kernel each. The measured table holds only the four
@@ -437,13 +413,10 @@ class TrainingOps:
                 packing this is ``sum_tokens``.
 
         Returns:
-            tuple[tuple[ElementwiseQuery, float], ...]: ``(query, multiplier)`` pairs. The
-                multiplier is a float because it folds the layer count with the pass count.
+            list[tuple[str, int]]: One entry per kernel a layer issues in one direction.
         """
         tp = self._tensor_parallel
         sp_tokens = max(token_count // tp, 1)
-        passes = 3.0 if self._recompute == "full" else 2.0  # fwd (+replay) + bwd
-
         kernels: list[tuple[str, int]] = [
             # input_layernorm and pre_mlp_layernorm, both on the SP-sharded sequence.
             ("rms_norm", sp_tokens * self._hidden_size),
@@ -457,31 +430,78 @@ class TrainingOps:
         if self._qk_layernorm:
             kernels.append(("qk_norm", token_count * self._num_heads * self._head_dim))
             kernels.append(("qk_norm", token_count * self._num_kv_heads * self._head_dim))
+        return kernels
 
-        queries = [
-            (
-                ElementwiseQuery(op_kind=kind, n_elements=n_elements, dtype=self._dtype),
-                self._num_layers * passes,
-            )
-            for kind, n_elements in kernels
-        ]
-        # Tensor plumbing: the dtype conversions, contiguity fixes and concatenations a real
-        # step issues around the fused modules. Its multiplier is a *traced* count rather
-        # than a derived one, because it is a property of how megatron-core and TE stage
-        # their buffers and cannot be read off the architecture.
-        #
-        # Already includes all passes, so it is not multiplied by `passes` again.
-        queries.append(
+    def forward_elementwise_queries(
+        self, token_count: int
+    ) -> tuple[tuple[ElementwiseQuery, int], ...]:
+        """Return one forward pass of the pointwise kernels, one per layer.
+
+        Args:
+            token_count (int): Tokens in the microbatch, before any SP sharding.
+
+        Returns:
+            tuple[tuple[ElementwiseQuery, int], ...]: ``(query, layer_count)`` pairs.
+        """
+        return tuple(
+            (ElementwiseQuery(op_kind=kind, n_elements=n_elements, dtype=self._dtype),
+             self._num_layers)
+            for kind, n_elements in self._elementwise_kernels(token_count)
+        )
+
+    def backward_elementwise_queries(
+        self, token_count: int
+    ) -> tuple[tuple[ElementwiseQuery, int], ...]:
+        """Return the backward pointwise kernels, charged at forward cost.
+
+        A pointwise kernel's backward reads and writes comparable traffic to its forward.
+        RoPE is the exception, being a transpose-free rotation with no saved-tensor read;
+        it is charged at forward cost rather than attempting a separate ratio, which is
+        the same approximation the pre-graph model made.
+
+        Args:
+            token_count (int): Tokens in the microbatch, before any SP sharding.
+
+        Returns:
+            tuple[tuple[ElementwiseQuery, int], ...]: ``(query, layer_count)`` pairs.
+        """
+        return self.forward_elementwise_queries(token_count)
+
+    def plumbing_queries(
+        self, token_count: int
+    ) -> tuple[tuple[ElementwiseQuery, int], ...]:
+        """Return the tensor-staging launches of one microbatch.
+
+        The count is *measured*, not derived: a trace issues 158.7 staging launches per
+        layer per microbatch (``aten::copy_``, ``aten::cat``, ``aten::to``, ``aten::mul``,
+        ``aten::add_``) around TE's fused modules, and the number is identical at 4096 and
+        12288 tokens, so it is launch floor rather than per-token work. It is a property of
+        how megatron-core and TE stage their buffers, so it does not transfer to another
+        framework or version.
+
+        The measured count already spans the forward, the recompute replay and the
+        backward, so the builder charges this node once per microbatch and must not
+        duplicate it for recompute.
+
+        Args:
+            token_count (int): Tokens in the microbatch, before any SP sharding.
+
+        Returns:
+            tuple[tuple[ElementwiseQuery, int], ...]: One query with the total launch count.
+        """
+        tp = self._tensor_parallel
+        sp_tokens = max(token_count // tp, 1)
+        total = int(round(self._num_layers * PLUMBING_LAUNCHES_PER_LAYER))
+        return (
             (
                 ElementwiseQuery(
                     op_kind="tensor_plumbing",
                     n_elements=sp_tokens * self._hidden_size,
                     dtype=self._dtype,
                 ),
-                self._num_layers * PLUMBING_LAUNCHES_PER_LAYER,
-            )
+                total,
+            ),
         )
-        return tuple(queries)
 
     def attention_queries(
         self,
@@ -590,20 +610,21 @@ class TrainingOps:
         backend: str | None = None,
     ) -> tuple[tuple[GdnQuery, int], ...]:
         """
-        Return the gated-delta-net calls one training microbatch issues.
+        Return the gated-delta-net calls one forward pass issues.
 
-        The measured `gdn_context` table prices a forward scan. Training runs that scan once
-        in the forward pass, once more in the recompute replay, and once in the backward, so
-        the multiplier is three under full recompute and two without it. The backward kernel
-        is not separately measured, and charging it at forward cost is the same approximation
-        `elementwise_queries` makes for the same reason.
+        The measured `gdn_context` table prices a forward scan. Training runs that scan
+        once in the forward pass, once more in the recompute replay, and once in the
+        backward; the graph builder emits the replay and the backward as their own phases
+        and calls this method once for each, so the multiplier here is the layer count
+        only. The backward kernel is not separately measured, and charging it at forward
+        cost is the same approximation `backward_elementwise_queries` makes.
 
         Args:
             lengths (Sequence[int]): Per-sequence lengths in the microbatch.
             backend (str | None): Override the query's default backend.
 
         Returns:
-            tuple[tuple[GdnQuery, int], ...]: `(query, multiplier)` pairs, empty when the
+            tuple[tuple[GdnQuery, int], ...]: `(query, layer_count)` pairs, empty when the
                 model has no linear-attention layers.
 
         Raises:
@@ -614,7 +635,6 @@ class TrainingOps:
         if not lengths:
             raise ValueError("A training microbatch must hold at least one sequence.")
         key_heads, value_heads, head_dim = self._gdn_heads
-        passes = 3 if self._recompute == "full" else 2
         return (
             (
                 GdnQuery(
@@ -625,43 +645,22 @@ class TrainingOps:
                     total_tokens=int(sum(lengths)),
                     backend=backend,
                 ),
-                self._gdn_layers * passes,
+                self._gdn_layers,
             ),
         )
 
-    def tp_comm_queries(
-        self, token_count: int
+    def _tp_comm_queries(
+        self, token_count: int, *, all_gathers: int, reduce_scatters: int
     ) -> tuple[tuple[CommQuery, int], ...]:
-        """
-        Return TP collective queries per layer, each with its per-step multiplier.
-
-        Under sequence parallelism:
-        - Forward: 2 all_gather (qkv in, fc1 in) + 2 reduce_scatter (proj out, fc2 out).
-        - Backward: 4 all_gather + 2 reduce_scatter.
-        - Full recompute re-runs the forward: +2 all_gather +2 reduce_scatter.
-
-        All collectives carry the full hidden size. `tp` shards the sequence dimension.
-
-        Returns:
-            tuple[tuple[CommQuery, int], ...]: ``(query, multiplier)`` pairs. Empty when
-                ``tensor_parallel <= 1``.
-        """
+        """Return one direction's TP collectives, sized and multiplied by the layer count."""
         if self._tensor_parallel <= 1:
             return ()
-        ag_bytes = token_count * self._hidden_size * self._element_bytes
-        rs_bytes = ag_bytes  # symmetric message size
-
-        ag_per_layer = 6  # 2 fwd + 4 bwd
-        rs_per_layer = 4  # 2 fwd + 2 bwd
-        if self._recompute == "full":
-            ag_per_layer += 2  # recompute replay of forward
-            rs_per_layer += 2
-
+        message_bytes = token_count * self._hidden_size * self._element_bytes
         ag_query = CommQuery(
             op="all_gather",
             world_size=self._tensor_parallel,
             nodes=self._nodes_per_tp_group,
-            message_bytes=ag_bytes,
+            message_bytes=message_bytes,
             dtype=self._dtype,
             backend="nccl",
         )
@@ -669,14 +668,56 @@ class TrainingOps:
             op="reduce_scatter",
             world_size=self._tensor_parallel,
             nodes=self._nodes_per_tp_group,
-            message_bytes=rs_bytes,
+            message_bytes=message_bytes,
             dtype=self._dtype,
             backend="nccl",
         )
-        return (
-            (ag_query, ag_per_layer * self._num_layers),
-            (rs_query, rs_per_layer * self._num_layers),
-        )
+        queries: list[tuple[CommQuery, int]] = []
+        if all_gathers:
+            queries.append((ag_query, all_gathers * self._num_layers))
+        if reduce_scatters:
+            queries.append((rs_query, reduce_scatters * self._num_layers))
+        return tuple(queries)
+
+    def forward_tp_comm_queries(
+        self, token_count: int
+    ) -> tuple[tuple[CommQuery, int], ...]:
+        """
+        Return the TP collectives of one forward pass: 2 all_gather + 2 reduce_scatter.
+
+        Under sequence parallelism the column-parallel layers (qkv, gate_up) all-gather
+        their input to the full sequence and reduce-scatter their output; the row-parallel
+        layers (o_proj, down_proj) do the same on their own boundary. All collectives
+        carry the full hidden size; `tp` shards the sequence dimension.
+
+        Args:
+            token_count (int): Tokens in the microbatch, before SP sharding.
+
+        Returns:
+            tuple[tuple[CommQuery, int], ...]: ``(query, layer_count)`` pairs, empty when
+                ``tensor_parallel <= 1``.
+        """
+        return self._tp_comm_queries(token_count, all_gathers=2, reduce_scatters=2)
+
+    def backward_tp_comm_queries(
+        self, token_count: int
+    ) -> tuple[tuple[CommQuery, int], ...]:
+        """
+        Return the TP collectives of one backward pass: 4 all_gather + 2 reduce_scatter.
+
+        The backward asymmetry: column-parallel layers (qkv, gate_up) issue both an
+        all_gather to rebuild their input for wgrad AND a reduce_scatter of the dgrad.
+        Row-parallel layers (o_proj, down_proj) issue only an all_gather of grad_output, so
+        2+2 column + 2 row = 4 all_gather and 2 reduce_scatter.
+
+        Args:
+            token_count (int): Tokens in the microbatch, before SP sharding.
+
+        Returns:
+            tuple[tuple[CommQuery, int], ...]: ``(query, layer_count)`` pairs, empty when
+                ``tensor_parallel <= 1``.
+        """
+        return self._tp_comm_queries(token_count, all_gathers=4, reduce_scatters=2)
 
     def pp_comm_queries(
         self, token_count: int, *, pipeline_parallel: int
@@ -783,5 +824,5 @@ class TrainingOps:
         # This path is clearly marked UNVALIDATED in the docstring.
         raise NotImplementedError(
             "dp_comm_queries is not implemented yet: dp>1 training validation is a separate "
-            "phase. Use TrainingOps with dp=1 for validated predictions."
+            "phase. Use MegatronTrainingOps with dp=1 for validated predictions."
         )

@@ -24,7 +24,7 @@ from srl.cost.kernel.database import (
 from srl.cost.kernel.interp import KernelCoverageError
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
 from srl.cost.training.megatron.composed import ComposedTraining
-from srl.cost.training.megatron.ops import TrainingOps
+from srl.cost.training.megatron.ops import MegatronTrainingOps
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
 _MODEL = ModelDescriptor(
@@ -120,7 +120,7 @@ def _model(**kwargs: object) -> tuple[ComposedTraining, _StubDatabase]:
     ops_kwargs.setdefault("tensor_parallel", 2)
     ops_kwargs.setdefault("recompute", "full")
     db = _StubDatabase(**db_kwargs)  # type: ignore[arg-type]
-    ops = TrainingOps(_MODEL, **ops_kwargs)  # type: ignore[arg-type]
+    ops = MegatronTrainingOps(_MODEL, **ops_kwargs)  # type: ignore[arg-type]
     return ComposedTraining(db, ops, **model_kwargs), db  # type: ignore[arg-type]
 
 
@@ -194,19 +194,26 @@ def test_the_bubble_is_a_named_term_costing_pp_minus_one_idle_slots():
 
     # Compute triples with the microbatch count.
     assert three_mb["gemm_fwd"] / one_mb["gemm_fwd"] == pytest.approx(3.0)
-    # The bubble is `pp - 1 = 2` idle slots either way, so it does not.
-    assert three_mb["bubble"] == pytest.approx(one_mb["bubble"])
+    # The bubble is `pp - 1 = 2` stage passes either way, so it barely moves. It is not
+    # exactly constant now that the schedule is derived: the last stage's per-microbatch
+    # logits sit on the critical path and interact with the fill, so allow 1%.
+    assert three_mb["bubble"] == pytest.approx(one_mb["bubble"], rel=0.01)
 
 
-def test_per_step_terms_are_not_multiplied_by_the_slot_count():
-    """Logits and the optimizer run once per step. The per-layer terms run once per slot."""
+def test_the_optimizer_is_per_step_and_logits_are_per_microbatch():
+    """The optimizer runs once after the step; the loss head runs for every microbatch.
+
+    The pre-graph model charged logits once per step, which under-priced the nmb=4 and
+    nmb=64 validation records by `nmb`. Charging them per microbatch is what took the pinned
+    MRE from 8.13% to 4.47% without changing any other term.
+    """
     model, _ = _model()
     parallelism = TrainingParallelism(tp=2, pp=3, dp=1)
     one = model.decompose_microbatches(_plan(4096), parallelism)
     many = model.decompose_microbatches(_plan(4096, 4096, 4096, 4096), parallelism)
     assert one["optimizer"] == many["optimizer"]
-    assert one["logits"] == many["logits"]
-    assert many["gemm_fwd"] > one["gemm_fwd"]
+    assert many["logits"] == pytest.approx(4.0 * one["logits"])
+    assert many["gemm_fwd"] == pytest.approx(4.0 * one["gemm_fwd"])
 
 
 def test_the_optimizer_term_is_omitted_when_the_caller_disables_it():
@@ -246,7 +253,7 @@ def test_splitting_a_pack_lowers_the_attention_term_but_not_the_gemm_term():
     # cost quadratic in sequence length, which is what attention actually is.
     db = _StubDatabase()
     db.attention_cost_is_quadratic = True
-    model = ComposedTraining(db, TrainingOps(_MODEL, tensor_parallel=2, recompute="full"))
+    model = ComposedTraining(db, MegatronTrainingOps(_MODEL, tensor_parallel=2, recompute="full"))
     whole = model.decompose_microbatches(
         (SequenceStats.from_lengths((12288,)),), parallelism
     )
@@ -265,7 +272,7 @@ def test_repeated_sequence_lengths_are_charged_once_with_a_multiplier():
     The table read is identical either way. Collapsing them keeps the query count
     independent of the pack's sequence count, which matters for a 64-sequence pack.
     """
-    ops = TrainingOps(_MODEL, tensor_parallel=2, recompute="full")
+    ops = MegatronTrainingOps(_MODEL, tensor_parallel=2, recompute="full")
     queries = ops.attention_queries((3072,) * 4, direction="forward")
     assert len(queries) == 1
     query, repeats = queries[0]
@@ -322,7 +329,7 @@ def test_a_missing_logits_slice_is_skipped_rather_than_taking_a_neighbours_curve
     dropped and the omission is stated. The rest of the prediction must still resolve.
     """
     db = _StubDatabase(missing_logits_dgrad=True)
-    ops = TrainingOps(_MODEL, tensor_parallel=2, recompute="full")
+    ops = MegatronTrainingOps(_MODEL, tensor_parallel=2, recompute="full")
     model = ComposedTraining(db, ops)
     terms = model.decompose_microbatches(_plan(4096), TrainingParallelism(tp=2, pp=3, dp=1))
     assert terms["logits"] > 0.0, "the forward logits GEMM still resolves"
@@ -364,7 +371,7 @@ def test_the_elementwise_term_is_present_and_removable():
 
     zeroed = ComposedTraining(
         _StubDatabase(elementwise=0.0),
-        TrainingOps(_MODEL, tensor_parallel=2, recompute="full"),
+        MegatronTrainingOps(_MODEL, tensor_parallel=2, recompute="full"),
     ).decompose_microbatches(_plan(4096), TrainingParallelism(tp=2, pp=3, dp=1))
     assert zeroed["elementwise"] == 0.0
 

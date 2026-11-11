@@ -1,4 +1,4 @@
-"""`TrainingOps` is a declarative op list, so its multipliers are what the tests check.
+"""`MegatronTrainingOps` is a declarative op list, so its multipliers are what the tests check.
 
 A composed model's failure mode is a plausible-looking MRE produced by a wrong count: 36
 layers charged twice reads as a 2x miss, which looks like a hardware or overlap effect
@@ -6,7 +6,7 @@ rather than an arithmetic error. These tests assert the counts directly against 
 per-layer inventory in `docs/superpowers/specs/2026-10-05-composed-training-design.md` §2,
 which was derived from megatron-core and Transformer Engine source with file:line.
 
-No GPU and no measured table: `TrainingOps` emits queries, it does not price them.
+No GPU and no measured table: `MegatronTrainingOps` emits queries, it does not price them.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from srl.cost.kernel.database import ElementwiseQuery
-from srl.cost.training.megatron.ops import TrainingOps
+from srl.cost.training.megatron.ops import MegatronTrainingOps
 from srl.profiler.schema import ModelDescriptor, ProfileValidationError
 
 # Qwen3-8B. `qk_layernorm` is in `extra` because that is where `load_hf_model_descriptor`
@@ -42,9 +42,9 @@ _NO_QK_NORM = ModelDescriptor(
 _PROJECTIONS_PER_LAYER = 4
 
 
-def _ops(model: ModelDescriptor = _QWEN3_8B, **kwargs: object) -> TrainingOps:
+def _ops(model: ModelDescriptor = _QWEN3_8B, **kwargs: object) -> MegatronTrainingOps:
     kwargs.setdefault("tensor_parallel", 2)
-    return TrainingOps(model, **kwargs)  # type: ignore[arg-type]
+    return MegatronTrainingOps(model, **kwargs)  # type: ignore[arg-type]
 
 
 def test_forward_gemm_queries_charge_one_per_projection_per_layer():
@@ -54,13 +54,13 @@ def test_forward_gemm_queries_charge_one_per_projection_per_layer():
     assert all(multiplier == 36 for _, multiplier in queries)
 
 
-def test_full_recompute_doubles_the_forward_gemms_but_not_the_backward_ones():
-    """`CheckpointFunction.backward` replays the forward. It does not replay the backward."""
+def test_the_ops_emit_one_pass_and_the_builder_owns_the_recompute_replay():
+    """The graph duplicates the forward group; folding a second pass into the ops would
+    double it, so the per-pass multipliers must not depend on `recompute`."""
     plain = dict(_ops(recompute="none").forward_gemm_queries(4096))
     recomputed = dict(_ops(recompute="full").forward_gemm_queries(4096))
-    assert set(plain) == set(recomputed)
-    for query, multiplier in plain.items():
-        assert recomputed[query] == 2 * multiplier
+    assert plain == recomputed
+    assert all(multiplier == 36 for _, multiplier in plain.items())
 
     plain_bwd = dict(_ops(recompute="none").backward_gemm_queries(4096))
     recomputed_bwd = dict(_ops(recompute="full").backward_gemm_queries(4096))
@@ -97,22 +97,24 @@ def test_the_dgrad_and_wgrad_triples_are_the_two_distinct_permutations():
 
 
 def test_sequence_parallel_collectives_are_counted_per_layer_not_per_model_twice():
-    """The count is per-layer x num_layers exactly once.
+    """The count is per-layer x num_layers exactly once, in each direction.
 
     `ModelOps.comm_queries` carries the same check. Multiplying a per-layer count by the
     layer count twice yields 36x, which in a composed sum looks like a hardware effect.
     """
-    ops = _ops(recompute="full")
-    queries = dict(ops.tp_comm_queries(4096))
-    by_op = {query.op: multiplier for query, multiplier in queries.items()}
-    assert by_op == {"all_gather": 8 * 36, "reduce_scatter": 6 * 36}
+    ops = _ops()
+    forward = {query.op: multiplier for query, multiplier in ops.forward_tp_comm_queries(4096)}
+    backward = {query.op: multiplier for query, multiplier in ops.backward_tp_comm_queries(4096)}
+    assert forward == {"all_gather": 2 * 36, "reduce_scatter": 2 * 36}
+    assert backward == {"all_gather": 4 * 36, "reduce_scatter": 2 * 36}
 
 
-def test_without_recompute_the_collective_count_drops_by_the_forward_pass():
-    """Forward is 2 AG + 2 RS, so omitting the replay removes exactly that."""
-    ops = _ops(recompute="none")
-    by_op = {query.op: multiplier for query, multiplier in ops.tp_comm_queries(4096)}
-    assert by_op == {"all_gather": 6 * 36, "reduce_scatter": 4 * 36}
+def test_the_collectives_do_not_depend_on_recompute():
+    """One pass each way; the builder adds the replay's 2 AG + 2 RS under full recompute."""
+    for recompute in ("none", "full"):
+        ops = _ops(recompute=recompute)
+        by_op = {query.op: multiplier for query, multiplier in ops.forward_tp_comm_queries(4096)}
+        assert by_op == {"all_gather": 2 * 36, "reduce_scatter": 2 * 36}
 
 
 def test_pipeline_sends_cross_every_boundary_in_both_directions():
@@ -140,14 +142,17 @@ def test_a_single_stage_pipeline_sends_nothing():
 
 
 def test_tp1_issues_no_tensor_parallel_collectives():
-    assert _ops(tensor_parallel=1).tp_comm_queries(4096) == ()
+    ops = _ops(tensor_parallel=1)
+    assert ops.forward_tp_comm_queries(4096) == ()
+    assert ops.backward_tp_comm_queries(4096) == ()
 
 
 def test_the_collective_message_carries_the_full_hidden_size():
     """`tp` shards the sequence dimension under SP, not the hidden one."""
     token_count = 4096
     ops = _ops(tensor_parallel=2)
-    for query, _ in ops.tp_comm_queries(token_count):
+    for query, _ in (*ops.forward_tp_comm_queries(token_count),
+                     *ops.backward_tp_comm_queries(token_count)):
         assert query.message_bytes == token_count * 4096 * 2
 
 
@@ -163,7 +168,7 @@ def test_the_hidden_size_norms_are_charged_on_the_sequence_parallel_shard():
     ops = _ops(tensor_parallel=tp)
     norms = [
         (query, multiplier)
-        for query, multiplier in ops.elementwise_queries(token_count)
+        for query, multiplier in ops.forward_elementwise_queries(token_count)
         if query.op_kind == "rms_norm"
     ]
     assert len(norms) == 2, "input_layernorm and pre_mlp_layernorm"
@@ -181,7 +186,7 @@ def test_the_attention_side_elementwise_kernels_see_the_full_sequence():
     ops = _ops(tensor_parallel=2)
     queries = {
         (query.op_kind, query.n_elements)
-        for query, _ in ops.elementwise_queries(token_count)
+        for query, _ in ops.forward_elementwise_queries(token_count)
     }
     # 32 heads / tp=2 = 16 query heads. 8 kv heads / tp=2 = 4. head_dim 128.
     assert ("rotary_embedding", token_count * 16 * 128) in queries
@@ -195,7 +200,7 @@ def test_swiglu_is_charged_over_the_tensor_parallel_sharded_intermediate():
     ops = _ops(tensor_parallel=2)
     swiglu = [
         query
-        for query, _ in ops.elementwise_queries(token_count)
+        for query, _ in ops.forward_elementwise_queries(token_count)
         if query.op_kind == "silu_and_mul"
     ]
     assert len(swiglu) == 1, "chunk + silu + mul are one fused kernel"
@@ -209,27 +214,23 @@ def test_a_model_without_qk_layernorm_is_charged_no_per_head_norms():
     `qk_norm` is the most expensive kind per element (122.9 us against `rms_norm`'s 40.8 us
     at the same count on H20), so the error would not be small.
     """
-    kinds = [query.op_kind for query, _ in _ops(_NO_QK_NORM).elementwise_queries(4096)]
+    kinds = [query.op_kind for query, _ in _ops(_NO_QK_NORM).forward_elementwise_queries(4096)]
     assert "qk_norm" not in kinds
     assert kinds.count("rms_norm") == 2
     assert kinds.count("rotary_embedding") == 2
     assert kinds.count("silu_and_mul") == 1
 
 
-def test_elementwise_multipliers_count_forward_recompute_and_backward():
-    """Three forward-shaped passes under full recompute, two without.
-
-    `tensor_plumbing` is excluded: its multiplier is a traced launch count that already
-    spans all passes, so it is not multiplied by the pass count again.
-    """
-    for recompute, passes in (("full", 3.0), ("none", 2.0)):
+def test_each_direction_charges_the_model_kernels_once_per_layer():
+    """Forward and backward are separate groups; the builder replays the forward under
+    full recompute. Folding passes into these multipliers would multiply the replay."""
+    for recompute in ("full", "none"):
         ops = _ops(recompute=recompute)
-        multipliers = {
-            m
-            for q, m in ops.elementwise_queries(4096)
-            if q.op_kind != "tensor_plumbing"
-        }
-        assert multipliers == {36 * passes}, recompute
+        for queries in (
+            ops.forward_elementwise_queries(4096),
+            ops.backward_elementwise_queries(4096),
+        ):
+            assert {m for _, m in queries} == {36}, recompute
 
 
 def test_the_plumbing_multiplier_is_a_traced_count_not_a_derived_one():
@@ -248,11 +249,9 @@ def test_the_plumbing_multiplier_is_a_traced_count_not_a_derived_one():
 
     for recompute in ("full", "none"):
         ops = _ops(recompute=recompute)
-        plumbing = [
-            (q, m) for q, m in ops.elementwise_queries(4096) if q.op_kind == "tensor_plumbing"
-        ]
+        plumbing = list(ops.plumbing_queries(4096))
         assert len(plumbing) == 1
-        assert plumbing[0][1] == pytest.approx(36 * PLUMBING_LAUNCHES_PER_LAYER), recompute
+        assert plumbing[0][1] == round(36 * PLUMBING_LAUNCHES_PER_LAYER), recompute
 
 
 def test_the_plumbing_query_is_sized_on_the_sequence_parallel_shard():
@@ -260,9 +259,7 @@ def test_the_plumbing_query_is_sized_on_the_sequence_parallel_shard():
     token_count = 8192
     tp = 2
     ops = _ops(tensor_parallel=tp)
-    plumbing = next(
-        q for q, _ in ops.elementwise_queries(token_count) if q.op_kind == "tensor_plumbing"
-    )
+    plumbing = next(q for q, _ in ops.plumbing_queries(token_count) if q.op_kind == "tensor_plumbing")
     assert plumbing.n_elements == (token_count // tp) * 4096
 
 
@@ -270,7 +267,7 @@ def test_every_elementwise_query_names_a_measured_kind():
     """A typo'd kind must raise at construction, not resolve to a neighbouring curve."""
     from srl.cost.kernel.ops.elementwise import ELEMENTWISE_KINDS
 
-    for query, _ in _ops().elementwise_queries(4096):
+    for query, _ in _ops().forward_elementwise_queries(4096):
         assert query.op_kind in ELEMENTWISE_KINDS
 
 
@@ -281,13 +278,18 @@ def test_an_unknown_elementwise_kind_is_refused():
         ElementwiseQuery(op_kind="layer_norm", n_elements=4096)
 
 
-def test_attention_passes_counts_only_the_forward_shaped_passes():
-    """Backward is priced separately through `attn_bwd_fwd_ratio`, so it is not counted here."""
-    assert _ops(recompute="full").attention_passes() == 2
-    assert _ops(recompute="none").attention_passes() == 1
+def test_attention_queries_are_one_pass_per_direction():
+    """The builder adds the recompute replay; the query sets must not depend on it."""
+    for recompute in ("full", "none"):
+        ops = _ops(recompute=recompute)
+        forward = ops.attention_queries((4096,), direction="forward")
+        backward = ops.attention_queries((4096,), direction="backward")
+        assert forward and backward
+        assert forward[0][0].direction == "forward"
+        assert backward[0][0].direction == "backward"
 
 
-def test_the_logits_gemm_runs_over_every_token_and_only_once_per_step():
+def test_the_logits_gemm_runs_over_every_token_of_the_microbatch():
     """Inference computes one logit row per request. Training computes all of them."""
     token_count = 12288
     queries = _ops().logits_queries(token_count)

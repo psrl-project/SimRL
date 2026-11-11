@@ -7,6 +7,7 @@ construction testable without a GPU or a measured table.
 
 from __future__ import annotations
 
+import math
 from collections import Counter, deque
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -16,6 +17,13 @@ from typing import Any, ClassVar
 def _is_true_int(value: object) -> bool:
     """Return whether `value` is an `int` that is not a `bool`."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_positive(value: object) -> bool:
+    """Return whether `value` is a finite float above zero."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value) and value > 0.0
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,9 @@ class KernelNode:
             on `stream`.
         depends_on (tuple[str, ...]): Nodes that must finish before this one starts.
         duration_s (float | None): Per-call seconds when the node has no query.
+        scale (float): Fraction of the measured call this node executes, for work a
+            parallel degree splits across ranks (ring attention's `1 / cp` share).
+            Defaults to 1.0, a full measured call.
 
     Raises:
         ValueError: If the node is ambiguous or internally inconsistent.
@@ -90,6 +101,7 @@ class KernelNode:
     multiplier: int = 1
     depends_on: tuple[str, ...] = ()
     duration_s: float | None = None
+    scale: float = 1.0
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -98,6 +110,11 @@ class KernelNode:
             raise ValueError(
                 f"Kernel node {self.name!r} multiplier must be a positive integer, got "
                 f"{self.multiplier!r}."
+            )
+        if not _is_finite_positive(self.scale):
+            raise ValueError(
+                f"Kernel node {self.name!r} scale must be finite and positive, got "
+                f"{self.scale!r}."
             )
         if self.query is None and self.duration_s is None:
             raise ValueError(

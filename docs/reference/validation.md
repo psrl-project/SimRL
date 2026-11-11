@@ -216,11 +216,17 @@ Apart from `p2p`, these are less accurate than the intra-node rows above. See {d
 ### `ComposedTraining` against Megatron THD steps
 
 Pinned in `tests/test_training_composed_accuracy.py`: 22 profiled records at TP=2, PP=3 with full
-recompute and THD packing, scored against kernel tables for TP=2. Mean relative error 8.13 percent
-and signed mean -8.13 percent, tolerance 0.5 percentage points. Every record is under-predicted,
-so the remainder is a missing additive term and not noise. The test also pins each term's share of
-the prediction, because a pooled error cannot distinguish an improvement from one term growing to
-cover another's omission.
+recompute and THD packing, scored against kernel tables for TP=2. The step is now scheduled as a
+1F1B graph (one compute stream per stage plus `p2p` handoffs), and the mean relative error is
+**4.47 percent** with signed mean -4.47 percent, tolerance 0.5 percentage points. Every record is
+under-predicted, so the remainder is a missing additive term and not noise.
+
+Most of the 3.66-point gain over the pre-graph model is one corrected term: the loss logits were
+charged once per step, but Megatron computes them for every microbatch, so the nmb=4 and nmb=64
+records were under-priced by `nmb`. The traced 12288-token record predicts to -0.10%. The term
+shares are pinned too, because a pooled error cannot distinguish an improvement from one term
+growing to cover another's omission; entering a new term moves every share, and the 1pp tolerance
+still catches composition drift.
 
 ### Megatron training model (held-out split)
 

@@ -107,7 +107,7 @@ class StreamScheduler:
                     f"Node {node.name!r} duration must be finite and non-negative, "
                     f"got {base!r}."
                 )
-            duration = base * node.multiplier
+            duration = base * node.multiplier * node.scale
             start = max(
                 (finish_by_name[dependency] for dependency in node.depends_on),
                 default=0.0,

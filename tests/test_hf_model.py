@@ -30,7 +30,7 @@ from srl.profiler.schema import (
 FIXTURES = Path(__file__).parent / "fixtures"
 HF_QWEN = FIXTURES / "hf" / "qwen3_8b"
 HF_DEEPSEEK_14B = FIXTURES / "hf" / "deepseek_r1_distill_qwen_14b"
-REAL_QWEN = Path("/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B")
+REAL_QWEN = Path("/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B")
 
 
 def test_load_hf_model_descriptor_from_local_checkpoint():

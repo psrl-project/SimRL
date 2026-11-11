@@ -33,7 +33,7 @@ from srl.profiler.schema import (
     ProfileValidationError,
 )
 
-MODEL_PATH = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
+MODEL_PATH = "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B"
 
 
 def _model(name: str = MODEL_PATH) -> ModelDescriptor:

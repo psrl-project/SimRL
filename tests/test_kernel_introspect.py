@@ -15,8 +15,8 @@ import pytest
 from srl.profiler.kernel.introspect import _fuse, verify_shapes
 from srl.profiler.schema import ModelDescriptor, ProfileValidationError
 
-_QWEN3 = Path("/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B")
-_QWEN2 = Path("/apdcephfs_zwfy/share_303760348/lhy/models/SWE-agent-LM-7B")
+_QWEN3 = Path("/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B")
+_QWEN2 = Path("/apdcephfs_zwfy10/share_303541817/lhy/models/SWE-agent-LM-7B")
 
 pytestmark = pytest.mark.skipif(
     not _QWEN3.is_dir(), reason="The checkpoints are machine-local."
