@@ -366,16 +366,30 @@ def _build_composed_fsdp(cfg: DictConfig) -> TrainingCostModel:
     compute_dtype = canonical_dtype(str(cfg.get("parameter_dtype", "bf16")))
     gradient_dtype = canonical_dtype(str(cfg.get("gradient_dtype", "fp32")))
     state_dtype = canonical_dtype(str(cfg.get("optimizer_state_dtype", "fp32")))
-    ops = FsdpTrainingOps(
-        model,
-        recompute=recompute,
-        dtype=compute_dtype,
-        gradient_dtype=gradient_dtype,
-        layout=packing,
-        gdn_impl=str(cfg.get("gdn_impl", "fla")),
-        sequence_parallel=sequence_parallel,
-        optimizer_offload=bool(cfg.get("optimizer_offload", False)),
-    )
+    gdn_impl = str(cfg.get("gdn_impl", "fla"))
+    host_stall = None
+    offload_s_per_parameter = None
+    calibration_path = str(cfg.get("host_calibration_path", ""))
+    if calibration_path:
+        from ..cost.training.host_calibration import HostCalibration
+
+        calibration = HostCalibration.from_json(calibration_path)
+        host_stall = calibration.stall_for(gdn_impl)
+        offload_s_per_parameter = calibration.offload_s_per_parameter
+    operations = {
+        "recompute": recompute,
+        "dtype": compute_dtype,
+        "gradient_dtype": gradient_dtype,
+        "layout": packing,
+        "gdn_impl": gdn_impl,
+        "sequence_parallel": sequence_parallel,
+        "optimizer_offload": bool(cfg.get("optimizer_offload", False)),
+    }
+    if host_stall is not None:
+        operations["host_stall"] = host_stall
+    if offload_s_per_parameter is not None:
+        operations["offload_s_per_parameter"] = offload_s_per_parameter
+    ops = FsdpTrainingOps(model, **operations)
     planner: MicrobatchPlanner | None = None
     if mode == "token_budget":
         planner = MicrobatchPlanner(

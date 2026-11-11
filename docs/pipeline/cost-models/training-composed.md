@@ -59,6 +59,7 @@ training_cost:
 | `reshard_after_forward` | free each block after its forward, so backward gathers it again |
 | `batching_mode` | how real trajectory lengths become microbatches; `packed_no_pad` matches a packed trainer |
 | `interpolate_gemm_token_axis` | price a weight-gradient GEMM whose token count was not swept, by interpolating between the nearest measured slices; off by default |
+| `host_calibration_path` | JSON with this host's GDN dispatch stall and offloaded-optimizer coefficient. Empty uses the in-code defaults, which describe the host they were measured on |
 
 ## What it prices
 
@@ -78,6 +79,14 @@ reduction buffers, and one 512-token fused-loss chunk.
 See {doc}`/reference/validation`. On the deployment-shaped cells the graph scores 3.2% MRE over the
 twelve Qwen3.5-4B THD records, and the memory model 3.6% over the same twelve with every error
 positive.
+
+## Host calibration
+
+The kernel and collective tables transfer between H20 nodes unchanged; the GDN dispatch stall
+and the offloaded optimizer's host step do not. The same 4x4096 cell measured 26.9 s and
+48.3 s on two hosts with identical collective occupancy and identical isolated kernels. A
+`host_calibration_path` file carries one host's measured coefficients and the evidence that
+produced them; it is the only part of the composed model that must be re-measured per machine.
 
 ## Adding a model
 

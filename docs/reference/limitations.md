@@ -143,6 +143,10 @@ GPUs. Simulation and `srl-regress` do not.
   rather than extrapolated. It is not wired into `build_training_cost`, and it does not predict
   reserved bytes: `reserved/allocated` is size-dependent (1.88 at 16384 tokens against 1.50 at
   49152 across the measured cells), so one ratio cannot serve OOM decisions.
+- The composed graph's GDN idle and offloaded-optimizer terms are **host** properties. They
+  ship as the coefficients of the host they were measured on; another machine supplies its own
+  through `training_cost.host_calibration_path`, and using the defaults elsewhere under- or
+  over-predicts by the host ratio. Kernel and collective tables do transfer between nodes.
 - The composed graph's GDN idle term is a calibration, not a prediction. It is measured on
   Qwen3.5-4B with this transformers version by sampling NVML against the sidecar's step starts:
   0.245 ms per eager recurrence chunk-pass and 3.5 ms per fused `fla` layer call. A different

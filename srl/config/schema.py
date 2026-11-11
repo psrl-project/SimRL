@@ -194,6 +194,9 @@ class TrainingCostConfig:
     # Price a weight-gradient GEMM whose token count was not swept by interpolating between
     # the nearest measured slices. 6.0% MRE on the Qwen3.5 table; opt-in.
     interpolate_gemm_token_axis: bool = False
+    # JSON with this host's GDN stall and offload coefficients. Empty keeps the in-code
+    # defaults, which describe the host they were measured on.
+    host_calibration_path: str = ""
     latency_s: float = 1.0
     peak_memory_bytes: int = 0
     parallelism: ParallelismConfig = field(default_factory=ParallelismConfig)

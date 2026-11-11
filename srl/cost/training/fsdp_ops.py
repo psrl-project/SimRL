@@ -151,6 +151,7 @@ class FsdpTrainingOps:
         sequence_parallel: int = 1,
         optimizer_offload: bool = False,
         host_stall: HostStall | None = None,
+        offload_s_per_parameter: float = OFFLOAD_OPTIMIZER_S_PER_PARAMETER,
     ) -> None:
         """
         Build the per-block inventory for `model` at tensor parallel degree 1.
@@ -168,6 +169,9 @@ class FsdpTrainingOps:
                 are not redistributed.
             optimizer_offload (bool): ``torch.distributed.fsdp.CPUOffloadPolicy``, which moves the
                 optimizer step to the host. It costs the step host time and changes no GPU kernel.
+            offload_s_per_parameter (float): Host seconds per sharded parameter for the
+                offloaded optimizer step. The code default is the host it was measured on;
+                a different host supplies its own through a `HostCalibration`.
             host_stall (HostStall | None): Device idle the GDN layer adds beyond its kernels.
                 None takes the calibrated value for `gdn_impl`; pass an explicit one for a
                 different model family or transformers version.
@@ -204,6 +208,11 @@ class FsdpTrainingOps:
         self._sequence_parallel = int(sequence_parallel)
         self._optimizer_offload = bool(optimizer_offload)
         self._host_stall = HOST_STALL_BY_GDN_IMPL[gdn_impl] if host_stall is None else host_stall
+        if offload_s_per_parameter < 0.0:
+            raise ValueError(
+                f"offload_s_per_parameter must be non-negative, got {offload_s_per_parameter!r}."
+            )
+        self._offload_s_per_parameter = float(offload_s_per_parameter)
         self._attention_shapes = transformer_gemm_shapes(model, tensor_parallel=1)
         self._gdn_shapes = linear_attention_gemm_shapes(model, tensor_parallel=1)
         # The GDN training layer includes its in/out projections, so only the MLP shapes are
@@ -629,7 +638,7 @@ class FsdpTrainingOps:
         if world_size <= 0:
             raise ValueError(f"world_size must be positive, got {world_size!r}.")
         shard = max(int(parameter_count) // world_size, 1)
-        return shard * OFFLOAD_OPTIMIZER_S_PER_PARAMETER
+        return shard * self._offload_s_per_parameter
 
     @property
     def optimizer_offload(self) -> bool:
