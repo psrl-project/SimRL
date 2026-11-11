@@ -16,4 +16,4 @@ output_queue_size: 1000
 max_partial_rollout_preempts: null
 
 # What a weight push does to in-flight generation.
-pause_mode: in_place
+pause_mode: abort

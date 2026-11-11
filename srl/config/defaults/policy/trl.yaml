@@ -10,4 +10,4 @@ max_staleness: 4
 max_inflight_tasks: -1
 
 # What a weight push does to in-flight generation.
-pause_mode: in_place
+pause_mode: abort

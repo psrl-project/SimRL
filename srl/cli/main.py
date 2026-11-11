@@ -631,7 +631,7 @@ def resolve_kv_blocks(
             model_path,
             tensor_parallel=int(sizing.get("tp_size", 1)),
             gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
-            max_model_len=int(job.get("max_model_len", 0) or 0),
+            max_model_len=_max_model_len(job),
             dtype=_rollout_dtype(rollout_cost),
             block_size=int(rollout.get("block_size", 16)),
             max_num_batched_tokens=int(rollout.get("token_budget", 0) or 0),

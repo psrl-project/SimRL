@@ -16,6 +16,10 @@ class OpenRLHFPolicy(StalenessPolicy):
     at take (allowing the next lump to generate while this one trains) or
     only after the publish that follows (holding admission closed for the
     whole training step, since nothing can ever be in flight at a sync).
+
+    A publish aborts: partial rollout pauses with `mode="keep"`, but the
+    backend's default cache reset preempts the running requests, so the
+    accumulated tokens are resubmitted and their prefix is prefilled again.
     """
 
     name = "openrlhf"
@@ -24,17 +28,19 @@ class OpenRLHFPolicy(StalenessPolicy):
         self,
         async_queue_size: int = 1,
         partial_rollout_enable: bool = False,
+        pause_mode: PauseMode = "abort",
         max_inflight: int | None = None,
     ):
         assert async_queue_size > 0, "async_queue_size must be > 0."
         assert partial_rollout_enable or async_queue_size == 1, (
             "async_queue_size > 1 without partial_rollout_enable is not modeled. "
-            "Real OpenRLHF blocks generation against weight broadcast with a lock "
-            "that this simulator has no equivalent for, so a second lump could be "
-            "genuinely in flight at a publish and get wrongly aborted."
+            "Real OpenRLHF serializes generation against the weight broadcast with "
+            "a lock that this simulator has no equivalent for, so a second lump "
+            "could be genuinely in flight at a publish."
         )
         self.queue_size = async_queue_size
         self.partial_rollout_enable = partial_rollout_enable
+        self.pause = pause_mode
         self.max_inflight = max_inflight
 
         self._lumps_in_flight = 0
@@ -77,4 +83,4 @@ class OpenRLHFPolicy(StalenessPolicy):
             self._pending_release = False
 
     def pause_mode(self, st: SimState) -> PauseMode:
-        return "in_place" if self.partial_rollout_enable else "abort"
+        return self.pause

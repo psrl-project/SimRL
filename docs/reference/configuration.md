@@ -46,7 +46,12 @@ Notes that the comments do not carry:
   literal. `probe: true` starts a real vLLM engine on a cache miss and caches the answer (see
   `srl-profile kv-probe` in {doc}`/reference/cli`). `probe: false` computes it from `config.json` and the
   checkpoint's safetensors index, which is only reliable for dense models. `max_model_len` is
-  taken as `job.max_prompt_length + job.max_output_length` and is 32768 when either cap is null.
+  `job.max_model_len` when stated, otherwise `job.max_prompt_length + job.max_output_length`
+  (32768 when either cap is null). State it whenever the deployment's context limit is not the
+  sum of the two caps -- SWE-agent-LM-7B caps the prompt at 4096 and a turn at 16384 but holds a
+  32768-token context, and the derived 20480 clips every agentic turn past that point. (The probe
+  itself measured 46,641 blocks at either value for that model, so the effect is on clipping and on
+  the profiling grid, not on capacity.)
   The engine's dtype is `rollout_cost.dtype` when that key is appended and `bfloat16` otherwise.
   A probe also reports the engine's actual page size, and that page replaces `rollout.block_size`:
   a hybrid model pads its mamba pages to the attention page, so the count and the page must travel
@@ -250,10 +255,10 @@ running policy is:
 | `verl` | `staleness_threshold` (2.0), `require_batches` (1) | `ceil(threshold)` | `(ceil(threshold) + 1) * batch_size` |
 | `verl_v1` | `num_warmup_batches` (1.0), `max_off_policy_threshold` (8), `max_off_policy_strategy` (drop), `pause_mode` (abort) | `max_off_policy_threshold` | `(max(h, ceil(num_warmup_batches)) + 2) * batch_size`, with `h` the threshold or 1 |
 | `skyrl` | `max_staleness_steps` (4), `pause_mode` (in_place) | `max_staleness_steps` | `(max_staleness_steps + 2) * batch_size` |
-| `openrlhf` | `async_queue_size` (1), `partial_rollout_enable` (false) | none | `(async_queue_size + 1) * batch_size` |
-| `dressage` | `keep_versions` (0), `max_active_groups` (null), `output_queue_size` (1000), `max_partial_rollout_preempts` (null), `pause_mode` (in_place) | `keep_versions`, none when 0 | `cap + 2 * batch_size`, with `cap` as `max_active_groups` or `batch_size` |
+| `openrlhf` | `async_queue_size` (1), `partial_rollout_enable` (false), `pause_mode` (abort) | none | `(async_queue_size + 1) * batch_size` |
+| `dressage` | `keep_versions` (0), `max_active_groups` (null), `output_queue_size` (1000), `max_partial_rollout_preempts` (null), `pause_mode` (abort) | `keep_versions`, none when 0 | `cap + 2 * batch_size`, with `cap` as `max_active_groups` or `batch_size` |
 | `nemo_rl` | `sampler` (in_order), `max_staleness_versions` (1), `max_lookahead_versions` (1), `sample_freshest_first` (false), `max_inflight_prompts` (32), `max_buffered_rollouts` (64), `pause_mode` (abort) | `max_staleness_versions` for `windowed` and `weight_fifo`, `max_lookahead_versions` for `in_order`, none for `ready_first` | `max_buffered_rollouts + batch_size` |
-| `trl` | `max_staleness` (4), `max_inflight_tasks` (-1), `pause_mode` (in_place) | `max_staleness` | `cap + batch_size`, with `cap` as `max_inflight_tasks` or `max(max_staleness, 1) * batch_size` when negative |
+| `trl` | `max_staleness` (4), `max_inflight_tasks` (-1), `pause_mode` (abort) | `max_staleness` | `cap + batch_size`, with `cap` as `max_inflight_tasks` or `max(max_staleness, 1) * batch_size` when negative |
 | `prime_rl` | `max_off_policy_steps` (8), `max_inflight` (1024), `min_inflight` (1), `target_lag` (1), `action` (replace) | `max_off_policy_steps` | `min(max_inflight, max((target_lag + 1) * batch_size, (max_off_policy_steps + 2) * batch_size))` |
 
 `rollout.max_inflight` is forwarded to the presets whose policy takes a cap on concurrently
@@ -293,7 +298,9 @@ that distribution. The prompt block defaults to a fixed length of 512.
 `bimodal` takes `short_len`, `long_len` and `long_frac`. `lognormal` takes `mu` and `sigma` of the
 underlying normal. `normal` takes `mu`, `sigma` and a lower bound `lo`. `powerlaw` takes `alpha`,
 `lo` and `hi`. Per-request caps are `job.max_prompt_length` and `job.max_output_length`, not
-part of the distribution.
+part of the distribution. `job.max_model_len` is the engine's context limit; zero derives it as
+the sum of the two caps. It is a separate knob because the caps do not always add up to it, and an
+agentic trajectory spends it turn by turn.
 
 With `source: trace` the run reads groups from a trace written by `srl-workload` (see
 {doc}`/pipeline/workload/trace-collection`). The group arity comes from the trace.

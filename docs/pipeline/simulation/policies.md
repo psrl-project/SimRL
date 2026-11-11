@@ -178,10 +178,10 @@ Defaults are those of the dataclasses in `srl/config/policies/`. `B` is `job.bat
 | `verl` | `ceil(staleness_threshold)` (2) | `(ceil(threshold) + 1) * B` | abort | yes |
 | `verl_v1` | `max_off_policy_threshold` (8, or none) | `(max(h, ceil(warmup)) + 2) * B`, `h` = threshold or 1 | abort | no |
 | `skyrl` | `max_staleness_steps` (4) | `(steps + 2) * B` | in place | yes |
-| `openrlhf` | none | `(async_queue_size + 1) * B` | abort, in place with `partial_rollout_enable` | yes |
-| `dressage` | `keep_versions`, or none when 0 | `cap + 2 * B`, `cap` = `max_active_groups` or `B` | in place | yes |
+| `openrlhf` | none | `(async_queue_size + 1) * B` | abort | yes |
+| `dressage` | `keep_versions`, or none when 0 | `cap + 2 * B`, `cap` = `max_active_groups` or `B` | abort | yes |
 | `nemo_rl` | by sampler: window, lookahead, or none | `max_buffered_rollouts + B` | abort | no |
-| `trl` | `max_staleness` (4) | `cap + B`, `cap` = `max_inflight_tasks` or `max(max_staleness, 1) * B` | in place | no |
+| `trl` | `max_staleness` (4) | `cap + B`, `cap` = `max_inflight_tasks` or `max(max_staleness, 1) * B` | abort | no |
 | `prime_rl` | `max_off_policy_steps` (8) | `min(max_inflight, max((lag + 1) * B, (steps + 2) * B))` | in place, fixed | no (own `max_inflight`) |
 | `stacked` | `budget` (8) | `(2 * budget + 1) * B` | abort | yes |
 
@@ -317,21 +317,23 @@ FIFO. The threshold is warn-only: `take_batch` adds the number of taken groups w
 
 ### `openrlhf`
 
-`async_queue_size: 1`, `partial_rollout_enable: false`.
+`async_queue_size: 1`, `partial_rollout_enable: false`, `pause_mode: abort`.
 
 A generation permit pool. Each permit is one `B`-group lump, admitted only in full.
 Admission is 0 while `async_queue_size` lumps are outstanding, else the remainder of the
 current lump. `partial_rollout_enable` selects when a permit is released: at `take_batch`
 (the next lump can generate while this one trains), or after the publish that follows
 (admission stays closed for the whole training step, so nothing is in flight at a sync).
-The pause mode follows: `in_place` with partial rollout, `abort` without. The constructor
-rejects `async_queue_size > 1` without `partial_rollout_enable`, because the weight-broadcast
-lock that would prevent overlap is not modelled. Selection is FIFO.
+The pause mode is independent of that switch and stays `abort`: partial rollout keeps the
+accumulated tokens across a publish, but the backend's default cache reset still preempts
+them, so the prefix is prefilled again. The constructor rejects `async_queue_size > 1`
+without `partial_rollout_enable`, because the weight-broadcast lock that would prevent
+overlap is not modelled. Selection is FIFO.
 
 ### `dressage`
 
 `keep_versions: 0`, `max_active_groups: null`, `output_queue_size: 1000`,
-`max_partial_rollout_preempts: null`, `pause_mode: in_place`.
+`max_partial_rollout_preempts: null`, `pause_mode: abort`.
 
 - **L1.** Admit up to `max_active_groups` (default `B`) concurrently active groups, and
   nothing while `len(ready_groups)` has reached 80% of `output_queue_size`.
@@ -368,7 +370,7 @@ every `B` groups admitted. They differ in selection:
 
 ### `trl`
 
-`max_staleness: 4`, `max_inflight_tasks: -1`, `pause_mode: in_place`.
+`max_staleness: 4`, `max_inflight_tasks: -1`, `pause_mode: abort`.
 
 `max_inflight_tasks` (`-1` resolves to `max(max_staleness, 1) * B` when the first quota is
 asked) bounds concurrent generation, not buffer residency: `on_group_complete` always

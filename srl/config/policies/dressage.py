@@ -16,7 +16,7 @@ class DressagePolicyConfig:
     max_active_groups: int | None = None
     output_queue_size: int = 1000
     max_partial_rollout_preempts: int | None = None
-    pause_mode: str = "in_place"
+    pause_mode: str = "abort"
 
     def build(self, max_inflight: int | None = None) -> DressagePolicy:
         policy = DressagePolicy(

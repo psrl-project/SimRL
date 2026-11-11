@@ -57,12 +57,14 @@ Staleness also cannot exceed the number of versions in the run, so a short
 
 ## The stacked ablation
 
-`stacked_l1/`, `stacked_l1_l3/` and `stacked_l1_l2_l3/` sweep the same
-`policy.budget` and differ only in two pins. They are not a framework port:
+`stacked_l1/`, `stacked_l1_l2/`, `stacked_l1_l3/` and `stacked_l1_l2_l3/` sweep the
+same `policy.budget` and differ only in two pins. They are not a framework port:
 they compose AReaL's L1 bucket, verl v1's done-group L3 filter, and ROLL's L2
 cancel for still-generating groups, so the three rungs isolate the upper two
 layers on one admission implementation. L2 deliberately leaves finished groups
-to L3, so both layers stay active at the same budget. The `stacked` preset is
+to L3, so both layers stay active at the same budget. The `stacked_l1_l2/`
+rung is the evidence that L2 alone cannot enforce the bound: finished groups
+that are already over budget still reach training. The `stacked` preset is
 an ablation aid, not a claim that any real system ships this exact stack.
 
 ## slime's two figures
@@ -104,8 +106,9 @@ the training batch, so it has no L3 counterpart here.
 Not optional panels. Without them the sweep is illegal or inert.
 
 - `openrlhf` pins `partial_rollout_enable=true`. The policy asserts for any
-  `async_queue_size` above 1 otherwise. This also makes the pause mode
-  `in_place`, which is the same switch in the real system.
+  `async_queue_size` above 1 otherwise. It releases the permit at consumption
+  rather than at publish; the pause mode is a separate switch and stays
+  `abort`.
 - `nemo_rl` pins `sampler=windowed`. Under the default `in_order`, `horizon`
   reads `max_lookahead_versions` and the L2 cancel never runs, so sweeping
   `max_staleness_versions` would move nothing.

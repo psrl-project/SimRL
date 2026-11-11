@@ -17,11 +17,13 @@ class OpenRLHFPolicyConfig:
     name: str = "openrlhf"
     async_queue_size: int = 1
     partial_rollout_enable: bool = False
+    pause_mode: str = "abort"
 
     def build(self, max_inflight: int | None = None) -> OpenRLHFPolicy:
         policy = OpenRLHFPolicy(
             async_queue_size=self.async_queue_size,
             partial_rollout_enable=self.partial_rollout_enable,
+            pause_mode=self.pause_mode,
             max_inflight=max_inflight,
         )
         policy.name = self.name

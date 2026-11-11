@@ -25,6 +25,10 @@ class DressagePolicy(StalenessPolicy):
     with every batch-assembly attempt (`on_batch_attempt` here). Both checks
     stay; `peek_batch` itself is a plain FIFO selection, since eligibility is
     enforced by eviction, not by filtering what can be selected.
+
+    A publish aborts: the proxy returns the partial output to the client and
+    resumes from the stitched prefix, while the rollout submodule flushes its
+    cache at each weight update, so that prefix is prefilled again.
     """
 
     name = "dressage"
@@ -35,7 +39,7 @@ class DressagePolicy(StalenessPolicy):
         max_active_groups: int | None = None,
         output_queue_size: int = 1000,
         max_partial_rollout_preempts: int | None = None,
-        pause_mode: PauseMode = "in_place",
+        pause_mode: PauseMode = "abort",
         max_inflight: int | None = None,
     ):
         self.max_active_groups = max_active_groups

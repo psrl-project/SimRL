@@ -10,3 +10,6 @@ async_queue_size: 1
 # nothing is ever in flight at a weight sync. True releases at consumption,
 # letting the next lump generate while this one trains.
 partial_rollout_enable: false
+
+# What a weight push does to in-flight generation.
+pause_mode: abort

@@ -29,6 +29,10 @@ class TRLPolicy(StalenessPolicy):
     atomic, so the window drops the whole group instead.
     TODO: model per-sample (non-group-atomic) dropping once the simulator
     supports partial-group training batches.
+
+    A publish aborts: the rollout client asks the backend to freeze in-flight
+    requests but leaves the cache reset at its default, so those requests are
+    preempted and their prefix is prefilled again on resume.
     """
 
     name = "trl"
@@ -37,7 +41,7 @@ class TRLPolicy(StalenessPolicy):
         self,
         max_staleness: int = 4,
         max_inflight_tasks: int = -1,
-        pause_mode: PauseMode = "in_place",
+        pause_mode: PauseMode = "abort",
     ):
         assert max_staleness >= 0, "max_staleness must be >= 0."
         self.max_staleness = max_staleness

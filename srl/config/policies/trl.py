@@ -14,7 +14,7 @@ class TRLPolicyConfig:
     name: str = "trl"
     max_staleness: int = 4
     max_inflight_tasks: int = -1
-    pause_mode: str = "in_place"
+    pause_mode: str = "abort"
 
     def build(self, max_inflight: int | None = None) -> TRLPolicy:
         policy = TRLPolicy(

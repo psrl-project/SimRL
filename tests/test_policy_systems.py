@@ -445,6 +445,12 @@ class TestOpenRLHFPermitPool:
         assert policy.take_batch(st) is not None
         assert policy.admit_quota(st) == 4, "partial rollout releases the permit immediately."
 
+    def test_pause_mode_is_abort_even_with_partial_rollout(self) -> None:
+        # Partial rollout keeps the accumulated tokens across a publish, but the
+        # backend's default cache reset still preempts them, so the prefix is
+        # prefilled again and the permit release timing is a separate switch.
+        assert OpenRLHFPolicy(partial_rollout_enable=True).pause_mode(SimState()) == "abort"
+
 
 class TestOpenRLHFIntegration:
     def test_at_most_one_lump_is_ever_in_flight(self) -> None:
@@ -490,7 +496,9 @@ class TestOpenRLHFIntegration:
         """
         workload = GroupedWorkload.from_lengths([150], uniform(32, 50, 150, seed=5))
         cfg = SimConfig(batch_size=4, n_versions=8, workload=workload, ingress_window_groups=8)
-        policy = _OverlapObservingPolicy(async_queue_size=2, partial_rollout_enable=True)
+        policy = _OverlapObservingPolicy(
+            async_queue_size=2, partial_rollout_enable=True, pause_mode="in_place"
+        )
         sim = Simulator(
             rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
             training_cost=TrainingCostModel(FixedTrainingLatency(0.5), FixedTrainingMemory(0)),
@@ -1024,8 +1032,8 @@ class TestTRLBoundedQueue:
             policy.on_admit(_req_group(group_id), st)
         assert policy.admit_quota(st) == 0
 
-    def test_pause_mode_is_in_place(self) -> None:
-        assert TRLPolicy().pause_mode(SimState()) == "in_place"
+    def test_pause_mode_is_abort(self) -> None:
+        assert TRLPolicy().pause_mode(SimState()) == "abort"
 
 
 class TestTRLBatchAttempt:
