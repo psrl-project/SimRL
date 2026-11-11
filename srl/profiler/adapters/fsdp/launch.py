@@ -236,11 +236,15 @@ def build_model_for_sharding(
         del probe
         model = build_model(spec).cuda()
     else:
-        if not spec["optimizer_offload"]:
+        # Without offloading the shards have to live on the card. The meta path still works
+        # as long as one shard fits, because it materializes after `fully_shard`.
+        shard_size = max(int(spec["mesh"].get("shard_size", 1)), 1)
+        sharded_bytes = parameter_count * element_size / shard_size
+        if not spec["optimizer_offload"] and sharded_bytes > free_bytes:
             raise ValueError(
                 f"{parameter_count} parameters at {spec['optimizer_state_dtype']} do not fit "
-                f"on this device ({free_bytes} bytes free), and FSDP can only materialize "
-                "shards from the meta device when the parameters are offloaded."
+                f"on this device ({free_bytes} bytes free) whole, and even a shard of "
+                f"{sharded_bytes} bytes does not; enable optimizer_offload or use a larger mesh."
             )
         model = probe
     apply_gdn_impl(model, str(spec.get("gdn_impl", "fla")))
