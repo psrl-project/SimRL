@@ -446,6 +446,22 @@ Neither is a fitted correction yet: the GDN term needs a table of the kernel Meg
 and the bubble needs the per-microbatch staging that the trace shows as unmatched copy/concatenate
 kernels.
 
+### The switches are priced, even where the scale is not
+
+Holding the model and mesh fixed and moving one switch at a time on the 4B:
+
+| switch | cells | MRE |
+|---|---|---|
+| full recompute, one sequence per microbatch (baseline) | 6 | 11.02% |
+| no recompute | 2 | 13.26% |
+| two sequences per microbatch (BSHD padding) | 2 | 10.65% |
+| PP=1, no pipeline | 4 | 8.08% |
+
+The no-recompute cells are the same absolute gap on a smaller step, so their percentage is
+larger; the two-sequence cells exercise `count * max_tokens` and the batched attention pricing
+and land where the equal-length single-sequence cells do. Neither switch introduces a new shape
+of error, which is what pricing it means here: the residual population is not switch-specific.
+
 **An earlier 4B campaign read 17.1%, and the difference was a faulty card, not the model.** Those
 cells ran on a mesh that included GPU5, which measures up to 21% slower at 16k tokens, and the
 traced rank 0 landed on it. Re-running the same six cells on verified-idle cards moved them to
