@@ -239,6 +239,9 @@ Not implemented, with the condition that would justify building each:
   campaign read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
 - A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
   placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
+- Megatron's gated-delta-net runs fla's chunked scan kernels, while the graph prices the rollout
+  `gdn` table (vLLM's fused scan). On the traced 4B stage that is 0.17 s of kernels against
+  0.09 s composed; the term is a few percent of a step.
 - The composed Megatron graph prices TP, PP and CP only. `dp > 1` and `ep > 1` are refused
   rather than silently under-priced, because DP gradient reduction and expert dispatch are not
   modelled.

@@ -236,9 +236,11 @@ within the gate:
 | 6 | Qwen3.5-4B, tp2/pp2, bshd | 11.02% | -11.02% | -10.1% to -11.6%, flat in tokens |
 | 6 | Qwen3.5-9B, tp2/pp2, bshd | **4.14%** | -4.14% | -2.4% to -6.9% |
 
-The 4B residual is uniform across an 8x token range, so it is not a shape term; its GEMM rows
-match direct matmuls on the same card to 1.03-1.06 at 4096 tokens and 1.01-1.02 at 12288, leaving
-an in-situ per-call overhead that is named but not modelled. An earlier run of the same cells read
+The 4B residual is uniform across an 8x token range, so it is not a shape term; its GEMM and
+attention terms match a trace on verified-idle cards (2.514 against 2.500 s, 0.535 against
+0.541 s). PP=1 scores 8.08% on the same shapes, which places about 8 points in the work terms
+(chiefly the rollout `gdn` table standing in for fla's chunked GDN kernel) and about 3 points in
+the pipeline bubble. An earlier run of the same cells read
 17.10% because its mesh included GPU5, a card that measures up to 21% slower at 16k tokens; the
 re-run on verified-idle cards is the figure above. See
 {doc}`/pipeline/cost-models/training-megatron`.

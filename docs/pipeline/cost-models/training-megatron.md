@@ -413,9 +413,24 @@ Composed against those cells, on a node whose cards were verified idle:
 
 The 9B cells are within the gate; the 4B cells carry a uniform 11% under-prediction. That shape
 is diagnostic: the residual does not grow with tokens (4096 tokens is -11.2%, 49152 is -11.2%),
-so it is not a shape or attention term. The GEMM rows the cell exercises match direct matmuls on
-the same clean card to 1.03-1.06 at 4096 tokens and 1.01-1.02 at 12288, so the dominant table is
-not the whole gap; the remainder is an in-situ per-call overhead this model has not named.
+so it is not a shape term. A trace on verified-idle cards puts the two largest work terms exactly
+on their tables (gemm 2.514 s against 2.500 composed, attention 0.535 against 0.541), so the gap
+is not in them either.
+
+Two measurements split what remains:
+
+- **PP=1 scores 8.08%** on the same shapes (four cells, 4096/8192 tokens). With no pipeline there
+  is no bubble, so the work terms themselves are about 8% low. The trace names the largest piece:
+  Megatron's gated-delta-net runs fla's chunked kernels (`chunk_gated_delta_rule_*`), while the
+  composed model prices the rollout `gdn` table, which measures vLLM's fused scan. On the traced
+  stage that is 0.17 s of kernels against 0.09 s composed. Plumbing and the per-microbatch staging
+  copies make up most of the rest.
+- **PP=2 adds about 3 pp**, which is the pipeline's bubble being under-derived. The schedule gives
+  1.40 s of makespan beyond the slowest stage's work; the measured step carries about 1.6 s.
+
+Neither is a fitted correction yet: the GDN term needs a table of the kernel Megatron actually runs,
+and the bubble needs the per-microbatch staging that the trace shows as unmatched copy/concatenate
+kernels.
 
 **An earlier 4B campaign read 17.1%, and the difference was a faulty card, not the model.** Those
 cells ran on a mesh that included GPU5, which measures up to 21% slower at 16k tokens, and the
