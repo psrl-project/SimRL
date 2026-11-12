@@ -492,9 +492,14 @@ by the layer-count mismatch while the loss head - which the rank-3 trace shows r
 its table - was under-priced. The two happened to cancel on the same cells. Normalizing the rate
 per layer and pricing the head from the trace gives the honest 4.51%, and that is what is pinned.
 
-The 9B is within the gate and the 4B PP=1 cells are inside 4%; the 4B PP=2 set keeps a uniform
-4.5% under-prediction that the PP=1 cells do not have, so it is a pipeline term rather than a
-work term: about 10% of the schedule's bubble is unaccounted for at that mesh.
+The 9B is within the gate and the 4B PP=1 cells are inside 4%. The 4B PP=2 set keeps a uniform
+4.5% under-prediction that the PP=1 cells do not have: its implied bubble is 1.17x the schedule's
+(the 9B's is 1.00x), so it is a pipeline term at the smaller-step mesh rather than a work term.
+The trace names a candidate: on the busiest compute stream the gaps between kernels total 58 ms
+over 9456 launches for the 4B (56 ms over 9652 for the 9B), and nothing in the graph prices host
+dispatch idle. A trace records it with the profiler attached, which itself inflates per-launch
+overhead, so this is evidence for the size of the term rather than a calibrated coefficient; an
+untraced measurement (device busy against wall time) is the next step.
 
 ### The switches are priced, even where the scale is not
 

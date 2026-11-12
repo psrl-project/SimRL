@@ -243,7 +243,9 @@ Not implemented, with the condition that would justify building each:
   step, not a table property: it must be re-derived when either changes, and the
   gated-delta-net kernels are excluded because their term is priced separately. The 4B PP=2
   cells keep a uniform 4.5% under-prediction that PP=1 does not, which is about 10% of the
-  schedule's bubble at that mesh.
+  schedule's bubble at that mesh. Host dispatch idle between kernels is the candidate: a trace
+  shows 58 ms of it over 9456 launches on the 4B's compute stream, and the graph has no term
+  for it. The trace's profiler inflates that number, so it is not yet a calibrated coefficient.
 - Megatron's gated-delta-net runs fla's chunked scan kernels, while the graph prices the rollout
   `gdn` table (vLLM's fused scan). On the traced 4B stage that is 0.17 s of kernels against
   0.09 s composed; the term is a few percent of a step.
