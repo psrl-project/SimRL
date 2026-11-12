@@ -435,8 +435,10 @@ Two measurements split what remains:
   The largest piece is the staging population, not a GEMM: the trace issues 2208 `direct_copy`
   kernels plus 1224 adds and 288 concatenations that the `tensor_plumbing` term prices from a
   per-launch count, and they cost 0.49 s more than it charges. The gated-delta-net part of that
-  row is a substitution: Megatron runs fla's chunked scan (`chunk_gated_delta_rule_*`, 0.20 s on
-  the traced rank) while the graph prices the rollout `gdn` table (vLLM's fused scan, 0.13 s).
+  row is a substitution: Megatron runs fla's chunked scan (`chunk_gated_delta_rule_*`) while the
+  graph prices the rollout `gdn` table (vLLM's fused scan). A direct probe of the fla call at
+  8192 tokens and the tp2 head counts measures 0.518 ms forward and 1.733 ms forward+backward,
+  against 3 x 0.438 ms = 1.313 ms charged, a 32% under-price on a term worth about 2% of a step.
 - **PP=2 adds about 3 pp**, which is the pipeline's bubble being under-derived. The schedule gives
   1.40 s of makespan beyond the slowest stage's work; the measured step carries about 1.6 s.
 
