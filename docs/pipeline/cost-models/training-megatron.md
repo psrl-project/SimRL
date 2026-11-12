@@ -420,11 +420,23 @@ is not in them either.
 Two measurements split what remains:
 
 - **PP=1 scores 8.08%** on the same shapes (four cells, 4096/8192 tokens). With no pipeline there
-  is no bubble, so the work terms themselves are about 8% low. The trace names the largest piece:
-  Megatron's gated-delta-net runs fla's chunked kernels (`chunk_gated_delta_rule_*`), while the
-  composed model prices the rollout `gdn` table, which measures vLLM's fused scan. On the traced
-  stage that is 0.17 s of kernels against 0.09 s composed. Plumbing and the per-microbatch staging
-  copies make up most of the rest.
+  is no bubble, so the work terms themselves are about 8% low. A traced PP=1 cell (8192 tokens,
+  four microbatches) decomposes that gap completely: measured device time is 5.796 s against
+  5.101 s composed, and
+
+  | term | traced | composed | gap |
+  |---|---|---|---|
+  | gemm + logits | 3.863 s | 3.692 s | +0.17 |
+  | elementwise/staging + gdn | 0.927 s | 0.436 s | **+0.49** |
+  | attention | 0.490 s | 0.498 s | -0.01 |
+  | tp collectives | 0.459 s | 0.452 s | +0.01 |
+  | optimizer | 0.057 s | 0.024 s | +0.03 |
+
+  The largest piece is the staging population, not a GEMM: the trace issues 2208 `direct_copy`
+  kernels plus 1224 adds and 288 concatenations that the `tensor_plumbing` term prices from a
+  per-launch count, and they cost 0.49 s more than it charges. The gated-delta-net part of that
+  row is a substitution: Megatron runs fla's chunked scan (`chunk_gated_delta_rule_*`, 0.20 s on
+  the traced rank) while the graph prices the rollout `gdn` table (vLLM's fused scan, 0.13 s).
 - **PP=2 adds about 3 pp**, which is the pipeline's bubble being under-derived. The schedule gives
   1.40 s of makespan beyond the slowest stage's work; the measured step carries about 1.6 s.
 
