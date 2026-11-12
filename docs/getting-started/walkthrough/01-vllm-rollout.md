@@ -29,9 +29,13 @@ point costs one scheduler step instead of several request waves. And decode uses
 output per `(input, concurrency)` pair, because decode walks the context forward across
 steps, so a single request sweeps the whole KV range.
 
-Servers always start with `--no-async-scheduling`: with async scheduling an iteration's
-elapsed time stops measuring its own forward pass. `serve.args` and `serve.parameters` in the
-config become the `vllm serve` flags, and `bench.args` the `vllm bench serve` flags.
+The scheduler mode follows the deployment: `serve.async_scheduling` defaults to `true`, so
+the profiled server runs as a real one does, and set it to `false` when you need each logged
+elapsed time to be only that step's forward pass. The two modes disagree by a large factor
+(4.82 against 3.38 ms per decode step on Qwen3.5-4B TP=2), so a sweep and a deployment run
+must use the same one; see {doc}`/pipeline/profiling/vllm`. `serve.args` and
+`serve.parameters` in the config become the `vllm serve` flags, and `bench.args` the
+`vllm bench serve` flags.
 
 ## The commands
 
