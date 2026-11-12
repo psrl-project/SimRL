@@ -398,9 +398,9 @@ class ComposedRollout(RolloutCostModel):
         A caller that keeps adding from this value performs the same float operations in the
         same order as the uncached path, so the result is bit-identical.
 
-        `decode` selects the graph-timed collective table, because a pure decode step replays
-        a captured graph and pays no dispatch cost. It is part of the memo key: the same
-        `(token_count, request_count)` in a prefill and in a decode step price differently.
+        `decode` names the phase for the memo key and for the backend switch. With
+        `_DECODE_COMM_BACKEND` unset both phases read the same table, but the key still
+        keeps a future switch from serving a prefill value to a decode step.
         """
         key = (token_count, request_count, decode)
         cached = self._gemm_comm_memo.get(key)

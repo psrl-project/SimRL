@@ -70,7 +70,7 @@ class _FakeModelOps:
         pairs.append((GemmQuery(m=request_count, n=self.logits_op.n, k=self.logits_op.k), 1))
         return tuple(pairs)
 
-    def comm_queries(self, token_count: int):
+    def comm_queries(self, token_count: int, backend=None):
         """Return no collectives. This fixture is tp=1."""
         return ()
 
