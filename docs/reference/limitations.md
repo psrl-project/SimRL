@@ -234,9 +234,9 @@ Not implemented, with the condition that would justify building each:
 
 - The gated-delta-net layer in this Megatron build refuses packed sequences, so Qwen3.5 cells
   are BSHD. The BSHD p2p/attention kernels are a different dispatch from the THD tables the
-  Qwen3-8B validation used, and the composed model under-predicts them by 7.5-17% (all negative,
-  growing with sequence length). The isolated kernel tables match direct measurements, so the
-  residual is in the dispatch, not the tables.
+  Qwen3-8B validation used. The nine cells score 4.14% (9B) and 11.02% (4B) on verified-idle
+  cards; the 4B residual is a flat per-call overhead rather than a shape term. An earlier 4B
+  campaign read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
 - A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
   placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
 - MTP must be disabled for Qwen3.5 cells in this environment: the bridge shadows the embedding

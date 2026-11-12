@@ -233,13 +233,14 @@ within the gate:
 
 | Cells | Model / mesh | MRE | Signed | Range |
 |---|---|---|---|---|
-| 6 | Qwen3.5-4B, tp2/pp2, bshd | 17.10% | -17.10% | -10.9% at 8k to -28.8% at 196k total tokens |
-| 2 | Qwen3.5-9B, tp1/pp2, bshd | 7.52% | -7.52% | 4096-token cells only; longer shapes OOM |
+| 6 | Qwen3.5-4B, tp2/pp2, bshd | 11.02% | -11.02% | -10.1% to -11.6%, flat in tokens |
+| 6 | Qwen3.5-9B, tp2/pp2, bshd | **4.14%** | -4.14% | -2.4% to -6.9% |
 
-A traced 4B cell rules out a missing call: the composed and traced GEMM counts are 1024 against
-1008 launches, the gemm/dgrad/wgrad table rows match direct matmuls to 1.01-1.02, and the traced
-kernel time is still 3.40 s against 2.50 s composed (attention 0.718 against 0.541). The residual
-is a BSHD dispatch effect and grows with sequence length; see
+The 4B residual is uniform across an 8x token range, so it is not a shape term; its GEMM rows
+match direct matmuls on the same card to 1.03-1.06 at 4096 tokens and 1.01-1.02 at 12288, leaving
+an in-situ per-call overhead that is named but not modelled. An earlier run of the same cells read
+17.10% because its mesh included GPU5, a card that measures up to 21% slower at 16k tokens; the
+re-run on verified-idle cards is the figure above. See
 {doc}`/pipeline/cost-models/training-megatron`.
 
 ### Megatron training model (held-out split)

@@ -1,0 +1,52 @@
+# Qwen3.5-9B Megatron cells on four H20s, TP=2/PP=2/DP=1 with BSHD packing.
+#
+# PP must divide the layer count: Qwen3.5-9B has 32 layers, so PP=3 is invalid and the
+# cells use PP=4. The pack
+# shapes hold the token count fixed while splitting it differently, which is what separates
+# attention's sum(s_i^2) from the GEMMs' sum(s_i).
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-9B}
+
+model_family_name: qwen_vl
+model_recipe_name: qwen35_vl_9b
+model_task: sft
+
+hardware:
+  gpu_name: H20
+  gpu_count: 4
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 8
+  interconnect: NVLink
+
+output_dir: ../../../outputs/profile/qwen35_9b/megatron_tp2_pp2_bshd
+
+training:
+  # RL steps do not train the multi-token-prediction head, and this bridge version
+  # shadows `text_model.embedding` with a function while MTP is active. That shadow
+  # breaks `shared_embedding_or_output_weight` for a checkpoint with tied embeddings
+  # (Qwen3.5-4B), and it changes the step's shape either way. Same switch as
+  # `qwen35_27b_nomtp.yaml`.
+  mtp_num_layers: 0
+  compute_dtype: bf16
+  optimizer: adam
+  parameter_dtype: bf16
+  gradient_dtype: fp32
+  optimizer_state_dtype: fp32
+  distributed_optimizer: true
+  max_steps: 6
+  warmup_steps: 2
+
+profiling:
+  allow_incomplete: true
+
+environment:
+  HF_HUB_OFFLINE: "1"
+
+search_space:
+  packing: bshd
+  tensor_parallel_sizes: [2]
+  pipeline_parallel_sizes: [2]
+  data_parallel_sizes: [1]
+  num_microbatches: [1, 4]
+  recompute: full
+  sequence_lengths: [4096, 8192, 12288]

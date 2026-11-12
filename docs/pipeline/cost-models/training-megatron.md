@@ -400,19 +400,22 @@ per-rank head counts for the target TP, and the model-independent `optimizer` ta
 are `examples/profile/kernel/qwen35_4b_h20_tp2.yaml` and `qwen35_9b_h20_tp1.yaml`, and the cells
 are `examples/profile/megatron/qwen35_{4b,9b}_*_bshd.yaml`.
 
-Composed against those cells:
+Composed against those cells, on a node whose cards were verified idle:
 
-| Model / mesh | Cells | MRE | Signed |
-|---|---|---|---|
-| Qwen3.5-4B, tp2/pp2, bshd | 6 (4k-49k tokens) | 17.1% | -17.1% |
-| Qwen3.5-9B, tp1/pp2, bshd | 2 (4k tokens) | 7.5% | -7.5% |
+| Model / mesh | Cells | MRE | Signed | Range |
+|---|---|---|---|---|
+| Qwen3.5-4B, tp2/pp2, bshd | 6 (4k-49k tokens) | 11.02% | -11.02% | -10.1% to -11.6% |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 (4k-49k tokens) | **4.14%** | -4.14% | -2.4% to -6.9% |
 
-Both under-predict uniformly. A traced 4B cell (12288 tokens, 4 microbatches) shows the gap is
-not a missing call: the composed and traced GEMM call counts agree (1024 against 1008 launches),
-the tables match direct matmuls to 1.01-1.02, and yet the traced kernel time is 3.40 s against
-2.50 s composed. Attention is 0.718 s traced against 0.541 s. The isolated-kernel tables are right
-and the THD Qwen3-8B cell matches them to 0.98/1.00, so the residual is a BSHD/Transformer-Engine
-dispatch effect (mrope attention and the fp32 gradient path are the named suspects), not a table
-error. It grows with sequence length: the 4B 4096-token cell is within about 10%, while 49152
-tokens is -29%.
+The 9B cells are within the gate; the 4B cells carry a uniform 11% under-prediction. That shape
+is diagnostic: the residual does not grow with tokens (4096 tokens is -11.2%, 49152 is -11.2%),
+so it is not a shape or attention term. The GEMM rows the cell exercises match direct matmuls on
+the same clean card to 1.03-1.06 at 4096 tokens and 1.01-1.02 at 12288, so the dominant table is
+not the whole gap; the remainder is an in-situ per-call overhead this model has not named.
+
+**An earlier 4B campaign read 17.1%, and the difference was a faulty card, not the model.** Those
+cells ran on a mesh that included GPU5, which measures up to 21% slower at 16k tokens, and the
+traced rank 0 landed on it. Re-running the same six cells on verified-idle cards moved them to
+11.02% with a flat residual. Check the mesh's cards before reading any composed accuracy number;
+see {doc}`/reference/limitations`.
 
