@@ -196,7 +196,7 @@ class ComposedTraining(TrainingLatencyModel):
         terms = {
             family: (
                 raw.get(family, 0.0) / pipeline_parallel
-                if family in _PER_STAGE_FAMILIES or family == "unmatched"
+                if family in _PER_STAGE_FAMILIES or family in ("unmatched", "dispatch")
                 else raw.get(family, 0.0)
             )
             for family in families

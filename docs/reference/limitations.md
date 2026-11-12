@@ -242,10 +242,9 @@ Not implemented, with the condition that would justify building each:
 - The framework calibration is a per-(model, framework build) measurement from two traces of one
   step, not a table property: it must be re-derived when either changes, and the
   gated-delta-net kernels are excluded because their term is priced separately. The 4B PP=2
-  cells keep a uniform 4.5% under-prediction that PP=1 does not, which is about 10% of the
-  schedule's bubble at that mesh. Host dispatch idle between kernels is the candidate: a trace
-  shows 58 ms of it over 9456 launches on the 4B's compute stream, and the graph has no term
-  for it. The trace's profiler inflates that number, so it is not yet a calibrated coefficient.
+  cells are now within 2% after the dispatch-idle coefficient. The PP=1 4B cells over-predict
+  their longest shapes by up to 5.4%: the dispatch rate is measured on a two-stage mesh and the
+  single-stage rank has more compute per launch to hide the gaps behind.
 - Megatron's gated-delta-net runs fla's chunked scan kernels, while the graph prices the rollout
   `gdn` table (vLLM's fused scan). On the traced 4B stage that is 0.17 s of kernels against
   0.09 s composed; the term is a few percent of a step.

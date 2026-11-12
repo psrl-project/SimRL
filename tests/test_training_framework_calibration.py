@@ -90,7 +90,7 @@ def test_the_rate_divides_unnamed_seconds_by_tokens(tmp_path: Path):
     # Only the copy (300 us) and the compiled region (700 us) are unnamed.
     assert unnamed_seconds(trace) == pytest.approx(1.0e-3)
     calibration = build_calibration(
-        trace, trace, tokens=250_000, layers=5, model="m", evidence="unit"
+        trace, trace, tokens=250_000, layers=5, step_wall_s=2.25e-3, model="m", evidence="unit"
     )
     assert calibration.unmatched_s_per_layer_mtoken == pytest.approx(1.0e-3 / (5 * 0.25))
     assert calibration.unmatched_s(250_000, 5) == pytest.approx(1.0e-3)
@@ -112,13 +112,27 @@ def test_the_last_stage_extra_is_measured_between_the_two_traces(tmp_path: Path)
         encoding="utf-8",
     )
     calibration = build_calibration(
-        first, extra, tokens=250_000, layers=5, model="m", evidence="unit"
+        first, extra, tokens=250_000, layers=5, step_wall_s=2.25e-3, model="m", evidence="unit"
     )
     # The first trace carries 1.0 ms unnamed, the last 1.5 ms, over 5 layers and 0.25 Mtok.
     assert calibration.unmatched_s_per_layer_mtoken == pytest.approx(1.0e-3 / (5 * 0.25))
     assert calibration.last_stage_unmatched_s_per_layer_mtoken == pytest.approx(
         0.5e-3 / (5 * 0.25)
     )
+
+
+def test_the_dispatch_rate_is_the_step_wall_minus_the_kernel_union(tmp_path: Path):
+    """Kernel timestamps are GPU-side, so the union is invariant under the profiler."""
+    trace = _trace(tmp_path)
+    # Every synthetic kernel starts at ts=0, so the union is the longest single interval.
+    from srl.profiler.adapters.megatron.calibrate import busy_union_seconds
+
+    assert busy_union_seconds(trace) == pytest.approx(2.0e-3)
+    calibration = build_calibration(
+        trace, trace, tokens=250_000, layers=5, step_wall_s=2.25e-3, model="m", evidence="unit"
+    )
+    assert calibration.dispatch_s_per_layer_mtoken == pytest.approx(0.25e-3 / (5 * 0.25))
+    assert calibration.dispatch_s(250_000, 5) == pytest.approx(0.25e-3)
 
 
 def test_a_calibration_round_trips_and_refuses_missing_files(tmp_path: Path):

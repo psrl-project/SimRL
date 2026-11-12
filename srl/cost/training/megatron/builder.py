@@ -176,6 +176,16 @@ class MegatronGraphBuilder:
                             )
                         )
                         index += 1
+                        group.append(
+                            KernelNode(
+                                name=f"{prefix}_dispatch_{index}",
+                                stream=Stream("compute", stage),
+                                phase=Phase.FORWARD,
+                                duration_s=self.ops.dispatch_s(token_count, layers),
+                                family="dispatch",
+                            )
+                        )
+                        index += 1
                         if stage == pp - 1:
                             # The loss gather and its gradient scatter stage tensors a
                             # middle stage does not have.

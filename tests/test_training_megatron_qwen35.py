@@ -34,9 +34,9 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
         "records_expected": 6,
         "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
-        "mre": 4.51,
+        "mre": 1.06,
         "uncalibrated_mre": 11.02,
-        "spread_pp": 2.5,
+        "spread_pp": 2.0,
     },
     "qwen3_5_4b_pp1": {
         "tables": _REPO / "outputs/profile/qwen35_4b/kernel_tp2/kernel",
@@ -44,8 +44,8 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
         "records_expected": 4,
         "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
-        "mre": 1.87,
-        "spread_pp": 4.0,
+        "mre": 2.82,
+        "spread_pp": 5.5,
     },
     "qwen3_5_9b": {
         "tables": _REPO / "outputs/profile/qwen35_9b/kernel_tp2/kernel",
@@ -53,8 +53,8 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-9B",
         "records_expected": 6,
         "calibration": _REPO / "outputs/calibration/qwen35_9b_megatron_bridge.json",
-        "mre": 1.21,
-        "spread_pp": 3.0,
+        "mre": 2.17,
+        "spread_pp": 4.0,
     },
 }
 

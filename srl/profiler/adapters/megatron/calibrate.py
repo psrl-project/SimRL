@@ -99,12 +99,44 @@ def gemm_seconds(trace_path: str | Path) -> float:
     return total
 
 
+def busy_union_seconds(trace_path: str | Path) -> float:
+    """Return the wall time covered by at least one running kernel.
+
+    Kernel timestamps are GPU-side and durations are not inflated by the profiler, so the
+    union of their intervals is a trace-invariant measure of how long the device was busy.
+    """
+    trace = json.loads(Path(trace_path).read_text(encoding="utf-8"))
+    intervals: list[tuple[float, float]] = []
+    for event in trace.get("traceEvents", []):
+        if event.get("ph") != "X" or event.get("cat") != "kernel":
+            continue
+        start = float(event.get("ts", 0.0))
+        duration = float(event.get("dur", 0.0))
+        if duration > 0.0:
+            intervals.append((start, start + duration))
+    intervals.sort()
+    covered = 0.0
+    current: list[float] | None = None
+    for start, end in intervals:
+        if current is None:
+            current = [start, end]
+        elif start <= current[1]:
+            current[1] = max(current[1], end)
+        else:
+            covered += current[1] - current[0]
+            current = [start, end]
+    if current is not None:
+        covered += current[1] - current[0]
+    return covered / 1e6
+
+
 def build_calibration(
     first_stage_trace: str | Path,
     last_stage_trace: str | Path,
     *,
     tokens: int,
     layers: int,
+    step_wall_s: float,
     model: str,
     logits_factor: float = 1.0,
     framework: str = "megatron_bridge",
@@ -121,6 +153,8 @@ def build_calibration(
         last_stage_trace (str | Path): Trace of the same step on the last rank.
         tokens (int): Tokens the step processed on each rank.
         layers (int): Transformer layers one rank holds, `num_layers / pp`.
+        step_wall_s (float): The traced step's wall-clock seconds from the same run. The
+            trace's own span is not used because the profiler perturbs host timing.
         model (str): Checkpoint or family name, recorded so the file cannot migrate silently.
         logits_factor (float): Measured loss head over its table time; see
             `logits_factor_from_traces`.
@@ -145,12 +179,20 @@ def build_calibration(
             f"stage's {first:.4f}s; these traces are not the same step."
         )
     denominator = layers * tokens / 1e6
+    dispatch = step_wall_s - busy_union_seconds(first_stage_trace)
+    if dispatch < 0.0:
+        raise ValueError(
+            f"The traced step's wall ({step_wall_s:.4f}s) is shorter than the time its kernels "
+            f"covered ({busy_union_seconds(first_stage_trace):.4f}s); check that --step-wall-s "
+            "is the same run's traced step."
+        )
     return FrameworkCalibration(
         framework=framework,
         model=model,
         unmatched_s_per_layer_mtoken=first / denominator,
         logits_factor=logits_factor,
         last_stage_unmatched_s_per_layer_mtoken=extra / denominator,
+        dispatch_s_per_layer_mtoken=dispatch / denominator,
         evidence=evidence,
     )
 
@@ -163,6 +205,12 @@ def main() -> None:
     parser.add_argument("--tokens", required=True, type=int, help="Tokens in the traced step.")
     parser.add_argument(
         "--layers", required=True, type=int, help="Transformer layers on the traced rank."
+    )
+    parser.add_argument(
+        "--step-wall-s",
+        required=True,
+        type=float,
+        help="The traced step's wall seconds from the same run.",
     )
     parser.add_argument("--model", required=True, help="Checkpoint or model family name.")
     parser.add_argument(
@@ -180,6 +228,7 @@ def main() -> None:
         args.last_trace,
         tokens=args.tokens,
         layers=args.layers,
+        step_wall_s=args.step_wall_s,
         model=args.model,
         framework=args.framework,
         logits_factor=args.logits_factor,
@@ -190,7 +239,8 @@ def main() -> None:
     )
     print(
         f"{calibration.unmatched_s_per_layer_mtoken:.4f} s/Mtoken/layer, last-stage extra "
-        f"{calibration.last_stage_unmatched_s_per_layer_mtoken:.4f}, logits "
+        f"{calibration.last_stage_unmatched_s_per_layer_mtoken:.4f}, dispatch "
+        f"{calibration.dispatch_s_per_layer_mtoken:.4f}, logits "
         f"x{calibration.logits_factor:.3f} ({unnamed_seconds(args.first_trace):.4f}s / "
         f"{unnamed_seconds(args.last_trace):.4f}s over {args.tokens} tokens)"
     )

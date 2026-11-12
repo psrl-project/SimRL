@@ -471,35 +471,39 @@ from a table, so counting its kernels here would charge them twice. Set
 microbatch on every stage; the in-code `tensor_plumbing` proxy is dropped, because it priced the
 same population.
 
-The calibration has three measured coefficients, all from two traces of the same step (an
+The calibration has four measured coefficients, all from two traces of the same step (an
 ordinary stage and the last stage):
 
 - the unnamed population per **layer** per million tokens, so one file serves any pipeline depth
   (`layers / pp` on a stage);
 - the last stage's extra staging per layer per million tokens, which is the loss gather and its
   gradient scatter;
-- the loss head's measured time over its `gemm`-table time (`logits_factor`).
+- the loss head's measured time over its `gemm`-table time (`logits_factor`);
+- host dispatch idle per layer per million tokens, measured as the traced step's wall minus the
+  union of its kernel intervals. Kernel timestamps are GPU-side, so the profiler does not inflate
+  that difference; the trace's own span is not used because the profiler does perturb host
+  timing.
 
 | Model | Cells | Uncalibrated | Calibrated |
 |---|---|---|---|
-| Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **4.51%** (max 5.44%) |
-| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **1.87%** (max 3.91%) |
-| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **1.21%** (max 2.45%) |
+| Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **1.06%** (max 1.90%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **2.82%** (max 5.44%) |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **2.17%** (max 4.14%) |
 
 **An earlier version of this table read 0.74% for the 4B, and that number was two errors
 trading.** With a single per-token rate and no head correction, the staging term was over-priced
 by the layer-count mismatch while the loss head - which the rank-3 trace shows running at 1.50x
 its table - was under-priced. The two happened to cancel on the same cells. Normalizing the rate
-per layer and pricing the head from the trace gives the honest 4.51%, and that is what is pinned.
+per layer, pricing the head from the trace, and charging the measured dispatch idle gives the
+honest table above.
 
-The 9B is within the gate and the 4B PP=1 cells are inside 4%. The 4B PP=2 set keeps a uniform
-4.5% under-prediction that the PP=1 cells do not have: its implied bubble is 1.17x the schedule's
-(the 9B's is 1.00x), so it is a pipeline term at the smaller-step mesh rather than a work term.
-The trace names a candidate: on the busiest compute stream the gaps between kernels total 58 ms
-over 9456 launches for the 4B (56 ms over 9652 for the 9B), and nothing in the graph prices host
-dispatch idle. A trace records it with the profiler attached, which itself inflates per-launch
-overhead, so this is evidence for the size of the term rather than a calibrated coefficient; an
-untraced measurement (device busy against wall time) is the next step.
+The dispatch term is what closed the last gap. Before it, the 4B PP=2 set kept a uniform 4.5%
+under-prediction whose implied bubble was 1.17x the schedule's (the 9B's was 1.00x). The traced
+step's kernel intervals cover 5.609 s of its 5.762 s wall - 0.153 s of device idle - and the
+4B/9B rates per layer per million tokens agree (0.194 against 0.178), which is what a host
+launch-density property should do. The 9B's error grows slightly when the term is added
+(1.21% -> 2.17%, now over-predicting long cells by up to 2%), because its schedule bubble
+happened to sit close to the real idle already; the 4B PP=2 goes 4.51% -> 1.06%.
 
 ### The switches are priced, even where the scale is not
 
