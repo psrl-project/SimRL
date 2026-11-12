@@ -44,7 +44,7 @@ done
 srl-profile kernels fit-floor --config $CFG
 srl-profile kernels holdout   --config $CFG
 srl-profile kernels validate  --config $CFG \
-    --baseline outputs/profile/qwen3_8b/vllm_tp1/profiles/vllm.jsonl --min-samples 1
+    --baseline outputs/profile/qwen3_8b/vllm_tp1_sync/profiles/vllm.jsonl --min-samples 1
 ```
 
 `--family` accepts `all`, `attention`, `attention_training`, `collective`, `elementwise`,

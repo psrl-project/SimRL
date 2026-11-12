@@ -216,11 +216,16 @@ in the C++ engine, so a change to it must be mirrored there.
 ```bash
 srl-profile kernels validate \
     --config examples/profile/kernel/qwen3_8b_h20_tp1.yaml \
-    --baseline outputs/profile/qwen3_8b/vllm_tp1/profiles/vllm.jsonl \
+    --baseline outputs/profile/qwen3_8b/vllm_tp1_sync/profiles/vllm.jsonl \
     --model-path $MODEL_PATH \
     --surface pchip --min-samples 1 --gate 100 \
     --output /tmp/validate-pchip.json
 ```
+
+Use the **sync-scheduler** capture. The composed model sums per-op times and has no async-
+overlap term; against the deployment-mode `vllm_tp1` capture (collected with
+`--async-scheduling`) single-request prefill iterations are bimodal and the same model scores
+37.6% on prefill. See {doc}`/reference/validation`.
 
 Pass `--min-samples 1` to score prefill and mixed as well as decode. At the default of 20 a
 typically decode-dominated baseline has no bucket that deep for the other two phases, and the tool

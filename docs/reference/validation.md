@@ -108,11 +108,11 @@ bracketed points. Tolerance 0.01 percentage points.
 
 | Op | Backend | Points scored | MRE | Under the 5.0% gate |
 |---|---|---|---|---|
-| `gemm` | vllm | 64 | 3.91% | yes |
-| `context_attention` | vllm | 59 | 6.46% | no |
-| `generation_attention` | vllm | 72 | 11.55% | no |
-| `context_attention` | flashinfer | 59 | 10.08% | no |
-| `generation_attention` | flashinfer | 72 | 6.42% | no |
+| `gemm` | vllm | 106 | 4.03% | yes |
+| `context_attention` | vllm | 77 | 4.38% | yes |
+| `generation_attention` | vllm | 108 | 8.46% | no |
+| `context_attention` | flashinfer | 77 | 7.68% | no |
+| `generation_attention` | flashinfer | 108 | 4.64% | yes |
 
 The decode attention table is timed by CUDA graph replay because the serving engine replays a
 captured graph for decode batches. The surface over that table has real curvature to fit, which
@@ -122,15 +122,20 @@ small.
 ### Composed rollout against a vLLM baseline, TP=1
 
 Pinned in the same test. `pchip` surface, `--min-samples 1`, baseline
-`outputs/profile/qwen3_8b/vllm_tp1/profiles/vllm.jsonl`. Not fitted to this baseline.
+`outputs/profile/qwen3_8b/vllm_tp1_sync/profiles/vllm.jsonl`. Not fitted to this baseline.
 
 | Phase | Buckets | MRE |
 |---|---|---|
-| decode | 216 | 3.02% |
-| prefill | 29 | 3.84% |
-| mixed | 5 | 0.56% |
+| decode | 261 | 2.49% |
+| prefill | 28 | 3.55% |
+| mixed | 20 | 0.43% |
 
-The mixed phase rests on five buckets and is indicative only.
+The sync capture exists because the composed model sums per-op times and has no term for
+async scheduling overlap. The deployment-mode capture (`vllm_tp1`, collected 2026-11-09 with
+`--async-scheduling`) makes single-request prefill iterations bimodal, and the same model
+scores 13.1% decode, 37.6% prefill and 46.3% mixed against it; that gap is the missing
+async-cadence model, not a table error. The same grid and card type were used for both
+captures (`examples/profile/vllm/qwen3_8b_tp1_sync.yaml`).
 
 ### Prefill attention under prefix hits, TP=1
 

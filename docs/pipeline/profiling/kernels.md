@@ -277,13 +277,15 @@ harder claim: whether summing those kernels reproduces a real vLLM engine iterat
 ```bash
 srl-profile kernels validate \
     --config examples/profile/kernel/qwen3_8b_h20_tp1.yaml \
-    --baseline outputs/profile/qwen3_8b/vllm_tp1/profiles/vllm.jsonl \
+    --baseline outputs/profile/qwen3_8b/vllm_tp1_sync/profiles/vllm.jsonl \
     --model-path $MODEL_PATH \
     --surface pchip --min-samples 1 --gate 100 \
     --output /tmp/validate.json
 ```
 
-The baseline is a vLLM JSONL ({doc}`/pipeline/profiling/vllm`). Bucketing is what makes the comparison meaningful:
+The baseline is a vLLM JSONL ({doc}`/pipeline/profiling/vllm`). Use the sync-scheduler
+capture: the kernel sum has no async-overlap term, and a deployment-mode capture makes
+single-request prefill iterations bimodal. Bucketing is what makes the comparison meaningful:
 
 - Iterations are grouped by `(phase, request_count, mean context, token count)`.
 - The context and token keys are rounded to a **linear** multiple (`DEFAULT_CONTEXT_BUCKET =

@@ -91,7 +91,7 @@ clone has none of it. Typical gates:
 |---|---|
 | `outputs/profile/<model>/kernel_tp1/kernel` | `test_kernel_baseline_regression.py`, `test_kernel_op_coverage.py`, `test_rollout_composed.py` |
 | `outputs/profile/<model>/kernel_tp2/kernel` and the TP=2 baseline | `test_collective_baseline_regression.py`, `test_rollout_composed_tp2.py`, `test_training_composed_accuracy.py` |
-| `outputs/profile/<model>/vllm_tp1/profiles/vllm.jsonl` | `test_kernel_baseline_regression.py` |
+| `outputs/profile/<model>/vllm_tp1_sync/profiles/vllm.jsonl` | `test_kernel_baseline_regression.py` (sync capture; the composed model has no async-cadence term) |
 | A local HuggingFace checkpoint | `test_rollout_composed.py`, `test_hf_model.py`, `test_training_composed_accuracy.py` |
 | `srl._engine_cpp` | every `test_engine_cpp_*` and the C++ cases in `test_forecast_drain.py` |
 | CUDA available | `test_kernel_attention_vllm.py`, `test_kernel_timing.py`, and the CUDA-marked cases in `test_kernel_gemm.py` |

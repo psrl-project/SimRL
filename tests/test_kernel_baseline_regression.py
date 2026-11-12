@@ -27,18 +27,25 @@ Two numbers moved in opposite directions and both are expected:
 See `profiler/kernel/utils/timing.py` for the measurements and `cost/kernel/ops/base.py` for
 why the policy is per-op rather than per-family.
 
-## Suspended 2026-11-12: the tp1 baseline was re-captured under async scheduling
+## Re-pinned 2026-11-13 against a sync-scheduler capture
 
-The composed-accuracy test below is skipped. `outputs/profile/qwen3_8b/vllm_tp1` was
-re-collected on 2026-11-09 15:04 with `--async-scheduling --max-num-batched-tokens 65536`
-(the command is in `control/vllm/prefill/jobs_manifest.json`), after these pins were
-written. Single-request prefill iterations in that capture are bimodal, e.g. 8192 tokens
-reports 0.5806 s three times and 0.9476 s twice, and the model prices neither mode
-consistently: prefill scores 37.6% MRE while the largest buckets predict to 1.00. That is a
-serving-mode mismatch, not a table or refactor defect, and re-pinning 37% would hide it.
-The table-level holdout pins were re-pinned on the same date because the attention
-(2026-10-26) and gemm (2026-11-09) tables were re-measured; those values are healthy and
-unchanged in kind.
+`outputs/profile/qwen3_8b/vllm_tp1` was re-collected on 2026-11-09 15:04 with
+`--async-scheduling` after these pins were written, and single-request prefill iterations in
+that capture are bimodal (8192 tokens reports 0.58 s three times and 0.95 s twice). The
+composed model sums per-op times and has no term for async overlap, so against that capture
+it read 13.1% decode, 37.6% prefill and 46.3% mixed while its largest buckets still
+predicted to 1.00. Re-pinning those would have hidden a serving-mode mismatch.
+
+The fix is a second capture, `outputs/profile/qwen3_8b/vllm_tp1_sync`, collected
+2026-11-13 with `serve.async_scheduling: false` (config:
+`examples/profile/vllm/qwen3_8b_tp1_sync.yaml`, same grid, same GPU type). The deployment-
+mode capture stays where it is for the async-cadence work. Against the sync capture the
+composed model scores decode 2.49%, prefill 3.55%, mixed 0.43%, which is what this gate
+pins.
+
+The table-level holdout pins were also re-pinned on 2026-11-13: the attention grid was
+re-swept 2026-10-26 and gemm 2026-11-09, so every point count grew, and the denser surfaces
+fit better, not worse.
 """
 
 from __future__ import annotations
@@ -49,7 +56,9 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[1]
 _TABLES = _REPO / "outputs" / "profile" / "qwen3_8b" / "kernel_tp1" / "kernel"
-_BASELINE = _REPO / "outputs" / "profile" / "qwen3_8b" / "vllm_tp1" / "profiles" / "vllm.jsonl"
+_BASELINE = (
+    _REPO / "outputs" / "profile" / "qwen3_8b" / "vllm_tp1_sync" / "profiles" / "vllm.jsonl"
+)
 _CHECKPOINT = "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B"
 
 # These numbers are pinned to the measured parquet tables under `outputs/`, which is
@@ -81,18 +90,17 @@ _HOLDOUT = {
     ("generation_attention", "flashinfer"): (4.64, 108),
 }
 
-# phase -> (mre_percent, bucket_count). The last numbers from the pre-async-scheduling
-# capture; see the module docstring for why the composed test is suspended rather than
-# re-pinned.
+# phase -> (mre_percent, bucket_count), measured against the sync-scheduler capture.
 _VALIDATE_PCHIP = {
-    # 4.84 before decode attention was timed by graph replay.
-    "decode": (3.02, 216),
-    "prefill": (3.84, 29),
+    # 4.84 before decode attention was timed by graph replay; 3.02 on the older
+    # pre-async-scheduling capture.
+    "decode": (2.49, 261),
+    "prefill": (3.55, 28),
     # 0.48 before the context-phase shape was read from `sum_l2` rather than
-    # `n_tokens / request_count`. These five buckets are all near-uniform prompt
-    # batches, where the two agree to within a token, and the new form is what makes
-    # a resume sharing a step with a large decode batch price correctly.
-    "mixed": (0.56, 5),
+    # `n_tokens / request_count`. These buckets are all near-uniform prompt batches,
+    # where the two agree to within a token, and the new form is what makes a resume
+    # sharing a step with a large decode batch price correctly.
+    "mixed": (0.43, 20),
 }
 
 _FLOORS = {
@@ -113,12 +121,6 @@ def test_holdout_accuracy_has_not_moved():
         assert results[key].mre_percent == pytest.approx(mre, abs=0.01), f"{key} MRE moved"
 
 
-@pytest.mark.skip(
-    reason="The tp1 baseline was re-captured 2026-11-09 under async scheduling; its "
-    "single-request prefill iterations are bimodal and the composed model does not price "
-    "that serving mode. Re-enable after the capture and model are re-aligned. See the "
-    "module docstring."
-)
 def test_composed_model_accuracy_has_not_moved():
     from srl.cost.kernel.database import KernelDatabase
     from srl.cost.kernel.model_ops import ModelOps
