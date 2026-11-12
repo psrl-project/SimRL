@@ -30,17 +30,29 @@ class FrameworkCalibration:
     Args:
         framework (str): The framework build the trace describes, e.g. ``"megatron_bridge"``.
         model (str): The checkpoint or model family the trace ran, so a file cannot migrate.
-        unmatched_s_per_mtoken (float): Kernel seconds in the unnamed population per million
-            tokens of the traced step.
+        unmatched_s_per_layer_mtoken (float): Kernel seconds in the unnamed population per
+            layer of the traced stage per million tokens. Normalizing by layers is what lets
+            one file serve meshes with different pipeline depths: a stage holds
+            `layers / pp` of the model.
+        logits_factor (float): The measured loss-head time divided by the time the `gemm`
+            table prices for the same shapes. The head's gather/scatter and fp32 gradient
+            path are not kernels the table measured, so the table alone under-prices it;
+            1.0 leaves the table unmodified.
+        last_stage_unmatched_s_per_layer_mtoken (float): The extra unnamed time the last
+            pipeline stage carries beyond an ordinary stage, per layer per million tokens.
+            On the last stage the loss gather and its gradient scatter add staging that a
+            middle stage does not have.
         evidence (str): Where the number came from, e.g. the run directory and step.
 
     Raises:
-        ValueError: If a field is empty or the coefficient is not finite and non-negative.
+        ValueError: If a field is empty or a coefficient is not finite and non-negative.
     """
 
     framework: str
     model: str
-    unmatched_s_per_mtoken: float
+    unmatched_s_per_layer_mtoken: float
+    logits_factor: float = 1.0
+    last_stage_unmatched_s_per_layer_mtoken: float = 0.0
     evidence: str = ""
 
     def __post_init__(self) -> None:
@@ -48,17 +60,34 @@ class FrameworkCalibration:
             raise ValueError("A framework calibration must name its framework.")
         if not self.model:
             raise ValueError("A framework calibration must name the model it was traced on.")
-        value = self.unmatched_s_per_mtoken
+        value = self.unmatched_s_per_layer_mtoken
         if not math.isfinite(value) or value < 0.0:
             raise ValueError(
-                f"unmatched_s_per_mtoken must be finite and non-negative, got {value!r}."
+                f"unmatched_s_per_layer_mtoken must be finite and non-negative, got {value!r}."
             )
+        for name, value in (
+            ("logits_factor", self.logits_factor),
+            ("last_stage_unmatched_s_per_layer_mtoken", self.last_stage_unmatched_s_per_layer_mtoken),
+        ):
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative, got {value!r}.")
 
-    def unmatched_s(self, tokens: int) -> float:
-        """Return the unnamed population's seconds for a step that processes `tokens`."""
-        if tokens < 0:
-            raise ValueError(f"tokens must be non-negative, got {tokens!r}.")
-        return self.unmatched_s_per_mtoken * tokens / 1e6
+    def unmatched_s(self, tokens: int, layers: float) -> float:
+        """Return the unnamed population's seconds for `layers` processing `tokens`.
+
+        Args:
+            tokens (int): Tokens the stage processes in one microbatch.
+            layers (float): Transformer layers that stage holds, `num_layers / pp`.
+        """
+        if tokens < 0 or layers < 0:
+            raise ValueError(f"tokens and layers must be non-negative, got {tokens!r}, {layers!r}.")
+        return self.unmatched_s_per_layer_mtoken * layers * tokens / 1e6
+
+    def last_stage_unmatched_s(self, tokens: int, layers: float) -> float:
+        """Return the last stage's extra unnamed seconds for one microbatch."""
+        if tokens < 0 or layers < 0:
+            raise ValueError(f"tokens and layers must be non-negative, got {tokens!r}, {layers!r}.")
+        return self.last_stage_unmatched_s_per_layer_mtoken * layers * tokens / 1e6
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> FrameworkCalibration:
@@ -66,7 +95,11 @@ class FrameworkCalibration:
         return cls(
             framework=str(value["framework"]),
             model=str(value["model"]),
-            unmatched_s_per_mtoken=float(value["unmatched_s_per_mtoken"]),
+            unmatched_s_per_layer_mtoken=float(value["unmatched_s_per_layer_mtoken"]),
+            logits_factor=float(value.get("logits_factor", 1.0)),
+            last_stage_unmatched_s_per_layer_mtoken=float(
+                value.get("last_stage_unmatched_s_per_layer_mtoken", 0.0)
+            ),
             evidence=str(value.get("evidence", "")),
         )
 
@@ -83,6 +116,10 @@ class FrameworkCalibration:
         return {
             "framework": self.framework,
             "model": self.model,
-            "unmatched_s_per_mtoken": self.unmatched_s_per_mtoken,
+            "unmatched_s_per_layer_mtoken": self.unmatched_s_per_layer_mtoken,
+            "logits_factor": self.logits_factor,
+            "last_stage_unmatched_s_per_layer_mtoken": (
+                self.last_stage_unmatched_s_per_layer_mtoken
+            ),
             "evidence": self.evidence,
         }

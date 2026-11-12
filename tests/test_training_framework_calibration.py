@@ -89,17 +89,43 @@ def test_the_rate_divides_unnamed_seconds_by_tokens(tmp_path: Path):
     trace = _trace(tmp_path)
     # Only the copy (300 us) and the compiled region (700 us) are unnamed.
     assert unnamed_seconds(trace) == pytest.approx(1.0e-3)
-    calibration = build_calibration(trace, tokens=250_000, model="m", evidence="unit")
-    assert calibration.unmatched_s_per_mtoken == pytest.approx(1.0e-3 / 0.25)
-    assert calibration.unmatched_s(250_000) == pytest.approx(1.0e-3)
-    assert calibration.unmatched_s(500_000) == pytest.approx(2.0e-3)
+    calibration = build_calibration(
+        trace, trace, tokens=250_000, layers=5, model="m", evidence="unit"
+    )
+    assert calibration.unmatched_s_per_layer_mtoken == pytest.approx(1.0e-3 / (5 * 0.25))
+    assert calibration.unmatched_s(250_000, 5) == pytest.approx(1.0e-3)
+    assert calibration.unmatched_s(500_000, 5) == pytest.approx(2.0e-3)
+    # Normalizing by layers is what lets one rate serve a different pipeline depth.
+    assert calibration.unmatched_s(250_000, 10) == pytest.approx(2.0e-3)
+
+
+def test_the_last_stage_extra_is_measured_between_the_two_traces(tmp_path: Path):
+    first = _trace(tmp_path)
+    extra = tmp_path / "trace_last.json"
+    extra.write_text(
+        json.dumps({"traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "nvjet_tst_320x128_64x3", "dur": 2000.0},
+            {"ph": "X", "cat": "kernel", "name": "direct_copy_kernel_cuda", "dur": 300.0},
+            {"ph": "X", "cat": "kernel", "name": "## Call CompiledFxGraph abc", "dur": 700.0},
+            {"ph": "X", "cat": "kernel", "name": "CatArrayBatchedCopy", "dur": 500.0},
+        ]}),
+        encoding="utf-8",
+    )
+    calibration = build_calibration(
+        first, extra, tokens=250_000, layers=5, model="m", evidence="unit"
+    )
+    # The first trace carries 1.0 ms unnamed, the last 1.5 ms, over 5 layers and 0.25 Mtok.
+    assert calibration.unmatched_s_per_layer_mtoken == pytest.approx(1.0e-3 / (5 * 0.25))
+    assert calibration.last_stage_unmatched_s_per_layer_mtoken == pytest.approx(
+        0.5e-3 / (5 * 0.25)
+    )
 
 
 def test_a_calibration_round_trips_and_refuses_missing_files(tmp_path: Path):
     calibration = FrameworkCalibration(
         framework="megatron_bridge",
         model="m",
-        unmatched_s_per_mtoken=12.5,
+        unmatched_s_per_layer_mtoken=12.5,
         evidence="unit",
     )
     path = tmp_path / "calibration.json"
@@ -112,10 +138,12 @@ def test_a_calibration_round_trips_and_refuses_missing_files(tmp_path: Path):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"framework": "", "model": "m", "unmatched_s_per_mtoken": 1.0},
-        {"framework": "f", "model": "", "unmatched_s_per_mtoken": 1.0},
-        {"framework": "f", "model": "m", "unmatched_s_per_mtoken": -1.0},
-        {"framework": "f", "model": "m", "unmatched_s_per_mtoken": float("nan")},
+        {"framework": "", "model": "m", "unmatched_s_per_layer_mtoken": 1.0},
+        {"framework": "f", "model": "", "unmatched_s_per_layer_mtoken": 1.0},
+        {"framework": "f", "model": "m", "unmatched_s_per_layer_mtoken": -1.0},
+        {"framework": "f", "model": "m", "unmatched_s_per_layer_mtoken": float("nan")},
+        {"framework": "f", "model": "m", "unmatched_s_per_layer_mtoken": 1.0, "logits_factor": -1.0},
+        {"framework": "f", "model": "m", "unmatched_s_per_layer_mtoken": 1.0, "logits_factor": float("nan")},
     ],
 )
 def test_a_calibration_refuses_incomplete_documents(kwargs):
@@ -135,14 +163,17 @@ def _builder(calibration: FrameworkCalibration | None) -> MegatronGraphBuilder:
 
 def test_the_calibrated_builder_spends_the_rate_and_drops_the_plumbing_proxy():
     calibration = FrameworkCalibration(
-        framework="megatron_bridge", model="m", unmatched_s_per_mtoken=10.0
+        framework="megatron_bridge", model="m", unmatched_s_per_layer_mtoken=10.0
     )
     calibrated = _builder(calibration).build_microbatches(
         (SequenceStats.from_lengths((2048,)),), _parallelism()
     )
     unmatched = [node for node in calibrated.nodes if node.attribution == "unmatched"]
-    assert len(unmatched) == 1
-    assert unmatched[0].duration_s == pytest.approx(10.0 * 2048 / 1e6)
+    # One node per microbatch, plus the last-stage node (zero here: the two traces were the
+    # same file, so the last stage carries no extra).
+    assert sum(node.duration_s or 0.0 for node in unmatched) == pytest.approx(
+        10.0 * 4 * 2048 / 1e6
+    )
     plumbing = [
         node
         for node in calibrated.nodes
@@ -160,6 +191,21 @@ def test_the_calibrated_builder_spends_the_rate_and_drops_the_plumbing_proxy():
     ]
 
 
+def test_the_logits_factor_scales_the_loss_head_nodes():
+    """The head's gather/scatter and fp32 gradient path are not GEMMs the table measured."""
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge", model="m", unmatched_s_per_layer_mtoken=0.0, logits_factor=2.0
+    )
+    microbatches = (SequenceStats.from_lengths((2048,)),)
+    parallelism = _parallelism()
+    calibrated = _builder(calibration).build_microbatches(microbatches, parallelism)
+    logits = [node for node in calibrated.nodes if node.attribution == "logits"]
+    assert logits and {node.scale for node in logits} == {2.0}
+    plain = _builder(None).build_microbatches(microbatches, parallelism)
+    plain_logits = [node for node in plain.nodes if node.attribution == "logits"]
+    assert plain_logits and {node.scale for node in plain_logits} == {1.0}
+
+
 def _parallelism():
     from srl.cost.training.base import TrainingParallelism
 
@@ -170,7 +216,7 @@ def test_the_decomposition_grows_an_unmatched_term_only_when_calibrated():
     from srl.cost.training.megatron.composed import ComposedTraining
 
     calibration = FrameworkCalibration(
-        framework="megatron_bridge", model="m", unmatched_s_per_mtoken=10.0
+        framework="megatron_bridge", model="m", unmatched_s_per_layer_mtoken=10.0
     )
     microbatches = (SequenceStats.from_lengths((2048,)),)
     parallelism = _parallelism()
@@ -181,7 +227,7 @@ def test_the_decomposition_grows_an_unmatched_term_only_when_calibrated():
     )
     assert "unmatched" not in plain.decompose_microbatches(microbatches, parallelism)
     terms = calibrated.decompose_microbatches(microbatches, parallelism)
-    assert terms["unmatched"] == pytest.approx(10.0 * 2048 / 1e6)
+    assert terms["unmatched"] == pytest.approx(10.0 * 4 * 2048 / 1e6)
     assert sum(terms.values()) == pytest.approx(
         calibrated.predict_microbatches(microbatches, parallelism)
     )

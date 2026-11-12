@@ -471,17 +471,30 @@ from a table, so counting its kernels here would charge them twice. Set
 microbatch on every stage; the in-code `tensor_plumbing` proxy is dropped, because it priced the
 same population.
 
+The calibration has three measured coefficients, all from two traces of the same step (an
+ordinary stage and the last stage):
+
+- the unnamed population per **layer** per million tokens, so one file serves any pipeline depth
+  (`layers / pp` on a stage);
+- the last stage's extra staging per layer per million tokens, which is the loss gather and its
+  gradient scatter;
+- the loss head's measured time over its `gemm`-table time (`logits_factor`).
+
 | Model | Cells | Uncalibrated | Calibrated |
 |---|---|---|---|
-| Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **0.74%** (max 1.59%) |
-| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **4.28%** |
-| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **3.76%** |
+| Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **4.51%** (max 5.44%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **1.87%** (max 3.91%) |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **1.21%** (max 2.45%) |
 
-The 4B calibration was taken from one PP=1 cell at 8192 tokens and applied to six PP=2 cells at
-4096-49152 tokens, so the fit is to a kernel population, not to the scored cells. The remaining
-PP=1 error is concentrated in the short cells (-7.0% at 4096 tokens, against -1.7% at 32768):
-the rate is per token, and the staging population also has a per-launch floor that a two-term
-calibration would capture.
+**An earlier version of this table read 0.74% for the 4B, and that number was two errors
+trading.** With a single per-token rate and no head correction, the staging term was over-priced
+by the layer-count mismatch while the loss head - which the rank-3 trace shows running at 1.50x
+its table - was under-priced. The two happened to cancel on the same cells. Normalizing the rate
+per layer and pricing the head from the trace gives the honest 4.51%, and that is what is pinned.
+
+The 9B is within the gate and the 4B PP=1 cells are inside 4%; the 4B PP=2 set keeps a uniform
+4.5% under-prediction that the PP=1 cells do not have, so it is a pipeline term rather than a
+work term: about 10% of the schedule's bubble is unaccounted for at that mesh.
 
 ### The switches are priced, even where the scale is not
 

@@ -7,9 +7,11 @@ reads tables and profile JSONL under `outputs/`, which is gitignored, and skips 
 them.
 
 The figures pinned here are the calibrated model's: each case loads the framework calibration
-measured from a step trace of the same checkpoint (`outputs/calibration/`), which prices the
-staging population no kernel table names. Without it the same cells read 11.02% (4B) and 4.14%
-(9B); BOTH numbers matter, so the uncalibrated 4B is asserted too. The 4B figure also moved once
+measured from two step traces of the same checkpoint (`outputs/calibration/`): an ordinary stage's
+unnamed kernels, the last stage's extra staging, and the loss head over its table time. Without it
+the same cells read 11.02% (4B) and 4.14% (9B); BOTH numbers matter, so the uncalibrated 4B is
+asserted too. The 4B PP=2 case is the one that exposed an earlier cancellation: a single
+per-token rate plus the un-corrected logits head happened to trade errors and read 0.74%. The 4B figure also moved once
 for a hardware reason: the first campaign's mesh included a card that measures up to 21% slower
 at 16k tokens and read 17.10% before the idle-card re-run.
 """
@@ -32,9 +34,18 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
         "records_expected": 6,
         "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
-        "mre": 0.74,
+        "mre": 4.51,
         "uncalibrated_mre": 11.02,
-        "spread_pp": 2.0,
+        "spread_pp": 2.5,
+    },
+    "qwen3_5_4b_pp1": {
+        "tables": _REPO / "outputs/profile/qwen35_4b/kernel_tp2/kernel",
+        "records": _REPO / "outputs/profile/qwen35_4b/megatron_tp2_pp1_bshd/profiles/megatron_bridge.jsonl",
+        "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
+        "records_expected": 4,
+        "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
+        "mre": 1.87,
+        "spread_pp": 4.0,
     },
     "qwen3_5_9b": {
         "tables": _REPO / "outputs/profile/qwen35_9b/kernel_tp2/kernel",
@@ -42,8 +53,8 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-9B",
         "records_expected": 6,
         "calibration": _REPO / "outputs/calibration/qwen35_9b_megatron_bridge.json",
-        "mre": 3.76,
-        "spread_pp": 4.5,
+        "mre": 1.21,
+        "spread_pp": 3.0,
     },
 }
 

@@ -58,37 +58,99 @@ def unnamed_seconds(trace_path: str | Path) -> float:
     return total
 
 
+def logits_factor_from_traces(
+    first_stage_trace: str | Path,
+    last_stage_trace: str | Path,
+    *,
+    table_logits_s: float,
+) -> float:
+    """Return the measured loss head's time over the time the `gemm` table prices.
+
+    The two traces must be the same step on the first and last pipeline stages. The
+    difference between their GEMM totals is the loss head's own GEMM work, because every
+    other GEMM is identical on both stages.
+
+    Args:
+        first_stage_trace (str | Path): Trace of the same step on rank 0.
+        last_stage_trace (str | Path): Trace of the same step on the last rank.
+        table_logits_s (float): What the `gemm` table prices for the head's forward and
+            wgrad shapes, over the step.
+
+    Returns:
+        float: The measured ratio; 1.0 when the table is right.
+
+    Raises:
+        ValueError: If `table_logits_s` is not positive.
+    """
+    if table_logits_s <= 0.0:
+        raise ValueError(f"table_logits_s must be positive, got {table_logits_s!r}.")
+    return (gemm_seconds(last_stage_trace) - gemm_seconds(first_stage_trace)) / table_logits_s
+
+
+def gemm_seconds(trace_path: str | Path) -> float:
+    """Sum the device time of `gemm`-categorized kernels in one chrome trace."""
+    trace = json.loads(Path(trace_path).read_text(encoding="utf-8"))
+    total = 0.0
+    for event in trace.get("traceEvents", []):
+        if event.get("ph") != "X" or event.get("cat") != "kernel":
+            continue
+        if categorize_kernel(str(event.get("name", ""))) == "gemm":
+            total += float(event.get("dur", 0.0)) / 1e6
+    return total
+
+
 def build_calibration(
-    trace_path: str | Path,
+    first_stage_trace: str | Path,
+    last_stage_trace: str | Path,
     *,
     tokens: int,
+    layers: int,
     model: str,
+    logits_factor: float = 1.0,
     framework: str = "megatron_bridge",
     evidence: str = "",
 ) -> FrameworkCalibration:
-    """Turn one trace into a calibration document.
+    """Turn two traces of the same step into a calibration document.
+
+    The first trace supplies the ordinary stage's unnamed population; the difference to the
+    last stage is what the loss gather and its gradient scatter add there, and the caller
+    supplies the logits factor measured from the two stages' GEMM totals.
 
     Args:
-        trace_path (str | Path): A `trace_step*.json` exported by the profiler.
-        tokens (int): Tokens the traced step processed on the traced rank, which is the
-            denominator the per-million-token rate is taken over.
+        first_stage_trace (str | Path): Trace of the step on rank 0.
+        last_stage_trace (str | Path): Trace of the same step on the last rank.
+        tokens (int): Tokens the step processed on each rank.
+        layers (int): Transformer layers one rank holds, `num_layers / pp`.
         model (str): Checkpoint or family name, recorded so the file cannot migrate silently.
-        framework (str): Framework build the trace describes.
+        logits_factor (float): Measured loss head over its table time; see
+            `logits_factor_from_traces`.
+        framework (str): Framework build the traces describe.
         evidence (str): Human-readable provenance.
 
     Returns:
-        FrameworkCalibration: The measured rate.
+        FrameworkCalibration: The measured coefficients.
 
     Raises:
-        ValueError: If `tokens` is not positive.
+        ValueError: If `tokens` or `layers` is not positive, or the last stage carries less
+            unnamed time than the first, which would mean the two traces are not one step.
     """
-    if tokens <= 0:
-        raise ValueError(f"tokens must be positive, got {tokens!r}.")
-    seconds = unnamed_seconds(trace_path)
+    if tokens <= 0 or layers <= 0:
+        raise ValueError(f"tokens and layers must be positive, got {tokens!r}, {layers!r}.")
+    first = unnamed_seconds(first_stage_trace)
+    last = unnamed_seconds(last_stage_trace)
+    extra = last - first
+    if extra < 0.0:
+        raise ValueError(
+            f"The last stage carries {last:.4f}s of unnamed kernels against the first "
+            f"stage's {first:.4f}s; these traces are not the same step."
+        )
+    denominator = layers * tokens / 1e6
     return FrameworkCalibration(
         framework=framework,
         model=model,
-        unmatched_s_per_mtoken=seconds / (tokens / 1e6),
+        unmatched_s_per_layer_mtoken=first / denominator,
+        logits_factor=logits_factor,
+        last_stage_unmatched_s_per_layer_mtoken=extra / denominator,
         evidence=evidence,
     )
 
@@ -96,26 +158,41 @@ def build_calibration(
 def main() -> None:
     """Write one calibration document from one trace."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--trace", required=True, help="Path to a trace_step*.json.")
+    parser.add_argument("--first-trace", required=True, help="Rank 0's trace_step*.json.")
+    parser.add_argument("--last-trace", required=True, help="Last rank's trace_step*.json.")
     parser.add_argument("--tokens", required=True, type=int, help="Tokens in the traced step.")
+    parser.add_argument(
+        "--layers", required=True, type=int, help="Transformer layers on the traced rank."
+    )
     parser.add_argument("--model", required=True, help="Checkpoint or model family name.")
+    parser.add_argument(
+        "--logits-factor",
+        type=float,
+        default=1.0,
+        help="Measured loss head over its table time; see logits_factor_from_traces.",
+    )
     parser.add_argument("--framework", default="megatron_bridge")
     parser.add_argument("--evidence", default="")
     parser.add_argument("--out", required=True, help="Destination JSON path.")
     args = parser.parse_args()
     calibration = build_calibration(
-        args.trace,
+        args.first_trace,
+        args.last_trace,
         tokens=args.tokens,
+        layers=args.layers,
         model=args.model,
         framework=args.framework,
+        logits_factor=args.logits_factor,
         evidence=args.evidence,
     )
     Path(args.out).write_text(
         json.dumps(calibration.to_dict(), indent=2) + "\n", encoding="utf-8"
     )
     print(
-        f"{calibration.unmatched_s_per_mtoken:.4f} s/Mtoken from {args.trace} "
-        f"({unnamed_seconds(args.trace):.4f} s over {args.tokens} tokens)"
+        f"{calibration.unmatched_s_per_layer_mtoken:.4f} s/Mtoken/layer, last-stage extra "
+        f"{calibration.last_stage_unmatched_s_per_layer_mtoken:.4f}, logits "
+        f"x{calibration.logits_factor:.3f} ({unnamed_seconds(args.first_trace):.4f}s / "
+        f"{unnamed_seconds(args.last_trace):.4f}s over {args.tokens} tokens)"
     )
 
 

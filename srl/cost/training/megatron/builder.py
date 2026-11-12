@@ -165,15 +165,31 @@ class MegatronGraphBuilder:
                     if op_kind == "fwd" and self.ops.calibration is not None:
                         # Kernels no family names, at the traced rate. One node per
                         # microbatch on every stage: the calibration is a per-rank rate.
+                        layers = self.ops.num_layers / pp
                         group.append(
                             KernelNode(
                                 name=f"{prefix}_unmatched_{index}",
                                 stream=Stream("compute", stage),
                                 phase=Phase.FORWARD,
-                                duration_s=self.ops.unmatched_s(token_count),
+                                duration_s=self.ops.unmatched_s(token_count, layers),
                                 family="unmatched",
                             )
                         )
+                        index += 1
+                        if stage == pp - 1:
+                            # The loss gather and its gradient scatter stage tensors a
+                            # middle stage does not have.
+                            group.append(
+                                KernelNode(
+                                    name=f"{prefix}_unmatched_last_{index}",
+                                    stream=Stream("compute", stage),
+                                    phase=Phase.FORWARD,
+                                    duration_s=self.ops.last_stage_unmatched_s(
+                                        token_count, layers
+                                    ),
+                                    family="unmatched",
+                                )
+                            )
                     groups[(stage, op_kind, op_microbatch)] = group
                     if op_kind == "fwd":
                         last_forward[(stage, op_microbatch)] = group[-1].name
@@ -277,7 +293,9 @@ class MegatronGraphBuilder:
                 ("tp_collective", self.ops.backward_tp_comm_queries(token_count), stage_share),
             ]
             if on_last_stage:
-                entries.append(("logits", self.ops.logits_queries(token_count)[1:], 1.0))
+                entries.append(
+                    ("logits", self.ops.logits_queries(token_count)[1:], self.ops.logits_scale())
+                )
             return tuple(entries)
 
         entries = [
@@ -293,7 +311,9 @@ class MegatronGraphBuilder:
             # is charged with the backward.
             entries.append(("elementwise", self.ops.plumbing_queries(token_count), stage_share))
             if on_last_stage:
-                entries.append(("logits", self.ops.logits_queries(token_count)[:1], 1.0))
+                entries.append(
+                    ("logits", self.ops.logits_queries(token_count)[:1], self.ops.logits_scale())
+                )
         return tuple(entries)
 
     def _attention(

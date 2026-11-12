@@ -233,17 +233,18 @@ within the gate:
 
 | Cells | Model / mesh | MRE | Signed | Range |
 |---|---|---|---|---|
-| 6 | Qwen3.5-4B, tp2/pp2, bshd | **0.74%** | -0.46% | -1.6% to +0.9%, with the framework calibration |
-| 6 | Qwen3.5-4B, same cells without it | 11.02% | -11.02% | -10.1% to -11.6%, flat in tokens |
-| 6 | Qwen3.5-9B, tp2/pp2, bshd | **3.76%** | -3.76% | -1.5% to -5.4%, with the framework calibration |
+| 6 | Qwen3.5-4B, tp2/pp2, bshd | **4.51%** | -4.51% | -3.7% to -5.4%, with the framework calibration |
+| 4 | Qwen3.5-4B, tp2/pp1, bshd | **1.87%** | -1.03% | -3.9% to +1.7%, with it |
+| 6 | Qwen3.5-4B, same pp2 cells without it | 11.02% | -11.02% | -10.1% to -11.6%, flat in tokens |
+| 6 | Qwen3.5-9B, tp2/pp2, bshd | **1.21%** | +0.07% | -2.5% to +2.3%, with it |
 
 Without the calibration the 4B residual is uniform across an 8x token range, so it is not a
 shape term; its GEMM and attention terms match a trace on verified-idle cards (2.514 against
 2.500 s, 0.535 against 0.541 s). A trace of the same step prices the population no table names
-(staging copies, fp32 gradient accumulation, compiled regions): at 13.05 s per million tokens for
-the 4B it removes almost all of the residual on every cell, and the 9B's own rate removes part of
-its smaller one. The calibration was taken on a PP=1 8192-token cell and scored on PP=2 cells at
-4096-49152 tokens, so it is not fitted to the scored shapes. An earlier run of the same cells read
+(staging copies, fp32 gradient accumulation, compiled regions), and a second trace of the last
+stage measures the loss head over its table time and the extra staging the head adds there. An
+earlier single-rate version read 0.74% on the 4B because the rate and the un-corrected head
+traded errors; the structural version reads 4.51%, which is the honest figure. An earlier run of the same cells read
 17.10% because its mesh included GPU5, a card that measures up to 21% slower at 16k tokens; the
 re-run on verified-idle cards is the figure above. See
 {doc}`/pipeline/cost-models/training-megatron`.

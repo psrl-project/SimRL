@@ -305,7 +305,18 @@ class MegatronTrainingOps:
         """Return the framework calibration, or None when the tables are the only source."""
         return self._calibration
 
-    def unmatched_s(self, token_count: int) -> float:
+    def logits_scale(self) -> float:
+        """Return the measured loss-head time over its `gemm`-table time.
+
+        One without a calibration: the table's shapes are the only evidence. The head's
+        gather/scatter and fp32 gradient path are not GEMMs the table measured, so a trace
+        of the last pipeline stage is where a factor above one comes from.
+        """
+        if self._calibration is None:
+            return 1.0
+        return self._calibration.logits_factor
+
+    def unmatched_s(self, token_count: int, layers: float) -> float:
         """Return the measured time of kernels no op family names, for one microbatch.
 
         Zero without a calibration: the uncalibrated model prices the staging population
@@ -314,13 +325,23 @@ class MegatronTrainingOps:
 
         Args:
             token_count (int): Tokens in the microbatch.
+            layers (float): Transformer layers this stage holds, `num_layers / pp`.
 
         Returns:
             float: Seconds.
         """
         if self._calibration is None:
             return 0.0
-        return self._calibration.unmatched_s(token_count)
+        return self._calibration.unmatched_s(token_count, layers)
+
+    def last_stage_unmatched_s(self, token_count: int, layers: float) -> float:
+        """Return the extra unnamed seconds the last pipeline stage carries.
+
+        The loss gather and its gradient scatter stage tensors a middle stage does not.
+        """
+        if self._calibration is None:
+            return 0.0
+        return self._calibration.last_stage_unmatched_s(token_count, layers)
 
     def forward_gemm_queries(
         self, token_count: int
