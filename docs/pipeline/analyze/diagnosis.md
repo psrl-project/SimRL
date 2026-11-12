@@ -12,7 +12,10 @@ streams, whose fields {doc}`/reference/schemas` owns. The `request` stream suppl
 set, each request's admission and completion times, and its totals. The per-resident
 `instance_detail/<id>` streams supply the time spent on an instance, as `engine_wait`, `prefill`,
 `reprefill` and `decode` phases. Time on no instance between admission and completion is filled
-in as `router_queue`, except where it overlaps a weight-load window, which is `weight_load`. The
+in as `router_queue`, except where it overlaps a weight-load window, which is `weight_load`. A
+request that parks between agent turns is cut into turns at its `park` and `resume` rows. The
+parked time is `tool_wait`, or `tool_wait` then `hang` when a session scheduler withheld the
+session after its tool returned, which its `hold` row marks. The
 `train` stream supplies those windows, the last `dt - train_time - sync_time - recompute_time`
 seconds before each record's `end`. It raises `ValueError` when no `instance_detail/*` stream
 exists on disk, so a run started without `log_instance_detail=true` raises, and so does one that
@@ -25,7 +28,8 @@ bound it, the last member of its batch to complete. A `StepWait` carries `wait_c
 `"unexplained"` when the idle time has some other cause. The companion function
 `decompose(line, pricer, tp_by_instance)` does the same kind of split for one request's own
 lifetime instead of one step's wait, into solo work, interference, queueing, re-prefill and
-weight-load seconds.
+weight-load seconds, plus the tool wait, the hang and the recompute of an evicted context for a
+request that parks.
 
 **`staleness_breakdown(store)`** reduces the whole run's `request` stream to one run's worth of
 throughput: generated tokens by `staleness_true` for consumed trajectories, generated tokens by

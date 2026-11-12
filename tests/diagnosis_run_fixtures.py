@@ -23,18 +23,29 @@ LONG = 3000
 SHORT = 120
 
 
-def run_mixed_verl(tmp_path: Path, n_instances: int = 1, instance_detail: bool = True):
-    """One long group among shorts, publishes that abort, KV that preempts. Returns `(sim, trace_dir)`."""
+def run_mixed_verl(
+    tmp_path: Path,
+    n_instances: int = 1,
+    instance_detail: bool = True,
+    batch_size: int = 2,
+    uneven_siblings: bool = False,
+):
+    """One long group among shorts, publishes that abort, KV that preempts. Returns `(sim, trace_dir)`.
+
+    `uneven_siblings` gives the two responses of every short group different lengths, the longer one
+    first, so a group's members finish at different times and the last one recorded is not the last to
+    finish. `batch_size` is the number of groups a training step consumes.
+    """
     groups = [
         RequestGroup(
             group_id=group_id,
             prompt_len=64,
-            output_lens=(LONG, LONG) if group_id == 3 else (SHORT, SHORT),
+            output_lens=(LONG, LONG) if group_id == 3 else ((3 * SHORT, SHORT) if uneven_siblings else (SHORT, SHORT)),
         )
-        for group_id in range(12)
+        for group_id in range(12 if batch_size <= 2 else 4 * batch_size)
     ]
     cfg = SimConfig(
-        batch_size=2,
+        batch_size=batch_size,
         group_size=2,
         staleness_horizon=1,
         n_versions=3,

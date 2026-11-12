@@ -30,6 +30,19 @@ def _observed_span(steps_: list[StepWait]) -> float:
     return max((step.end for step in steps_), default=0.0)
 
 
+def _start(clock: float, line: RequestTimeline) -> float:
+    """
+    Return when a request starts in the rebuilt chain.
+
+    A request cannot start before the publish that stamped it, which in this chain is the previous step's
+    end, `clock`. A request the run admitted before that, because the policy admits ahead of the publish
+    that will train on it, started at its own `admit_time` in the run too. Starting it at `clock` instead
+    would charge its whole solo lifetime again after the time it had already spent, which for a trajectory
+    that lives through several steps makes the bound longer than the run.
+    """
+    return min(clock, line.admit_time)
+
+
 def solo_lifetime(
     line: RequestTimeline,
     pricer: SoloPricer,
@@ -46,10 +59,12 @@ def solo_lifetime(
         charge_reprefill (bool): Whether the request still pays its observed re-prefill.
 
     Returns:
-        float: Seconds from admission to completion with no contention.
+        float: Seconds from admission to completion with no contention. A request's own tool waits
+            stay in it, since a solo run waits for its tools too. A scheduler's hang and the
+            recompute of an evicted context do not.
     """
     parts = decompose(line, pricer, tp_by_instance)
-    solo = parts.solo_seconds + parts.weight_load_seconds
+    solo = parts.solo_seconds + parts.weight_load_seconds + parts.tool_wait_seconds
     if charge_reprefill:
         solo += parts.reprefill_seconds
     return solo
@@ -88,10 +103,8 @@ def span_solo_all(
     for step in steps_:
         members = [line for gid in step.group_ids for line in by_group.get(gid, ())]
         if members:
-            # A request cannot start before the publish that stamped it, which
-            # in this chain is the previous step's end.
             ready = max(
-                clock + solo_lifetime(line, pricer, tp_by_instance, charge_reprefill)
+                _start(clock, line) + solo_lifetime(line, pricer, tp_by_instance, charge_reprefill)
                 for line in members
             )
         else:
@@ -147,7 +160,7 @@ def span_tail_only(
             finishes = []
             for line in members:
                 if line.rid == step.binding_rid:
-                    finishes.append(clock + solo_lifetime(line, pricer, tp_by_instance, True))
+                    finishes.append(_start(clock, line) + solo_lifetime(line, pricer, tp_by_instance, True))
                 else:
                     finishes.append(line.complete_time)
             ready = max(finishes)

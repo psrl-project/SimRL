@@ -846,17 +846,30 @@ class Simulator:
         traj = self.inv.trajectories.get(req.rid)
         if traj is None or not traj.has_next_turn:
             return False
-        traj.begin_tool_call(self.t)
-        self.agent_proxy.accept(traj)
+        # The call starts when the turn actually ended, not when this loop got
+        # around to collecting it. The two differ by the distance between the
+        # instance's own clock and the global one, and charging that distance to
+        # the tool would stretch every replayed `tool_latency` by up to a step.
+        completed_at = req.complete_time if req.complete_time is not None else self.t
         if self.cfg.log_agent_turns:
-            self.telemetry.write_request("park", self.t, req)
+            # Written before `begin_tool_call`, which clears `complete_time`:
+            # this row is the record of the turn that just ended.
+            self.telemetry.write_request("park", completed_at, req)
+        traj.begin_tool_call(completed_at)
+        self.agent_proxy.accept(traj)
         return True
 
-    def _resume_from_tool_call(self) -> None:
+    def _resume_from_tool_call(self, t_event: float) -> None:
         """Fold the tool call `AgentProxy` just committed into its trajectory's
         request and send it back to the router.
 
-        No argument: `AgentProxy.commit` already knows which pending call it
+        `t_event` is the call's own fire time, and is what the resume telemetry
+        records: the request becomes dispatchable then, even though the router
+        only sees it once the fleet is aligned to this event (`self.t`, which can
+        be later because an instance may have run its next step past this
+        instant). Stamping the row with `self.t` instead would fold that
+        alignment delay into the replayed tool wait; the delay is real, but it is
+        queueing, and the next turn's `dispatch_time` is where it shows up.
         last speculated on -- `_run_engine` only calls this right after
         confirming that component's queued event is the one that fired.
         `prompt_len` stays frozen (see `Trajectory.begin_tool_call`'s
@@ -872,9 +885,14 @@ class Simulator:
         """
         resumed = self.agent_proxy.commit()
         if resumed is None:
+            if self.cfg.log_agent_turns:
+                # The tool has returned and the scheduler is withholding the session. The row marks where
+                # the tool wait ends and the hang begins, which no other row records, since the matching
+                # resume is stamped when a tick continues it.
+                self.telemetry.write_request("hold", t_event, self.agent_proxy.held_request)
             return
         if self.cfg.log_agent_turns:
-            self.telemetry.write_request("resume", self.t, resumed)
+            self.telemetry.write_request("resume", t_event, resumed)
         self.router.enqueue([resumed], self.t)
 
     def _generate_status_session_infos(self) -> list[SessionInfo]:
@@ -908,7 +926,7 @@ class Simulator:
                 )
         return infos
 
-    def _session_tick(self) -> None:
+    def _session_tick(self, t_event: float) -> None:
         """Ask `agent_proxy.scheduler` which sessions to hang and continue,
         and apply the answer.
 
@@ -916,6 +934,11 @@ class Simulator:
         has already been rolled back and realigned to this instant
         (`_rollback_rollout_fleet_and_align`), the same precondition `_resume_from_tool_call`
         relies on for its own `router.enqueue`.
+
+        `t_event` is the tick's own due time, and is what the resume telemetry
+        records, for the reason `_resume_from_tool_call` gives: `self.t` can be
+        later, because an instance may have run its next step past this instant,
+        and that delay is queueing, not the scheduler's decision.
         """
         instances, sessions = self._session_snapshot()
         to_hang, to_continue = self.agent_proxy.scheduler.decide(instances, sessions)
@@ -927,7 +950,7 @@ class Simulator:
         if resumed:
             if self.cfg.log_agent_turns:
                 for req in resumed:
-                    self.telemetry.write_request("resume", self.t, req)
+                    self.telemetry.write_request("resume", t_event, req)
             self.router.enqueue(resumed, self.t)
         self.agent_proxy.arm_tick(self.t + self._session_tick_interval_s)
 
@@ -1404,9 +1427,9 @@ class Simulator:
                 self._rollback_rollout_fleet_and_align(queue, t_event)
                 self.telemetry.sync_all(self.instances)
                 if current.kind is AgentEventKind.SESSION_TICK:
-                    self._session_tick()
+                    self._session_tick(t_event)
                 else:
-                    self._resume_from_tool_call()
+                    self._resume_from_tool_call(t_event)
                 # Dispatch, but do not stage. Neither event is an admission
                 # trigger: a tool call hands back work that was admitted long
                 # ago, and a tick only continues sessions already admitted, so

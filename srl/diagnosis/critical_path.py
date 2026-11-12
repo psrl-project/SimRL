@@ -43,7 +43,13 @@ class StepWait:
 
 @dataclass(frozen=True)
 class Decomposition:
-    """Where one request's wall-clock lifetime went."""
+    """Where one request's wall-clock lifetime went.
+
+    The components sum to `observed_seconds`. `tool_wait_seconds` is time the request spent parked while
+    its tool ran, which a solo run pays too. `hang_seconds` and `recompute_seconds` are the two things a
+    solo run would not pay: a scheduler holding the session back after its tool returned, and a resumed
+    turn computing context that an instance had evicted while the session waited.
+    """
 
     rid: int
     solo_seconds: float
@@ -52,21 +58,26 @@ class Decomposition:
     reprefill_seconds: float
     weight_load_seconds: float
     observed_seconds: float
+    tool_wait_seconds: float = 0.0
+    hang_seconds: float = 0.0
+    recompute_seconds: float = 0.0
 
     def shares(self) -> dict[str, float]:
         """Return each component as a fraction of the observed lifetime."""
         total = self.observed_seconds
-        if total <= 0.0:
-            return dict.fromkeys(
-                ("solo", "interference", "queue", "reprefill", "weight_load"), 0.0
-            )
-        return {
-            "solo": self.solo_seconds / total,
-            "interference": self.interference_seconds / total,
-            "queue": self.queue_seconds / total,
-            "reprefill": self.reprefill_seconds / total,
-            "weight_load": self.weight_load_seconds / total,
+        parts = {
+            "solo": self.solo_seconds,
+            "interference": self.interference_seconds,
+            "queue": self.queue_seconds,
+            "reprefill": self.reprefill_seconds,
+            "weight_load": self.weight_load_seconds,
+            "tool_wait": self.tool_wait_seconds,
+            "hang": self.hang_seconds,
+            "recompute": self.recompute_seconds,
         }
+        if total <= 0.0:
+            return dict.fromkeys(parts, 0.0)
+        return {name: seconds / total for name, seconds in parts.items()}
 
 
 def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
@@ -133,12 +144,20 @@ def decompose(
     tp_by_instance: dict[int, int],
 ) -> Decomposition:
     """
-    Split one request's lifetime into solo work and the four things added to it.
+    Split one request's lifetime into solo work and the things added to it.
 
     Solo work is the first prefill plus every decode segment priced at a batch
     of one. Interference is the observed time of those same phases minus their
     solo price, so it is exactly what co-residency cost. Re-prefill is charged
     whole, since a solo run would not have been interrupted.
+
+    A request that parks between agent turns adds three more. Its tool waits are
+    its own and a solo run pays them. A hang is a scheduler holding it back, which
+    a solo run would not see. A resumed turn computes its whole context when the
+    instance evicted it, and a solo run, whose cache nobody evicts, would compute
+    only what the tool returned. The tokens beyond those are `recompute`, charged
+    at the time the turn's own prefill took per token, and priced out of the solo
+    work so they are not counted twice.
 
     Args:
         line (RequestTimeline): One request's reconstructed timeline.
@@ -148,25 +167,30 @@ def decompose(
     Returns:
         Decomposition: Components that sum to the observed lifetime.
     """
-    solo = observed_work = 0.0
+    solo = observed_work = recompute = 0.0
     for phase in line.phases:
         if phase.kind not in ("prefill", "decode"):
             continue
         tp = tp_by_instance.get(phase.instance_id, 1)
         if phase.kind == "prefill":
-            solo += pricer.prefill_seconds(phase.tokens, tp)
+            fresh = line.fresh_fraction(phase.turn) if phase.turn > 0 else 1.0
+            solo += pricer.prefill_seconds(round(phase.tokens * fresh), tp)
+            recompute += phase.duration * (1.0 - fresh)
+            observed_work += phase.duration * fresh
         else:
             solo += pricer.decode_seconds(phase.ctx0, phase.tokens, tp)
-        observed_work += phase.duration
+            observed_work += phase.duration
 
     observed = line.complete_time - line.admit_time
     queue = line.seconds_in("router_queue") + line.seconds_in("engine_wait")
     reprefill = line.seconds_in("reprefill")
     weight_load = line.seconds_in("weight_load")
+    tool_wait = line.seconds_in("tool_wait")
+    hang = line.seconds_in("hang")
     # Solo price can exceed the observed time of a phase the engine batched
     # efficiently, so clamp rather than report negative interference.
     interference = max(0.0, observed_work - solo)
-    solo = observed - interference - queue - reprefill - weight_load
+    solo = observed - interference - queue - reprefill - weight_load - tool_wait - hang - recompute
     return Decomposition(
         rid=line.rid,
         solo_seconds=solo,
@@ -175,4 +199,7 @@ def decompose(
         reprefill_seconds=reprefill,
         weight_load_seconds=weight_load,
         observed_seconds=observed,
+        tool_wait_seconds=tool_wait,
+        hang_seconds=hang,
+        recompute_seconds=recompute,
     )

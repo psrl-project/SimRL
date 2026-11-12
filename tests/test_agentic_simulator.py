@@ -158,7 +158,12 @@ def test_park_and_resume_events_are_written_when_the_knob_is_on():
     parks = [row["t"] for row in rows if row["event"] == "park"]
     resumes = [row["t"] for row in rows if row["event"] == "resume"]
     assert parks == sorted(parks) and resumes == sorted(resumes)
-    assert all(resume > park for park, resume in zip(parks, resumes))
+    # The reported wait is the plan's own `tool_latency`, not the interval the
+    # event loop happened to take: the park is stamped when the turn ended and
+    # the resume when the tool returned. A row stamped with the loop's global
+    # clock instead reported 1.77 s for a 1.0 s call on the aligned 7B trace,
+    # because the fleet is aligned to whichever instance ran furthest ahead.
+    assert [round(r - p, 6) for p, r in zip(parks, resumes)] == [1.0, 0.5]
 
 
 def test_park_and_resume_events_are_absent_by_default():

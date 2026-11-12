@@ -30,6 +30,8 @@ _PHASE_COLORS = {
     "engine_wait": "#ee854a",
     "router_queue": "#956cb4",
     "weight_load": "#8c613c",
+    "tool_wait": "#bbbbbb",
+    "hang": "#e6c229",
 }
 
 

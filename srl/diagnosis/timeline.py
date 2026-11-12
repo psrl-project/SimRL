@@ -15,6 +15,14 @@ consumed request and reads its `rid`, `group_id`, `prompt_len`, `target_len`,
 `reprefill_tokens` straight from that stream. `instance_detail` then fills in the
 phase intervals those totals do not carry, not the other way round.
 
+A request that parks between agent turns has several generations. The `request`
+stream's `park`, `hold` and `resume` rows cut its life into turns and tool waits, and
+each turn is reconstructed from the instance records inside its own window, so the
+first computation of every turn is a `prefill` and only a computation repeated within
+a turn is a `reprefill`. The wait between a `park` and its `resume` is a `tool_wait`,
+or a `tool_wait` followed by a `hang` when a session scheduler held the session back
+after its tool returned, which is what a `hold` row marks.
+
 The phases are finally compared back against the `request` totals that were never
 used to build them (`_checks`), so a silent mismatch becomes a failed `Check`
 rather than a plausible-looking number.
@@ -22,6 +30,7 @@ rather than a plausible-looking number.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -32,6 +41,8 @@ PHASE_KINDS = (
     "reprefill",
     "decode",
     "weight_load",
+    "tool_wait",
+    "hang",
 )
 
 
@@ -46,10 +57,33 @@ class Phase:
     tokens: int
     ctx0: int
     attempt: int
+    turn: int = 0
+    """Which generation of the request this phase belongs to. Zero for a request that never parked."""
+    emitted: int = 0
+    """Tokens generated during a `prefill` or `reprefill` phase. Almost always zero, since finishing a prefill
+    emits nothing, but one step in twenty thousand on the 7B SWE-gym trace emits the first token with it."""
 
     @property
     def duration(self) -> float:
         return self.t1 - self.t0
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One generation of a request, as the `request` stream bounds it.
+
+    A request that never parks has exactly one, from admission to completion.
+    """
+
+    index: int
+    start: float
+    end: float
+    new_tokens: int
+    """Tokens this turn brought that were never computed before: the prompt, or what the tool returned."""
+    decode_tokens: int
+    """Tokens the turn generated, from the `generated` counter at its two ends."""
+    end_generated: int
+    """The `generated` counter when the turn ended, which a decode that leaves its instance is checked against."""
 
 
 @dataclass(frozen=True)
@@ -75,7 +109,12 @@ class RequestTimeline:
     num_aborts: int
     num_preemptions: int
     reprefill_tokens: int
+    turns: list[Turn] = field(default_factory=list)
     phases: list[Phase] = field(default_factory=list)
+
+    def generated_tokens(self) -> int:
+        """Return every token the phases account for, which for a clean request equals what its turns decoded."""
+        return sum(p.tokens if p.kind == "decode" else p.emitted for p in self.phases)
 
     def seconds_in(self, kind: str) -> float:
         """Return total seconds this request spent in phases of `kind`."""
@@ -87,31 +126,83 @@ class RequestTimeline:
         """Return total tokens attributed to phases of `kind`."""
         return sum(phase.tokens for phase in self.phases if phase.kind == kind)
 
+    def fresh_fraction(self, turn: int) -> float:
+        """Return the share of a turn's first computation that was new tokens, the rest being recomputed.
+
+        A resumed turn whose context was evicted while it waited computes the whole context again, not
+        just what the tool returned. The tokens beyond the new ones are recompute, and a solo run, whose
+        cache nobody evicts, would not pay for them.
+        """
+        computed = sum(p.tokens for p in self.phases if p.kind == "prefill" and p.turn == turn)
+        new = self.turns[turn].new_tokens
+        return 1.0 if computed <= 0 else min(1.0, new / computed)
+
     @property
     def instance_ids(self) -> tuple[int, ...]:
         seen = {phase.instance_id for phase in self.phases if phase.instance_id is not None}
         return tuple(sorted(seen))
 
 
-def _consume_requests(store) -> dict[int, RequestTimeline]:
-    """Build one timeline shell per consumed request, from the `request` stream."""
-    out: dict[int, RequestTimeline] = {}
-    for rec in store.iter("request"):
-        if rec["event"] != "consume":
-            continue
-        out[rec["rid"]] = RequestTimeline(
-            rid=rec["rid"],
-            group_id=rec["group_id"],
-            prompt_len=rec["prompt_len"],
-            target_len=rec["target_len"],
-            generated=rec["generated"],
-            admit_time=rec["admit_time"],
-            complete_time=rec["complete_time"],
-            num_aborts=rec["num_aborts"],
-            num_preemptions=rec["num_preemptions"],
-            reprefill_tokens=rec["reprefill_tokens"],
+def _turns(line: RequestTimeline, parks: list[dict], resumes: list[dict]) -> list[Turn]:
+    """Cut one request's life into generations at its `park` and `resume` rows."""
+    if len(parks) != len(resumes):
+        raise ValueError(
+            f"Request {line.rid} has {len(parks)} parks but {len(resumes)} resumes, so it ended while parked."
         )
+    if not parks:
+        return [Turn(0, line.admit_time, line.complete_time, line.prompt_len, line.generated, line.generated)]
+    out = []
+    start, gen0, new = line.admit_time, 0, line.prompt_len
+    for k in range(len(parks) + 1):
+        last = k == len(parks)
+        end = line.complete_time if last else parks[k]["t"]
+        end_generated = line.generated if last else parks[k]["generated"]
+        out.append(Turn(k, start, end, new, end_generated - gen0, end_generated))
+        if not last:
+            start, gen0 = resumes[k]["t"], resumes[k]["generated"]
+            new = gen0 - parks[k]["generated"]
     return out
+
+
+def _tool_waits(line: RequestTimeline, parks: list[dict], holds: list[dict], resumes: list[dict]) -> list[Phase]:
+    """Return a request's parked stretches as `tool_wait`, then `hang` when a scheduler held it after its tool."""
+    out = []
+    for k, (park, resume) in enumerate(zip(parks, resumes)):
+        held = next((h["t"] for h in holds if park["t"] <= h["t"] <= resume["t"]), None)
+        split = resume["t"] if held is None else held
+        if split > park["t"]:
+            out.append(Phase("tool_wait", park["t"], split, None, 0, 0, 0, k))
+        if held is not None and resume["t"] > held:
+            out.append(Phase("hang", held, resume["t"], None, 0, 0, 0, k))
+    return out
+
+
+def _consume_requests(store) -> tuple[dict[int, RequestTimeline], dict[int, list[Phase]]]:
+    """Build one timeline shell per consumed request, and its tool waits, from the `request` stream."""
+    out: dict[int, RequestTimeline] = {}
+    rows: dict[int, dict[str, list[dict]]] = {}
+    for rec in store.iter("request"):
+        if rec["event"] in ("park", "hold", "resume"):
+            rows.setdefault(rec["rid"], {"park": [], "hold": [], "resume": []})[rec["event"]].append(rec)
+        elif rec["event"] == "consume":
+            out[rec["rid"]] = RequestTimeline(
+                rid=rec["rid"],
+                group_id=rec["group_id"],
+                prompt_len=rec["prompt_len"],
+                target_len=rec["target_len"],
+                generated=rec["generated"],
+                admit_time=rec["admit_time"],
+                complete_time=rec["complete_time"],
+                num_aborts=rec["num_aborts"],
+                num_preemptions=rec["num_preemptions"],
+                reprefill_tokens=rec["reprefill_tokens"],
+            )
+    waits: dict[int, list[Phase]] = {}
+    for rid, line in out.items():
+        mine = rows.get(rid, {"park": [], "hold": [], "resume": []})
+        line.turns = _turns(line, mine["park"], mine["resume"])
+        waits[rid] = _tool_waits(line, mine["park"], mine["hold"], mine["resume"])
+    return out, waits
 
 
 _DETAIL_PREFIX = "instance_detail/"
@@ -135,11 +226,12 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
     that instance's own stream accounts for separately.
     """
     wanted = set(timelines)
-    finals = {rid: (line.generated, line.complete_time) for rid, line in timelines.items()}
+    ends = {rid: [(turn.end, turn.end_generated) for turn in line.turns] for rid, line in timelines.items()}
+    resume_times = {rid: [turn.start for turn in line.turns[1:]] for rid, line in timelines.items()}
     phases: dict[int, list[Phase]] = {rid: [] for rid in wanted}
     attempt: dict[int, int] = dict.fromkeys(wanted, 0)
-    prefill_done: dict[int, bool] = dict.fromkeys(wanted, False)
-    in_reprefill: dict[int, bool] = dict.fromkeys(wanted, False)
+    prefill_done: dict[tuple[int, int], bool] = {}
+    in_reprefill: dict[tuple[int, int], bool] = {}
 
     streams = _detail_streams(store)
     if not streams:
@@ -162,36 +254,42 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
                     ctx0 = info["ctx"]
                     prefilled = info["prefilled"]
                     nxt = later["running_len"].get(rid_text) or later["waiting_len"].get(rid_text)
+                    # A resumed turn computes its context afresh, so what counts as a repeat is a
+                    # computation after the first one of the same turn.
+                    turn = bisect_right(resume_times[rid], t0 + 1e-9)
+                    key = (rid, turn)
                     if prefilled < ctx0:
-                        kind = "reprefill" if prefill_done[rid] else "prefill"
-                        if kind == "reprefill" and not in_reprefill[rid]:
+                        kind = "reprefill" if prefill_done.get(key) else "prefill"
+                        if kind == "reprefill" and not in_reprefill.get(key):
                             attempt[rid] += 1
-                            in_reprefill[rid] = True
+                            in_reprefill[key] = True
                         computed = (nxt["prefilled"] if nxt is not None else ctx0) - prefilled
+                        emitted = max(0, nxt["generated"] - info["generated"]) if nxt is not None else 0
                         phases[rid].append(
-                            Phase(kind, t0, t1, instance_id, max(0, computed), ctx0, attempt[rid])
+                            Phase(kind, t0, t1, instance_id, max(0, computed), ctx0, attempt[rid], turn, emitted)
                         )
                         if nxt is not None and nxt["prefilled"] >= nxt["ctx"]:
-                            prefill_done[rid] = True
+                            prefill_done[key] = True
                         continue
-                    in_reprefill[rid] = False
+                    in_reprefill[key] = False
                     if queue == "waiting_len":
                         phases[rid].append(
-                            Phase("engine_wait", t0, t1, instance_id, 0, ctx0, attempt[rid])
+                            Phase("engine_wait", t0, t1, instance_id, 0, ctx0, attempt[rid], turn)
                         )
                         continue
                     if nxt is not None:
                         decoded = nxt["generated"] - info["generated"]
                     else:
                         # Gone from this instance with no trace, so either this
-                        # interval ends at the known completion time, or the
+                        # interval ends where a turn is known to end, or the
                         # resident moved on and generated nothing on the hop.
-                        final_generated, complete_time = finals[rid]
-                        at_completion = abs(t1 - complete_time) <= 1e-9
-                        decoded = (final_generated - info["generated"]) if at_completion else 0
-                    prefill_done[rid] = True
+                        ended = next(
+                            (generated for end, generated in ends[rid] if abs(t1 - end) <= 1e-9), None
+                        )
+                        decoded = 0 if ended is None else ended - info["generated"]
+                    prefill_done[key] = True
                     phases[rid].append(
-                        Phase("decode", t0, t1, instance_id, max(0, decoded), ctx0, attempt[rid])
+                        Phase("decode", t0, t1, instance_id, max(0, decoded), ctx0, attempt[rid], turn)
                     )
     for rid in phases:
         phases[rid].sort(key=lambda p: p.t0)
@@ -254,9 +352,9 @@ def _checks(timelines: dict[int, RequestTimeline]) -> list[Check]:
         if line.num_aborts == 0 and line.num_preemptions == 0
     ]
     token_bad = [
-        (line.rid, line.tokens_in("decode"), line.generated)
+        (line.rid, line.generated_tokens(), sum(turn.decode_tokens for turn in line.turns))
         for line in clean
-        if line.tokens_in("decode") != line.generated
+        if line.generated_tokens() != sum(turn.decode_tokens for turn in line.turns)
     ]
     time_bad = [
         (line.rid, max((p.t1 for p in line.phases), default=line.admit_time), line.complete_time)
@@ -310,12 +408,12 @@ def request_phases(store) -> tuple[dict[int, RequestTimeline], list[Check]]:
             and the `request` stream disagree, which is a defect to fix rather
             than a tolerance to widen.
     """
-    timelines = _consume_requests(store)
+    timelines, waits = _consume_requests(store)
     if not timelines:
         return {}, [Check("has_consumed_requests", False, "The request stream holds no consume events.")]
     engine = _engine_phases(store, timelines)
     windows = _weight_load_windows(store)
     for rid, line in timelines.items():
-        line.phases = engine.get(rid, [])
+        line.phases = [*engine.get(rid, []), *waits[rid]]
         line.phases = _fill_gaps(line, windows)
     return timelines, _checks(timelines)

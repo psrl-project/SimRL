@@ -73,6 +73,11 @@ class Trajectory:
         turn = self.pending_turns.pop(0)
         self.request.status = ReqStatus.WAITING
         self.request.complete_time = None
+        # A parked request is on no instance, so the dispatch instant of the turn
+        # that just ended is stale here. Clearing it keeps eviction (which reads
+        # it as an arrival key) and any telemetry row written between park and
+        # re-placement from reporting a placement that is no longer true.
+        self.request.dispatch_time = 0.0
         self.request.prefilled = 0
         self.tool_wait = PendingToolCall(
             fire_time=now + turn.tool_latency,

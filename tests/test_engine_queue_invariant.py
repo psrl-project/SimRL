@@ -412,10 +412,11 @@ class TestPublishDoesNotReachAParkedTrajectory:
 
         assert req.rid in sim.agent_proxy.pending, "the publish must not deregister it"
         assert residency() == (False, False), "the publish must not place it anywhere"
-        assert sim.agent_proxy.speculate(sim.rollout_version) is not None
+        fires = sim.agent_proxy.speculate(sim.rollout_version)
+        assert fires is not None
 
         # The call fires on its own schedule and hands the request back.
-        sim._resume_from_tool_call()
+        sim._resume_from_tool_call(fires.t)
 
         on_instance, in_router = residency()
         assert in_router and not on_instance, (

@@ -12,11 +12,12 @@ from srl.cost.rollout import UnifiedRoofline
 from srl.cost.training import FixedTrainingLatency, FixedTrainingMemory, TrainingCostModel
 from srl.policy.verl import VerlPolicy
 from srl.simulator import SimConfig, Simulator
+from srl.telemetry.store import JsonlStore
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn
 from srl.workload.grouped import GroupedWorkload
 
 
-def _agentic_sim(trajectories, backend="native", **cfg_kwargs):
+def _agentic_sim(trajectories, backend="native", store=None, **cfg_kwargs):
     group = AgenticGroup(group_id=0, prompt_len=32, trajectories=tuple(trajectories))
     workload = AgenticWorkload.from_groups([group])
     cfg = SimConfig(
@@ -37,6 +38,7 @@ def _agentic_sim(trajectories, backend="native", **cfg_kwargs):
         policy=VerlPolicy(staleness_threshold=2.0),
         cfg=cfg,
         backend=backend,
+        store=store,
     )
 
 
@@ -51,10 +53,13 @@ def _two_turn_trajectory() -> AgenticTrajectory:
 
 
 def test_unset_session_scheduler_is_passthrough():
-    assert SimConfig(
-        workload=GroupedWorkload.from_lengths([32], [1]),
-        group_size=1,
-    ).session_scheduler == "passthrough"
+    assert (
+        SimConfig(
+            workload=GroupedWorkload.from_lengths([32], [1]),
+            group_size=1,
+        ).session_scheduler
+        == "passthrough"
+    )
 
 
 def test_a_tick_that_never_fires_matches_passthrough_exactly():
@@ -116,3 +121,112 @@ def test_a_starved_thunder_agent_still_completes_the_run():
         },
     ).run()
     assert len(result.consumed) == 2
+
+
+def test_a_tick_stamps_its_resume_rows_at_its_own_due_time_not_the_aligned_clock(monkeypatch, tmp_path):
+    """The global clock can sit past a tick, because an instance may have committed a step beyond it.
+
+    `_align_rollout_instances` widens `self.t` to that instance, and says so. The scheduler decided at the
+    tick's own due time, so a row stamped with the widened clock reports a continue that happened later than it
+    did, and lands after the instance's own record of the same turn.
+    """
+    delay = 0.37
+    real_align = Simulator._align_rollout_instances
+
+    def align_then_widen(self, t):
+        real_align(self, t)
+        self.t += delay
+
+    ticks: list[tuple[float, list[float]]] = []
+    real_tick = Simulator._session_tick
+
+    def spy(self, t_event):
+        written: list[float] = []
+        real_write = self.telemetry.write_request
+
+        def record(event, t, req):
+            if event == "resume":
+                written.append(t)
+            return real_write(event, t, req)
+
+        self.telemetry.write_request = record
+        try:
+            real_tick(self, t_event)
+        finally:
+            del self.telemetry.write_request
+        ticks.append((t_event, written))
+
+    monkeypatch.setattr(Simulator, "_align_rollout_instances", align_then_widen)
+    monkeypatch.setattr(Simulator, "_session_tick", spy)
+
+    def plan(first, tool_latency):
+        return AgenticTrajectory(
+            first_gen_len=first,
+            turns=tuple(ToolTurn(tool_tokens=24, tool_latency=tool_latency, next_gen_len=40) for _ in range(6)),
+        )
+
+    sim = _agentic_sim(
+        [plan(30 + 11 * i, 0.3 + 0.17 * i) for i in range(8)],
+        n_instances=3,
+        kv_blocks=60,
+        store=JsonlStore(tmp_path / "logs", overwrite=True),
+        log_telemetry=True,
+        log_agent_turns=True,
+        session_scheduler="thunder_agent",
+        session_scheduler_args={"check_interval_in_ms": 40.0, "buffer_per_session": 20},
+    )
+    result = sim.run()
+    assert result.session_continues, "The run never continued a session, so it tests nothing."
+    stamped = [(t_event, w) for t_event, w in ticks if w]
+    assert stamped, "No tick wrote a resume row."
+    wrong = [(t_event, w) for t_event, w in stamped if any(t != t_event for t in w)]
+    assert wrong == [], f"Resume rows not stamped at the tick's due time: {wrong[:3]!r}."
+
+
+def _starved_run(tmp_path, scheduler: str):
+    def plan(first, tool_latency):
+        return AgenticTrajectory(
+            first_gen_len=first,
+            turns=tuple(ToolTurn(tool_tokens=24, tool_latency=tool_latency, next_gen_len=40) for _ in range(6)),
+        )
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    args = {"check_interval_in_ms": 40.0, "buffer_per_session": 20} if scheduler == "thunder_agent" else {}
+    sim = _agentic_sim(
+        [plan(30 + 11 * i, 0.3 + 0.17 * i) for i in range(8)],
+        n_instances=3,
+        kv_blocks=60,
+        store=store,
+        log_telemetry=True,
+        log_agent_turns=True,
+        session_scheduler=scheduler,
+        session_scheduler_args=args,
+    )
+    result = sim.run()
+    store.close()
+    return result, list(JsonlStore(tmp_path / "logs").iter("request"))
+
+
+def test_a_withheld_session_writes_a_hold_row_between_its_park_and_its_resume(tmp_path):
+    """The tool wait ends at `hold` and the scheduler's wait runs from `hold` to `resume`."""
+    result, rows = _starved_run(tmp_path, "thunder_agent")
+    assert result.session_continues, "The run never continued a session, so it tests nothing."
+    holds = [r for r in rows if r["event"] == "hold"]
+    assert holds, "A scheduler that withheld sessions wrote no hold row."
+    by_rid: dict[int, list[dict]] = {}
+    for row in rows:
+        by_rid.setdefault(row["rid"], []).append(row)
+    for hold in holds:
+        events = by_rid[hold["rid"]]
+        i = events.index(hold)
+        assert events[i - 1]["event"] == "park" and events[i - 1]["t"] <= hold["t"], (
+            f"A hold without its park: {hold!r}."
+        )
+        later = [r for r in events[i + 1 :] if r["event"] == "resume"]
+        assert later and later[0]["t"] >= hold["t"], f"A hold that never resumed or resumed earlier: {hold!r}."
+
+
+def test_no_hold_row_is_written_when_no_session_is_withheld(tmp_path):
+    _, rows = _starved_run(tmp_path, "passthrough")
+    events = {r["event"] for r in rows}
+    assert "park" in events and "hold" not in events, f"Unexpected events: {events!r}."

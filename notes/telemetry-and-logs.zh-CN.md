@@ -34,7 +34,7 @@ Scope: SimRL 的 CLI 仿真（`python -m srl.cli.main`，即 `examples/simulate/
 | `output_dir` | `outputs` | 本次 run 的根目录 | `output_dir=/dev/shm/run1` |
 | `log_telemetry` | `true` | 遥测总开关。false 时不建 `logs/`、不画图、不写任何 JSONL | `log_telemetry=false` |
 | `log_instance_detail` | `false` | 额外写 `instance_detail/*`：每个驻留请求的 `generated/ctx/prefilled/num_aborts` | `log_instance_detail=true` |
-| `log_agent_turns` | `false` | 在 `request` 流里写 `park`/`resume`（tool call 等待） | `log_agent_turns=true` |
+| `log_agent_turns` | `false` | 在 `request` 流里写 `park`/`resume`（tool call 等待），session scheduler 扣住会话时再写一条 `hold` | `log_agent_turns=true` |
 | `log_exclude` | `""` | 逗号分隔的流名/前缀，在**组装记录之前**跳过 | `+log_exclude='instance,rollout_step'` |
 | `log_level` | `INFO` | 文本日志级别，只影响 `run.log`/控制台 | `log_level=DEBUG` |
 

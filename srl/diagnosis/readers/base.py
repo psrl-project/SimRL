@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from ...simulator.config import SimConfig
     from ...telemetry.store import JsonlStore
 
-RESERVED_KEYS = frozenset({"checks", "readers", "row_id", "selected_because", "row"})
+RESERVED_KEYS = frozenset({"checks", "readers", "row_id", "selected_because", "row", "figures_skipped"})
 """Top-level keys of `diagnosis.json` that no reader may claim."""
 
 

@@ -99,6 +99,9 @@ class AgentProxy(Component):
         self.pending: dict[int, Trajectory] = {}
         """Parked, waiting for its tool call to return. PSRL's env-status,
         not-yet-hung sessions."""
+        self.held_request: Request | None = None
+        """The request the last `commit` diverted to `hung`, None when it returned the request to the caller.
+        The caller needs it to say when a session was held back, and `commit` has no second return value."""
         self.hung: dict[int, Trajectory] = {}
         """Parked, its tool call already returned, withheld from the router by
         the scheduler. PSRL's env-status, hung sessions."""
@@ -316,7 +319,9 @@ class AgentProxy(Component):
         state.total_tokens = max(state.total_tokens, traj.request.prompt_len + traj.request.generated)
         if state.hang_state == SESSION_HUNG:
             self.hung[traj.tid] = traj
+            self.held_request = traj.request
             return None
+        self.held_request = None
         return traj.request
 
     def rollback(self) -> None:
