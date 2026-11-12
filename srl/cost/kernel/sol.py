@@ -121,6 +121,17 @@ FALLBACK_FLOORS_S: dict[str, dict[str, float]] = {
         "training_attention_forward": 80e-6,
         "training_attention_backward": 80e-6,
     },
+    # `fla` is the chunked gated-delta-net core Megatron's layer runs. Fitted on H20 at the
+    # Qwen3.5-4B tp2 head geometry: the forward picks 6 us on the candidate grid (1.30% MRE)
+    # and the backward picks zero (1.04%), so the forward is launch-bound and the backward's
+    # larger work hides the launch. The map holds positive values only, so the backward's
+    # fallback is the grid's smallest positive candidate; a missing floors.json then differs
+    # from the fit by 2 us on a call that is hundreds of microseconds at the smallest
+    # measured microbatch.
+    "fla": {
+        "gdn_scan_forward": 6e-6,
+        "gdn_scan_backward": 2e-6,
+    },
     # `hf` names the `flash_attn` entry points HuggingFace `flash_attention_2` calls, the
     # `aten` kernels eager PyTorch runs between them, and the HF gated-delta-net layer. These
     # are placeholders until the first `attention_hf`, `elementwise_hf` and `gdn_training`
