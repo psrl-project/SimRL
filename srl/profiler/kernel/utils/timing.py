@@ -270,3 +270,42 @@ def time_cuda_graph_replay(
     # ordered largest-footprint first on the assumption that each point's memory is released.
     del graph
     return (elapsed_ms / 1000.0) / active_iterations
+
+
+def time_cuda_call_device(
+    call: Callable[[], None],
+    *,
+    warmup_iterations: int,
+    active_iterations: int,
+) -> float:
+    """
+    Time one callable by summing its kernels' device durations, not its wall span.
+
+    An event pair around a composite call measures the wall from the first kernel's start to
+    the last one's end, which includes every host dispatch gap between the launches inside it.
+    That is the right price for a host path nobody charges separately, and the wrong one when
+    the consumer also pays a measured dispatch-idle term: the gaps would be counted twice.
+    CUPTI reports each kernel's own device duration, which the host never perturbs.
+
+    Args:
+        call (Callable[[], None]): Zero-argument callable that launches GPU work.
+        warmup_iterations (int): Untimed calls before recording.
+        active_iterations (int): Timed calls the total is averaged over.
+
+    Returns:
+        float: Mean device seconds per call.
+    """
+    from torch.profiler import ProfilerActivity, profile
+
+    for _ in range(warmup_iterations):
+        call()
+    torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CUDA]) as profiler:
+        for _ in range(active_iterations):
+            call()
+        torch.cuda.synchronize()
+    total = 0.0
+    for event in profiler.events():
+        if event.device_type == torch.autograd.DeviceType.CUDA:
+            total += float(event.self_device_time_total) / 1e6
+    return total / active_iterations

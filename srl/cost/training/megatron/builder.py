@@ -298,7 +298,7 @@ class MegatronGraphBuilder:
             entries: list[_Entry] = [
                 ("gemm_bwd", self.ops.backward_gemm_queries(token_count), stage_share),
                 ("attn_bwd", self._attention(pack_lengths, "backward"), stage_share * cp_share),
-                ("gdn", self.ops.gdn_queries(pack_lengths), stage_share),
+                ("gdn", self.ops.backward_gdn_scan_queries(pack_lengths), stage_share),
                 ("elementwise", self.ops.backward_elementwise_queries(token_count), stage_share),
                 ("tp_collective", self.ops.backward_tp_comm_queries(token_count), stage_share),
             ]
@@ -311,7 +311,7 @@ class MegatronGraphBuilder:
         entries = [
             ("gemm_fwd", self.ops.forward_gemm_queries(token_count), stage_share),
             ("attn_fwd", self._attention(pack_lengths, "forward"), stage_share * cp_share),
-            ("gdn", self.ops.gdn_queries(pack_lengths), stage_share),
+            ("gdn", self.ops.forward_gdn_scan_queries(pack_lengths), stage_share),
             ("elementwise", self.ops.forward_elementwise_queries(token_count), stage_share),
             ("tp_collective", self.ops.forward_tp_comm_queries(token_count), stage_share),
         ]

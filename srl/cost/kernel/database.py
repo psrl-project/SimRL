@@ -46,6 +46,8 @@ _TRAINING_BACKEND = "megatron"
 # HF attention is measured through the `flash_attn` entry points that `transformers` calls
 # under `attn_implementation="flash_attention_2"`, so the backend names the framework.
 _HF_BACKEND = "hf"
+# `gdn_scan` times fla's own kernels, so its directory is the library rather than the framework.
+_FLA_BACKEND = "fla"
 _PHASES = ("context", "generation")
 
 
@@ -547,6 +549,58 @@ class MoeQuery:
 
 
 @dataclass(frozen=True)
+class GdnScanQuery:
+    """One Megatron gated-delta-net core call: the causal conv plus fla's chunked scan.
+
+    Megatron's layer runs this core after its projections. It is not `GdnQuery`, which prices
+    vLLM's fused GDN from a captured graph, and not `GdnTrainingQuery`, which prices the whole
+    HuggingFace layer including its projections. The rank's heads are already divided by TP on
+    the query side; `total_tokens` is the only axis.
+    """
+
+    direction: str
+    num_key_heads: int
+    num_value_heads: int
+    head_dim: int
+    total_tokens: int
+    attn_dtype: str = "bfloat16"
+    chunk_size: int = 64
+    backend: str | None = _FLA_BACKEND
+
+    def __post_init__(self) -> None:
+        if self.direction not in ("forward", "backward"):
+            raise KernelCoverageError(
+                f"GDN scan direction must be 'forward' or 'backward', got {self.direction!r}."
+            )
+        for name in ("num_key_heads", "num_value_heads", "head_dim", "total_tokens", "chunk_size"):
+            if getattr(self, name) <= 0:
+                raise KernelCoverageError(
+                    f"GDN scan {name} must be positive, got {getattr(self, name)!r}."
+                )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return f"gdn_scan_{self.direction}"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in the GDN scan slice order."""
+        return (
+            self.num_key_heads,
+            self.num_value_heads,
+            self.head_dim,
+            canonical_dtype(self.attn_dtype),
+            self.chunk_size,
+        )
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return the interpolation coordinate: the token total."""
+        return (float(self.total_tokens),)
+
+
+@dataclass(frozen=True)
 class OptimizerQuery:
     """One fused optimizer step to price, over one rank's parameter shard.
 
@@ -828,6 +882,21 @@ class KernelDatabase:
 
         Args:
             query (GdnTrainingQuery): Packed token total, direction and implementation.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_gdn_scan(self, query: GdnScanQuery) -> float:
+        """
+        Return the predicted latency of one Megatron GDN core call.
+
+        Args:
+            query (GdnScanQuery): Token total and direction at the rank's head counts.
 
         Returns:
             float: `SOL(query) / interpolated utility`, in seconds.

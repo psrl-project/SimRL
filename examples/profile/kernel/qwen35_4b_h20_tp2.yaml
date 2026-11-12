@@ -53,6 +53,13 @@ attention_training:
   num_heads: [8, 16]
   mask_types: [padding_causal]
 
+gdn_scan:
+  # The Megatron gated-delta-net core: the causal convolution plus fla's chunked scan, both
+  # directions. The layer's projections and gated norm are priced by `gemm` and `elementwise`;
+  # this family prices the core itself. The rank's head counts come from the checkpoint divided
+  # by `parallelism.tensor_parallel`.
+  total_tokens: [512, 1024, 2048, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152]
+
 elementwise:
   token_counts: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 

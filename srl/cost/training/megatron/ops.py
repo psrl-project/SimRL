@@ -69,7 +69,7 @@ from ....profiler.schema import ModelDescriptor, ProfileValidationError
 from ...kernel.database import (
     CommQuery,
     ElementwiseQuery,
-    GdnQuery,
+    GdnScanQuery,
     GemmQuery,
     OptimizerQuery,
     TrainingAttentionQuery,
@@ -140,6 +140,7 @@ class MegatronTrainingOps:
         gradient_dtype: str = "float32",
         distributed_optimizer: bool = True,
         nodes_per_tp_group: int = 1,
+        sequence_parallel: bool | None = None,
         calibration: FrameworkCalibration | None = None,
     ) -> None:
         """
@@ -189,6 +190,10 @@ class MegatronTrainingOps:
         self._context_parallel = int(context_parallel)
         self._dp = int(dp)
         self._recompute = recompute
+        # Megatron enables sequence parallelism whenever tp > 1 unless configured off; its
+        # gated-delta-net layer then runs on the sequence *shard*, because that layer never
+        # gathers the sequence back.
+        self._sequence_parallel = tensor_parallel > 1 if sequence_parallel is None else bool(sequence_parallel)
         self._calibration = calibration
         if model.hidden_size is None:
             raise ProfileValidationError("Model is missing hidden_size.")
@@ -253,6 +258,7 @@ class MegatronTrainingOps:
         distributed_optimizer: bool = True,
         nodes_per_tp_group: int = 1,
         base_dir: Path | None = None,
+        sequence_parallel: bool | None = None,
         calibration: FrameworkCalibration | None = None,
     ) -> MegatronTrainingOps:
         """Read architecture from a HuggingFace checkpoint and shard it."""
@@ -267,6 +273,7 @@ class MegatronTrainingOps:
             gradient_dtype=gradient_dtype,
             distributed_optimizer=distributed_optimizer,
             nodes_per_tp_group=nodes_per_tp_group,
+            sequence_parallel=sequence_parallel,
             calibration=calibration,
         )
 
@@ -664,51 +671,71 @@ class MegatronTrainingOps:
             fields["backend"] = backend
         return TrainingAttentionQuery(**fields)  # type: ignore[arg-type]
 
-    def gdn_queries(
+    def forward_gdn_scan_queries(
         self,
         lengths: Sequence[int],
         *,
         backend: str | None = None,
-    ) -> tuple[tuple[GdnQuery, int], ...]:
+    ) -> tuple[tuple[GdnScanQuery, int], ...]:
         """
-        Return the gated-delta-net calls one forward pass issues.
+        Return the GDN core's forward calls, one per linear-attention layer.
 
-        The measured `gdn_context` table prices a forward scan. Training runs that scan
-        once in the forward pass, once more in the recompute replay, and once in the
-        backward; the graph builder emits the replay and the backward as their own phases
-        and calls this method once for each, so the multiplier here is the layer count
-        only. The backward kernel is not separately measured, and charging it at forward
-        cost is the same approximation `backward_elementwise_queries` makes.
+        The core is the causal conv plus fla's chunked scan, priced from the `gdn_scan` table.
+        It runs once in the forward pass, once more in the recompute replay, and once in the
+        backward; the builder emits the replay and the backward as their own phases and calls
+        this method (or `backward_gdn_scan_queries`) once for each, so the multiplier here is
+        the layer count only.
 
         Args:
             lengths (Sequence[int]): Per-sequence lengths in the microbatch.
             backend (str | None): Override the query's default backend.
 
         Returns:
-            tuple[tuple[GdnQuery, int], ...]: `(query, layer_count)` pairs, empty when the
+            tuple[tuple[GdnScanQuery, int], ...]: `(query, layer_count)` pairs, empty when the
                 model has no linear-attention layers.
 
         Raises:
             ValueError: If `lengths` is empty.
         """
+        return self._gdn_scan_queries(lengths, direction="forward", backend=backend)
+
+    def backward_gdn_scan_queries(
+        self,
+        lengths: Sequence[int],
+        *,
+        backend: str | None = None,
+    ) -> tuple[tuple[GdnScanQuery, int], ...]:
+        """Return the GDN core's backward calls, measured as their own direction."""
+        return self._gdn_scan_queries(lengths, direction="backward", backend=backend)
+
+    def _gdn_scan_queries(
+        self,
+        lengths: Sequence[int],
+        *,
+        direction: str,
+        backend: str | None,
+    ) -> tuple[tuple[GdnScanQuery, int], ...]:
         if not self._gdn_heads:
             return ()
         if not lengths:
             raise ValueError("A training microbatch must hold at least one sequence.")
         key_heads, value_heads, head_dim = self._gdn_heads
-        return (
-            (
-                GdnQuery(
-                    phase="context",
-                    num_key_heads=key_heads,
-                    num_value_heads=value_heads,
-                    head_dim=head_dim,
-                    total_tokens=int(sum(lengths)),
-                    backend=backend,
-                ),
-                self._gdn_layers,
-            ),
+        # The GDN layer's convolution and scan run on this rank's sequence shard: Megatron's
+        # layer multiplies the local length by `sp` only for mask bookkeeping and never
+        # gathers the sequence, so the kernels see `tokens / sp`.
+        sp_size = self._tensor_parallel if self._sequence_parallel else 1
+        fields = dict(
+            direction=direction,
+            num_key_heads=key_heads,
+            num_value_heads=value_heads,
+            head_dim=head_dim,
+            total_tokens=max(int(sum(lengths)) // sp_size, 1),
         )
+        # Only forward an explicit backend: `None` would override the query's `fla` default with
+        # the database's `vllm` default, which names a directory this family does not have.
+        if backend is not None:
+            fields["backend"] = backend
+        return ((GdnScanQuery(**fields), self._gdn_layers),)
 
     def _tp_comm_queries(
         self, token_count: int, *, all_gathers: int, reduce_scatters: int

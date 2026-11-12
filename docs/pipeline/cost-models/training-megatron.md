@@ -419,8 +419,8 @@ is not in them either.
 
 Two measurements split what remains:
 
-- **PP=1 scores 8.08%** on the same shapes (four cells, 4096/8192 tokens). With no pipeline there
-  is no bubble, so the work terms themselves are about 8% low. A traced PP=1 cell (8192 tokens,
+- **PP=1 scores 8.08%** on the same shapes (four cells, 4096/8192 tokens) before the
+  calibration; the coefficients below close it to 2.87%. A traced PP=1 cell (8192 tokens,
   four microbatches) decomposes that gap completely: measured device time is 5.796 s against
   5.101 s composed, and
 
@@ -434,11 +434,18 @@ Two measurements split what remains:
 
   The largest piece is the staging population, not a GEMM: the trace issues 2208 `direct_copy`
   kernels plus 1224 adds and 288 concatenations that the `tensor_plumbing` term prices from a
-  per-launch count, and they cost 0.49 s more than it charges. The gated-delta-net part of that
-  row is a substitution: Megatron runs fla's chunked scan (`chunk_gated_delta_rule_*`) while the
-  graph prices the rollout `gdn` table (vLLM's fused scan). A direct probe of the fla call at
-  8192 tokens and the tp2 head counts measures 0.518 ms forward and 1.733 ms forward+backward,
-  against 3 x 0.438 ms = 1.313 ms charged, a 32% under-price on a term worth about 2% of a step.
+  per-launch count, and they cost 0.49 s more than it charges. The gated-delta-net core is its own table. Megatron's layer runs fla's chunked scan, not the
+  vLLM fused scan the rollout `gdn` table measures, and pricing it from that table under-priced
+  the core by about 30%. `gdn_scan` times the causal convolution, fla's chunked delta rule and
+  the l2norm the layer applies, by kernel device time rather than the wall of the composite
+  call: the dispatch idle between those launches is already one of the calibration's terms, so
+  an event-bracketed call would charge it twice.
+
+  **The scan's token axis is the rank's sequence shard.** Megatron never gathers the sequence
+  for this layer, so under sequence parallelism the kernels see `tokens / tp`; pricing the full
+  microbatch over-priced the core by about 2.6x and looked like a 4.6% step error. The query
+  divides by the SP degree, and the traced 9B core then agrees with the table (0.123 s composed
+  against 0.133 s traced).
 - **PP=2 adds about 3 pp**, which is the pipeline's bubble being under-derived. The schedule gives
   1.40 s of makespan beyond the slowest stage's work; the measured step carries about 1.6 s.
 
@@ -487,9 +494,9 @@ ordinary stage and the last stage):
 
 | Model | Cells | Uncalibrated | Calibrated |
 |---|---|---|---|
-| Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **1.06%** (max 1.90%) |
-| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **1.87%** (max 3.56%) |
-| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **2.17%** (max 4.14%) |
+| Qwen3.5-4B, tp2/pp2, bshd | 6 | 9.11% | **0.76%** (max 1.49%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **2.87%** (max 5.53%) |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **3.95%** (max 5.27%) |
 
 **An earlier version of this table read 0.74% for the 4B, and that number was two errors
 trading.** With a single per-token rate and no head correction, the staging term was over-priced
@@ -498,14 +505,13 @@ its table - was under-priced. The two happened to cancel on the same cells. Norm
 per layer, pricing the head from the trace, and charging the measured dispatch idle gives the
 honest table above.
 
-The dispatch term is what closed the last gap. Before it, the 4B PP=2 set kept a uniform 4.5%
-under-prediction whose implied bubble was 1.17x the schedule's (the 9B's was 1.00x). The traced
-step's kernel intervals cover 5.609 s of its 5.762 s wall - 0.153 s of device idle - and the
-per-token rate agrees across the three meshes measured (2.85-3.11 s/Mtoken), which is what a
-host property shared by the same framework should look like. The 9B's error grows slightly when
-the term is added (1.21% -> 2.17%, now over-predicting long cells by up to 2%), because its
-schedule bubble happened to sit close to the real idle already; the 4B PP=2 goes 4.51% -> 1.06%
-and PP=1 4.28% -> 1.87%.
+The dispatch term closed the 4B PP=2 gap: its implied bubble was 1.17x the schedule's before
+the term, and the traced step's kernel intervals cover 5.609 s of its 5.762 s wall (0.153 s of
+idle) with a per-token rate that agrees across meshes (2.85-3.11 s/Mtoken). Pricing the GDN core
+correctly then moved the 9B and the 4B PP=1 cells slightly over: their earlier fits had been
+absorbing that under-price, the same cancellation pattern the 0.74% episode showed. What remains
+on the 9B is the schedule's own bubble, now about 1.2x the measured idle at that mesh; that is
+the next structural term, not a table error.
 
 ### The switches are priced, even where the scale is not
 

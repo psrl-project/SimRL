@@ -15,6 +15,7 @@ from srl.cost.kernel.database import (
     CommQuery,
     ElementwiseQuery,
     GdnQuery,
+    GdnScanQuery,
     GdnTrainingQuery,
     GemmQuery,
     HfAttentionQuery,
@@ -57,6 +58,8 @@ class _DatabaseResolver:
             return self._database.query_elementwise(query)
         if isinstance(query, GdnTrainingQuery):
             return self._database.query_gdn_training(query)
+        if isinstance(query, GdnScanQuery):
+            return self._database.query_gdn_scan(query)
         if isinstance(query, GdnQuery):
             return self._database.query_gdn(query)
         if isinstance(query, MoeQuery):

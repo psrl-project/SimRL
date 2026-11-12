@@ -95,21 +95,26 @@ class KernelRunner:
         from ..utils.timing import (
             time_cuda_call,
             time_cuda_call_cold,
+            time_cuda_call_device,
             time_cuda_call_median,
             time_cuda_graph_replay,
         )
 
         replay = False
         median = False
+        device_timed = False
         if op_name is not None:
             from ....cost.kernel.ops.base import op_for
 
             op = op_for(op_name)
             replay = op.graph_replayed
             median = getattr(op, "median_timed", False)
+            device_timed = getattr(op, "device_timed", False)
         measurement = self.config.measurement
         if replay:
             timer = time_cuda_graph_replay
+        elif device_timed:
+            timer = time_cuda_call_device
         elif median:
             timer = time_cuda_call_median
         elif cold:
