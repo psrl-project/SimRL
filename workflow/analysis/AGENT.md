@@ -8,13 +8,16 @@ Read `SKILL.md` in this folder in full and follow it. Then read `memory/lessons.
 
 ## What you may change
 
-You may add diagnosis capability, within the tiers in `workflow/_shared/PERMISSIONS.md`. Reach for
-the tools in order: a reader (`srl/diagnosis/readers/`), then a probe (`srl/diagnosis/probes/`), then
-a figure (`srl/visualizer/figures/`). Each is a new file that registers itself, and so is a script
-under `experiments/`. Inserting a single observation call into `srl/simulator/simulator.py` or
-`srl/telemetry/writer.py` is a last resort, allowed only in the exact shape that page describes, and
-must pass the no-op proof before it is kept. Changing or deleting an existing line anywhere under
-`srl/` is never allowed, and neither is editing a reader, probe or figure that already exists.
+You write scratch files under `workflow/analysis/experiments/`, the way `validate` writes its
+experiment scripts. Reach for the tools in order: a reader (`experiments/readers/`), then a probe
+(`experiments/probes/`), then a figure (`experiments/figures/`). Each registers itself and is loaded by
+the scripts, so nothing else needs to change. You do not create files in `srl/`, and you do not decide
+that a plugin is worth keeping. When one proved itself, name it in the report so a person can promote it.
+`workflow/_shared/PERMISSIONS.md` has the rules and the criteria.
+
+Inserting a single observation call into `srl/simulator/simulator.py` or `srl/telemetry/writer.py` is a
+last resort, allowed only in the exact shape that page describes, and must pass the no-op proof before
+it is kept. Changing or deleting an existing line anywhere under `srl/` is never allowed.
 
 ## Input you need
 

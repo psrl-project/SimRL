@@ -28,8 +28,18 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 ## Deepening
 
-- [ ] Each round's `replay.spec` is byte-identical to round 0's
-- [ ] Each round passed `fidelity` with its probes attached, or the probe was dropped and said so
-- [ ] Each round appended to `deepen.json`, and `deepen.py decide` was run before the next
-- [ ] A stop on `progress` was made by the caller's model, not a delegated one
-- [ ] Every file added is under a create glob, and `tier_check.py check` has an empty `blocking`
+- [ ] Every node was added with its claim, prediction and `refutes_if` before its evidence was read
+- [ ] The readers and probes under `srl/diagnosis/` were checked (their READMEs) before writing a new one
+- [ ] Each replay's `replay.spec` is byte-identical to the first one's
+- [ ] Each replay passed `fidelity` with its probes attached, or the node was concluded `--fidelity-failed`
+- [ ] Every conclusion points at files under `outputs/analysis/` that exist, and no confidence above 0.5 rests on
+      no pointer
+- [ ] A node that is only half proven was split in two, or its correction was appended with `erratum`
+- [ ] `hypotheses.py decide` was run after each conclusion
+- [ ] A `converged` stop was declared by the caller's model, not a delegated one
+- [ ] The conclusion (`synthesize`) was written by the caller's model after no node was open, names every node
+      once, and `decide` reports it `current`
+- [ ] The report carries `hypotheses.py render` and says what a `cap` left open
+- [ ] Every plugin is a scratch file under `experiments/{readers,probes,figures}/`, none is in `srl/`,
+      and `tier_check.py check` has an empty `blocking`
+- [ ] A plugin that proved itself is named in the report, with the rows it ran on

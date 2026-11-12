@@ -35,14 +35,19 @@ the section that explains a win or a loss.
 
 ## 8. Stops and failures
 
-Replays that failed fidelity, checks that failed, timeouts with exact elapsed time. Empty is a
-valid answer.
+Replays that failed fidelity, checks that failed, timeouts with exact elapsed time. The kind the
+hypothesis tree stopped on (`converged`, `cap` or `invalid`), and for a `cap` the nodes it left open or
+below 0.8. Empty is a valid answer.
 
-## 9. Ranked hypotheses
+## 9. Hypothesis tree and conclusion
 
-Each: the claim, its share of total idle time, the measurement supporting it, and the `validate`
-experiment that would falsify it. No speedup claims.
+Paste `python workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>`, which ends with the
+conclusion. Then for each confirmed node: its share of total idle time, the evidence pointers, and the
+`validate` experiment that would falsify it. Refuted nodes stay, with what refuted them, and so do their errata.
+The conclusion answers each question the analysis started from. Put the nodes it lists as unresolved in section 10.
+No speedup claims.
 
 ## 10. Not established
 
-What this diagnosis does not show. Single seed, single workload, assumptions of each bound.
+What this diagnosis does not show. The nodes the conclusion lists as unresolved. Single seed, single workload,
+assumptions of each bound.

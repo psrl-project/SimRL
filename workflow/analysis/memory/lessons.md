@@ -104,3 +104,51 @@ bullet when it stops being true.
   start, which made `PSRLPolicy()` fail with `StalenessInventory() takes no arguments` in about 175
   tests. It is gone. Never `import conftest` or stub `psrl.workers.ps.staleness` in a scratch script
   either. Check `python -c "from psrl.workers.ps.staleness import StalenessInventory"` from `/tmp` first.
+- 2026-11-11: Every built-in reader skips a run whose `request` stream holds `park` rows (agentic multi-turn),
+  so `diagnose.write` with default readers writes a `diagnosis.json` with only `readers.skipped`, no figures,
+  and `deepen.unexplained_share` then raises `KeyError: 'steps'`. Pass your own readers by name and compute the
+  share from your own sections. The scratch readers `agentic_lifetime`, `agentic_ledger` and `agentic_hang`
+  (in `workflow/analysis/experiments/readers/`) are the starting point, with `probes/session_hung.py` for what
+  no stream records (which sessions a session scheduler is holding).
+- 2026-11-11: In `instance_detail`, a `waiting_len` resident with `prefilled < ctx` is not necessarily being
+  computed. `timeline.py` calls it prefill. Under KV pressure most of them sit at `prefilled == 0` for minutes, and
+  counting them as prefill hides the queue. Classify by whether `prefilled` advances in the next record.
+- 2026-11-11: `prefilled` jumps from 0 to the whole context in one record when the prefix cache hits, so its
+  progress counts cached tokens as computed. Computed tokens come from `rollout_step.n_prefill_computed`, or per
+  turn from the growth of the request row's cumulative `prefix_hit_tokens`.
+- 2026-11-11: The step that finishes a prefill also emits a token, so a decode-token check that credits
+  `generated` increments only inside decode intervals is short by one per turn. Credit them in every state, and at
+  departure credit up to the turn's final count from the request row.
+- 2026-11-11: Two neighbouring turns share a `generated` value when a tool returns nothing at zero latency, and
+  nearly every long trajectory has such a pair. Do not exclude those trajectories from a token check, it empties
+  the check. Assign an instance record to a turn by `generated`, break ties by overlap with the turn's request-row
+  window, and credit a departure to the turn that ends nearest.
+- 2026-11-11: Under a session scheduler the `resume` row of a tick-continued session is stamped later than the
+  instance's own record of the same turn (by seconds), and now and then later than that turn's own `park` row.
+  Tool-return resumes are stamped at the tool's fire time and do not show it. The turn's state is identical in both
+  streams, so it is one event on two clocks. A check phrased as "residency lies inside [resume, park]" fails on those
+  rows and passes on a passthrough control. Measure the lead as its own term instead of tiling it, and say so.
+- 2026-11-11: A hang is not in any stream. The exact figure is arm minus control: tool latency per turn is the
+  workload's, identical in every arm and placement, so `away(arm) - away(control)` is the hang. A probe that reads
+  `agent_proxy.hung` at `dispatch_router` starts each hang after the clock alignment and so reads a little low per
+  episode. Use the probe for the per-instance and per-size structure and the paired figure for the total.
+- 2026-11-11: `request_num_balance` with sticky pinning puts the same trajectories on the same instances in every
+  arm of a sweep, so per-instance numbers are directly paired across arms. A scheduler that pins continues to the
+  session's own instance can let one instance run hot while the others drain, and a mean busy fraction hides it. Read
+  per-instance last-consumed completion and per-instance computed prefill tokens.
+- 2026-11-11: `tier_check.py check` blocked on two `examples/` files this session never wrote. Their mtimes were
+  within 3 ms of each other, ten minutes after the snapshot, which is one operation by another actor. Compare mtimes
+  with the snapshot time before assuming it is your own change, and do not undo it.
+- 2026-11-11: Supersedes the first two bullets above for any replay made after the fix. The built-in
+  reconstruction now cuts a request at its `park` and `resume` rows, so `diagnose.write` with default readers
+  reads an agentic run, and a diagnosis has `tool_wait`, `hang` and `recompute` beside the old components.
+  `deepen.unexplained_share` returns None for a diagnosis with no `steps`, and `decide` stops on `undefined`.
+  A tick-continued `resume` row is stamped at the tick's due time, so the lead over the instance's own record is
+  gone. With `log_agent_turns` a `hold` row marks where a withheld session's tool wait ends, so a hang is in the
+  stream and no probe is needed for its total. A replay made before the fix has no `hold` rows and still needs the
+  probe, and its `resume` rows still lead.
+- 2026-11-12: Supersedes the two bullets above about `deepen.unexplained_share`. `deepen.py` is gone. The share
+  is a bookkeeping residual of `wait_cause`: readers and probes only add streams, so it sat at 1.0 on real data
+  and could not move, and it would mean something different in every scenario. Deepening is now a tree of at
+  most 10 hypotheses in `hypotheses.json`, each with a prediction frozen before its evidence, a conclusion, and
+  a confidence that must cite files. See `scripts/hypotheses.py`.
