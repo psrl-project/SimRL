@@ -410,19 +410,19 @@ Composed against those cells, on a node whose cards were verified idle:
 
 | Model / mesh | Cells | MRE | Signed | Range |
 |---|---|---|---|---|
-| Qwen3.5-4B, tp2/pp2, bshd | 6 (4k-49k tokens) | 11.02% | -11.02% | -10.1% to -11.6% |
-| Qwen3.5-9B, tp2/pp2, bshd | 6 (4k-49k tokens) | **4.14%** | -4.14% | -2.4% to -6.9% |
+| Qwen3.5-4B, tp2/pp2, bshd | 6 (4k-49k tokens) | 9.17% | -9.17% | -8.3% to -9.8% |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 (4k-49k tokens) | **2.16%** | -2.16% | -0.2% to -3.5% |
 
-The 9B cells are within the gate; the 4B cells carry a uniform 11% under-prediction. That shape
-is diagnostic: the residual does not grow with tokens (4096 tokens is -11.2%, 49152 is -11.2%),
+The 9B cells are within the gate; the 4B cells carry a uniform 9% under-prediction. That shape
+is diagnostic: the residual does not grow with tokens (4096 tokens is -9.3%, 49152 is -9.4%),
 so it is not a shape term. A trace on verified-idle cards puts the two largest work terms exactly
 on their tables (gemm 2.514 s against 2.500 composed, attention 0.535 against 0.541), so the gap
 is not in them either.
 
 Two measurements split what remains:
 
-- **PP=1 scores 8.08%** on the same shapes (four cells, 4096/8192 tokens) before the
-  calibration; the coefficients below close it to 2.87%. A traced PP=1 cell (8192 tokens,
+- **PP=1 scores 6.10%** on the same shapes (four cells, 4096/8192 tokens) before the
+  calibration; the coefficients below close it to 2.83%. A traced PP=1 cell (8192 tokens,
   four microbatches) decomposes that gap completely: measured device time is 5.796 s against
   5.101 s composed, and
 
@@ -497,8 +497,8 @@ ordinary stage and the last stage):
 | Model | Cells | Uncalibrated | Calibrated |
 |---|---|---|---|
 | Qwen3.5-4B, tp2/pp2, bshd | 6 | 9.17% | **0.71%** (max 1.42%) |
-| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **2.83%** (max 5.44%) |
-| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **3.93%** (max 5.26%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 6.10% | **2.83%** (max 5.44%) |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 | 2.16% | **3.93%** (max 5.26%) |
 
 **An earlier version of this table read 0.74% for the 4B, and that number was two errors
 trading.** With a single per-token rate and no head correction, the staging term was over-priced
@@ -521,10 +521,10 @@ Holding the model and mesh fixed and moving one switch at a time on the 4B:
 
 | switch | cells | MRE |
 |---|---|---|
-| full recompute, one sequence per microbatch (baseline) | 6 | 11.02% |
-| no recompute | 2 | 13.26% |
-| two sequences per microbatch (BSHD padding) | 2 | 10.65% |
-| PP=1, no pipeline | 4 | 8.08% |
+| full recompute, one sequence per microbatch (baseline) | 6 | 9.17% |
+| no recompute | 2 | 11.24% |
+| two sequences per microbatch (BSHD padding) | 2 | 9.02% |
+| PP=1, no pipeline | 4 | 6.10% |
 
 The no-recompute cells are the same absolute gap on a smaller step, so their percentage is
 larger; the two-sequence cells exercise `count * max_tokens` and the batched attention pricing
@@ -534,6 +534,6 @@ of error, which is what pricing it means here: the residual population is not sw
 **An earlier 4B campaign read 17.1%, and the difference was a faulty card, not the model.** Those
 cells ran on a mesh that included GPU5, which measures up to 21% slower at 16k tokens, and the
 traced rank 0 landed on it. Re-running the same six cells on verified-idle cards moved them to
-11.02% with a flat residual. Check the mesh's cards before reading any composed accuracy number;
+9.17% with a flat residual. Check the mesh's cards before reading any composed accuracy number;
 see {doc}`/reference/limitations`.
 
