@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pytest
 from test_telemetry_logging_neutral import _fingerprint, _sim
@@ -10,7 +11,7 @@ from test_telemetry_logging_neutral import _fingerprint, _sim
 from srl.simulator.simulator import Simulator
 from srl.telemetry import JsonlStore
 from srl.telemetry import probe as probe_module
-from srl.telemetry.probe import HOOKS, Probe, RequestView, attach_probes, build_probe, register_probe
+from srl.telemetry.probe import HOOKS, Probe, RequestSnapshot, attach_probes, build_probe, register_probe
 
 SCENARIOS = [(1, 120), (2, 90)]
 
@@ -21,9 +22,16 @@ class Everything(Probe):
     name = "everything"
     events = tuple(HOOKS)
 
-    def sample(self, event, view, emit):
-        view.instances(), view.staged(), view.inflight(), view.pending(), view.ready(), view.consumed()
-        emit(train_version=view.train_version, inflight=len(view.inflight()))
+    def sample(self, event, snapshot, emit):
+        (
+            snapshot.instances(),
+            snapshot.staged(),
+            snapshot.inflight(),
+            snapshot.pending(),
+            snapshot.ready(),
+            snapshot.consumed(),
+        )
+        emit(train_version=snapshot.train_version, inflight=len(snapshot.inflight()))
 
 
 @pytest.fixture
@@ -120,8 +128,8 @@ def test_a_probe_that_writes_through_raw_is_caught_by_the_fingerprint(tmp_path):
     class Saboteur(Probe):
         events = ("publish_weights",)
 
-        def sample(self, event, view, emit):
-            view.raw.t += 1.0
+        def sample(self, event, snapshot, emit):
+            snapshot.raw.t += 1.0
 
     probe_module.PROBE_REGISTRY.setdefault("saboteur", Saboteur)
     Saboteur.name = "saboteur"
@@ -136,7 +144,7 @@ def test_only_the_subscribed_methods_are_wrapped(tmp_path):
         name = "only_publish"
         events = ("publish_weights",)
 
-        def sample(self, event, view, emit):
+        def sample(self, event, snapshot, emit):
             emit()
 
     sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
@@ -166,7 +174,7 @@ def test_a_probe_may_not_set_a_reserved_field(tmp_path):
         name = "greedy"
         events = ("stage",)
 
-        def sample(self, event, view, emit):
+        def sample(self, event, snapshot, emit):
             emit(t=0.0)
 
     sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
@@ -182,17 +190,34 @@ def test_the_views_are_frozen_copies(tmp_path):
         name = "grab"
         events = ("run_engine",)
 
-        def sample(self, event, view, emit):
-            captured.setdefault("inflight", view.inflight())
-            captured.setdefault("staged", view.staged())
+        def sample(self, event, snapshot, emit):
+            captured.setdefault("inflight", snapshot.inflight())
+            captured.setdefault("staged", snapshot.staged())
 
     sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
     attach_probes(sim, [Grab()])
     sim.run()
     assert captured["inflight"], "No request was in flight when the probe looked."
     first = captured["inflight"][0]
-    assert isinstance(first, RequestView), f"A live request escaped the view: {type(first)!r}."
+    assert isinstance(first, RequestSnapshot), f"A live request escaped the snapshot: {type(first)!r}."
     with pytest.raises(dataclasses.FrozenInstanceError):
         first.generated = 0
     captured["staged"].clear()
-    assert sim.inv.staged is not captured["staged"], "The view shares the simulator's own dict."
+    assert sim.inv.staged is not captured["staged"], "The snapshot shares the simulator's own dict."
+
+
+def test_no_class_the_probe_module_defines_shares_a_name_with_another_class_in_srl():
+    """A second `InstanceView` once made two unrelated classes answer to one name."""
+    import ast
+
+    srl_root = Path(probe_module.__file__).resolve().parents[1]
+    here = Path(probe_module.__file__).resolve()
+    own = {n.name for n in ast.parse(here.read_text()).body if isinstance(n, ast.ClassDef)}
+    clashes: dict[str, list[str]] = {}
+    for path in srl_root.rglob("*.py"):
+        if path == here or "__pycache__" in path.parts:
+            continue
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.ClassDef) and node.name in own:
+                clashes.setdefault(node.name, []).append(str(path.relative_to(srl_root)))
+    assert clashes == {}, f"Class names defined in probe.py and elsewhere in srl/: {clashes!r}."

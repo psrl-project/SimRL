@@ -29,10 +29,10 @@
     },
     "analysis": {
       "create": [
-        "srl/diagnosis/probes/*.py",
-        "srl/diagnosis/readers/*.py",
-        "srl/visualizer/figures/*.py",
         "workflow/analysis/experiments/*.py",
+        "workflow/analysis/experiments/figures/*.py",
+        "workflow/analysis/experiments/probes/*.py",
+        "workflow/analysis/experiments/readers/*.py",
         "workflow/analysis/reports/*.md"
       ],
       "append_only": [

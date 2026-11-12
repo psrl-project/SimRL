@@ -22,6 +22,9 @@ import collect  # noqa: E402
 import gates  # noqa: E402
 import replayspec  # noqa: E402
 
+CAP = 24
+"""Per-instance concurrency cap. Zero is unlimited, which thrashes the KV pool here until the run livelocks."""
+
 POINT = {
     "name": "smoke_cv0.5_tau345",
     "cv": 0.5,
@@ -85,7 +88,7 @@ def main() -> int:
     rows = []
     specs = {}
     for arm, arm_spec in ARMS.items():
-        spec = {"point": POINT, "cap": 0, **arm_spec}
+        spec = {"point": POINT, "cap": CAP, **arm_spec}
         sim, n_instances = build(spec)
         result = sim.run()
         rows.append({"point": POINT["name"], "arm": arm, **collect.measure(sim, result, n_instances)})
@@ -94,6 +97,19 @@ def main() -> int:
     rows = collect.compare_rows(rows, "control")
     rows = replayspec.attach(rows, Path(__file__), specs, ROOT)
     control = next(row for row in rows if row["arm"] == "control")
+    broken = [
+        gate
+        for gate in (
+            gates.gate_completed(control, POINT["n_versions"]),
+            gates.gate_consumed_groups(control, POINT["batch"] * POINT["n_versions"]),
+        )
+        if not gate.ok
+    ]
+    if broken:
+        for gate in broken:
+            print(f"control [FAIL] {gate.name}: {gate.detail}")
+        print("The control did not finish its workload, so no speedup against it can be reported.")
+        return 1
     out_dir = ROOT / "outputs" / "simulate" / "validate_smoke"
     out_dir.mkdir(parents=True, exist_ok=True)
 

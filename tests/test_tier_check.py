@@ -101,14 +101,17 @@ def test_validate_may_create_an_experiment_script(repo, tmp_path):
     assert _paths(report, 0) == ["workflow/validate/experiments/new.py"] and not report["blocking"], report
 
 
-def test_analysis_may_create_a_probe_but_not_other_srl_files(repo, tmp_path):
+def test_analysis_may_write_its_scratch_plugins_but_create_nothing_new_in_srl(repo, tmp_path):
     def edit(r):
+        _write(r, "workflow/analysis/experiments/probes/p.py", "x = 1\n")
         _write(r, "srl/diagnosis/probes/p.py", "x = 1\n")
         _write(r, "srl/diagnosis/other.py", "x = 1\n")
 
     report = _run(repo, tmp_path, "analysis", edit)
-    assert _paths(report, 0) == ["srl/diagnosis/probes/p.py"], f"Probe should be tier 0: {report!r}."
-    assert _paths(report, 2) == ["srl/diagnosis/other.py"], f"Other srl file should be refused: {report!r}."
+    assert _paths(report, 0) == ["workflow/analysis/experiments/probes/p.py"], f"Scratch probe not tier 0: {report!r}."
+    assert _paths(report, 2) == ["srl/diagnosis/other.py", "srl/diagnosis/probes/p.py"], (
+        f"A new file in srl/ should be refused: {report!r}."
+    )
 
 
 def test_a_pure_probe_call_at_the_anchor_indent_is_tier_one(repo, tmp_path):
@@ -205,7 +208,7 @@ def test_snapshot_and_check_do_not_write_the_repo_object_store(repo, tmp_path):
         return next(line for line in _git(repo, "count-objects", "-v").splitlines() if line.startswith("count:"))
 
     before = loose()
-    _run(repo, tmp_path, "analysis", lambda r: _write(r, "srl/diagnosis/probes/p.py", "x = 1\n"))
+    _run(repo, tmp_path, "analysis", lambda r: _write(r, "workflow/analysis/experiments/probes/p.py", "x = 1\n"))
     assert loose() == before, "Snapshot or check wrote objects into the repository."
 
 
@@ -242,19 +245,38 @@ def test_a_create_glob_that_matches_a_seam_file_does_not_unlock_it(repo, tmp_pat
 @pytest.mark.parametrize(
     "path",
     [
+        "workflow/analysis/experiments/readers/dropped_in.py",
+        "workflow/analysis/experiments/probes/dropped_in.py",
+        "workflow/analysis/experiments/figures/dropped_in.py",
+    ],
+)
+def test_analysis_adds_a_reader_a_probe_or_a_figure_as_one_scratch_file(repo, tmp_path, path):
+    report = _run(repo, tmp_path, "analysis", lambda r: _write(r, path, "x = 1\n"))
+    assert _paths(report, 0) == [path] and not report["blocking"], f"A scratch plugin was refused: {report!r}."
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "srl/diagnosis/readers/dropped_in.py",
         "srl/diagnosis/probes/dropped_in.py",
         "srl/visualizer/figures/dropped_in.py",
     ],
 )
-def test_analysis_can_add_a_reader_a_probe_or_a_figure_by_adding_one_file(repo, tmp_path, path):
+def test_analysis_cannot_promote_its_own_plugin_into_srl(repo, tmp_path, path):
     report = _run(repo, tmp_path, "analysis", lambda r: _write(r, path, "x = 1\n"))
-    assert _paths(report, 0) == [path] and not report["blocking"], f"A plugin file was refused: {report!r}."
+    assert _paths(report, 2) == [path], f"Analysis wrote a promoted plugin: {report!r}."
 
 
 def test_validate_cannot_add_a_plugin_file(repo, tmp_path):
-    report = _run(repo, tmp_path, "validate", lambda r: _write(r, "srl/diagnosis/probes/x.py", "x = 1\n"))
-    assert _paths(report, 2) == ["srl/diagnosis/probes/x.py"], f"Validate added a probe: {report!r}."
+    def edit(r):
+        _write(r, "srl/diagnosis/probes/x.py", "x = 1\n")
+        _write(r, "workflow/analysis/experiments/probes/x.py", "x = 1\n")
+
+    report = _run(repo, tmp_path, "validate", edit)
+    assert _paths(report, 2) == ["srl/diagnosis/probes/x.py", "workflow/analysis/experiments/probes/x.py"], (
+        f"Validate added a plugin: {report!r}."
+    )
 
 
 def test_analysis_cannot_edit_a_built_in_reader_that_already_exists(repo, tmp_path):

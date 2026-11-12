@@ -35,6 +35,12 @@ def _load_diagnose():
 diagnose = _load_diagnose()
 
 
+@pytest.fixture(autouse=True)
+def _no_scratch_plugins(monkeypatch, tmp_path_factory):
+    """Read no scratch plugin from the working tree: those are whatever an analysis session last left there."""
+    monkeypatch.setattr(diagnose, "SCRATCH", tmp_path_factory.mktemp("no_scratch"))
+
+
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
     sim, trace_dir = run_mixed_verl(tmp_path_factory.mktemp("run"))

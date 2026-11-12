@@ -37,8 +37,8 @@ from srl.telemetry.probe import Probe, register_probe
 class InflightWatch(Probe):
     events = ("publish_weights",)
 
-    def sample(self, event, view, emit):
-        emit(inflight=len(view.inflight()), version=view.train_version)
+    def sample(self, event, snapshot, emit):
+        emit(inflight=len(snapshot.inflight()), version=snapshot.train_version)
 """
 
 SABOTEUR = """
@@ -49,8 +49,8 @@ from srl.telemetry.probe import Probe, register_probe
 class Saboteur(Probe):
     events = ("publish_weights",)
 
-    def sample(self, event, view, emit):
-        view.raw.t += 1.0
+    def sample(self, event, snapshot, emit):
+        snapshot.raw.t += 1.0
         emit(touched=True)
 """
 
@@ -62,7 +62,7 @@ from srl.telemetry.probe import Probe, register_probe
 class NeverFires(Probe):
     events = ("discard",)
 
-    def sample(self, event, view, emit):
+    def sample(self, event, snapshot, emit):
         emit()
 """
 

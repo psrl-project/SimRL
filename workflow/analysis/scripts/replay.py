@@ -41,6 +41,7 @@ def run(
     trace_dir: Path,
     probes: Sequence[str] = (),
     allow_silent_probes: bool = False,
+    plugin_dir: Path | None = None,
 ):
     """
     Replay `row` with every telemetry stream written to `trace_dir`.
@@ -56,6 +57,8 @@ def run(
             probe that perturbed the run, and must not be used.
         allow_silent_probes (bool): Whether a probe that wrote nothing is acceptable. By default it
             is an error, because a probe that never fired proves nothing about itself.
+        plugin_dir (Path | None): Where scratch plugins live. Probes are loaded from its `probes/`
+            subdirectory. None means `workflow/analysis/experiments/` under `root`.
 
     Returns:
         tuple: The finished simulator, its `SimResult`, and the instance count.
@@ -74,8 +77,12 @@ def run(
         )
     bus = None
     if probes:
-        import srl.diagnosis.probes  # noqa: F401  (registers the probes)
+        import srl.diagnosis.probes  # noqa: F401  (registers the promoted probes)
+        from srl._discovery import import_plugin_files
         from srl.telemetry.probe import attach_probes, build_probe
+
+        scratch = plugin_dir or root / "workflow" / "analysis" / "experiments"
+        import_plugin_files(scratch / "probes", "analysis_scratch.probes")
 
         bus = attach_probes(sim, [build_probe(name) for name in probes])
     result = sim.run()

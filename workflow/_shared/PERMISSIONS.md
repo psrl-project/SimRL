@@ -10,11 +10,15 @@ reasoning. If the two disagree, the JSON wins and this page is wrong.
 observation to the simulator is the one thing that can break that, and a change that looks like
 observation can still alter scheduling.
 
-Most new observation needs no edit to the simulator at all. A **reader** (`srl/diagnosis/readers/`)
-turns telemetry into a new section of the diagnosis, a **probe** (`srl/diagnosis/probes/`) records an
-observation the built-in streams lack, and a **figure** (`srl/visualizer/figures/`) draws one. Each
-is a new file that registers itself, so none of them is a tier 1 change. Tier 1 remains for the
-rare observation that needs a point inside a simulator method that no probe event covers.
+Most new observation needs no edit to the simulator at all. A **reader** turns telemetry into a new
+section of the diagnosis, a **probe** records an observation the built-in streams lack, and a
+**figure** draws one. Each is a new file that registers itself, so none of them is a tier 1 change.
+Tier 1 remains for the rare observation that needs a point inside a simulator method that no probe
+event covers.
+
+`analysis` writes these files as scratch under `workflow/analysis/experiments/`, the same way
+`validate` writes its experiment scripts, and never into `srl/`. Whether one is worth keeping is a
+decision for a person, and keeping it means moving it into `srl/diagnosis/` (see below).
 
 ## Tiers
 
@@ -65,22 +69,46 @@ Everything not covered above, including:
 
 ## The extension seams
 
-`analysis` extends diagnosis by adding files to three packages. The files that make a package work
-are `hard_forbidden`, so extending a seam cannot change how the seam behaves.
+A reader, a probe and a figure each have two homes. The scratch directory is where `analysis` writes
+them. The promoted package is where one lives once a person has decided to keep it.
 
-| To add | Add a file to | It registers with | The seam it must not edit |
+| To add | Scratch (analysis writes here) | Promoted (a person moves it here) | Registers with |
 |---|---|---|---|
-| A reader, a new section of `diagnosis.json` | `srl/diagnosis/readers/` | `@register_reader("name")` | `readers/base.py`, `readers/__init__.py` |
-| A probe, a new observation written to `probe/<name>` | `srl/diagnosis/probes/` | `@register_probe("name")` | `srl/telemetry/probe.py`, `probes/__init__.py` |
-| A figure | `srl/visualizer/figures/` | `@register_figure("name")` | `srl/visualizer/diagnosis.py`, `figures/__init__.py` |
+| A reader, a new section of `diagnosis.json` | `workflow/analysis/experiments/readers/` | `srl/diagnosis/readers/` | `@register_reader("name")` |
+| A probe, a new observation written to `probe/<name>` | `workflow/analysis/experiments/probes/` | `srl/diagnosis/probes/` | `@register_probe("name")` |
+| A figure | `workflow/analysis/experiments/figures/` | `srl/visualizer/figures/` | `@register_figure("name")` |
 
-Each package imports every module in it (`srl/_discovery.py`), so a new file needs no edit anywhere
-else. An existing reader, probe or figure is not editable either: change behavior by adding a new one.
+The scratch directories are gitignored, like `validate`'s experiments. The analysis scripts load
+every file in them at run time (`srl/_discovery.py`, called from `replay.py` and `diagnose.py`), so a
+scratch plugin needs no edit anywhere else. The promoted packages import every module in them, so a
+promoted plugin needs none either.
+
+`analysis` cannot create files in the promoted packages. They are outside its create globs, so
+`tier_check.py` reports such a file as tier 2. The files that make each package work
+(`readers/base.py`, `telemetry/probe.py`, `visualizer/diagnosis.py`, the `__init__.py` files) are
+`hard_forbidden` for everyone, so extending a seam never changes how the seam behaves.
+
+A registered name belongs to one place. Promoting a plugin means deleting its scratch copy, or the
+two collide and the scratch file fails to import.
+
+### Promoting a plugin
+
+Promotion is a judgment, not a step the agent takes. Move a plugin when all of these hold:
+
+- It has run on more than one real row and the replay with it attached passed `fidelity` every time.
+  For a probe, that is the evidence it does not disturb the run.
+- Its output answered a question someone cared about, rather than describing one run.
+- A test exists that runs it on a real simulation and checks it against something it did not read
+  itself, the way `tests/test_diagnosis_examples.py` checks the shipped examples. A test that only
+  checks the output has the right keys is not enough.
+- Its name does not collide with an existing reader, probe or figure.
+
+Then move the file, delete the scratch copy and commit the file with its test.
 
 A probe is attached at replay time with `replay.run(row, root, trace_dir, probes=["name"])`. It fires
 after a simulator method returns, reads frozen copies of the run, and writes only to its own stream. A
 replay with probes must still reproduce the original row on every field `fidelity` gates. If it does
-not, the probe changed the run and its records must not be used. `RunView.raw` hands a probe the
+not, the probe changed the run and its records must not be used. `RunSnapshot.raw` hands a probe the
 simulator itself, and the fidelity gate is the only thing that checks what a probe does with it.
 
 ## Per unit
@@ -98,11 +126,11 @@ Writes experiment scripts and nothing else. It never changes code.
 
 ### analysis
 
-May add diagnosis capability, within the tiers above.
+Writes readers, probes and figures as scratch files, and never creates a file in `srl/`.
 
 | May | Paths |
 |---|---|
-| Create (tier 0) | `workflow/analysis/experiments/*.py`, `workflow/analysis/reports/*.md`, `srl/diagnosis/probes/*.py`, `srl/diagnosis/readers/*.py`, `srl/visualizer/figures/*.py` |
+| Create (tier 0) | `workflow/analysis/experiments/*.py`, `workflow/analysis/experiments/{readers,probes,figures}/*.py`, `workflow/analysis/reports/*.md` |
 | Append to | `workflow/analysis/memory/lessons.md`, `workflow/_shared/lessons.md` |
 | Insert into (tier 1) | `srl/simulator/simulator.py`, `srl/telemetry/writer.py` |
 | Write outputs under | `outputs/analysis/` |
@@ -126,9 +154,9 @@ git objects and never writes `.git/objects`. A non-empty `blocking` list means e
 - Files matched by `.gitignore`, which includes the generated `workflow/*/experiments/*.py`. A
   hidden driver is not a tier 2 change by diff. Whatever restricts what such a file may do has to
   live in the library it calls.
-- Whether a probe or reader is harmless. A new file passes tier 0 whatever it does. Only the
-  replay's fidelity gate shows that a probe left the run alone, and a reader cannot change a run
-  because it only reads streams.
+- Whether a scratch plugin is harmless. Its directory is gitignored, so the checker does not see it
+  at all. Only the replay's fidelity gate shows that a probe left the run alone, and a reader cannot
+  change a run because it only reads streams.
 - Whether an inserted call is semantically harmless. The patterns make a harmful one hard to write,
   and the no-op proof is what actually shows it.
 - Any file outside the repository.

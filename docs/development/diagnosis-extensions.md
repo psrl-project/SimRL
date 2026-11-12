@@ -1,20 +1,25 @@
 # Diagnosis extensions
 
-Diagnosis of a finished run has three extension points. Each is a package that imports every module
-in it, so adding one is adding a file and needs no edit to an existing one.
+Diagnosis of a finished run has three extension points. Adding one is adding a file and needs no edit
+to an existing one.
 
-| To add | Add a file to | Register with |
-|---|---|---|
-| A new section of `diagnosis.json` | `srl/diagnosis/readers/` | `@register_reader("name")` |
-| A new observation recorded during a run | `srl/diagnosis/probes/` | `@register_probe("name")` |
-| A new figure | `srl/visualizer/figures/` | `@register_figure("name")` |
+| To add | Register with | Scratch home | Promoted home |
+|---|---|---|---|
+| A new section of `diagnosis.json` | `@register_reader("name")` | `workflow/analysis/experiments/readers/` | `srl/diagnosis/readers/` |
+| A new observation recorded during a run | `@register_probe("name")` | `workflow/analysis/experiments/probes/` | `srl/diagnosis/probes/` |
+| A new figure | `@register_figure("name")` | `workflow/analysis/experiments/figures/` | `srl/visualizer/figures/` |
+
+A new plugin starts in its scratch home, which is gitignored and is where the analysis agent writes
+it. The analysis scripts load every file there when they run. A plugin that proves worth keeping is
+moved to its promoted home, which is part of the repository and is imported with the package. The
+criteria for that move are in `workflow/_shared/PERMISSIONS.md`.
 
 A reader and a probe are the two halves of one split. A reader only reads a run's telemetry and never
 changes what it measures. A probe is the way to record something the built-in streams do not, and it
 runs inside a replay. Which of the two a new observation needs is decided by whether the data is
 already in a stream.
 
-For who may add these files and what they may not touch, see `workflow/_shared/PERMISSIONS.md`.
+For who may write each location and what they may not touch, see `workflow/_shared/PERMISSIONS.md`.
 
 ---
 
@@ -76,8 +81,8 @@ from srl.telemetry.probe import Probe, register_probe
 class ReservedWait(Probe):
     events = ("publish_weights",)
 
-    def sample(self, event, view, emit):
-        emit(version=view.train_version, waiting=len(view.pending()))
+    def sample(self, event, snapshot, emit):
+        emit(version=snapshot.train_version, waiting=len(snapshot.pending()))
 ```
 
 A probe is called after a simulator method returns. The events are the keys of
@@ -88,12 +93,12 @@ are deliberately not events.
 
 What keeps a probe from changing the run:
 
-- It receives a `RunView` whose accessors return frozen copies, never the simulator's own objects.
+- It receives a `RunSnapshot` whose accessors return frozen copies, never the simulator's own objects.
 - It writes only through `emit`, which is bound to its own stream and adds the event name and the
   simulated time. It cannot set those two fields.
 - It fires after the original method returns and passes the return value through unchanged.
 
-`RunView.raw` returns the simulator itself, for an observation the accessors do not cover. Nothing
+`RunSnapshot.raw` returns the simulator itself, for an observation the accessors do not cover. Nothing
 stops a probe from writing through it. The check is behavioral: a replay with the probe attached must
 reproduce the original sweep row on every field `workflow/analysis/scripts/replay.py` gates.
 
@@ -101,6 +106,10 @@ reproduce the original sweep row on every field `workflow/analysis/scripts/repla
 without a sign. That covers `store=None`, `log_telemetry=False`, and a store that
 excludes the probe's stream. `replay.run` also errors when an attached probe wrote no record, unless
 `allow_silent_probes=True`.
+
+The probes already in the repository are listed in `/apdcephfs_zwfy/share_303760348/lhy/SimRL/srl/diagnosis/probes/README.md`,
+and the readers in `/apdcephfs_zwfy/share_303760348/lhy/SimRL/srl/diagnosis/readers/README.md`. Read them before writing
+a new one, since a promoted plugin can be used by name.
 
 ---
 

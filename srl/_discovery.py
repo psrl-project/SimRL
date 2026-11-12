@@ -1,15 +1,19 @@
-"""Import every module of a plugin package, so adding a plugin is adding a file.
+"""Import every module of a plugin package, or every file of a scratch directory, so adding a plugin is adding a file.
 
 A registry that is filled by an explicit import list needs an edit to an existing file for every new
-entry. The packages that use this helper (`srl.diagnosis.readers`, `srl.diagnosis.probes`) are the
-ones an analysis agent extends, and that agent may add files but may not change existing ones.
+entry. `import_package_modules` fills the registries of the packages that hold promoted plugins
+(`srl.diagnosis.readers`, `srl.diagnosis.probes`). `import_plugin_files` loads the scratch plugins an
+analysis agent writes under `workflow/analysis/experiments/`, which are not part of any package.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import pkgutil
+import sys
 from collections.abc import Iterable
+from pathlib import Path
 
 
 def import_package_modules(package: str, path: Iterable[str]) -> list[str]:
@@ -34,4 +38,42 @@ def import_package_modules(package: str, path: Iterable[str]) -> list[str]:
         except Exception as error:
             raise ImportError(f"Plugin module {package}.{module.name} failed to import: {error}.") from error
         imported.append(module.name)
+    return imported
+
+
+def import_plugin_files(directory: Path | str, namespace: str) -> list[str]:
+    """
+    Import every `*.py` file in `directory`, so the plugins in it register themselves.
+
+    A file is imported once per process. Calling this again returns nothing for files already
+    loaded, which lets the replay and the diagnosis each call it without registering anything twice.
+    Files whose name starts with an underscore are skipped.
+
+    Args:
+        directory (Path | str): The scratch directory. A missing directory is not an error.
+        namespace (str): A dotted prefix for the module names, e.g. `analysis_scratch.readers`. It
+            keeps two kinds of plugin from sharing a name in `sys.modules`.
+
+    Returns:
+        list[str]: The file stems imported by this call, in name order.
+
+    Raises:
+        ImportError: When a file fails to import. The message names the file.
+    """
+    imported = []
+    for path in sorted(Path(directory).glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        name = f"{namespace}.{path.stem}"
+        if name in sys.modules:
+            continue
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception as error:
+            del sys.modules[name]
+            raise ImportError(f"Plugin file {path} failed to import: {error}.") from error
+        imported.append(path.stem)
     return imported

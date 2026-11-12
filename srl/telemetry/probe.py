@@ -2,13 +2,13 @@
 
 A probe records an observation the built-in telemetry does not. It is the write side of
 diagnosis, as a reader is the read side: it is called after a fixed set of simulator events, reads
-a frozen view of the run, and writes records to its own stream `probe/<name>`.
+the run through a `RunSnapshot`, and writes records to its own stream `probe/<name>`.
 
 Three things make a probe unable to change the run it watches. It receives frozen snapshots, never
 the simulator's own objects. It writes only through an `emit` bound to its own stream. And it is
 attached by wrapping methods on the simulator instance, after the original returns, so it runs
 after a state change and never before or in place of one. None of this proves a probe harmless: a
-probe can still reach the simulator through `RunView.raw`. The proof is that the replay with the
+probe can still reach the simulator through `RunSnapshot.raw`. The proof is that the replay with the
 probe attached reproduces the original sweep row on every gated field.
 
 Adding a probe is adding a file under `srl/diagnosis/probes/`, which is imported without an edit to
@@ -49,8 +49,8 @@ RESERVED_FIELDS = frozenset({"event", "t"})
 
 
 @dataclass(frozen=True)
-class RequestView:
-    """A frozen copy of the fields of one request a probe may read."""
+class RequestSnapshot:
+    """A frozen copy of the fields of one request a probe may read, as of the moment it was taken."""
 
     rid: int
     group_id: int
@@ -68,7 +68,7 @@ class RequestView:
 
 
 @dataclass(frozen=True)
-class InstanceView:
+class InstanceSnapshot:
     """A frozen copy of one rollout instance's occupancy."""
 
     instance_id: int
@@ -80,8 +80,8 @@ class InstanceView:
     kv_blocks: int
 
 
-def _request_view(req: Any) -> RequestView:
-    return RequestView(
+def _request_snapshot(req: Any) -> RequestSnapshot:
+    return RequestSnapshot(
         rid=req.rid,
         group_id=req.group_id,
         source_group_id=req.source_group_id,
@@ -98,10 +98,12 @@ def _request_view(req: Any) -> RequestView:
     )
 
 
-class RunView:
-    """A read-only window on a simulation at one coherent moment.
+class RunSnapshot:
+    """A read-only handle on a simulation, taken at one coherent moment.
 
-    Every accessor returns a copy, so nothing a probe holds can alter the run. `raw` is the
+    The handle itself holds the simulator and reads it when an accessor is called, so a probe that
+    keeps one and calls it later sees the later state. Every accessor returns frozen copies, so
+    nothing a probe holds can alter the run. Keep the copies, not the handle. `raw` is the
     exception, kept for the observation the accessors do not cover. A probe that uses it is
     trusted only as far as its replay reproduces the sweep row.
     """
@@ -124,10 +126,10 @@ class RunView:
         """Return the number of training steps completed."""
         return self._sim.train_version
 
-    def instances(self) -> tuple[InstanceView, ...]:
+    def instances(self) -> tuple[InstanceSnapshot, ...]:
         """Return one occupancy snapshot per rollout instance."""
         return tuple(
-            InstanceView(
+            InstanceSnapshot(
                 instance_id=inst.instance_id,
                 tp=inst.tp,
                 t_local=inst.t_local,
@@ -139,39 +141,39 @@ class RunView:
             for inst in self._sim.instances
         )
 
-    def staged(self) -> dict[int, tuple[RequestView, ...]]:
+    def staged(self) -> dict[int, tuple[RequestSnapshot, ...]]:
         """Return groups visible to the router but not yet admitted, by group id."""
-        return {gid: tuple(map(_request_view, group)) for gid, group in self._sim.inv.staged.items()}
+        return {gid: tuple(map(_request_snapshot, group)) for gid, group in self._sim.inv.staged.items()}
 
-    def inflight(self) -> tuple[RequestView, ...]:
+    def inflight(self) -> tuple[RequestSnapshot, ...]:
         """Return requests admitted and not yet finished."""
-        return tuple(map(_request_view, self._sim.inv.inflight))
+        return tuple(map(_request_snapshot, self._sim.inv.inflight))
 
-    def pending(self) -> dict[int, tuple[RequestView, ...]]:
+    def pending(self) -> dict[int, tuple[RequestSnapshot, ...]]:
         """Return finished requests whose group is incomplete, by group id."""
-        return {gid: tuple(map(_request_view, group)) for gid, group in self._sim.inv.pending.items()}
+        return {gid: tuple(map(_request_snapshot, group)) for gid, group in self._sim.inv.pending.items()}
 
-    def ready(self) -> tuple[RequestView, ...]:
+    def ready(self) -> tuple[RequestSnapshot, ...]:
         """Return finished requests whose group is complete and not yet consumed."""
-        return tuple(map(_request_view, self._sim.inv.ready))
+        return tuple(map(_request_snapshot, self._sim.inv.ready))
 
-    def consumed(self) -> tuple[RequestView, ...]:
+    def consumed(self) -> tuple[RequestSnapshot, ...]:
         """Return every request a training step has consumed."""
-        return tuple(map(_request_view, self._sim.inv.consumed))
+        return tuple(map(_request_snapshot, self._sim.inv.consumed))
 
 
 class Probe:
     """One observation.
 
     Subclass it, set `events` to the names in `HOOKS` it wants to hear, implement `sample`, and
-    register it with `register_probe`. `sample` is called after each such event with a view of the
+    register it with `register_probe`. `sample` is called after each such event with a `RunSnapshot` of the
     run and an `emit` that writes one record to `probe/<name>`.
     """
 
     name: str = ""
     events: tuple[str, ...] = ()
 
-    def sample(self, event: str, view: RunView, emit: Callable[..., None]) -> None:
+    def sample(self, event: str, snapshot: RunSnapshot, emit: Callable[..., None]) -> None:
         """Record what this probe observes. Call `emit(field=value, ...)` once per record."""
         raise NotImplementedError(f"Probe {self.name!r} does not implement sample.")
 
@@ -245,11 +247,11 @@ class ProbeBus:
         return list(self._by_event)
 
     def fire(self, event: str) -> None:
-        """Call every probe subscribed to `event` with a fresh view of the run."""
+        """Call every probe subscribed to `event` with a new `RunSnapshot` of the run."""
         self._event = event
-        view = RunView(self._sim)
+        snapshot = RunSnapshot(self._sim)
         for probe in self._by_event.get(event, ()):
-            probe.sample(event, view, self._emitters[probe.name])
+            probe.sample(event, snapshot, self._emitters[probe.name])
 
 
 def attach_probes(sim: Any, probes: Sequence[Probe]) -> ProbeBus:

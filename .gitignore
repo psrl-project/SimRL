@@ -282,6 +282,9 @@ workflow/validate/experiments/*.py
 
 # Generated analysis experiments
 workflow/analysis/experiments/*.py
+workflow/analysis/experiments/readers/*.py
+workflow/analysis/experiments/probes/*.py
+workflow/analysis/experiments/figures/*.py
 
 # Re-recording traces exports a pinned checkout of srl/ here.
 docs/figures/.pinned/
