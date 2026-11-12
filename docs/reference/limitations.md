@@ -87,10 +87,13 @@ GPUs. Simulation and `srl-regress` do not.
   share of a large prefill and the dominant term for a small one, and for decode it is the
   residual the model has always had. Elementwise and conv are also not summed: the engine fuses
   them, so charging each measured op separately would double count.
-- A tensor-parallel collective is priced per phase: the `vllm` table holds the eager latency and
-  `vllm_graph` the captured-graph replay. A step also fuses an RMSNorm into one of the two
-  reductions that neither table represents, and the large prefill messages are under-priced
-  (12.0 ms charged against a measured 15.4 ms at an 8192-token prefill on Qwen3.5-4B TP=2).
+- A tensor-parallel collective reads the eager `vllm` table in every phase. `vllm_graph` holds
+  captured-graph replay timings; reading it for decode measured 12.5% composed MRE against
+  3.4% for the eager table, so it is measured but unused until a trace of a real decode step
+  shows which collective kernels run inside the graph. A step also fuses an RMSNorm into one
+  of the two reductions that neither table represents, and the large prefill messages are
+  under-priced (12.0 ms charged against a measured 15.4 ms at an 8192-token prefill on
+  Qwen3.5-4B TP=2).
 - The closed-form decode fast path (`saturation_step_threshold`) is off by default because it
   trades accuracy for little end-to-end speed.
 - The FlashInfer decode kernel compiles only some GQA group sizes (1, 2, 3, 4 and 8). A model whose

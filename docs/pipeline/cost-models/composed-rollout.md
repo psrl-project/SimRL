@@ -251,14 +251,16 @@ end-to-end baseline, are in {doc}`/reference/limitations`.
   a real forward that host work is issued asynchronously and overlaps the step's GPU work, and a
   replay-timed row is what the step pays. Softmax attention keeps event timing for prefill
   because its context kernel is device-bound at the shapes that matter.
-- **Tensor-parallel collectives are priced per phase.** The profiler writes two tables:
-  `vllm` times each collective eagerly, and `vllm_graph` times a replay of a captured CUDA
-  graph. A pure decode step runs inside a FULL graph and pays only the device work, so it
-  prices from `vllm_graph`; prefill and mixed steps run their collectives eagerly and keep the
-  `vllm` table. The two differ most where a decode step lives: on Qwen3.5-4B TP=2 one 5 KB
-  all-reduce costs about 19 us eager against 6 us captured. `ComposedRollout` selects the
-  graph table for a phase only when the artifact holds it. A step also fuses an RMSNorm into
-  one reduction, which neither table represents.
+- **Tensor-parallel collectives read the eager table in every phase.** The profiler writes
+  two tables: `vllm` times each collective eagerly, and `vllm_graph` times a replay of a
+  captured CUDA graph. The premise for reading the latter in decode is sound, and the rows
+  differ most where a decode step lives: on Qwen3.5-4B TP=2 one 5 KB all-reduce costs about
+  19 us eager against 6 us captured. Measured against the TP2 baseline, though, decode prices
+  at 12.5% MRE (median predicted/measured 0.88) from the graph table and 3.4% from the eager
+  one: the graph rows are 0.28-0.47x the eager rows at decode message sizes, roughly three
+  times the dispatch the step actually saves. The graph table stays on disk for the trace
+  that would settle it; `ComposedRollout` reads `vllm` for every phase. A step also fuses an
+  RMSNorm into one reduction, which neither table represents.
 - **GPU time, not wall clock.** The sum reproduces the engine's kernel time to within a few
   percent but not its iteration: the engine adds about 6 ms per step of CPU scheduling and
   collective waiting. That is the residual to read when a small prefill is under-predicted.

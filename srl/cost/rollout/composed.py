@@ -121,9 +121,11 @@ softmax attention, whose prefill kernel is device-bound at the shapes that matte
 event-timed.
 
 What this model predicts is the engine iteration's GPU time, and it reproduces a measured TP2
-prefill's kernel total to within a few percent. A tensor-parallel collective is priced per
-phase: a pure decode step replays a captured graph and pays only device work, so it reads the
-`vllm_graph` table, while prefill and mixed steps run theirs eagerly and read `vllm`. What is
+prefill's kernel total to within a few percent. A tensor-parallel collective is priced from
+the eager `vllm` table in every phase. A pure decode step replays a captured graph, so the
+model has a `vllm_graph` alternative, but pricing decode from it measured 12.5% MRE against
+the baseline's 3.4% for the eager table: the graph rows are 0.28-0.47x the eager ones at
+decode sizes, more dispatch than the step actually saves. What is
 still missing, all measured: the engine adds a few milliseconds per step of CPU scheduling
 plus the collective's wait for the slower rank (a non-GPU term, proportionally largest for the
 small prefills an agentic turn resumes with), the large prefill messages are under-priced, and
@@ -144,8 +146,20 @@ from . import advance
 from .base import RolloutCostModel, RolloutWorkload
 from .segment import DEFAULT_STRIDE, LatticeIntegrator
 
-# Backend directory holding the collective timings measured as a captured CUDA graph.
-_GRAPH_COLLECTIVE_BACKEND = "vllm_graph"
+# The collective table a pure decode step reads. The `vllm_graph` backend holds timings
+# measured as a captured CUDA graph, and the premise for reading it is sound: a decode step
+# replays a full graph and pays no per-call dispatch.
+#
+# The measurement does not support it yet. Against the TP2 baseline on 2026-11-12, reading
+# `vllm_graph` priced decode at 12.5% MRE (median predicted/measured 0.88) while the eager
+# `vllm` table priced it at 3.4%; the graph table is also the worse surface on its own
+# holdout (all_reduce 16.0% against 7.3%). Its rows are 0.28-0.47x the eager ones at decode
+# message sizes, so it is removing roughly three times the dispatch the step actually pays.
+# Until a trace of a real decode step shows which collective kernels run inside the graph
+# and how long they take there, the model reads the eager table for every phase. The graph
+# tables stay on disk for that experiment; `tests/test_composed_collective_phase.py` records
+# the numbers.
+_DECODE_COMM_BACKEND: str | None = None
 
 # Both names appear only in annotations, never at runtime, and `from __future__ import
 # annotations` keeps those lazy. Importing either eagerly would pull the parquet stack into
@@ -295,15 +309,9 @@ class ComposedRollout(RolloutCostModel):
         # last-bit change reorders simulation events (`tests/test_composed_term_memo.py`).
         self._gemm_comm_memo: dict[tuple[int, int, bool], float] = {}
         self._attention_memo: dict[tuple, float] = {}
-        # A decode step replays a FULL CUDA graph, where a collective pays only its device
-        # work; prefill and mixed steps run theirs eagerly and pay the dispatch too. The
-        # profiler writes the graph-timed rows to their own backend directory, so the model
-        # reads whichever the artifact actually holds rather than assuming either.
-        self._decode_comm_backend: str | None = (
-            _GRAPH_COLLECTIVE_BACKEND
-            if _GRAPH_COLLECTIVE_BACKEND in database.backends("all_reduce")
-            else None
-        )
+        # See `_DECODE_COMM_BACKEND`: the graph-timed collective table is measured but does
+        # not improve the composed step, so every phase reads the eager table.
+        self._decode_comm_backend: str | None = _DECODE_COMM_BACKEND
 
     def step_time(
         self,

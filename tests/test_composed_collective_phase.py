@@ -1,4 +1,12 @@
-"""A composed step prices its collective from the table the engine's execution mode implies."""
+"""A composed step prices its collective from the table the engine's execution mode implies.
+
+The `vllm_graph` table exists because a pure decode step replays a captured CUDA graph and
+should not pay per-call dispatch. Against the TP2 baseline, reading it prices decode at
+12.5% MRE (median predicted/measured 0.88) while the eager `vllm` table prices it at 3.4%:
+the graph rows are 0.28-0.47x the eager ones at decode message sizes, i.e. they remove
+roughly three times the dispatch the step actually saves. These tests pin the current choice
+and the measurement behind it, so the experiment that would flip it starts from the numbers.
+"""
 
 from __future__ import annotations
 
@@ -28,21 +36,31 @@ def model():
     return ComposedRollout(db, ops, tensor_parallel=2, prefill_attention="chunk_work")
 
 
-def test_a_decode_step_reads_the_graph_timed_collective_table(model) -> None:
-    """Decode replays a FULL graph, so its collective is cheaper than the eager table's."""
-    assert model._decode_comm_backend == "vllm_graph"
-    eager = model._gemm_comm_sum(8, 8, False)
-    graph = model._gemm_comm_sum(8, 8, True)
-    assert graph < eager
+def test_a_decode_step_reads_the_eager_collective_table(model) -> None:
+    """The graph table is measured but does not improve the composed step."""
+    assert model._decode_comm_backend is None
+    # The graph rows are still cheaper in isolation; that is exactly why reading them was
+    # tempting, and why the end-to-end number rather than the table decides.
+    def comm_sum(backend):
+        return sum(
+            multiplier * model._database.query_comm(query)
+            for query, multiplier in model._ops.comm_queries(8, backend=backend)
+        )
+
+    assert comm_sum("vllm_graph") < comm_sum(None)
 
 
-def test_the_two_phases_do_not_share_a_memo_entry(model) -> None:
-    """The same (tokens, requests) prices differently in a prefill and a decode step."""
+def test_the_phase_still_keys_the_memo_even_when_both_read_one_table(model) -> None:
+    """A future switch must not serve a prefill value to a decode step from the memo."""
     eager = model._gemm_comm_sum(8, 8, False)
     graph = model._gemm_comm_sum(8, 8, True)
     assert model._gemm_comm_sum(8, 8, False) == eager
     assert model._gemm_comm_sum(8, 8, True) == graph
-    assert eager != graph
+    # With the eager backend selected for both phases the values agree, but they are
+    # distinct cache entries.
+    assert eager == graph
+    assert (8, 8, False) in model._gemm_comm_memo
+    assert (8, 8, True) in model._gemm_comm_memo
 
 
 def test_predict_uses_the_phase(model) -> None:
