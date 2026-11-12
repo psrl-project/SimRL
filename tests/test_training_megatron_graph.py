@@ -211,3 +211,14 @@ def test_a_single_stage_pipeline_is_one_stream_of_work():
         Stream("compute", 0)
     }
     assert result.total_s == pytest.approx(result.raw_sum_s)
+
+
+def test_degrees_the_graph_does_not_price_are_refused():
+    """DP gradient reduction and EP dispatch are absent, so accepting them would under-predict."""
+    builder = _builder()
+    with pytest.raises(ValueError, match="parallelism.dp"):
+        builder.build_microbatches(_plan(4096), TrainingParallelism(tp=2, pp=2, dp=2))
+    with pytest.raises(ValueError, match="parallelism.ep"):
+        builder.build_microbatches(
+            _plan(4096), TrainingParallelism(tp=2, pp=1, dp=1, ep=2)
+        )

@@ -100,6 +100,20 @@ class MegatronGraphBuilder:
             raise ValueError(
                 f"packing must be 'thd' or 'bshd', got {self.packing!r}."
             )
+        # Both degrees change the step's collectives and neither is priced. Accepting them
+        # would silently under-predict: DP adds gradient reduce-scatter/all-gather over the
+        # DP group, and EP adds the expert dispatch all-to-all. Refusing names the gap.
+        if int(parallelism.dp) > 1:
+            raise ValueError(
+                f"parallelism.dp {parallelism.dp} is not modelled: the graph prices TP and "
+                "pipeline collectives only, so a DP gradient reduction would be missing. "
+                "Score DP>1 cells with the fitted model until DP communication is added."
+            )
+        if int(getattr(parallelism, "ep", 1)) > 1:
+            raise ValueError(
+                f"parallelism.ep {parallelism.ep} is not modelled: expert dispatch is an "
+                "all-to-all this graph does not price."
+            )
 
         full_tokens = self._slot_token_count(microbatches)
         token_count = max(full_tokens // parallelism.cp, 1)

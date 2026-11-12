@@ -239,6 +239,9 @@ Not implemented, with the condition that would justify building each:
   campaign read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
 - A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
   placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
+- The composed Megatron graph prices TP, PP and CP only. `dp > 1` and `ep > 1` are refused
+  rather than silently under-priced, because DP gradient reduction and expert dispatch are not
+  modelled.
 - MTP must be disabled for Qwen3.5 cells in this environment: the bridge shadows the embedding
   module while MTP is active, which breaks tied-embedding checkpoints, and RL does not train the
   MTP head anyway.

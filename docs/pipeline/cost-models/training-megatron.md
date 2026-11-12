@@ -328,6 +328,10 @@ training_cost:
   activation_recompute: full
 ```
 
+The graph prices TP, PP and CP, and refuses `dp > 1` and `ep > 1`: a DP gradient reduction and an
+expert-dispatch all-to-all are not in it, so accepting those degrees would silently under-predict.
+Score such cells with the fitted `hydraulis` model until those collectives are added.
+
 `artifact_path` is required: latency is graph-built, but memory still comes from the fitted
 Hydraulis model, because the 1F1B peak depends on stage occupancy and no analytic treatment of it
 is validated. The latency half can also be constructed directly:
