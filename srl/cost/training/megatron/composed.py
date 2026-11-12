@@ -37,6 +37,7 @@ from typing import Any
 
 from ....profiler.schema import SequenceStats
 from ..base import TrainingLatencyModel, TrainingParallelism, TrainingWorkload
+from ..framework_calibration import FrameworkCalibration
 from ..graph.evaluator import GraphEvaluator
 from ..graph.scheduler import ScheduleResult
 from .builder import MegatronGraphBuilder
@@ -111,6 +112,7 @@ class ComposedTraining(TrainingLatencyModel):
         packing: str = "thd",
         charge_optimizer: bool = True,
         base_dir: Path | None = None,
+        calibration: FrameworkCalibration | None = None,
     ) -> ComposedTraining:
         """Convenience constructor that reads tables and checkpoint from disk."""
         from ...kernel.database import KernelDatabase
@@ -127,6 +129,7 @@ class ComposedTraining(TrainingLatencyModel):
             gradient_dtype=gradient_dtype,
             distributed_optimizer=distributed_optimizer,
             base_dir=base_dir,
+            calibration=calibration,
         )
         return cls(database, ops, packing=packing, charge_optimizer=charge_optimizer)
 
@@ -187,13 +190,16 @@ class ComposedTraining(TrainingLatencyModel):
         raw: dict[str, float] = {}
         for timing in result.timings:
             raw[timing.family] = raw.get(timing.family, 0.0) + timing.duration_s
+        # A calibrated model adds an `unmatched` family; an uncalibrated one must not grow a
+        # zero-valued key, because the pinned share sets are compared exactly.
+        families = [*_ALL_FAMILIES, *sorted(set(raw) - set(_ALL_FAMILIES))]
         terms = {
             family: (
                 raw.get(family, 0.0) / pipeline_parallel
-                if family in _PER_STAGE_FAMILIES
+                if family in _PER_STAGE_FAMILIES or family == "unmatched"
                 else raw.get(family, 0.0)
             )
-            for family in _ALL_FAMILIES
+            for family in families
             if family != "bubble"
         }
         terms["bubble"] = max(result.total_s - sum(terms.values()), 0.0)

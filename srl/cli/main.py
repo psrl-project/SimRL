@@ -373,6 +373,12 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
             "is a subdivision of the data-parallel group."
         )
     model = load_hf_model_descriptor(cfg.model_path)
+    calibration = None
+    calibration_path = str(cfg.get("framework_calibration_path", "") or "")
+    if calibration_path:
+        from ..cost.training.framework_calibration import FrameworkCalibration
+
+        calibration = FrameworkCalibration.from_json(calibration_path)
     ops = MegatronTrainingOps(
         model,
         tensor_parallel=tp,
@@ -382,6 +388,7 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
         dtype=canonical_dtype(str(cfg.get("parameter_dtype", "bf16"))),
         gradient_dtype=canonical_dtype(str(cfg.get("gradient_dtype", "fp32"))),
         distributed_optimizer=bool(cfg.get("distributed_optimizer", True)),
+        calibration=calibration,
     )
     database = KernelDatabase.from_root(
         cfg.kernel_table_root,

@@ -75,6 +75,7 @@ from ...kernel.database import (
     TrainingAttentionQuery,
 )
 from ...kernel.hardware import dtype_bytes
+from ..framework_calibration import FrameworkCalibration
 
 if TYPE_CHECKING:
     pass
@@ -139,6 +140,7 @@ class MegatronTrainingOps:
         gradient_dtype: str = "float32",
         distributed_optimizer: bool = True,
         nodes_per_tp_group: int = 1,
+        calibration: FrameworkCalibration | None = None,
     ) -> None:
         """
         Shard `model` for `tensor_parallel` ranks and build the training op list.
@@ -187,6 +189,7 @@ class MegatronTrainingOps:
         self._context_parallel = int(context_parallel)
         self._dp = int(dp)
         self._recompute = recompute
+        self._calibration = calibration
         if model.hidden_size is None:
             raise ProfileValidationError("Model is missing hidden_size.")
         self._hidden_size = int(model.hidden_size)
@@ -250,6 +253,7 @@ class MegatronTrainingOps:
         distributed_optimizer: bool = True,
         nodes_per_tp_group: int = 1,
         base_dir: Path | None = None,
+        calibration: FrameworkCalibration | None = None,
     ) -> MegatronTrainingOps:
         """Read architecture from a HuggingFace checkpoint and shard it."""
         model = model_descriptor_from_yaml(str(path), base_dir=base_dir or Path.cwd())
@@ -263,6 +267,7 @@ class MegatronTrainingOps:
             gradient_dtype=gradient_dtype,
             distributed_optimizer=distributed_optimizer,
             nodes_per_tp_group=nodes_per_tp_group,
+            calibration=calibration,
         )
 
     @property
@@ -294,6 +299,28 @@ class MegatronTrainingOps:
     def recompute(self) -> str:
         """Return the recompute mode ('full' or 'none')."""
         return self._recompute
+
+    @property
+    def calibration(self) -> FrameworkCalibration | None:
+        """Return the framework calibration, or None when the tables are the only source."""
+        return self._calibration
+
+    def unmatched_s(self, token_count: int) -> float:
+        """Return the measured time of kernels no op family names, for one microbatch.
+
+        Zero without a calibration: the uncalibrated model prices the staging population
+        through the `tensor_plumbing` elementwise term instead, and charging both would
+        double-count it.
+
+        Args:
+            token_count (int): Tokens in the microbatch.
+
+        Returns:
+            float: Seconds.
+        """
+        if self._calibration is None:
+            return 0.0
+        return self._calibration.unmatched_s(token_count)
 
     def forward_gemm_queries(
         self, token_count: int
@@ -489,6 +516,9 @@ class MegatronTrainingOps:
         Returns:
             tuple[tuple[ElementwiseQuery, int], ...]: One query with the total launch count.
         """
+        if self._calibration is not None:
+            # The calibration replaces this proxy with the traced population's own rate.
+            return ()
         tp = self._tensor_parallel
         sp_tokens = max(token_count // tp, 1)
         total = int(round(self._num_layers * PLUMBING_LAUNCHES_PER_LAYER))

@@ -239,6 +239,11 @@ Not implemented, with the condition that would justify building each:
   campaign read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
 - A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
   placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
+- The framework calibration is a per-(model, framework build) trace measurement, not a table
+  property: it must be re-derived when either changes, and the gated-delta-net kernels are
+  excluded because their term is priced separately. Its single per-token rate leaves a small
+  short-sequence bias (about 7% over-prediction at 4096 tokens on the 4B PP=1 cells, against
+  1.7% at 32768) that a per-launch floor would remove.
 - Megatron's gated-delta-net runs fla's chunked scan kernels, while the graph prices the rollout
   `gdn` table (vLLM's fused scan). On the traced 4B stage that is 0.17 s of kernels against
   0.09 s composed; the term is a few percent of a step.

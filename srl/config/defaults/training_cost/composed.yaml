@@ -22,6 +22,12 @@ utility_surface: pchip
 # in-code defaults, which describe the host they were measured on.
 host_calibration_path: ""
 
+# JSON with one model's measured rate for the kernels no op family names (staging copies,
+# fp32 gradient accumulation, compiled regions). Measured from a step trace by
+# `python -m srl.profiler.adapters.megatron.calibrate`; per (model, framework build), and
+# empty keeps the in-code `tensor_plumbing` proxy. Set it for the 1f1b schedule.
+framework_calibration_path: ""
+
 # A weight-gradient GEMM keys the microbatch's token count as a slice, so a ragged batch
 # whose count was never swept has no slice. Enabling this prices it by interpolating
 # linearly in the token axis between the nearest measured slices (6.0% MRE, p90 19% on

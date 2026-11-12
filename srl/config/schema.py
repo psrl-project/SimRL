@@ -197,6 +197,9 @@ class TrainingCostConfig:
     # JSON with this host's GDN stall and offload coefficients. Empty keeps the in-code
     # defaults, which describe the host they were measured on.
     host_calibration_path: str = ""
+    # JSON with one model's measured rate for kernels no op family names (staging copies,
+    # fp32 gradient accumulation, compiled regions). Empty keeps the in-code table proxy.
+    framework_calibration_path: str = ""
     latency_s: float = 1.0
     peak_memory_bytes: int = 0
     parallelism: ParallelismConfig = field(default_factory=ParallelismConfig)

@@ -162,6 +162,18 @@ class MegatronGraphBuilder:
                                 )
                             )
                             index += 1
+                    if op_kind == "fwd" and self.ops.calibration is not None:
+                        # Kernels no family names, at the traced rate. One node per
+                        # microbatch on every stage: the calibration is a per-rank rate.
+                        group.append(
+                            KernelNode(
+                                name=f"{prefix}_unmatched_{index}",
+                                stream=Stream("compute", stage),
+                                phase=Phase.FORWARD,
+                                duration_s=self.ops.unmatched_s(token_count),
+                                family="unmatched",
+                            )
+                        )
                     groups[(stage, op_kind, op_microbatch)] = group
                     if op_kind == "fwd":
                         last_forward[(stage, op_microbatch)] = group[-1].name

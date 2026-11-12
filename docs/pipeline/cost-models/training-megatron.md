@@ -446,6 +446,43 @@ Neither is a fitted correction yet: the GDN term needs a table of the kernel Meg
 and the bubble needs the per-microbatch staging that the trace shows as unmatched copy/concatenate
 kernels.
 
+### One trace calibration prices what no table names
+
+The residual above is a population of kernels the composition has no term for: staging copies,
+fp32 gradient accumulation, concatenations, and fused regions a compiled graph emits. They are
+real per-token work, and a kernel table cannot price them because the population depends on how
+the framework stages its buffers. That is what the design called a one-time trace calibration,
+and it is a measurement rather than a fit to end-to-end step times.
+
+Produce one per (model, framework build) from any step trace:
+
+```bash
+python -m srl.profiler.adapters.megatron.calibrate \
+    --trace outputs/profile/<model>/<campaign>/raw/megatron_bridge/<id>/trace_step2.json \
+    --tokens 32768 --model $MODEL_PATH --evidence <campaign>-<id> \
+    --out outputs/calibration/<model>_megatron_bridge.json
+```
+
+It sums the device time of every kernel that is neither a priced family (GEMM, attention,
+collective, optimizer, elementwise, loss) nor one of FLA's gated-delta-net kernels, and divides
+by the tokens the traced step processed. The GDN exclusion matters: that term is already priced
+from a table, so counting its kernels here would charge them twice. Set
+`training_cost.framework_calibration_path` and the graph spends the rate as one node per
+microbatch on every stage; the in-code `tensor_plumbing` proxy is dropped, because it priced the
+same population.
+
+| Model | Cells | Uncalibrated | Calibrated |
+|---|---|---|---|
+| Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **0.74%** (max 1.59%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **4.28%** |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **3.76%** |
+
+The 4B calibration was taken from one PP=1 cell at 8192 tokens and applied to six PP=2 cells at
+4096-49152 tokens, so the fit is to a kernel population, not to the scored cells. The remaining
+PP=1 error is concentrated in the short cells (-7.0% at 4096 tokens, against -1.7% at 32768):
+the rate is per token, and the staging population also has a per-launch floor that a two-term
+calibration would capture.
+
 ### The switches are priced, even where the scale is not
 
 Holding the model and mesh fixed and moving one switch at a time on the 4B:

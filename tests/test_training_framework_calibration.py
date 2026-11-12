@@ -1,0 +1,187 @@
+"""The framework calibration: what it measures, and how the graph consumes it.
+
+The rate is one number per (model, framework build): seconds per million tokens spent in
+kernels no op family names. These tests pin the classifier that decides what counts as
+unnamed, the trace arithmetic that produces the rate, and the graph node that spends it.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from srl.cost.training.framework_calibration import FrameworkCalibration
+from srl.cost.training.megatron.builder import MegatronGraphBuilder
+from srl.cost.training.megatron.ops import MegatronTrainingOps
+from srl.profiler.adapters.megatron.calibrate import (
+    build_calibration,
+    is_unnamed_kernel,
+    unnamed_seconds,
+)
+from srl.profiler.schema import ModelDescriptor, SequenceStats
+
+_MODEL = ModelDescriptor(
+    name="megatron-calibration-test",
+    architecture="Qwen3ForCausalLM",
+    num_layers=4,
+    hidden_size=128,
+    num_attention_heads=4,
+    num_query_groups=2,
+    parameter_count=1_000_000,
+    extra={"intermediate_size": 256, "head_dim": 32, "qk_layernorm": True, "vocab_size": 1024},
+)
+
+
+class _UnitDatabase:
+    def query_gemm(self, query):
+        return 1.0
+
+    def query_training_attention(self, query):
+        return 1.0
+
+    def query_elementwise(self, query):
+        return 1.0
+
+    def query_comm(self, query):
+        return 1.0
+
+    def query_gdn(self, query):
+        return 1.0
+
+    def query_optimizer(self, query):
+        return 1.0
+
+
+def _trace(tmp_path: Path) -> Path:
+    """One chrome trace with a priced kernel, a GDN kernel and two unnamed ones."""
+    events = [
+        {"ph": "X", "cat": "kernel", "name": "nvjet_tst_320x128_64x3", "dur": 2000.0},
+        {"ph": "X", "cat": "kernel", "name": "flash_fwd_kernel", "dur": 1000.0},
+        {"ph": "X", "cat": "kernel", "name": "chunk_gated_delta_rule_fwd_kernel_h", "dur": 500.0},
+        {"ph": "X", "cat": "kernel", "name": "direct_copy_kernel_cuda", "dur": 300.0},
+        {"ph": "X", "cat": "kernel", "name": "## Call CompiledFxGraph abc123", "dur": 700.0},
+        {"ph": "M", "cat": "cpu_op", "name": "ignored"},
+    ]
+    path = tmp_path / "trace_step0.json"
+    path.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+    return path
+
+
+def test_priced_and_gdn_kernels_are_not_unnamed():
+    assert not is_unnamed_kernel("nvjet_tst_320x128_64x3_1x2_h_bz_coopB_TNT")
+    assert not is_unnamed_kernel("flash_bwd_dq_dk_dv_loop")
+    assert not is_unnamed_kernel("rmsnorm_kernel")
+    assert not is_unnamed_kernel("ncclDevKernel_AllGather_RING_LL")
+    assert not is_unnamed_kernel("chunk_gated_delta_rule_fwd_kernel_h_blockdim64")
+    assert not is_unnamed_kernel("causal_conv1d_fwd_kernel")
+
+
+def test_staging_and_compiled_kernels_are_unnamed():
+    assert is_unnamed_kernel("direct_copy_kernel_cuda")
+    assert is_unnamed_kernel("unrolled_elementwise_kernel<CUDAFunctor_add<float>>")
+    assert is_unnamed_kernel("CatArrayBatchedCopy")
+    assert is_unnamed_kernel("## Call CompiledFxGraph fjcwema56xdlnzxovy")
+
+
+def test_the_rate_divides_unnamed_seconds_by_tokens(tmp_path: Path):
+    trace = _trace(tmp_path)
+    # Only the copy (300 us) and the compiled region (700 us) are unnamed.
+    assert unnamed_seconds(trace) == pytest.approx(1.0e-3)
+    calibration = build_calibration(trace, tokens=250_000, model="m", evidence="unit")
+    assert calibration.unmatched_s_per_mtoken == pytest.approx(1.0e-3 / 0.25)
+    assert calibration.unmatched_s(250_000) == pytest.approx(1.0e-3)
+    assert calibration.unmatched_s(500_000) == pytest.approx(2.0e-3)
+
+
+def test_a_calibration_round_trips_and_refuses_missing_files(tmp_path: Path):
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge",
+        model="m",
+        unmatched_s_per_mtoken=12.5,
+        evidence="unit",
+    )
+    path = tmp_path / "calibration.json"
+    path.write_text(json.dumps(calibration.to_dict()), encoding="utf-8")
+    assert FrameworkCalibration.from_json(path) == calibration
+    with pytest.raises(ValueError, match="does not exist"):
+        FrameworkCalibration.from_json(tmp_path / "missing.json")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"framework": "", "model": "m", "unmatched_s_per_mtoken": 1.0},
+        {"framework": "f", "model": "", "unmatched_s_per_mtoken": 1.0},
+        {"framework": "f", "model": "m", "unmatched_s_per_mtoken": -1.0},
+        {"framework": "f", "model": "m", "unmatched_s_per_mtoken": float("nan")},
+    ],
+)
+def test_a_calibration_refuses_incomplete_documents(kwargs):
+    with pytest.raises(ValueError):
+        FrameworkCalibration(**kwargs)
+
+
+def _ops(calibration: FrameworkCalibration | None) -> MegatronTrainingOps:
+    return MegatronTrainingOps(
+        _MODEL, tensor_parallel=1, recompute="none", calibration=calibration
+    )
+
+
+def _builder(calibration: FrameworkCalibration | None) -> MegatronGraphBuilder:
+    return MegatronGraphBuilder(_ops(calibration))
+
+
+def test_the_calibrated_builder_spends_the_rate_and_drops_the_plumbing_proxy():
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge", model="m", unmatched_s_per_mtoken=10.0
+    )
+    calibrated = _builder(calibration).build_microbatches(
+        (SequenceStats.from_lengths((2048,)),), _parallelism()
+    )
+    unmatched = [node for node in calibrated.nodes if node.attribution == "unmatched"]
+    assert len(unmatched) == 1
+    assert unmatched[0].duration_s == pytest.approx(10.0 * 2048 / 1e6)
+    plumbing = [
+        node
+        for node in calibrated.nodes
+        if getattr(node.query, "op_kind", None) == "tensor_plumbing"
+    ]
+    assert not plumbing, "the calibration replaces the staging proxy"
+
+    plain = _builder(None).build_microbatches(
+        (SequenceStats.from_lengths((2048,)),), _parallelism()
+    )
+    assert not [node for node in plain.nodes if node.attribution == "unmatched"]
+    assert [
+        node for node in plain.nodes
+        if getattr(node.query, "op_kind", None) == "tensor_plumbing"
+    ]
+
+
+def _parallelism():
+    from srl.cost.training.base import TrainingParallelism
+
+    return TrainingParallelism(tp=1, pp=1, dp=1)
+
+
+def test_the_decomposition_grows_an_unmatched_term_only_when_calibrated():
+    from srl.cost.training.megatron.composed import ComposedTraining
+
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge", model="m", unmatched_s_per_mtoken=10.0
+    )
+    microbatches = (SequenceStats.from_lengths((2048,)),)
+    parallelism = _parallelism()
+
+    plain = ComposedTraining(_UnitDatabase(), _ops(None), packing="bshd")
+    calibrated = ComposedTraining(
+        _UnitDatabase(), _ops(calibration), packing="bshd"
+    )
+    assert "unmatched" not in plain.decompose_microbatches(microbatches, parallelism)
+    terms = calibrated.decompose_microbatches(microbatches, parallelism)
+    assert terms["unmatched"] == pytest.approx(10.0 * 2048 / 1e6)
+    assert sum(terms.values()) == pytest.approx(
+        calibrated.predict_microbatches(microbatches, parallelism)
+    )
