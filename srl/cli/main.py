@@ -345,6 +345,33 @@ def _build_composed(cfg: DictConfig) -> TrainingCostModel:
     )
 
 
+def _load_framework_calibration(cfg: DictConfig):
+    """Load the 1f1b calibration and refuse one that was traced on another model.
+
+    The file names its model and framework build; applying it to different shapes would
+    silently carry one model's measured overhead to another.
+    """
+    from pathlib import Path
+
+    from ..cost.training.framework_calibration import FrameworkCalibration
+
+    path = str(cfg.get("framework_calibration_path", "") or "")
+    if not path:
+        return None
+    calibration = FrameworkCalibration.from_json(path)
+    if Path(calibration.model).resolve() != Path(str(cfg.model_path)).resolve():
+        raise ValueError(
+            f"training_cost.framework_calibration_path {path!r} was measured on "
+            f"{calibration.model!r}, not on model_path {cfg.model_path!r}."
+        )
+    if calibration.framework != "megatron_bridge":
+        raise ValueError(
+            "The 1f1b composed cost needs a megatron_bridge calibration, got "
+            f"{calibration.framework!r}."
+        )
+    return calibration
+
+
 def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
     """Build the graph-composed Megatron cost from measured kernel tables.
 
@@ -373,12 +400,7 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
             "is a subdivision of the data-parallel group."
         )
     model = load_hf_model_descriptor(cfg.model_path)
-    calibration = None
-    calibration_path = str(cfg.get("framework_calibration_path", "") or "")
-    if calibration_path:
-        from ..cost.training.framework_calibration import FrameworkCalibration
-
-        calibration = FrameworkCalibration.from_json(calibration_path)
+    calibration = _load_framework_calibration(cfg)
     ops = MegatronTrainingOps(
         model,
         tensor_parallel=tp,

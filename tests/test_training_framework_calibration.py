@@ -246,3 +246,41 @@ def test_the_decomposition_grows_an_unmatched_term_only_when_calibrated():
     assert sum(terms.values()) == pytest.approx(
         calibrated.predict_microbatches(microbatches, parallelism)
     )
+
+
+def test_the_cli_refuses_a_calibration_from_another_model(tmp_path: Path):
+    """A file names its model; applying it to another checkpoint must not be silent."""
+    from omegaconf import OmegaConf
+
+    from srl.cli.main import _load_framework_calibration
+
+    model_a = tmp_path / "model-a"
+    model_b = tmp_path / "model-b"
+    model_a.mkdir()
+    model_b.mkdir()
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge", model=str(model_a), unmatched_s_per_layer_mtoken=1.0
+    )
+    path = tmp_path / "calibration.json"
+    path.write_text(json.dumps(calibration.to_dict()), encoding="utf-8")
+
+    matching = OmegaConf.create(
+        {"framework_calibration_path": str(path), "model_path": str(model_a)}
+    )
+    assert _load_framework_calibration(matching) == calibration
+
+    mismatched = OmegaConf.create(
+        {"framework_calibration_path": str(path), "model_path": str(model_b)}
+    )
+    with pytest.raises(ValueError, match="was measured on"):
+        _load_framework_calibration(mismatched)
+
+    wrong_framework = FrameworkCalibration(
+        framework="fsdp", model=str(model_a), unmatched_s_per_layer_mtoken=1.0
+    )
+    path.write_text(json.dumps(wrong_framework.to_dict()), encoding="utf-8")
+    with pytest.raises(ValueError, match="megatron_bridge calibration"):
+        _load_framework_calibration(matching)
+
+    empty = OmegaConf.create({"framework_calibration_path": "", "model_path": str(model_a)})
+    assert _load_framework_calibration(empty) is None
