@@ -230,13 +230,14 @@ class _TrainingAttentionOp:
         return TrainingAttentionSweep.from_dict(value)
 
     def measure(self, model: Any, config: Any, *, writer_factory: Any) -> tuple[Any, ...]:
-        """Time both directions in one sweep and write both tables.
+        """Time both directions and both layouts in one sweep and write both tables.
 
-        One call for the family, as the attention family already does: a packed input is
-        built, the forward timed against it, and the backward timed against the same
-        tensors. Measuring per direction would build the inputs twice and could select a
-        different backend for each, which is precisely the failure the `.post1` wheel
-        produced.
+        One call for the family, as the attention family already does: each point's tensors
+        are built once, the forward timed against them, and the backward timed against the
+        same tensors. Measuring per direction would build the inputs twice and could select
+        a different backend for each, which is precisely the failure the `.post1` wheel
+        produced. Each row records the backend TE chose for it, because a THD call and a
+        BSHD call on the same machine can legitimately pick different fused kernels.
         """
         from ....profiler.kernel.runner.attention_training import TrainingAttentionRunner
 
