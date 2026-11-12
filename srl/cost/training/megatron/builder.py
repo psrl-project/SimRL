@@ -181,7 +181,7 @@ class MegatronGraphBuilder:
                                 name=f"{prefix}_dispatch_{index}",
                                 stream=Stream("compute", stage),
                                 phase=Phase.FORWARD,
-                                duration_s=self.ops.dispatch_s(token_count, layers),
+                                duration_s=self.ops.dispatch_s(token_count),
                                 family="dispatch",
                             )
                         )

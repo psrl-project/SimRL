@@ -334,7 +334,7 @@ class MegatronTrainingOps:
             return 0.0
         return self._calibration.unmatched_s(token_count, layers)
 
-    def dispatch_s(self, token_count: int, layers: float) -> float:
+    def dispatch_s(self, token_count: int) -> float:
         """Return the device-idle time between kernels for one microbatch.
 
         Zero without a calibration: the schedule's bubble is the only idle the graph knows,
@@ -342,7 +342,7 @@ class MegatronTrainingOps:
         """
         if self._calibration is None:
             return 0.0
-        return self._calibration.dispatch_s(token_count, layers)
+        return self._calibration.dispatch_s(token_count)
 
     def last_stage_unmatched_s(self, token_count: int, layers: float) -> float:
         """Return the extra unnamed seconds the last pipeline stage carries.

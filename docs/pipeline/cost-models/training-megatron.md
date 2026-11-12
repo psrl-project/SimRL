@@ -479,15 +479,16 @@ ordinary stage and the last stage):
 - the last stage's extra staging per layer per million tokens, which is the loss gather and its
   gradient scatter;
 - the loss head's measured time over its `gemm`-table time (`logits_factor`);
-- host dispatch idle per layer per million tokens, measured as the traced step's wall minus the
-  union of its kernel intervals. Kernel timestamps are GPU-side, so the profiler does not inflate
-  that difference; the trace's own span is not used because the profiler does perturb host
-  timing.
+- host dispatch idle **per million tokens**, measured as the traced step's wall minus the union
+  of its kernel intervals. Kernel timestamps are GPU-side, so the profiler does not inflate that
+  difference; the trace's own span is not used because the profiler does perturb host timing.
+  The rate is per token rather than per layer: the 4B's PP=1 stage has twice the layers of a PP=2
+  stage, and its rate is 2.91 s/Mtoken against 3.11 (the 9B is 2.85).
 
 | Model | Cells | Uncalibrated | Calibrated |
 |---|---|---|---|
 | Qwen3.5-4B, tp2/pp2, bshd | 6 | 11.02% | **1.06%** (max 1.90%) |
-| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **2.82%** (max 5.44%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **1.87%** (max 3.56%) |
 | Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **2.17%** (max 4.14%) |
 
 **An earlier version of this table read 0.74% for the 4B, and that number was two errors
@@ -500,10 +501,11 @@ honest table above.
 The dispatch term is what closed the last gap. Before it, the 4B PP=2 set kept a uniform 4.5%
 under-prediction whose implied bubble was 1.17x the schedule's (the 9B's was 1.00x). The traced
 step's kernel intervals cover 5.609 s of its 5.762 s wall - 0.153 s of device idle - and the
-4B/9B rates per layer per million tokens agree (0.194 against 0.178), which is what a host
-launch-density property should do. The 9B's error grows slightly when the term is added
-(1.21% -> 2.17%, now over-predicting long cells by up to 2%), because its schedule bubble
-happened to sit close to the real idle already; the 4B PP=2 goes 4.51% -> 1.06%.
+per-token rate agrees across the three meshes measured (2.85-3.11 s/Mtoken), which is what a
+host property shared by the same framework should look like. The 9B's error grows slightly when
+the term is added (1.21% -> 2.17%, now over-predicting long cells by up to 2%), because its
+schedule bubble happened to sit close to the real idle already; the 4B PP=2 goes 4.51% -> 1.06%
+and PP=1 4.28% -> 1.87%.
 
 ### The switches are priced, even where the scale is not
 

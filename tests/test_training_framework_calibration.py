@@ -131,8 +131,9 @@ def test_the_dispatch_rate_is_the_step_wall_minus_the_kernel_union(tmp_path: Pat
     calibration = build_calibration(
         trace, trace, tokens=250_000, layers=5, step_wall_s=2.25e-3, model="m", evidence="unit"
     )
-    assert calibration.dispatch_s_per_layer_mtoken == pytest.approx(0.25e-3 / (5 * 0.25))
-    assert calibration.dispatch_s(250_000, 5) == pytest.approx(0.25e-3)
+    assert calibration.dispatch_s_per_mtoken == pytest.approx(0.25e-3 / 0.25)
+    assert calibration.dispatch_s(250_000) == pytest.approx(0.25e-3)
+    assert calibration.dispatch_s(500_000) == pytest.approx(0.5e-3)
 
 
 def test_a_calibration_round_trips_and_refuses_missing_files(tmp_path: Path):

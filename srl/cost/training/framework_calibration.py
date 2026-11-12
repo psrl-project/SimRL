@@ -42,9 +42,11 @@ class FrameworkCalibration:
             pipeline stage carries beyond an ordinary stage, per layer per million tokens.
             On the last stage the loss gather and its gradient scatter add staging that a
             middle stage does not have.
-        dispatch_s_per_layer_mtoken (float): Device-idle time between kernels, per layer per
-            million tokens. Measured as the traced step's wall minus the union of its kernel
+        dispatch_s_per_mtoken (float): Device-idle time between kernels per million tokens of
+            the step. Measured as the traced step's wall minus the union of its kernel
             intervals; the union is a GPU timestamp, so the profiler does not inflate it.
+            The measured rate is per token rather than per layer: the 4B's PP=1 and PP=2
+            stages differ by 2x in layers but their rates agree within 7%.
         evidence (str): Where the number came from, e.g. the run directory and step.
 
     Raises:
@@ -56,7 +58,7 @@ class FrameworkCalibration:
     unmatched_s_per_layer_mtoken: float
     logits_factor: float = 1.0
     last_stage_unmatched_s_per_layer_mtoken: float = 0.0
-    dispatch_s_per_layer_mtoken: float = 0.0
+    dispatch_s_per_mtoken: float = 0.0
     evidence: str = ""
 
     def __post_init__(self) -> None:
@@ -72,7 +74,7 @@ class FrameworkCalibration:
         for name, value in (
             ("logits_factor", self.logits_factor),
             ("last_stage_unmatched_s_per_layer_mtoken", self.last_stage_unmatched_s_per_layer_mtoken),
-            ("dispatch_s_per_layer_mtoken", self.dispatch_s_per_layer_mtoken),
+            ("dispatch_s_per_mtoken", self.dispatch_s_per_mtoken),
         ):
             if not math.isfinite(value) or value < 0.0:
                 raise ValueError(f"{name} must be finite and non-negative, got {value!r}.")
@@ -94,11 +96,11 @@ class FrameworkCalibration:
             raise ValueError(f"tokens and layers must be non-negative, got {tokens!r}, {layers!r}.")
         return self.last_stage_unmatched_s_per_layer_mtoken * layers * tokens / 1e6
 
-    def dispatch_s(self, tokens: int, layers: float) -> float:
-        """Return the device-idle time between kernels for `layers` processing `tokens`."""
-        if tokens < 0 or layers < 0:
-            raise ValueError(f"tokens and layers must be non-negative, got {tokens!r}, {layers!r}.")
-        return self.dispatch_s_per_layer_mtoken * layers * tokens / 1e6
+    def dispatch_s(self, tokens: int) -> float:
+        """Return the device-idle time between kernels for a step processing `tokens`."""
+        if tokens < 0:
+            raise ValueError(f"tokens must be non-negative, got {tokens!r}.")
+        return self.dispatch_s_per_mtoken * tokens / 1e6
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> FrameworkCalibration:
@@ -111,8 +113,8 @@ class FrameworkCalibration:
             last_stage_unmatched_s_per_layer_mtoken=float(
                 value.get("last_stage_unmatched_s_per_layer_mtoken", 0.0)
             ),
-            dispatch_s_per_layer_mtoken=float(
-                value.get("dispatch_s_per_layer_mtoken", 0.0)
+            dispatch_s_per_mtoken=float(
+                value.get("dispatch_s_per_mtoken", 0.0)
             ),
             evidence=str(value.get("evidence", "")),
         )
@@ -135,6 +137,6 @@ class FrameworkCalibration:
             "last_stage_unmatched_s_per_layer_mtoken": (
                 self.last_stage_unmatched_s_per_layer_mtoken
             ),
-            "dispatch_s_per_layer_mtoken": self.dispatch_s_per_layer_mtoken,
+            "dispatch_s_per_mtoken": self.dispatch_s_per_mtoken,
             "evidence": self.evidence,
         }

@@ -192,7 +192,7 @@ def build_calibration(
         unmatched_s_per_layer_mtoken=first / denominator,
         logits_factor=logits_factor,
         last_stage_unmatched_s_per_layer_mtoken=extra / denominator,
-        dispatch_s_per_layer_mtoken=dispatch / denominator,
+        dispatch_s_per_mtoken=dispatch / (tokens / 1e6),
         evidence=evidence,
     )
 

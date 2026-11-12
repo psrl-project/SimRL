@@ -44,8 +44,8 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
         "records_expected": 4,
         "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
-        "mre": 2.82,
-        "spread_pp": 5.5,
+        "mre": 1.87,
+        "spread_pp": 3.5,
     },
     "qwen3_5_9b": {
         "tables": _REPO / "outputs/profile/qwen35_9b/kernel_tp2/kernel",

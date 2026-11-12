@@ -234,7 +234,7 @@ within the gate:
 | Cells | Model / mesh | MRE | Signed | Range |
 |---|---|---|---|---|
 | 6 | Qwen3.5-4B, tp2/pp2, bshd | **1.06%** | -1.06% | -1.9% to -0.3%, with the framework calibration |
-| 4 | Qwen3.5-4B, tp2/pp1, bshd | **2.82%** | +2.62% | -0.4% to +5.4%, with it |
+| 4 | Qwen3.5-4B, tp2/pp1, bshd | **1.87%** | +0.79% | -2.2% to +3.6%, with it |
 | 6 | Qwen3.5-4B, same pp2 cells without it | 11.02% | -11.02% | -10.1% to -11.6%, flat in tokens |
 | 6 | Qwen3.5-9B, tp2/pp2, bshd | **2.17%** | +2.01% | -0.5% to +4.1%, with it |
 
@@ -242,9 +242,9 @@ Without the calibration the 4B residual is uniform across an 8x token range, so 
 shape term; its GEMM and attention terms match a trace on verified-idle cards (2.514 against
 2.500 s, 0.535 against 0.541 s). A trace of the same step prices the population no table names
 (staging copies, fp32 gradient accumulation, compiled regions), and a second trace of the last
-stage measures the loss head over its table time and the extra staging the head adds there. Host dispatch idle is the last coefficient: the traced
-step's wall minus the union of its kernel intervals, which the profiler cannot inflate because
-the timestamps are GPU-side. An earlier single-rate version read 0.74% on the 4B because the rate
+stage measures the loss head over its table time and the extra staging the head adds there. Host dispatch idle is the last coefficient, per million tokens: the traced step's wall minus the
+union of its kernel intervals, which the profiler cannot inflate because the timestamps are
+GPU-side. An earlier single-rate version read 0.74% on the 4B because the rate
 and the un-corrected head traded errors; the four-coefficient version reads 1.06%. An earlier run of the same cells read
 17.10% because its mesh included GPU5, a card that measures up to 21% slower at 16k tokens; the
 re-run on verified-idle cards is the figure above. See
