@@ -1,6 +1,8 @@
-# Kernel-composed FSDP2 training cost. No regression artifact: latency comes from the
-# measured kernel tables scheduled as a stream graph, and memory from the analytic
-# live-set terms. Needs the kernel tables of the model's TP=1 tree.
+# Kernel-composed training cost. No regression artifact for latency: it comes from the
+# measured kernel tables scheduled as a stream graph. `schedule` selects the graph:
+# `fsdp` pairs it with the analytic live-set memory model and needs the model's TP=1
+# table tree; `1f1b` pairs it with the fitted Hydraulis memory model, needs
+# `artifact_path`, and reads the model's per-TP training tables.
 name: composed
 
 # Directory holding `{gpu}/{family}/{backend}/{version}/`, i.e. the profile output's
@@ -25,7 +27,9 @@ host_calibration_path: ""
 # JSON with one model's measured rate for the kernels no op family names (staging copies,
 # fp32 gradient accumulation, compiled regions). Measured from a step trace by
 # `python -m srl.profiler.adapters.megatron.calibrate`; per (model, framework build), and
-# empty keeps the in-code `tensor_plumbing` proxy. Set it for the 1f1b schedule.
+# empty keeps the in-code `tensor_plumbing` proxy. Set it for the 1f1b schedule. The file
+# records the recompute mode, packing, TP and dtype it was traced on, and a mismatch with
+# this config is refused rather than applied silently.
 framework_calibration_path: ""
 
 # A weight-gradient GEMM keys the microbatch's token count as a slice, so a ragged batch

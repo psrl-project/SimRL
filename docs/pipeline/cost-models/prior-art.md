@@ -96,7 +96,7 @@ unless you do, and `kernels run` reads the family arithmetic directly.
 
 Families are also why the simulator covers the hybrid-attention and gated-delta-net kernels
 (`gdn`), the fused optimizer step (`optimizer`), and the training-attention family
-(`attention_training`) that prices Transformer Engine's THD layout rather than vLLM's prefill
+(`attention_training`) that prices Transformer Engine's training layouts (THD and BSHD) rather than vLLM's prefill
 kernel.
 
 ### Two collective tables
