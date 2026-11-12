@@ -195,12 +195,15 @@ class ElementwiseQuery:
 
 @dataclass(frozen=True)
 class TrainingAttentionQuery:
-    """One THD-packed attention call to price, in one direction.
+    """One training attention call to price, in one direction and one layout.
 
     Separate from `AttentionQuery` because it describes a different kernel on a different
-    layout. A packed training microbatch is one row with `cu_seqlens`, so there is no batch
-    dimension to vary, and the measured table is TE's FlashAttention rather than vLLM's
-    prefill kernel. Substituting the rollout table understated the forward by 1.59-1.84x.
+    layout. A packed training microbatch is one row behind `cu_seqlens` and a padded one is
+    a `(batch, seq)` tensor, so `layout` is a slice column and the batch is an axis.
+
+    `total_tokens` and `batch_size` are both accepted: a THD query passes its segment length
+    with `batch_size=1`, while a BSHD query passes `batch * seq`. Attention is quadratic per
+    row, so the two are not interchangeable at the same total.
 
     `direction` selects the op rather than being a slice column: forward and backward have
     different rooflines (the backward computes three gradients), and a slice would imply
@@ -214,26 +217,50 @@ class TrainingAttentionQuery:
     head_dim: int
     attn_dtype: str = "bfloat16"
     attn_mask_type: str = "padding_causal"
+    layout: str = "thd"
+    batch_size: int = 1
     backend: str | None = _TRAINING_BACKEND
 
     def __post_init__(self) -> None:
-        from .ops.attention_training import TRAINING_MASK_TYPES
+        from .ops.attention_training import (
+            TRAINING_ATTENTION_LAYOUTS,
+            TRAINING_MASK_TYPES,
+        )
 
         if self.direction not in ("forward", "backward"):
             raise KernelCoverageError(
                 f"Training attention direction must be 'forward' or 'backward', got "
                 f"{self.direction!r}."
             )
-        for name in ("num_heads", "total_tokens", "num_kv_heads", "head_dim"):
+        if self.layout not in TRAINING_ATTENTION_LAYOUTS:
+            known = ", ".join(TRAINING_ATTENTION_LAYOUTS)
+            raise KernelCoverageError(
+                f"Unknown training attention layout {self.layout!r}. Known: {known}."
+            )
+        for name in ("num_heads", "total_tokens", "num_kv_heads", "head_dim", "batch_size"):
             if getattr(self, name) <= 0:
                 raise KernelCoverageError(
                     f"Training attention {name} must be positive, got {getattr(self, name)!r}."
                 )
+        if self.total_tokens % self.batch_size:
+            raise KernelCoverageError(
+                f"Training attention total_tokens {self.total_tokens!r} is not divisible by "
+                f"batch_size {self.batch_size!r}, so it has no integer sequence length."
+            )
         if self.attn_mask_type not in TRAINING_MASK_TYPES:
             known = ", ".join(TRAINING_MASK_TYPES)
             raise KernelCoverageError(
                 f"Unknown training attention mask type {self.attn_mask_type!r}. Known "
-                f"types: {known}. Transformer Engine rejects plain 'causal' for THD."
+                f"types: {known}."
+            )
+        if self.layout == "thd" and self.batch_size != 1:
+            raise KernelCoverageError(
+                "A THD training attention call is one packed row; batch_size must be 1."
+            )
+        if self.layout == "thd" and "padding" not in self.attn_mask_type:
+            raise KernelCoverageError(
+                "A THD training attention call requires a padding mask; Transformer Engine "
+                "rejects plain 'causal' for qkv_format='thd'."
             )
 
     @property
@@ -249,12 +276,18 @@ class TrainingAttentionQuery:
             self.head_dim,
             canonical_dtype(self.attn_dtype),
             self.attn_mask_type,
+            self.layout,
         )
+
+    @property
+    def seq_len(self) -> int:
+        """Return this query's row length."""
+        return self.total_tokens // self.batch_size
 
     @property
     def coords(self) -> tuple[float, ...]:
         """Return interpolation coordinates in the training attention axis order."""
-        return (float(self.num_heads), float(self.total_tokens))
+        return (float(self.num_heads), float(self.batch_size), float(self.seq_len))
 
 
 @dataclass(frozen=True)

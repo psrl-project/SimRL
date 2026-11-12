@@ -18,9 +18,11 @@ them against a traced step:
 
 - Attention reads `attention_training` (TE THD), not rollout `context_attention`: the
   substitution was 1.59-1.84x low forward and 2.24-2.42x low backward.
-- Elementwise includes a *traced* tensor-plumbing count (158.7 launches per
+- Uncalibrated, elementwise includes a *traced* tensor-plumbing count (158.7 launches per
   layer-microbatch): at 4096 tokens 85% of that term is launch floor, so scaling the model
-  kernels by the observed ratio would have priced the wrong thing.
+  kernels by the observed ratio would have priced the wrong thing. A `FrameworkCalibration`
+  replaces that proxy with the traced unnamed population's own per-token rate, measured on
+  the same step.
 - The bubble appears on the GPU as `ncclDevKernel_SendRecv` blocking at the stage boundary
   (2.859 s over 2 calls for a 48 MiB handoff), which is a wait, not a transfer.
 

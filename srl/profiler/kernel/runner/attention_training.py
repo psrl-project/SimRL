@@ -1,5 +1,11 @@
 """
-Time Transformer Engine's THD-packed attention, forward and backward.
+Time Transformer Engine's training attention, forward and backward, in both layouts.
+
+THD is one packed row behind `cu_seqlens` and reaches FlashAttention's varlen kernel. BSHD is
+a padded `(batch, seq)` tensor and reaches the fixed-length path, which on Hopper+ can be
+cuDNN's FusedAttention instead. Both are measured because Megatron's Qwen3.5 cells cannot
+pack (the GDN layer refuses `qkv_format="thd"`), and pricing them from the THD rows measured
+0.87-1.15 of the kernel that actually ran.
 
 Four traps, all of them measured on H20 rather than assumed, and each one capable of
 producing a plausible table describing the wrong kernel.
@@ -46,11 +52,11 @@ from .base import KernelRunner, WriterFactory
 
 
 class TrainingAttentionRunner(KernelRunner):
-    """Times THD attention forward and backward against one set of packed tensors per point."""
+    """Times training attention forward and backward against one set of tensors per point."""
 
     def run(self, *, writer_factory: WriterFactory) -> tuple[Path, ...]:
         """
-        Time THD attention forward and backward across the configured grid.
+        Time training attention forward and backward across the configured grid.
 
         Args:
             writer_factory (WriterFactory): Builds a writer from
@@ -62,7 +68,8 @@ class TrainingAttentionRunner(KernelRunner):
         Raises:
             ProfileValidationError: If the architecture is incomplete, if the forward and
                 combined measurements are not separable, or if Transformer Engine selects its
-                unfused fallback, which would measure a kernel no training run uses.
+                unfused fallback on any point, which would measure a kernel no training run
+                uses.
         """
         # Before importing transformer_engine: the version gate is read at import time.
         from ...adapters.megatron.launch import _normalize_flash_attn_version
@@ -83,15 +90,16 @@ class TrainingAttentionRunner(KernelRunner):
 
         forward_rows: list[dict[str, object]] = []
         backward_rows: list[dict[str, object]] = []
+        row_sources: list[str] = []
         kernel_sources: set[str] = set()
 
-        # One module per `(mask_type, num_heads)` pair, reused across every token count:
-        # constructing it is the expensive part, and the grid is ordered mask-major then
-        # head-major then token-major to make that reuse contiguous.
+        # One module per `(layout, mask_type, num_heads)` triple, reused across every shape:
+        # constructing it is the expensive part, and the grid is ordered to make that reuse
+        # contiguous.
         attention: Any = None
-        module_key: tuple[str, int] | None = None
+        module_key: tuple[str, str, int] | None = None
         for point in points:
-            key = (point.mask_type, point.num_heads)
+            key = (point.layout, point.mask_type, point.num_heads)
             if key != module_key:
                 attention = None
                 torch.cuda.empty_cache()
@@ -100,22 +108,27 @@ class TrainingAttentionRunner(KernelRunner):
                     kv_channels=point.head_dim,
                     num_gqa_groups=point.num_kv_heads,
                     attention_dropout=0.0,
-                    qkv_format="thd",
+                    qkv_format=point.layout,
                     attn_mask_type=point.mask_type,
                 ).cuda()
                 module_key = key
 
             forward_s, backward_s = self._time_point(
-                point, attention=attention, dtype=dtype, kernel_sources=kernel_sources
+                point, attention=attention, dtype=dtype
             )
+            source = _selected_backend()
+            kernel_sources.add(source)
+            row_sources.append(source)
             torch.cuda.empty_cache()
             slice_fields = {
                 "num_key_value_heads": point.num_kv_heads,
                 "head_dim": point.head_dim,
                 "attn_dtype": dtype_name,
                 "attn_mask_type": point.mask_type,
+                "layout": point.layout,
                 "num_heads": point.num_heads,
-                "total_tokens": point.total_tokens,
+                "batch_size": point.batch_size,
+                "seq_len": point.seq_len,
             }
             forward_rows.append(
                 self.row("training_attention_forward", latency_s=forward_s, **slice_fields)
@@ -129,11 +142,17 @@ class TrainingAttentionRunner(KernelRunner):
 
         _require_fused_backend(kernel_sources)
         writer = writer_factory(
-            "megatron", str(transformer_engine.__version__), sorted(kernel_sources)[0]
+            "megatron",
+            str(transformer_engine.__version__),
+            sorted(kernel_sources)[0] if len(kernel_sources) == 1 else "mixed",
         )
         return (
-            writer.write("training_attention_forward", forward_rows),
-            writer.write("training_attention_backward", backward_rows),
+            writer.write(
+                "training_attention_forward", forward_rows, kernel_sources=row_sources
+            ),
+            writer.write(
+                "training_attention_backward", backward_rows, kernel_sources=row_sources
+            ),
         )
 
     def _time_point(
@@ -142,7 +161,6 @@ class TrainingAttentionRunner(KernelRunner):
         *,
         attention: Any,
         dtype: Any,
-        kernel_sources: set[str],
     ) -> tuple[float, float]:
         """
         Time one packed point's forward and isolate its backward.
@@ -152,11 +170,8 @@ class TrainingAttentionRunner(KernelRunner):
 
         Args:
             point (TrainingAttentionPoint): Head counts and pack length to measure.
-            attention (Any): The `DotProductAttention` module for this point's head count.
+            attention (Any): The `DotProductAttention` module for this point's configuration.
             dtype (Any): The `torch.dtype` to allocate at.
-            kernel_sources (set[str]): Accumulates the backend TE chose, checked after the
-                sweep so a grid spanning two backends is refused rather than written as one
-                table.
 
         Returns:
             tuple[float, float]: `(forward_s, backward_s)`, the backward already isolated.
@@ -167,30 +182,28 @@ class TrainingAttentionRunner(KernelRunner):
         """
         import torch
 
-        total_tokens = point.total_tokens
-        cu_seqlens = torch.tensor([0, total_tokens], dtype=torch.int32, device="cuda")
-        query = torch.randn(
-            total_tokens, point.num_heads, point.head_dim,
-            dtype=dtype, device="cuda", requires_grad=True,
-        )
-        key = torch.randn(
-            total_tokens, point.num_kv_heads, point.head_dim,
-            dtype=dtype, device="cuda", requires_grad=True,
-        )
-        value = torch.randn(
-            total_tokens, point.num_kv_heads, point.head_dim,
-            dtype=dtype, device="cuda", requires_grad=True,
-        )
-        call_kwargs = dict(
-            qkv_format="thd",
-            cu_seqlens_q=cu_seqlens,
-            cu_seqlens_kv=cu_seqlens,
-            max_seqlen_q=total_tokens,
-            max_seqlen_kv=total_tokens,
-            attn_mask_type=point.mask_type,
-        )
+        if point.layout == "thd":
+            total_tokens = point.seq_len
+            cu_seqlens = torch.tensor([0, total_tokens], dtype=torch.int32, device="cuda")
+            shape = (total_tokens, point.num_heads, point.head_dim)
+            kv_shape = (total_tokens, point.num_kv_heads, point.head_dim)
+            call_kwargs = dict(
+                qkv_format="thd",
+                cu_seqlens_q=cu_seqlens,
+                cu_seqlens_kv=cu_seqlens,
+                max_seqlen_q=total_tokens,
+                max_seqlen_kv=total_tokens,
+                attn_mask_type=point.mask_type,
+            )
+        else:
+            shape = (point.batch_size, point.seq_len, point.num_heads, point.head_dim)
+            kv_shape = (point.batch_size, point.seq_len, point.num_kv_heads, point.head_dim)
+            call_kwargs = dict(qkv_format="bshd", attn_mask_type=point.mask_type)
+
+        query = torch.randn(*shape, dtype=dtype, device="cuda", requires_grad=True)
+        key = torch.randn(*kv_shape, dtype=dtype, device="cuda", requires_grad=True)
+        value = torch.randn(*kv_shape, dtype=dtype, device="cuda", requires_grad=True)
         output = attention(query, key, value, **call_kwargs)
-        kernel_sources.add(_selected_backend())
         grad_output = torch.randn_like(output)
 
         forward_s = self.time(
@@ -253,25 +266,22 @@ def _require_fused_backend(kernel_sources: set[str]) -> None:
     table measured on it would be internally consistent and describe a kernel no training
     run executes. It is reached silently when the flash-attn version gate rejects the
     installed wheel, so the check is a gate rather than a warning.
+
+    More than one *fused* backend is allowed: THD and BSHD can legitimately select
+    FlashAttention and FusedAttention in one sweep, and every row carries its own label.
     """
     if not kernel_sources:
         raise ProfileValidationError(
             "No attention call was made, so no backend could be determined. Check that "
-            "attention_training.total_tokens and num_heads are non-empty."
+            "attention_training.total_tokens, seq_lens and num_heads are non-empty."
         )
-    if len(kernel_sources) > 1:
+    unfused = sorted(source for source in kernel_sources if "Unfused" in source)
+    if unfused:
         raise ProfileValidationError(
-            f"Transformer Engine selected more than one backend across the sweep "
-            f"({sorted(kernel_sources)}), so one table would describe two kernels. Narrow "
-            f"the grid so a single backend covers it."
-        )
-    selected = next(iter(kernel_sources))
-    if "Unfused" in selected:
-        raise ProfileValidationError(
-            "Transformer Engine selected UnfusedDotProductAttention, which materializes "
-            "the full attention matrix and is not what a training step runs. The usual "
-            "cause is a post-release flash-attn wheel (PEP 440 orders 2.8.3.post1 above "
-            "TE's 2.8.3 upper bound, so it is rejected as too new) - verify that "
+            f"Transformer Engine selected {unfused}, which materializes the full attention "
+            "matrix and is not what a training step runs. The usual cause is a "
+            "post-release flash-attn wheel (PEP 440 orders 2.8.3.post1 above TE's 2.8.3 "
+            "upper bound, so it is rejected as too new) - verify that "
             "_normalize_flash_attn_version ran before transformer_engine was imported. "
             "Diagnose with NVTE_DEBUG=1 NVTE_DEBUG_LEVEL=1."
         )

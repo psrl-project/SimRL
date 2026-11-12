@@ -82,7 +82,7 @@ def test_elementwise_element_counts_match_the_hand_arithmetic(model):
 def test_elementwise_n_elements_agree_with_the_cost_side_derivation(model):
     """The sweep and the query must size the same kernel from the same dimensions.
 
-    `TrainingOps._elementwise_queries` builds `(op_kind, n_elements)` pairs from the same three
+    `MegatronTrainingOps._elementwise_queries` builds `(op_kind, n_elements)` pairs from the same three
     model dimensions. If the two formulas disagree, every query misses the measured grid, and the
     surface silently interpolates between points that describe a different kernel because a
     neighbouring point always exists. This is the check that extraction to `grid/` made possible.
@@ -190,11 +190,11 @@ def test_training_attention_floors_kv_heads_at_one(model):
 
 
 def test_training_attention_is_ordered_for_module_reuse(model):
-    """Mask-major then head-major then token-major, so one module serves a run of points.
+    """Layout-major, then mask-major, then head-major, so one module serves a run of points.
 
     `DotProductAttention` construction is the expensive part, and the runner rebuilds only when
-    `(mask_type, num_heads)` changes. An order that interleaved head counts would rebuild per
-    point.
+    `(layout, mask_type, num_heads)` changes. An order that interleaved head counts would
+    rebuild per point.
     """
     points = training_attention_points(
         model,
@@ -216,13 +216,34 @@ def test_training_attention_is_ordered_for_module_reuse(model):
     ]
 
 
+def test_training_attention_orders_layouts_before_masks(model):
+    """Layout is part of the module key, so two layouts must not interleave."""
+    points = training_attention_points(
+        model,
+        TrainingAttentionSweep(
+            total_tokens=(1024,),
+            num_heads=(16,),
+            layouts=("thd", "bshd"),
+            batch_sizes=(1, 2),
+            seq_lens=(4096,),
+        ),
+    )
+    keys = [(p.layout, p.mask_type) for p in points]
+    runs = [key for index, key in enumerate(keys) if index == 0 or key != keys[index - 1]]
+    assert runs == [("thd", "padding_causal"), ("bshd", "causal")]
+    assert [(p.batch_size, p.seq_len) for p in points if p.layout == "bshd"] == [
+        (1, 4096),
+        (2, 4096),
+    ]
+
+
 def test_training_attention_carries_the_head_dim(model):
     """Every point must name its own `head_dim`: it is a slice column on both tables."""
     points = training_attention_points(
         model, TrainingAttentionSweep(total_tokens=(1024, 4096), num_heads=(16,))
     )
     assert {p.head_dim for p in points} == {128}
-    assert [p.total_tokens for p in points] == [1024, 4096]
+    assert [(p.batch_size, p.seq_len) for p in points] == [(1, 1024), (1, 4096)]
 
 
 def test_training_attention_refuses_a_headless_architecture(model):

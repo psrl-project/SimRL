@@ -1,5 +1,6 @@
 """
-Training attention: THD-packed forward and backward, as Transformer Engine runs them.
+Training attention: packed THD and padded BSHD forward and backward, as Transformer Engine
+runs them.
 
 This family exists because the rollout `context_attention` table prices a different kernel
 on a different layout, and substituting it was measurably wrong in both directions at once.
@@ -39,6 +40,15 @@ and `FusedAttention=False` with the reason `no backend supports the provided inp
 op is tagged `flash` and `attn_mask_type` is a slice column, since `padding_causal` is
 mandatory for THD (plain `causal` raises) and selects a different kernel path.
 
+**BSHD runs a different kernel.** Megatron's Qwen3.5 cells cannot pack: the GDN layer
+refuses `qkv_format="thd"`, so the campaign runs a padded `[batch, seq, hidden]` batch. TE
+then dispatches its fixed-length path (FlashAttention's `flash_attn_func` or, on Hopper+,
+its cuDNN FusedAttention), not the varlen kernel a THD pack reaches. Pricing it as
+`batch x THD(seq)` from this family's THD rows measured within 0.87-1.15 of the real kernel,
+which is the same order as the residual the composed model is trying to diagnose. The
+family therefore carries both layouts as a slice and a batch axis, and the cost side queries
+the one the trainer runs.
+
 **A `.post1` wheel silently disables the whole thing**, which is how this was nearly
 mismeasured a second time. TE reads flash-attn's version from package metadata and gates on
 `required <= version <= max`. PEP 440 orders `2.8.3.post1` *above* `2.8.3`, so a wheel
@@ -60,15 +70,21 @@ from .base import register_op
 # Mask types THD supports. `padding_causal` is what Megatron passes and what TE requires for
 # a packed layout. `padding` covers a non-causal pack. Plain `causal` is absent because
 # `DotProductAttention.forward` asserts against it when `qkv_format="thd"`.
-TRAINING_MASK_TYPES: tuple[str, ...] = ("padding_causal", "padding")
+TRAINING_ATTENTION_LAYOUTS: tuple[str, ...] = ("thd", "bshd")
+
+# Mask types TE supports for training attention. `padding_causal` is what a THD pack
+# requires; `causal` and `padding_causal` are both valid for a padded BSHD batch. Plain
+# `padding` covers a non-causal pack.
+TRAINING_MASK_TYPES: tuple[str, ...] = ("causal", "padding_causal", "padding")
 
 _SLICE_COLUMNS = (
     "num_key_value_heads",
     "head_dim",
     "attn_dtype",
     "attn_mask_type",
+    "layout",
 )
-_AXIS_COLUMNS = ("num_heads", "total_tokens")
+_AXIS_COLUMNS = ("num_heads", "batch_size", "seq_len")
 
 # Backward computes dQ, dK and dV against the forward's single output, and FlashAttention's
 # backward recomputes the probability matrix rather than storing it. The measured ratio is
@@ -80,17 +96,28 @@ _BACKWARD_FLOP_MULTIPLIER = 2.5
 
 def _unpack(slice_key: tuple[Any, ...]) -> dict[str, Any]:
     """Return the slice fields both directions share."""
-    num_kv_heads, head_dim, attn_dtype, attn_mask_type = slice_key
+    num_kv_heads, head_dim, attn_dtype, attn_mask_type, layout = slice_key
     if attn_mask_type not in TRAINING_MASK_TYPES:
         known = ", ".join(TRAINING_MASK_TYPES)
         raise ValueError(
             f"Unknown training attention mask type {attn_mask_type!r}. Known types: {known}."
         )
+    if layout not in TRAINING_ATTENTION_LAYOUTS:
+        known = ", ".join(TRAINING_ATTENTION_LAYOUTS)
+        raise ValueError(f"Unknown training attention layout {layout!r}. Known: {known}.")
+    if layout == "thd" and attn_mask_type == "causal":
+        # TE asserts `"padding" in attn_mask_type` for a packed input, so a row keyed on
+        # plain causal cannot have been measured on the kernel it claims.
+        raise ValueError(
+            "A THD training attention call requires a padding mask; plain 'causal' is "
+            "rejected by Transformer Engine for qkv_format='thd'."
+        )
     return dict(
         num_kv_heads=int(num_kv_heads),
         head_dim=int(head_dim),
         attn_dtype=str(attn_dtype),
-        causal=attn_mask_type == "padding_causal",
+        causal=attn_mask_type != "padding",
+        layout=str(layout),
     )
 
 
@@ -98,37 +125,38 @@ def _training_attention_sol(
     spec: GpuSpec,
     *,
     num_heads: int,
-    total_tokens: int,
+    batch_size: int,
+    seq_len: int,
     num_kv_heads: int,
     head_dim: int,
     attn_dtype: str,
     causal: bool,
+    layout: str,
     flop_multiplier: float,
     floor_s: float,
 ) -> SolComponents:
-    """Return the roofline of one THD-packed attention call.
+    """Return the roofline of one attention call in one layout and direction.
 
-    `total_tokens` is the whole pack, and the quadratic term uses it directly. That is an
-    over-estimate whenever a pack holds more than one sequence, because attention does not
-    cross a `cu_seqlens` boundary: a pack of two 11264-token sequences does
-    `2 * 11264^2 / 2` work, not `22528^2 / 2`. The over-estimate is 1/count, and it is
-    absorbed by the fitted utility only because the measurement sweeps the same one-sequence
-    packs the SOL assumes. A sweep over multi-sequence packs would need the per-sequence
-    squares, which is what `SequenceStats.sum_squared_tokens` carries for exactly this
-    reason.
+    The quadratic term is per row, `batch * seq^2 / 2` when causal. A THD pack is priced by
+    the caller as one `batch=1` query per segment, because attention does not cross a
+    `cu_seqlens` boundary; `sum_i s_i^2` is then exact. A BSHD batch is one query with the
+    real batch, which is the kernel the padded trainer runs.
+
+    The linear traffic term is over `batch * seq` tokens either way.
     """
-    if min(num_heads, total_tokens, num_kv_heads, head_dim) <= 0:
+    if min(num_heads, batch_size, seq_len, num_kv_heads, head_dim) <= 0:
         raise ValueError(
             f"Training attention needs positive dimensions, got num_heads={num_heads!r}, "
-            f"total_tokens={total_tokens!r}, num_kv_heads={num_kv_heads!r}, "
-            f"head_dim={head_dim!r}."
+            f"batch_size={batch_size!r}, seq_len={seq_len!r}, "
+            f"num_kv_heads={num_kv_heads!r}, head_dim={head_dim!r}, layout={layout!r}."
         )
-    attended = total_tokens * 0.5 if causal else float(total_tokens)
-    # QK^T and PV, each 2 * h * s * attended * d FLOP, times the direction's multiplier.
+    total_tokens = batch_size * seq_len
+    attended = seq_len * 0.5 if causal else float(seq_len)
+    # QK^T and PV, each 2 * h * b * s * attended * d FLOP, times the direction's multiplier.
     math_s = (
         flop_multiplier
         * 2.0
-        * (2.0 * num_heads * total_tokens * attended * head_dim)
+        * (2.0 * num_heads * batch_size * seq_len * attended * head_dim)
         / spec.flops_for(attn_dtype)
     )
     element_bytes = dtype_bytes(attn_dtype)
@@ -170,13 +198,13 @@ class _TrainingAttentionOp:
         floor_s: float = 0.0,
     ) -> SolComponents:
         """
-        Return the roofline of one THD attention call in this direction.
+        Return the roofline of one training attention call in this direction.
 
         Args:
             spec (GpuSpec): Hardware the roofline is evaluated against.
             slice_key (tuple[Any, ...]): `(num_key_value_heads, head_dim, attn_dtype,
-                attn_mask_type)`.
-            coords (tuple[float, ...]): `(num_heads, total_tokens)`.
+                attn_mask_type, layout)`.
+            coords (tuple[float, ...]): `(num_heads, batch_size, seq_len)`.
             floor_s (float): Fitted dispatch floor in seconds, applied inside the `max`.
 
         Returns:
@@ -188,7 +216,8 @@ class _TrainingAttentionOp:
         return _training_attention_sol(
             spec,
             num_heads=int(coords[0]),
-            total_tokens=int(coords[1]),
+            batch_size=int(coords[1]),
+            seq_len=int(coords[2]),
             flop_multiplier=self.flop_multiplier,
             floor_s=floor_s,
             **_unpack(slice_key),
@@ -220,7 +249,7 @@ class _TrainingAttentionOp:
 
 @dataclass(frozen=True)
 class TrainingAttentionForwardOp(_TrainingAttentionOp):
-    """One THD-packed attention forward, as `DotProductAttention(qkv_format="thd")` runs it."""
+    """One training attention forward, in either layout."""
 
     name = "training_attention_forward"
 

@@ -576,10 +576,17 @@ class MegatronTrainingOps:
         lengths: Sequence[int],
         *,
         direction: str = "forward",
+        layout: str = "thd",
         backend: str | None = None,
     ) -> tuple[tuple[TrainingAttentionQuery, int], ...]:
         """
-        Return one attention query per sequence in a THD pack, with its multiplier.
+        Return this microbatch's attention queries, with their multipliers.
+
+        THD returns one query per distinct segment length: attention does not cross a
+        `cu_seqlens` boundary, so a pack is the sum of its segments, and the table has a
+        batch-one row for each. BSHD returns one query with the real batch: the trainer
+        runs a padded `(count, max_tokens)` tensor through a fixed-length kernel, which the
+        table measures as its own layout.
 
         **Attention does not cross a `cu_seqlens` boundary**, so a pack is not one large
         attention call: a varlen kernel processes each segment independently, and the
@@ -604,36 +611,63 @@ class MegatronTrainingOps:
         point rather than introducing a `sum_squared_tokens` axis the sweep never varied.
 
         Args:
-            lengths (Sequence[int]): Per-sequence lengths in the pack. A single-element
-                sequence is the unpacked case and reduces to one query.
+            lengths (Sequence[int]): Per-sequence lengths. Under BSHD these are the padded
+                rows, so all entries are the same length.
             direction (str): ``"forward"`` or ``"backward"``.
+            layout (str): ``"thd"`` or ``"bshd"``.
             backend (str | None): Override the query's own ``megatron`` default.
 
         Returns:
-            tuple[tuple[TrainingAttentionQuery, int], ...]: ``(query, multiplier)`` pairs,
-                one per *distinct* length with the multiplier counting repeats.
+            tuple[tuple[TrainingAttentionQuery, int], ...]: ``(query, multiplier)`` pairs.
+                THD holds one per *distinct* length with the multiplier counting repeats;
+                BSHD holds a single query whose `batch_size` is the row count.
 
         Raises:
-            ValueError: If `lengths` is empty.
+            ValueError: If `lengths` is empty or `layout` is unknown.
         """
         if not lengths:
-            raise ValueError("A THD pack must hold at least one sequence.")
+            raise ValueError("A training microbatch must hold at least one sequence.")
+        if layout not in ("thd", "bshd"):
+            raise ValueError(f"Attention layout must be 'thd' or 'bshd', got {layout!r}.")
+        if layout == "bshd":
+            return (
+                (
+                    self.attention_query(
+                        batch_size=len(lengths),
+                        seq_len=max(int(length) for length in lengths),
+                        direction=direction,
+                        layout="bshd",
+                        backend=backend,
+                    ),
+                    1,
+                ),
+            )
         counts = Counter(int(length) for length in lengths)
         return tuple(
-            (self.attention_query(token_count=length, direction=direction, backend=backend),
-             repeats)
+            (
+                self.attention_query(
+                    batch_size=1,
+                    seq_len=length,
+                    direction=direction,
+                    layout="thd",
+                    backend=backend,
+                ),
+                repeats,
+            )
             for length, repeats in sorted(counts.items())
         )
 
     def attention_query(
         self,
         *,
-        token_count: int,
+        batch_size: int,
+        seq_len: int,
         direction: str = "forward",
+        layout: str = "thd",
         backend: str | None = None,
     ) -> TrainingAttentionQuery:
         """
-        Return the THD attention query for one microbatch, in one direction.
+        Return one attention query, in one direction and one layout.
 
         Reads the `attention_training` family, not the rollout `context_attention` table.
         The two describe different kernels on different layouts, and the substitution was
@@ -649,9 +683,11 @@ class MegatronTrainingOps:
         rather than the cuDNN FusedAttention the design doc assumed.
 
         Args:
-            token_count (int): Total tokens in the packed microbatch, which is
-                ``sum_tokens`` rather than ``max_tokens``.
+            batch_size (int): Rows the kernel sees. One for a THD pack; the padded batch
+                size for BSHD.
+            seq_len (int): Row length. A THD pack's segment, or a BSHD row's padded length.
             direction (str): ``"forward"`` or ``"backward"``.
+            layout (str): ``"thd"`` or ``"bshd"``.
             backend (str | None): Override the query's own ``megatron`` default. Left unset
                 it is *not* forwarded, because `None` means "use the database default",
                 which is `vllm` and names a directory this family does not have.
@@ -662,10 +698,14 @@ class MegatronTrainingOps:
         fields = dict(
             direction=direction,
             num_heads=self._num_heads,
-            total_tokens=token_count,
+            total_tokens=batch_size * seq_len,
             num_kv_heads=self._num_kv_heads,
             head_dim=self._head_dim,
             attn_dtype=self._dtype,
+            layout=layout,
+            batch_size=batch_size,
+            # THD requires a padding mask; BSHD's GPT path passes a plain causal one.
+            attn_mask_type="padding_causal" if layout == "thd" else "causal",
         )
         if backend is not None:
             fields["backend"] = backend

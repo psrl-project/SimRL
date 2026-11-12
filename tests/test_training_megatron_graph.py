@@ -197,12 +197,15 @@ def test_bshd_pads_every_sequence_to_the_longest():
         node for node in packed.nodes
         if node.attribution == "attn_fwd" and node.phase is Phase.FORWARD
     ]
-    # BSHD: one query at the padded length, repeated once per sequence.
+    # BSHD: one query over the padded batch, with the batch inside the query.
     assert len(padded_attention) == 1
-    assert padded_attention[0].query.total_tokens == 6144
-    assert padded_attention[0].multiplier == 2 * 36
+    query = padded_attention[0].query
+    assert (query.batch_size, query.seq_len, query.total_tokens) == (2, 6144, 12288)
+    assert query.layout == "bshd"
+    assert padded_attention[0].multiplier == 36
     # THD: one query per real segment.
     assert {node.query.total_tokens for node in packed_attention} == {6144, 4096}
+    assert all(node.query.layout == "thd" for node in packed_attention)
 
 
 def test_a_single_stage_pipeline_is_one_stream_of_work():

@@ -356,8 +356,8 @@ What it prices, and where its input comes from:
 | term | source |
 |---|---|
 | `gemm_fwd`, `gemm_bwd` | the `gemm` table. Backward includes dgrad and wgrad, whose `(n, k)` slices differ from the forward's |
-| `attn_fwd`, `attn_bwd` | the `attention_training` table, both directions measured. THD over `cu_seqlens`, not the rollout `context_attention` table |
-| `elementwise` | the `elementwise` table, including a traced `tensor_plumbing` count that spans every pass |
+| `attn_fwd`, `attn_bwd` | the `attention_training` table, both directions and both layouts measured. THD over `cu_seqlens`; BSHD as a padded batch on its own rows. Never the rollout `context_attention` table |
+| `elementwise` | the `elementwise` table. Uncalibrated, it includes a traced `tensor_plumbing` count; a framework calibration replaces that proxy with the trace's own unnamed population |
 | `tp_collective` | `reduce_scatter` and `all_gather` from the `collective` table, one node per direction plus the replay |
 | `pp_comm` | `p2p` per microbatch per boundary, one handoff node each way |
 | `bubble` | idle time in the schedule. For a uniform plan it is `pp - 1` stage passes |
@@ -375,7 +375,7 @@ sum to `predict_microbatches`, so the decomposition cannot drift from the predic
 calls `predict_microbatches` with the plan the measured run actually executed, so a planning
 disagreement is not folded into a composition error.
 
-Against the 22 pinned THD records the graph scores **4.47% MRE (signed -4.47%)**, down from the
+Against the 22 pinned THD records the graph scores **4.37% MRE (signed -4.36%)**, down from the
 pre-graph 8.13%. Most of the gain is one corrected term: the old model charged the logits GEMM
 once per step, and Megatron runs it for every microbatch, so the nmb=4 and nmb=64 records were
 under-priced by `nmb`. The traced 12288-token record still predicts to -0.10%.
@@ -386,8 +386,9 @@ Two of Qwen3.5's properties decide how a cell is measured:
 
 - **The gated-delta-net layer refuses packed sequences** (`NotImplementedError` in
   `megatron/core/ssm/gated_delta_net.py`), so every Qwen3.5 Megatron cell is BSHD. Qwen3-8B's
-  THD validation does not transfer: attention is a different kernel and the GEMM token basis is
-  the padded one.
+  THD validation does not transfer: attention needs its BSHD rows (now part of the family, and
+  a different kernel from the THD ones at batch > 1), and the GEMM token basis is the padded
+  one.
 - **MTP must be off.** An RL step does not train the multi-token-prediction head, and this bridge
   build shadows `text_model.embedding` with a function while MTP is active, which breaks
   `shared_embedding_or_output_weight` on a tied-embedding checkpoint (Qwen3.5-4B). Set
@@ -399,8 +400,9 @@ nothing. A cell with a *middle* pipeline stage (`pp > 2`) still receives an empt
 Bridge and is not supported yet; `pp2` cells are.
 
 Tables a Qwen3.5 Megatron cell needs beyond the 8B set: `attention_training` measured at the
-model's head geometry (a THD flash-attention sweep, reused as the BSHD proxy), `gdn` at the
-per-rank head counts for the target TP, and the model-independent `optimizer` table. The examples
+model's head geometry in **both** layouts (the BSHD rows are a separate TE kernel, not a THD
+row reused as a proxy), `gdn_scan` at the per-rank head counts for the target TP, and the
+model-independent `optimizer` table. The examples
 are `examples/profile/kernel/qwen35_4b_h20_tp2.yaml` and `qwen35_9b_h20_tp1.yaml`, and the cells
 are `examples/profile/megatron/qwen35_{4b,9b}_*_bshd.yaml`.
 
@@ -494,9 +496,9 @@ ordinary stage and the last stage):
 
 | Model | Cells | Uncalibrated | Calibrated |
 |---|---|---|---|
-| Qwen3.5-4B, tp2/pp2, bshd | 6 | 9.11% | **0.76%** (max 1.49%) |
-| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **2.87%** (max 5.53%) |
-| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **3.95%** (max 5.27%) |
+| Qwen3.5-4B, tp2/pp2, bshd | 6 | 9.17% | **0.71%** (max 1.42%) |
+| Qwen3.5-4B, tp2/pp1, bshd | 4 | 8.08% | **2.83%** (max 5.44%) |
+| Qwen3.5-9B, tp2/pp2, bshd | 6 | 4.14% | **3.93%** (max 5.26%) |
 
 **An earlier version of this table read 0.74% for the 4B, and that number was two errors
 trading.** With a single per-token rate and no head correction, the staging term was over-priced

@@ -50,6 +50,11 @@ attention_training:
   # `padding_causal` only: TE asserts `"padding" in attn_mask_type` for qkv_format="thd",
   # so plain `causal` raises rather than selecting a different kernel.
   mask_types: [padding_causal]
+  # Both layouts: THD for a packed batch, BSHD for the padded one. TE dispatches a
+  # different kernel for each.
+  layouts: [thd, bshd]
+  batch_sizes: [1, 2, 4]
+  seq_lens: [4096, 8192, 12288, 16384, 32768]
 
 optimizer:
   # Parameter counts, not token counts: an Adam step reads and writes the optimizer state

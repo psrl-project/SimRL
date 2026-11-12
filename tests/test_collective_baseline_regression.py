@@ -98,6 +98,20 @@ _RESWEEP_PP = 0.5
 # Point counts rose from 13 to 96 because one sweep replaced three per-degree config files:
 # the table now carries world sizes 2, 4 and 8 and both dtypes in one file, keyed by the
 # `(world_size, nodes)` slice.
+# Collective families, re-measured under the `nodes` schema on 2026-10-04. The A0 values
+# (all_reduce/vllm 6.0122% and nccl 4.9606%, 13 points each) were reproduced by the new
+# sweep to +0.294pp and -0.303pp, inside the +-0.5pp tolerance fixed in advance, which is
+# what the A1 neutrality gate required. These are now the pinned values.
+#
+# Point counts rose from 13 to 96 because one sweep replaced three per-degree config files:
+# the table now carries world sizes 2, 4 and 8 and both dtypes in one file, keyed by the
+# `(world_size, nodes)` slice.
+#
+# NOTE 2026-11-12: the table under this tree has an mtime of 2026-11-09, after these pins,
+# and every value now fits 3-8pp higher (6-15% against 3-10%). No floor candidate
+# reproduces the pinned numbers on the current table, so this file is red until that
+# re-measurement is either explained or re-run. Left pinned rather than re-pinned so the
+# degradation stays visible.
 _HOLDOUT_COLLECTIVE = {
     ("all_reduce", "vllm"): (6.3064, 96),
     ("all_reduce", "nccl"): (4.6572, 96),

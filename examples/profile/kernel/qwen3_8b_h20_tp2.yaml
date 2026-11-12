@@ -29,10 +29,10 @@ elementwise:
   token_counts: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
 
 attention_training:
-  # THD-packed attention as Transformer Engine runs it, both directions. Separate from the
-  # `attention:` grid above, which measures vLLM's prefill kernel over a BSHD batch: a
-  # packed training microbatch is one row with `cu_seqlens`, so there is no batch dimension
-  # to sweep and `total_tokens` is the axis. Reading the rollout table for a training query
+  # Training attention as Transformer Engine runs it, both directions and both layouts.
+  # Separate from the `attention:` grid above, which measures vLLM's prefill kernel. THD is
+  # one packed row with `cu_seqlens`; BSHD is a padded `(batch, seq)` tensor, which TE
+  # dispatches to a different kernel. Reading the rollout table for a training query
   # understated the forward by 1.59-1.84x.
   #
   # The token grid includes the non-power-of-two `sum_tokens` from the THD validation
@@ -46,6 +46,9 @@ attention_training:
   # `padding_causal` only: TE asserts `"padding" in attn_mask_type` for qkv_format="thd",
   # so plain `causal` raises rather than selecting a different kernel.
   mask_types: [padding_causal]
+  layouts: [thd, bshd]
+  batch_sizes: [1, 2, 4]
+  seq_lens: [4096, 8192, 12288, 16384, 32768]
 
 optimizer:
   # Parameter counts, not token counts: an Adam step reads and writes the optimizer state

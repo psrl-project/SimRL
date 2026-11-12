@@ -57,7 +57,13 @@ class PerfTableWriter:
             / f"{op_name}_perf.parquet"
         )
 
-    def write(self, op_name: str, rows: Sequence[Mapping[str, Any]]) -> Path:
+    def write(
+        self,
+        op_name: str,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        kernel_sources: Sequence[str] | None = None,
+    ) -> Path:
         """
         Write one op's perf table.
 
@@ -66,13 +72,16 @@ class PerfTableWriter:
                 expected columns.
             rows (Sequence[Mapping[str, Any]]): One mapping per measured shape, carrying
                 exactly the op's slice and axis columns plus `latency_s`.
+            kernel_sources (Sequence[str] | None): Per-row backend label for a sweep whose
+                grid can select more than one kernel, e.g. THD and BSHD attention. None
+                stamps this writer's single source on every row.
 
         Returns:
             Path: The written parquet path.
 
         Raises:
-            ValueError: If `rows` is empty, or any row's keys do not match the op's columns
-                exactly.
+            ValueError: If `rows` is empty, any row's keys do not match the op's columns
+                exactly, or `kernel_sources` does not have one entry per row.
             KernelCoverageError: If `op_name` is not registered.
         """
         op = op_for(op_name)
@@ -96,18 +105,37 @@ class PerfTableWriter:
                     f"Row {index} of a {op_name} perf table has {' and '.join(parts)}. "
                     f"Expected exactly: {', '.join(op.table_columns())}."
                 )
+        if kernel_sources is not None and len(kernel_sources) != len(rows):
+            raise ValueError(
+                f"{op_name} got {len(kernel_sources)} kernel sources for {len(rows)} rows."
+            )
         columns = {name: [row[name] for row in rows] for name in op.table_columns()}
-        return self._write(op_name, len(rows), columns)
+        return self._write(
+            op_name, len(rows), columns, kernel_sources=kernel_sources
+        )
 
-    def _write(self, op_name: str, count: int, columns: dict[str, list]) -> Path:
+    def _write(
+        self,
+        op_name: str,
+        count: int,
+        columns: dict[str, list],
+        *,
+        kernel_sources: Sequence[str] | None = None,
+    ) -> Path:
+        sources = (
+            list(kernel_sources)
+            if kernel_sources is not None
+            else [self.kernel_source] * count
+        )
         payload = {
             "framework": [self.framework] * count,
             "version": [self.version] * count,
             "device": [self.device] * count,
             "op_name": [op_name] * count,
-            "kernel_source": [self.kernel_source] * count,
+            "kernel_source": sources,
             **columns,
         }
+
         destination = self.table_path(op_name)
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_suffix(".parquet.tmp")

@@ -22,7 +22,7 @@ from srl.cost.kernel.ops.base import op_for
 from srl.profiler.kernel.sweep import TrainingAttentionSweep
 from srl.profiler.schema import ProfileValidationError
 
-_SLICE = (4, 128, "bfloat16", "padding_causal")
+_SLICE = (4, 128, "bfloat16", "padding_causal", "thd")
 
 
 def test_both_directions_are_registered_as_their_own_ops():
@@ -49,10 +49,14 @@ def test_the_family_is_separate_from_the_rollout_attention_family():
     assert TRAINING_ATTENTION_FORWARD_OP.family != op_for("context_attention").family
 
 
-def test_the_axis_is_the_packed_token_count_with_no_batch_dimension():
-    """A THD microbatch is one row, so batch size is always 1 and cannot be an axis."""
-    assert TRAINING_ATTENTION_FORWARD_OP.axis_columns == ("num_heads", "total_tokens")
-    assert "batch_size" not in TRAINING_ATTENTION_FORWARD_OP.axis_columns
+def test_the_axes_carry_both_the_batch_and_the_row_length():
+    """THD is one row, BSHD is a padded batch, and the same total is two different costs."""
+    assert TRAINING_ATTENTION_FORWARD_OP.axis_columns == (
+        "num_heads",
+        "batch_size",
+        "seq_len",
+    )
+    assert "layout" in TRAINING_ATTENTION_FORWARD_OP.slice_columns
 
 
 def test_the_backward_roofline_is_a_larger_multiple_than_the_forward():
@@ -66,7 +70,7 @@ def test_the_backward_roofline_is_a_larger_multiple_than_the_forward():
     assert TRAINING_ATTENTION_BACKWARD_OP.flop_multiplier > 2.0
 
     spec = load_gpu_spec("h20")
-    coords = (16.0, 12288.0)
+    coords = (16.0, 1.0, 12288.0)
     forward = TRAINING_ATTENTION_FORWARD_OP.sol(
         spec, slice_key=_SLICE, coords=coords, floor_s=0.0
     ).latency_s
@@ -79,12 +83,13 @@ def test_the_backward_roofline_is_a_larger_multiple_than_the_forward():
 def test_the_causal_roofline_is_half_the_non_causal_one():
     """A causal mask attends to half the pack on average."""
     spec = load_gpu_spec("h20")
-    coords = (16.0, 8192.0)
+    coords = (16.0, 1.0, 8192.0)
     causal = TRAINING_ATTENTION_FORWARD_OP.sol(
-        spec, slice_key=(4, 128, "bfloat16", "padding_causal"), coords=coords, floor_s=0.0
+        spec, slice_key=(4, 128, "bfloat16", "padding_causal", "thd"), coords=coords,
+        floor_s=0.0,
     ).math_s
     full = TRAINING_ATTENTION_FORWARD_OP.sol(
-        spec, slice_key=(4, 128, "bfloat16", "padding"), coords=coords, floor_s=0.0
+        spec, slice_key=(4, 128, "bfloat16", "padding", "thd"), coords=coords, floor_s=0.0
     ).math_s
     assert causal == pytest.approx(0.5 * full)
 
@@ -98,38 +103,45 @@ def test_the_roofline_is_quadratic_in_the_packed_token_count():
     """
     spec = load_gpu_spec("h20")
 
-    def math_s(tokens: float) -> float:
+    def math_s(batch: float, seq_len: float) -> float:
         return TRAINING_ATTENTION_FORWARD_OP.sol(
-            spec, slice_key=_SLICE, coords=(16.0, tokens), floor_s=0.0
+            spec, slice_key=_SLICE, coords=(16.0, batch, seq_len), floor_s=0.0
         ).math_s
 
-    assert math_s(8192.0) == pytest.approx(4.0 * math_s(4096.0))
+    assert math_s(1.0, 8192.0) == pytest.approx(4.0 * math_s(1.0, 4096.0))
+    # The batch axis matters at fixed total tokens: four 4096-token rows do a quarter of
+    # one 16384-token row's quadratic work.
+    assert math_s(4.0, 4096.0) == pytest.approx(math_s(1.0, 16384.0) / 4.0)
 
 
 def test_a_non_positive_dimension_is_refused():
     spec = load_gpu_spec("h20")
     with pytest.raises(ValueError, match="positive dimensions"):
         TRAINING_ATTENTION_FORWARD_OP.sol(
-            spec, slice_key=_SLICE, coords=(16.0, 0.0), floor_s=0.0
+            spec, slice_key=_SLICE, coords=(16.0, 1.0, 0.0), floor_s=0.0
         )
 
 
-def test_plain_causal_is_not_a_known_mask_type():
-    """Transformer Engine asserts `"padding" in attn_mask_type` for qkv_format='thd'.
+def test_plain_causal_is_only_measurable_on_a_padded_layout():
+    """TE asserts `"padding" in attn_mask_type` for qkv_format='thd'.
 
-    So a table keyed on plain `causal` could not have been measured, and a query naming it
-    is a caller mistake rather than a coverage gap. This is also the misstep that produced
-    the design doc's "cuDNN on Hopper+" claim: a backend probe built with `causal` reports
-    every backend unavailable, which reads as a hardware fact.
+    The BSHD path takes plain `causal`, which is what Megatron's GPT trainer passes when no
+    attention mask is supplied. A THD row keyed on `causal` cannot have been measured, so
+    the slice refuses it rather than filing it under a kernel that cannot exist.
     """
-    assert "causal" not in TRAINING_MASK_TYPES
+    assert "causal" in TRAINING_MASK_TYPES
     assert "padding_causal" in TRAINING_MASK_TYPES
 
     spec = load_gpu_spec("h20")
-    with pytest.raises(ValueError, match="Unknown training attention mask type"):
+    with pytest.raises(ValueError, match="requires a padding mask"):
         TRAINING_ATTENTION_FORWARD_OP.sol(
-            spec, slice_key=(4, 128, "bfloat16", "causal"), coords=(16.0, 4096.0), floor_s=0.0
+            spec, slice_key=(4, 128, "bfloat16", "causal", "thd"),
+            coords=(16.0, 1.0, 4096.0), floor_s=0.0,
         )
+    TRAINING_ATTENTION_FORWARD_OP.sol(
+        spec, slice_key=(4, 128, "bfloat16", "causal", "bshd"),
+        coords=(16.0, 4.0, 4096.0), floor_s=0.0,
+    )
 
 
 def test_the_query_defaults_to_the_training_framework():
@@ -169,7 +181,7 @@ def test_the_query_refuses_a_mask_type_transformer_engine_would_reject():
 
 
 @pytest.mark.parametrize(
-    "field", ["num_heads", "total_tokens", "num_kv_heads", "head_dim"]
+    "field", ["num_heads", "total_tokens", "num_kv_heads", "head_dim", "batch_size"]
 )
 def test_the_query_refuses_a_non_positive_dimension(field):
     base = dict(
@@ -182,10 +194,21 @@ def test_the_query_refuses_a_non_positive_dimension(field):
 
 def test_the_sweep_refuses_a_mask_type_that_cannot_be_measured():
     """Caught at config parse rather than after a GPU sweep has already run."""
-    with pytest.raises(ProfileValidationError, match="attention_training.mask_types"):
+    with pytest.raises(ProfileValidationError, match="requires a padding mask"):
         TrainingAttentionSweep.from_dict(
             {"total_tokens": [4096], "num_heads": [16], "mask_types": ["causal"]}
         )
+    # The same mask is valid for a padded batch, which is the layout it was meant for.
+    sweep = TrainingAttentionSweep.from_dict(
+        {
+            "total_tokens": [4096],
+            "num_heads": [16],
+            "layouts": ["bshd"],
+            "seq_lens": [4096],
+            "mask_types": ["causal"],
+        }
+    )
+    assert sweep.layouts == ("bshd",)
 
 
 def test_the_sweep_defaults_to_the_mask_type_megatron_passes():
@@ -213,12 +236,13 @@ def test_a_table_measured_on_the_unfused_fallback_is_refused():
         _require_fused_backend({"UnfusedDotProductAttention"})
 
 
-def test_a_table_spanning_two_backends_is_refused():
-    """One table must describe one kernel."""
+def test_two_fused_backends_are_allowed_because_every_row_is_labelled():
+    """THD reaches FlashAttention and BSHD can reach cuDNN on the same machine."""
     from srl.profiler.kernel.runner.attention_training import _require_fused_backend
 
-    with pytest.raises(ProfileValidationError, match="more than one backend"):
-        _require_fused_backend({"FlashAttention", "FusedAttention"})
+    _require_fused_backend({"FlashAttention", "FusedAttention"})
+    with pytest.raises(ProfileValidationError, match="post-release flash-attn wheel"):
+        _require_fused_backend({"FlashAttention", "UnfusedDotProductAttention"})
 
 
 def test_an_empty_sweep_is_refused_rather_than_writing_an_empty_table():
@@ -258,12 +282,12 @@ def test_a_fused_backend_passes():
 
 
 def test_training_ops_builds_queries_against_the_training_family():
-    """`TrainingOps.attention_query` must not emit a rollout `AttentionQuery`.
+    """`MegatronTrainingOps.attention_query` must not emit a rollout `AttentionQuery`.
 
     The mis-sharding this guards against is subtle: both queries carry `num_heads` and a
     token count, so a composition reading the wrong family produces a plausible number.
     """
-    from srl.cost.training.megatron.ops import TrainingOps
+    from srl.cost.training.megatron.ops import MegatronTrainingOps
     from srl.profiler.schema import ModelDescriptor
 
     model = ModelDescriptor(
@@ -275,13 +299,20 @@ def test_training_ops_builds_queries_against_the_training_family():
         num_query_groups=8,
         extra={"intermediate_size": 12288, "head_dim": 128, "vocab_size": 151936},
     )
-    ops = TrainingOps(model, tensor_parallel=2)
-    forward = ops.attention_query(token_count=12288, direction="forward")
+    ops = MegatronTrainingOps(model, tensor_parallel=2)
+    forward = ops.attention_query(batch_size=1, seq_len=12288, direction="forward")
     assert isinstance(forward, TrainingAttentionQuery)
     assert forward.op_name == "training_attention_forward"
     # tp=2 shards 32 query heads to 16 and 8 KV heads to 4.
     assert (forward.num_heads, forward.num_kv_heads) == (16, 4)
-    assert forward.total_tokens == 12288
+    assert (forward.layout, forward.batch_size, forward.total_tokens) == ("thd", 1, 12288)
+    padded = ops.attention_query(batch_size=4, seq_len=4096, direction="forward", layout="bshd")
+    assert (padded.layout, padded.batch_size, padded.seq_len) == ("bshd", 4, 4096)
+    assert padded.attn_mask_type == "causal"
+    # One padded query carries the batch; THD splits a pack into its segments.
+    assert len(ops.attention_queries((4096, 4096, 2048), layout="bshd")) == 1
+    assert ops.attention_queries((4096, 4096, 2048), layout="bshd")[0][0].batch_size == 3
+    assert len(ops.attention_queries((4096, 4096, 2048), layout="thd")) == 2
     # The backend must be the query's own default, not None: None means "database default",
     # which is `vllm` and resolves to a directory this family does not have.
     assert forward.backend == "megatron"

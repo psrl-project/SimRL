@@ -9,7 +9,7 @@ them.
 The figures pinned here are the calibrated model's: each case loads the framework calibration
 measured from two step traces of the same checkpoint (`outputs/calibration/`): an ordinary stage's
 unnamed kernels, the last stage's extra staging, and the loss head over its table time. Without it
-the same cells read 9.11% (4B) and 4.14% (9B); BOTH numbers matter, so the uncalibrated 4B is
+the same cells read 9.17% (4B) and 4.14% (9B); BOTH numbers matter, so the uncalibrated 4B is
 asserted too. The 4B PP=2 case is the one that exposed an earlier cancellation: a single
 per-token rate plus the un-corrected logits head happened to trade errors and read 0.74%. The 4B figure also moved once
 for a hardware reason: the first campaign's mesh included a card that measures up to 21% slower
@@ -34,9 +34,9 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
         "records_expected": 6,
         "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
-        "mre": 0.76,
-        "uncalibrated_mre": 9.11,
-        "spread_pp": 2.0,
+        "mre": 0.71,
+        "uncalibrated_mre": 9.17,
+        "spread_pp": 1.5,
     },
     "qwen3_5_4b_pp1": {
         "tables": _REPO / "outputs/profile/qwen35_4b/kernel_tp2/kernel",
@@ -44,8 +44,8 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-4B",
         "records_expected": 4,
         "calibration": _REPO / "outputs/calibration/qwen35_4b_megatron_bridge.json",
-        "mre": 2.87,
-        "spread_pp": 6.0,
+        "mre": 2.83,
+        "spread_pp": 5.2,
     },
     "qwen3_5_9b": {
         "tables": _REPO / "outputs/profile/qwen35_9b/kernel_tp2/kernel",
@@ -53,8 +53,8 @@ _CASES = {
         "checkpoint": "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3.5-9B",
         "records_expected": 6,
         "calibration": _REPO / "outputs/calibration/qwen35_9b_megatron_bridge.json",
-        "mre": 3.95,
-        "spread_pp": 3.0,
+        "mre": 3.93,
+        "spread_pp": 2.5,
     },
 }
 

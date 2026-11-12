@@ -43,8 +43,8 @@ GPUs. Simulation and `srl-regress` do not.
 ## Configuration
 
 - `build_training_cost` in `srl/cli/main.py` builds `fixed`, `analytical`, `linear`, `hydraulis`,
-  `fsdp` and `composed` (the FSDP graph model). The older Megatron `ComposedTraining` is not
-  selectable: it is reachable from Python and from `score_composed_training`.
+  `fsdp` and `composed`. `name: composed` dispatches on `training_cost.schedule`: `fsdp` selects
+  the FSDP graph model and `1f1b` the Megatron `ComposedTraining`.
 - `recompute_cost.hidden_size`, `vocab_size` and `parameter_count` appear in `simulate.yaml` and are
   never read. The `training_forward` geometry comes from the training artifact or the checkpoint.
 - Only the `policy` group is type-checked against its dataclass. A value of the wrong type in
@@ -127,8 +127,9 @@ GPUs. Simulation and `srl-regress` do not.
   block-level granularities are not distinguished.
 - Memory predictions are allocated peaks. Allocator fragmentation, CPU offload of optimizer state
   beyond the profiled `optimizer_offload` cell, and activation offload are not predicted.
-- The kernel-composed FSDP graph is reachable from Python (`FsdpTrainingOps` and
-  `FsdpGraphBuilder`) but not from `build_training_cost`, so a simulation cannot select it yet.
+- The kernel-composed FSDP graph is selectable (`training_cost.name: composed`,
+  `schedule: fsdp`), but it has no pinned accuracy campaign comparable to the Qwen3-8B THD and
+  Qwen3.5 BSHD pins the Megatron graph has. Treat its latency as unvalidated until one exists.
 - The composed FSDP model's GEMM table keys the token count of a weight-gradient projection as a
   slice, so a microbatch whose token count was not swept raises `KernelCoverageError` unless
   `training_cost.interpolate_gemm_token_axis` is set. That fallback interpolates linearly between
@@ -140,13 +141,20 @@ GPUs. Simulation and `srl-regress` do not.
   snapshot calibration (the two THD cells bracket it at -1.5% and +1.4%), not an
   architectural constant, so it needs re-probing for a different kernel version; the padded records have a different slope and intercept
   and the unfiltered HuggingFace loss scales with vocabulary x tokens, so both are refused
-  rather than extrapolated. It is not wired into `build_training_cost`, and it does not predict
-  reserved bytes: `reserved/allocated` is size-dependent (1.88 at 16384 tokens against 1.50 at
+  rather than extrapolated. It is selected with the composed FSDP model, but it has no pinned
+  measured campaign of its own, and it does not predict reserved bytes: `reserved/allocated` is size-dependent (1.88 at 16384 tokens against 1.50 at
   49152 across the measured cells), so one ratio cannot serve OOM decisions.
 - The composed graph's GDN idle and offloaded-optimizer terms are **host** properties. They
   ship as the coefficients of the host they were measured on; another machine supplies its own
   through `training_cost.host_calibration_path`, and using the defaults elsewhere under- or
-  over-predicts by the host ratio. Kernel and collective tables do transfer between nodes.
+  over-predicts by the host ratio. A calibration file that omits the GDN implementation a run
+  uses, or the offload coefficient, is refused rather than completed from the in-code values:
+  blending two hosts' measurements is the error the file exists to prevent. Kernel and
+  collective tables do transfer between nodes.
+- A framework calibration records the tokens, layers, recompute mode, packing, TP and dtype its
+  trace ran, and the 1f1b composed cost refuses one that does not match the requested schedule.
+  A file written before those fields existed cannot be checked and is accepted with its
+  evidence string as the only guard.
 - The composed graph's GDN idle term is a calibration, not a prediction. It is measured on
   Qwen3.5-4B with this transformers version by sampling NVML against the sidecar's step starts:
   0.245 ms per eager recurrence chunk-pass and 3.5 ms per fused `fla` layer call. A different
@@ -233,15 +241,15 @@ Not implemented, with the condition that would justify building each:
 ## Composed Megatron on Qwen3.5 (BSHD)
 
 - The gated-delta-net layer in this Megatron build refuses packed sequences, so Qwen3.5 cells
-  are BSHD. The BSHD p2p/attention kernels are a different dispatch from the THD tables the
-  Qwen3-8B validation used. The nine cells score 4.14% (9B) and 11.02% (4B) on verified-idle
-  cards; the 4B residual is a flat per-call overhead rather than a shape term. An earlier 4B
-  campaign read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
+  are BSHD. `attention_training` measures both layouts; BSHD is a separate TE dispatch with its
+  own batch axis, not a THD row reused as a proxy. Without the framework calibration the cells
+  score 4.14% (9B) and 9.17% (4B); with it they score 3.93% and 0.71%. An earlier 4B campaign
+  read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
 - A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
   placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
 - The framework calibration is a per-(model, framework build) measurement from two traces of one
   step, not a table property: it must be re-derived when either changes, and the
-  gated-delta-net kernels are excluded because their term is priced separately. The 4B PP=2
+  gated-delta-net kernels are excluded because the `gdn_scan` table prices them separately. The 4B PP=2
   cells are now within 2% after the dispatch-idle coefficient. The 9B over-predicts its longest
   cells by up to 4% because its schedule bubble already sat close to the real idle before the
   dispatch term was added.

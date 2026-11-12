@@ -333,7 +333,7 @@ class MegatronGraphBuilder:
         return tuple(
             (query, repeats * self.ops.attention_layers)
             for query, repeats in self.ops.attention_queries(
-                pack_lengths, direction=direction
+                pack_lengths, direction=direction, layout=self.packing
             )
         )
 
@@ -380,12 +380,11 @@ class MegatronGraphBuilder:
     def _slot_pack_lengths(
         self, microbatches: Sequence[SequenceStats], token_count: int
     ) -> tuple[int, ...]:
-        """Return the per-sequence lengths one slot's attention is priced over.
+        """Return the per-row lengths one slot's attention is priced over.
 
-        THD uses the pack's real segments. BSHD repeats the padded length once per
-        sequence, so `attention_queries` charges `count` separate `max_tokens` calls:
-        that is the measured `batch x THD(seq)` approximation, within 0.87-1.15 of the
-        real BSHD kernel across batch 1-4 and 4k-12k tokens.
+        THD uses the pack's real segments. BSHD repeats the padded length once per row;
+        `attention_queries` reads that as one query with `batch_size=count` and prices it
+        from the measured BSHD slice, not from a THD row.
         """
         reference = microbatches[0]
         if self.packing == "thd":
