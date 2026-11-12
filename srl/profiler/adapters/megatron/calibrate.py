@@ -10,8 +10,8 @@ This module turns one trace into a `FrameworkCalibration`: unnamed kernel second
 the tokens the traced step processed. That is a measurement, not a fit to end-to-end step
 times, and it is per (model, framework build).
 
-The FLA exclusion matters: the composition already charges the gated-delta-net term from a
-`gdn` table, so counting its kernels here would charge them twice.
+The FLA exclusion matters: the composition already charges the gated-delta-net core from
+the `gdn_scan` table, so counting its kernels here would charge them twice.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ _GDN_PATTERNS = (
     "merge_16x16",
     "recompute_w_u",
     "causal_conv1d",
+    "l2norm",
     "wy_fast",
     "solve_tril",
 )
@@ -141,6 +142,10 @@ def build_calibration(
     logits_factor: float = 1.0,
     framework: str = "megatron_bridge",
     evidence: str = "",
+    recompute: str = "",
+    packing: str = "",
+    tensor_parallel: int = 0,
+    dtype: str = "",
 ) -> FrameworkCalibration:
     """Turn two traces of the same step into a calibration document.
 
@@ -160,6 +165,14 @@ def build_calibration(
             `logits_factor_from_traces`.
         framework (str): Framework build the traces describe.
         evidence (str): Human-readable provenance.
+        recompute (str): Recompute mode the traced step ran.
+        packing (str): ``"thd"`` or ``"bshd"``.
+        tensor_parallel (int): TP degree the traced ranks ran.
+        dtype (str): Canonical activation dtype.
+
+    The traced shape and switches are stored in the document. The coefficient's value is
+    only meaningful for a schedule whose unnamed population has the same shape, and the
+    consumer refuses a mismatch rather than discovering it as a few percent of error.
 
     Returns:
         FrameworkCalibration: The measured coefficients.
@@ -194,6 +207,13 @@ def build_calibration(
         last_stage_unmatched_s_per_layer_mtoken=extra / denominator,
         dispatch_s_per_mtoken=dispatch / (tokens / 1e6),
         evidence=evidence,
+        trace_tokens=tokens,
+        trace_layers=float(layers),
+        trace_recompute=recompute,
+        trace_packing=packing,
+        trace_tensor_parallel=tensor_parallel,
+        trace_dtype=dtype,
+        trace_step_wall_s=step_wall_s,
     )
 
 
@@ -221,6 +241,10 @@ def main() -> None:
     )
     parser.add_argument("--framework", default="megatron_bridge")
     parser.add_argument("--evidence", default="")
+    parser.add_argument("--recompute", default="", help="Recompute mode the traced step ran.")
+    parser.add_argument("--packing", default="", help="thd or bshd.")
+    parser.add_argument("--tensor-parallel", type=int, default=0)
+    parser.add_argument("--dtype", default="", help="Canonical activation dtype.")
     parser.add_argument("--out", required=True, help="Destination JSON path.")
     args = parser.parse_args()
     calibration = build_calibration(
@@ -233,6 +257,10 @@ def main() -> None:
         framework=args.framework,
         logits_factor=args.logits_factor,
         evidence=args.evidence,
+        recompute=args.recompute,
+        packing=args.packing,
+        tensor_parallel=args.tensor_parallel,
+        dtype=args.dtype,
     )
     Path(args.out).write_text(
         json.dumps(calibration.to_dict(), indent=2) + "\n", encoding="utf-8"
@@ -240,7 +268,7 @@ def main() -> None:
     print(
         f"{calibration.unmatched_s_per_layer_mtoken:.4f} s/Mtoken/layer, last-stage extra "
         f"{calibration.last_stage_unmatched_s_per_layer_mtoken:.4f}, dispatch "
-        f"{calibration.dispatch_s_per_layer_mtoken:.4f}, logits "
+        f"{calibration.dispatch_s_per_mtoken:.4f}, logits "
         f"x{calibration.logits_factor:.3f} ({unnamed_seconds(args.first_trace):.4f}s / "
         f"{unnamed_seconds(args.last_trace):.4f}s over {args.tokens} tokens)"
     )

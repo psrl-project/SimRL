@@ -127,6 +127,10 @@ def build_launch_spec(
         "warmup_steps": config.warmup_steps,
         "vocab_size": int(vocab_size),
         "num_layers_override": config.num_layers_override,
+        # None leaves the launcher's TP-derived default; a bool pins the measured
+        # configuration. Recorded here rather than read from the environment so a run's
+        # artifact states which token basis its GDN kernels actually saw.
+        "sequence_parallel": config.sequence_parallel,
         "compute_dtype": config.compute_dtype,
         "parameter_dtype": config.parameter_dtype,
         "gradient_dtype": config.gradient_dtype,

@@ -28,6 +28,28 @@ from .config import MegatronBridgeConfig
 from .search_space import TrainingCandidate
 
 
+def _requested_sequence_parallel(manifest: dict[str, Any]) -> bool | None:
+    """Return the launch spec's sequence-parallel switch, None when it leaves it derived."""
+    path = manifest.get("launch_spec")
+    if not path:
+        return None
+    spec_path = Path(str(path))
+    if not spec_path.is_file():
+        return None
+    value = json.loads(spec_path.read_text(encoding="utf-8")).get("sequence_parallel")
+    return None if value is None else bool(value)
+
+
+def _resolved_sequence_parallel(path: Path | None) -> str:
+    """Return the sequence-parallel value Megatron actually ran, or empty when unreadable."""
+    if path is None or not path.exists():
+        return ""
+    from omegaconf import OmegaConf
+
+    value = OmegaConf.select(OmegaConf.load(path), "model.sequence_parallel")
+    return "" if value is None else str(bool(value))
+
+
 def _validate_resolved_config(
     run_dir: Path,
     manifest: dict[str, Any],
@@ -60,6 +82,13 @@ def _validate_resolved_config(
         "train.micro_batch_size": candidate.micro_batch_size,
         "train.global_batch_size": candidate.global_batch_size,
     }
+    # Sequence parallelism is derived from TP unless the spec pins it. It changes the token
+    # basis the GDN kernels run on, so the artifact must be able to state which one ran;
+    # a spec that does not carry the switch is checked against the derived default.
+    requested_sp = _requested_sequence_parallel(manifest)
+    expected["model.sequence_parallel"] = (
+        candidate.parallelism.tp > 1 if requested_sp is None else bool(requested_sp)
+    )
     # Verified only for a MoE run. A dense recipe leaves `expert_model_parallel_size` at
     # the library default rather than at the candidate's `ep`, and comparing them would
     # fail every dense candidate.
@@ -226,6 +255,7 @@ def collect_bridge_record(
         tags={
             "source": "megatron-bridge-library-recipe",
             "recompute_method": str(manifest.get("recompute_method", "")),
+            "sequence_parallel": _resolved_sequence_parallel(resolved_config_path),
             "resolved_config": (
                 str(resolved_config_path.relative_to(config.output_dir))
                 if resolved_config_path is not None

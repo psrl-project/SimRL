@@ -149,6 +149,11 @@ class MegatronBridgeConfig:
     max_steps: int = 4
     warmup_steps: int = 1
     num_layers_override: int | None = None
+    # None follows TP, as Megatron and verl do by default. A bool forces the measurement
+    # off or on and is recorded in the launch spec, because the GDN layer's kernel token
+    # basis depends on it and an environment variable would leave the artifact unable to
+    # say which configuration it measured.
+    sequence_parallel: bool | None = None
     environment: dict[str, str] = field(default_factory=dict)
     backend_version: str = PINNED_BRIDGE_VERSION
     source_commit: str = PINNED_BRIDGE_COMMIT
@@ -228,6 +233,11 @@ class MegatronBridgeConfig:
             warmup_steps=int(training.get("warmup_steps", 1)),
             num_layers_override=(
                 None if num_layers_override is None else int(num_layers_override)
+            ),
+            sequence_parallel=(
+                None
+                if training.get("sequence_parallel") is None
+                else bool(training["sequence_parallel"])
             ),
             environment={
                 str(key): str(item) for key, item in value.get("environment", {}).items()

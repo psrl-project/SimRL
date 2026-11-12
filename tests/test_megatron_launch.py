@@ -10,6 +10,7 @@ fails here in milliseconds instead of after a multi-minute distributed launch.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -211,6 +212,23 @@ def test_build_config_applies_parallelism(applied_config):
     # measures the configuration people actually run. Still a function of TP, so
     # one cell per TP describes one configuration.
     assert cfg.model.sequence_parallel is True
+    # A spec may pin it for an A/B measurement; the resolved value is what the
+    # artifact records, so it must land in the config as written.
+    from srl.profiler.adapters.megatron.launch import build_config
+
+    pinned = dict(spec)
+    pinned["sequence_parallel"] = False
+    assert build_config(pinned).model.sequence_parallel is False
+
+
+def test_the_launch_spec_records_the_sequence_parallel_switch(tmp_path):
+    """The switch travels in the spec so a run's artifact cannot depend on the shell."""
+    config = _config(tmp_path)
+    derived = build_launch_spec(config, _candidate(tp=2), tmp_path / "run")
+    assert derived["sequence_parallel"] is None
+    pinned = replace(config, sequence_parallel=False)
+    explicit = build_launch_spec(pinned, _candidate(tp=2), tmp_path / "run")
+    assert explicit["sequence_parallel"] is False
 
 
 def test_build_config_applies_batch_and_sequence(applied_config):

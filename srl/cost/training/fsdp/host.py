@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .ops import HOST_STALL_BY_GDN_IMPL, OFFLOAD_OPTIMIZER_S_PER_PARAMETER, HostStall
+from .ops import HOST_STALL_BY_GDN_IMPL, HostStall
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class HostCalibration:
 
     host: str
     gdn_stall: dict[str, HostStall]
-    offload_s_per_parameter: float = OFFLOAD_OPTIMIZER_S_PER_PARAMETER
+    offload_s_per_parameter: float
     evidence: str = ""
 
     def __post_init__(self) -> None:
@@ -53,12 +53,30 @@ class HostCalibration:
             raise ValueError("offload_s_per_parameter must be non-negative.")
 
     def stall_for(self, gdn_impl: str) -> HostStall:
-        """Return this host's GDN stall for one implementation, defaulting to the in-code map."""
-        return self.gdn_stall.get(gdn_impl, HOST_STALL_BY_GDN_IMPL[gdn_impl])
+        """Return this host's GDN stall for one implementation.
+
+        Raises:
+            ValueError: If the file does not hold that implementation. Falling back to the
+                in-code map would silently price this host with another host's measurement,
+                which is the factor-level difference the file exists to avoid.
+        """
+        try:
+            return self.gdn_stall[gdn_impl]
+        except KeyError as error:
+            raise ValueError(
+                f"Host calibration for {self.host!r} holds no {gdn_impl!r} GDN stall "
+                f"(measured: {sorted(self.gdn_stall)}). Measure it on this host or select "
+                "a GDN implementation the file covers."
+            ) from error
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> HostCalibration:
-        """Parse one calibration document."""
+        """Parse one calibration document, requiring every coefficient it prices."""
+        if "offload_s_per_parameter" not in value:
+            raise ValueError(
+                "A host calibration must state offload_s_per_parameter; defaulting it to "
+                "the in-code constant would blend two hosts' measurements."
+            )
         stall = {
             str(impl): HostStall(
                 per_pass_s=float(coefficients.get("per_pass_s", 0.0)),
@@ -69,9 +87,7 @@ class HostCalibration:
         return cls(
             host=str(value["host"]),
             gdn_stall=stall,
-            offload_s_per_parameter=float(
-                value.get("offload_s_per_parameter", OFFLOAD_OPTIMIZER_S_PER_PARAMETER)
-            ),
+            offload_s_per_parameter=float(value["offload_s_per_parameter"]),
             evidence=str(value.get("evidence", "")),
         )
 

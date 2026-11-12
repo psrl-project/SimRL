@@ -182,12 +182,15 @@ class SrlMeasurementCallback(Callback):
         cannot answer from the cost side. The composition can only report the ops it
         already knows about, and a residual that is *none* of them is invisible to it.
 
-        Only rank 0 traces. The ranks hold different pipeline stages, so a trace per
-        rank would need stage-aware aggregation to mean anything, and rank 0's stage
-        is the one carrying the embedding and the loss.
+        One rank traces, selected by `SIMRL_TRACE_RANK` (default 0). The ranks hold
+        different pipeline stages, so a trace per rank would need stage-aware aggregation
+        to mean anything. Rank 0 is the first stage, which carries the embedding; the
+        **last** stage is the one carrying the loss and the logits, so a loss-side
+        question has to name it (`SIMRL_TRACE_RANK=<world_size - 1>`).
         """
         target = os.environ.get("SIMRL_TRACE_STEP")
-        if target is None or self._trace is not None or _rank() != 0:
+        wanted_rank = int(os.environ.get("SIMRL_TRACE_RANK", "0"))
+        if target is None or self._trace is not None or _rank() != wanted_rank:
             return
         if len(self._step_times) != int(target):
             return

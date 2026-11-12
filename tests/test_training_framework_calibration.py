@@ -267,20 +267,87 @@ def test_the_cli_refuses_a_calibration_from_another_model(tmp_path: Path):
     matching = OmegaConf.create(
         {"framework_calibration_path": str(path), "model_path": str(model_a)}
     )
-    assert _load_framework_calibration(matching) == calibration
+    assert _load_framework_calibration(
+        matching, recompute="full", packing="bshd", tensor_parallel=2, dtype="bfloat16"
+    ) == calibration
 
     mismatched = OmegaConf.create(
         {"framework_calibration_path": str(path), "model_path": str(model_b)}
     )
     with pytest.raises(ValueError, match="was measured on"):
-        _load_framework_calibration(mismatched)
+        _load_framework_calibration(
+            mismatched, recompute="full", packing="bshd", tensor_parallel=2, dtype="bfloat16"
+        )
 
     wrong_framework = FrameworkCalibration(
         framework="fsdp", model=str(model_a), unmatched_s_per_layer_mtoken=1.0
     )
     path.write_text(json.dumps(wrong_framework.to_dict()), encoding="utf-8")
     with pytest.raises(ValueError, match="megatron_bridge calibration"):
-        _load_framework_calibration(matching)
+        _load_framework_calibration(
+            matching, recompute="full", packing="bshd", tensor_parallel=2, dtype="bfloat16"
+        )
 
     empty = OmegaConf.create({"framework_calibration_path": "", "model_path": str(model_a)})
-    assert _load_framework_calibration(empty) is None
+    assert _load_framework_calibration(
+        empty, recompute="full", packing="bshd", tensor_parallel=2, dtype="bfloat16"
+    ) is None
+
+
+def test_build_calibration_records_the_configuration_it_was_traced_on(tmp_path: Path):
+    trace = _trace(tmp_path)
+    calibration = build_calibration(
+        trace,
+        trace,
+        tokens=250_000,
+        layers=5,
+        step_wall_s=2.25e-3,
+        model="m",
+        recompute="full",
+        packing="bshd",
+        tensor_parallel=2,
+        dtype="bfloat16",
+    )
+    assert calibration.trace_tokens == 250_000
+    assert calibration.trace_layers == pytest.approx(5.0)
+    assert calibration.trace_recompute == "full"
+    assert calibration.trace_packing == "bshd"
+    assert calibration.trace_tensor_parallel == 2
+    assert calibration.trace_dtype == "bfloat16"
+    assert calibration.trace_step_wall_s == pytest.approx(2.25e-3)
+    restored = FrameworkCalibration.from_dict(calibration.to_dict())
+    assert restored == calibration
+
+
+def test_a_calibration_refuses_a_schedule_whose_population_differs(tmp_path: Path):
+    """The unnamed population is a property of the traced switches, not of the model."""
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge",
+        model="m",
+        unmatched_s_per_layer_mtoken=1.0,
+        trace_recompute="full",
+        trace_packing="bshd",
+        trace_tensor_parallel=2,
+        trace_dtype="bfloat16",
+    )
+    calibration.require_compatible(
+        recompute="full", packing="bshd", tensor_parallel=2, dtype="bfloat16"
+    )
+    with pytest.raises(ValueError, match="recompute: traced 'full'"):
+        calibration.require_compatible(
+            recompute="none", packing="bshd", tensor_parallel=2, dtype="bfloat16"
+        )
+    with pytest.raises(ValueError, match="tensor_parallel: traced 2"):
+        calibration.require_compatible(
+            recompute="full", packing="bshd", tensor_parallel=1, dtype="bfloat16"
+        )
+
+
+def test_an_old_calibration_without_provenance_is_accepted():
+    """Files written before the fields existed cannot be checked; they must still load."""
+    calibration = FrameworkCalibration(
+        framework="megatron_bridge", model="m", unmatched_s_per_layer_mtoken=1.0
+    )
+    calibration.require_compatible(
+        recompute="none", packing="thd", tensor_parallel=4, dtype="float32"
+    )

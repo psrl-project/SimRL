@@ -345,11 +345,18 @@ def _build_composed(cfg: DictConfig) -> TrainingCostModel:
     )
 
 
-def _load_framework_calibration(cfg: DictConfig):
-    """Load the 1f1b calibration and refuse one that was traced on another model.
+def _load_framework_calibration(
+    cfg: DictConfig,
+    *,
+    recompute: str,
+    packing: str,
+    tensor_parallel: int,
+    dtype: str,
+):
+    """Load the 1f1b calibration and refuse one written for another configuration.
 
-    The file names its model and framework build; applying it to different shapes would
-    silently carry one model's measured overhead to another.
+    The file names its model, framework build and traced switches; applying it to a
+    different schedule would silently carry one traced population's overhead to another.
     """
     from pathlib import Path
 
@@ -369,6 +376,12 @@ def _load_framework_calibration(cfg: DictConfig):
             "The 1f1b composed cost needs a megatron_bridge calibration, got "
             f"{calibration.framework!r}."
         )
+    calibration.require_compatible(
+        recompute=recompute,
+        packing=packing,
+        tensor_parallel=tensor_parallel,
+        dtype=dtype,
+    )
     return calibration
 
 
@@ -400,14 +413,23 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
             "is a subdivision of the data-parallel group."
         )
     model = load_hf_model_descriptor(cfg.model_path)
-    calibration = _load_framework_calibration(cfg)
+    recompute = str(cfg.get("activation_recompute", "none"))
+    packing = str(cfg.get("packing", "thd"))
+    parameter_dtype = canonical_dtype(str(cfg.get("parameter_dtype", "bf16")))
+    calibration = _load_framework_calibration(
+        cfg,
+        recompute=recompute,
+        packing=packing,
+        tensor_parallel=tp,
+        dtype=parameter_dtype,
+    )
     ops = MegatronTrainingOps(
         model,
         tensor_parallel=tp,
         context_parallel=cp,
         dp=dp,
-        recompute=str(cfg.get("activation_recompute", "none")),
-        dtype=canonical_dtype(str(cfg.get("parameter_dtype", "bf16"))),
+        recompute=recompute,
+        dtype=parameter_dtype,
         gradient_dtype=canonical_dtype(str(cfg.get("gradient_dtype", "fp32"))),
         distributed_optimizer=bool(cfg.get("distributed_optimizer", True)),
         calibration=calibration,
@@ -434,7 +456,7 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
         database=database,
         ops=ops,
         memory_model=fitted.memory_model,
-        packing=str(cfg.get("packing", "thd")),
+        packing=packing,
         charge_optimizer=bool(cfg.get("charge_optimizer", True)),
     )
 

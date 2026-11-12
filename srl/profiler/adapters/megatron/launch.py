@@ -402,12 +402,13 @@ def build_config(spec: dict[str, Any]) -> ConfigContainer:
             cfg.model.moe_flex_dispatcher_backend = None
             cfg.model.moe_token_dispatcher_type = "alltoall"
 
-    # Follows TP, as Megatron and verl both do by default. Being a function of TP it
-    # is not a free cell-key dimension, so one cell per TP still describes one
-    # configuration. `SIMRL_SEQUENCE_PARALLEL=0` forces it off for A/B diagnosis.
-    _sp_override = os.environ.get("SIMRL_SEQUENCE_PARALLEL")
+    # Follows TP by default, as Megatron and verl both do. Being a function of TP it is
+    # not a free cell-key dimension, so one cell per TP still describes one configuration.
+    # A candidate may pin it in the spec for an A/B measurement; the resolved value lands
+    # in the run's ConfigContainer, which `collect` cross-checks and records.
+    _requested_sp = spec.get("sequence_parallel")
     cfg.model.sequence_parallel = (
-        int(parallelism["tp"]) > 1 if _sp_override is None else _sp_override == "1"
+        int(parallelism["tp"]) > 1 if _requested_sp is None else bool(_requested_sp)
     )
 
     sequence_length = int(spec["seq_length"])
