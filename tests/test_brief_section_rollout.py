@@ -58,7 +58,7 @@ def test_fixed_bins_tile_each_window_into_ten_equal_slices_by_default(tmp_path):
         for instance_id, bins in result["bins"].items():
             assert len(bins) == 10
             assert bins[0]["t0"] == window.t0
-            assert bins[-1]["t1"] == pytest.approx(window.t1)
+            assert bins[-1]["t1"] == window.t1
             expected_prefill = sum(
                 r["n_prefill"]
                 for r in store.iter("rollout_step")
