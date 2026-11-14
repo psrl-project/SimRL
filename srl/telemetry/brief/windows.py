@@ -1,0 +1,58 @@
+"""Training-step windows: the interval between one weight publish and the next.
+
+Publish, not train start, is the boundary: under async RL rollout and training overlap, publish
+is the instant rollout sees the new version. `end` is the publish instant on every producer (the
+simulator's own `write_train` always has `t == end == self.t`; the psrl and verl converters write no
+`t` at all, only `start`/`end`), so windows are cut from `end` alone.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..store import JsonlStore
+
+
+@dataclass(frozen=True)
+class TrainWindow:
+    """One training-step window: from the previous publish to this one."""
+
+    version: int
+    t0: float
+    t1: float
+    duration_s: float
+    wait_s: float
+    """Time training sat idle before this step started, within this window."""
+    active_s: float
+    """Time this step actually spent computing, within this window."""
+
+
+def training_windows(store: JsonlStore) -> list[TrainWindow]:
+    """
+    Cut the run into one window per `train` row, in publish order.
+
+    Args:
+        store (JsonlStore): A finished run's log store.
+
+    Returns:
+        list[TrainWindow]: Empty if the run wrote no `train` stream.
+    """
+    rows = sorted(store.iter("train"), key=lambda r: r["end"])
+    out = []
+    t0 = 0.0
+    for row in rows:
+        t1 = row["end"]
+        wait_s = max(0.0, row["start"] - t0)
+        active_s = max(0.0, t1 - row["start"])
+        out.append(
+            TrainWindow(
+                version=row["version"],
+                t0=t0,
+                t1=t1,
+                duration_s=t1 - t0,
+                wait_s=wait_s,
+                active_s=active_s,
+            )
+        )
+        t0 = t1
+    return out
