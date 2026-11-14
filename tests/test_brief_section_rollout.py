@@ -1,0 +1,101 @@
+"""The rollout-instance section merges `instance/*` and `rollout_step` into one event list."""
+
+import pytest
+from diagnosis_fixtures import run_mixed
+
+from srl.telemetry.brief.sections.rollout import Rollout
+from srl.telemetry.brief.windows import training_windows
+
+
+def test_every_segment_of_every_instance_stays_inside_its_window(tmp_path):
+    store = run_mixed(tmp_path)
+    windows = training_windows(store)
+    assert windows, "The fixture produced no training window."
+    section = Rollout()
+    for window in windows:
+        result = section.read(store, window, {})
+        for instance_id, segments in result["segments"].items():
+            for seg in segments:
+                assert window.t0 - 1e-9 <= seg["t0"] < seg["t1"] <= window.t1 + 1e-9, (
+                    f"instance {instance_id} segment {seg} escapes window {window!r}."
+                )
+
+
+def test_kv_band_matches_the_configured_thresholds(tmp_path):
+    store = run_mixed(tmp_path)
+    windows = training_windows(store)
+    section = Rollout()
+    thresholds = {"kv_low": 0.5, "kv_high": 0.9}
+    for window in windows:
+        for segments in section.read(store, window, thresholds)["segments"].values():
+            for seg in segments:
+                kv_band = seg["bands"][0]
+                assert kv_band in ("<0.5", "0.5-0.9", ">=0.9")
+
+
+def test_segment_numbers_are_nonnegative_and_prefix_hit_rate_is_a_fraction(tmp_path):
+    store = run_mixed(tmp_path)
+    windows = training_windows(store)
+    section = Rollout()
+    for window in windows:
+        for segments in section.read(store, window, {})["segments"].values():
+            for seg in segments:
+                n = seg["numbers"]
+                assert n["duration_s"] >= 0.0
+                assert n["mean_running"] >= 0.0 and n["peak_running"] >= n["mean_running"] - 1e-9
+                assert 0.0 <= n["mean_kv"] <= 1.0 + 1e-9 and 0.0 <= n["peak_kv"] <= 1.0 + 1e-9
+                assert 0.0 <= n["prefix_hit_rate"] <= 1.0
+                assert 0.0 <= n["saturated_share"] <= 1.0
+                assert n["preemptions"] >= 0
+
+
+def test_fixed_bins_tile_each_window_into_ten_equal_slices_by_default(tmp_path):
+    store = run_mixed(tmp_path)
+    windows = training_windows(store)
+    section = Rollout()
+    for window in windows:
+        result = section.read(store, window, {})
+        for instance_id, bins in result["bins"].items():
+            assert len(bins) == 10
+            assert bins[0]["t0"] == window.t0
+            assert bins[-1]["t1"] == pytest.approx(window.t1)
+            expected_prefill = sum(
+                r["n_prefill"]
+                for r in store.iter("rollout_step")
+                if r["instance_id"] == int(instance_id) and window.t0 <= r["t"] < window.t1
+            )
+            summed_prefill = sum(b["prefill_tok_s"] * (b["t1"] - b["t0"]) for b in bins)
+            assert summed_prefill == pytest.approx(expected_prefill)
+
+
+def test_a_rollout_step_landing_exactly_on_a_bin_boundary_is_never_split(tmp_path):
+    from srl.telemetry.brief.windows import TrainWindow
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write(
+        "instance/0", t=0.0, instance_id=0, tp=1, num_running_reqs=1, num_waiting_reqs=0,
+        kv_cache_usage=0.1, num_preemptions=0,
+    )
+    store.write(
+        "rollout_step", t=5.0, instance_id=0, phase="decode", steps=1,
+        n_prefill=0, n_prefill_hit=0, n_prefill_computed=0, n_decode=100, n_tokens=100,
+        dt=1.0, dt_prefill=0.0, saturated=False, saturated_steps=0, n_running_after=1, n_waiting_after=0,
+    )
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    window = TrainWindow(version=1, t0=0.0, t1=10.0, duration_s=10.0, wait_s=0.0, active_s=10.0)
+    bins = Rollout().read(store, window, {"n_bins": 2})["bins"]["0"]
+    assert len(bins) == 2
+    assert bins[0]["decode_tok_s"] == 0.0, "The step at the boundary leaked into the bin before it."
+    assert bins[1]["decode_tok_s"] == pytest.approx(100 / 5.0)
+
+
+def test_a_run_with_no_instance_stream_is_unavailable(tmp_path):
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("train", t=1.0, start=0.0, end=1.0, version=1)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    assert Rollout().unavailable_reason(store) is not None
