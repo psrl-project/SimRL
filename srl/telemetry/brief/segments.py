@@ -149,11 +149,17 @@ def fixed_bins(
     n_bins: int,
     numbers_fn: Callable[[Sequence[dict], float, float], dict[str, float]],
 ) -> list[dict]:
-    """`n_bins` equal-width slices of `[t0, t1)`, each `{"t0", "t1", **numbers_fn(...)}`."""
+    """`n_bins` equal-width slices of `[t0, t1)`, each `{"t0", "t1", **numbers_fn(...)}`.
+
+    The last bin's own `t1` is the window's `t1` itself, not a recomputed `t0 + n_bins * width`:
+    that sum can drift from `t1` by a few ULPs, and a caller comparing the last bin's `t1` against
+    the window's own `t1` must see them bit-exact, not merely close.
+    """
     if n_bins <= 0:
         return []
     width = (t1 - t0) / n_bins
+    bounds = [t0 + i * width for i in range(n_bins)] + [t1]
     return [
-        {"t0": t0 + i * width, "t1": t0 + (i + 1) * width, **numbers_fn(events, t0 + i * width, t0 + (i + 1) * width)}
+        {"t0": bounds[i], "t1": bounds[i + 1], **numbers_fn(events, bounds[i], bounds[i + 1])}
         for i in range(n_bins)
     ]

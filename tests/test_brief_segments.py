@@ -122,3 +122,9 @@ class TestFixedBins:
 
     def test_zero_bins_is_an_empty_list(self):
         assert fixed_bins([], 0.0, 10.0, n_bins=0, numbers_fn=lambda evs, t0, t1: {}) == []
+
+    def test_the_last_bins_t1_is_bit_exact_with_the_window_even_when_the_width_does_not_divide_evenly(self):
+        t0, t1 = 502.2385584334831, 993.2768951261127
+        bins = fixed_bins([], t0, t1, n_bins=10, numbers_fn=lambda evs, t0, t1: {})
+        assert bins[-1]["t1"] == t1
+        assert bins[0]["t0"] == t0
