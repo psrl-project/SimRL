@@ -91,3 +91,43 @@ def test_windows_pair_by_position_not_by_wall_clock(tmp_path):
     diff = brief_diff(a, b)
     assert len(diff["windows"]) == len(a["windows"])
     _assert_all_zero(diff["windows"])
+
+
+def _scaled_rollout_instance(rollout_section: dict, instance_id: str, scale: float) -> tuple[dict, dict]:
+    """One `run_mixed` instance's segments/bins under a new id, with every `mean_running` scaled."""
+
+    def scale_numbers(numbers: dict) -> dict:
+        return {k: (v * scale if k == "mean_running" else v) for k, v in numbers.items()}
+
+    source_iid = next(iter(rollout_section["segments"]))
+    segments = [{**seg, "numbers": scale_numbers(seg["numbers"])} for seg in rollout_section["segments"][source_iid]]
+    bins = [scale_numbers(bin_) for bin_ in rollout_section["bins"][source_iid]]
+    return {instance_id: segments}, {instance_id: bins}
+
+
+def _with_rollout_instances(brief: dict, window_index: int, by_id: dict[str, float]) -> dict:
+    """Replace one window's rollout section with fabricated instances scaled per `by_id`."""
+    window = brief["windows"][window_index]
+    source = window["sections"]["rollout"]
+    segments: dict[str, list] = {}
+    bins: dict[str, list] = {}
+    for instance_id, scale in by_id.items():
+        seg, bin_ = _scaled_rollout_instance(source, instance_id, scale)
+        segments.update(seg)
+        bins.update(bin_)
+    new_window = {**window, "sections": {**window["sections"], "rollout": {"segments": segments, "bins": bins}}}
+    return {**brief, "windows": [new_window if i == window_index else w for i, w in enumerate(brief["windows"])]}
+
+
+def test_mismatched_instance_ids_pair_by_rank_not_by_name(tmp_path):
+    base = build_brief(run_mixed(tmp_path))
+    assert base["windows"][0]["sections"]["rollout"]["segments"], "the fixture must have a rollout section"
+    # Neither side shares an id with the other, and within each side the two instances have
+    # distinguishable mean_running so their rank order is unambiguous.
+    a = _with_rollout_instances(base, 0, {"0": 1.0, "1": 5.0})
+    b = _with_rollout_instances(base, 0, {"2": 2.0, "5": 9.0})
+    diff = brief_diff(a, b)
+    rollout_diff = diff["windows"][0]["sections"]["rollout"]
+    # The busiest instance on each side (a's "1", b's "5") pairs with the other side's busiest,
+    # not with whichever id happens to sort first or match by coincidence.
+    assert set(rollout_diff) == {"1~5", "0~2"}
