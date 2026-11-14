@@ -1,0 +1,159 @@
+"""The generic engine behind every brief section: cut a time-ordered event list into band-change
+segments or fixed bins, with three small primitives (`integrate`, `peak`, `delta`) every section's
+`numbers_fn` composes from. Nothing here knows what a stream, a KV fraction or a training phase is.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One band-constant stretch of one component, within one training-step window."""
+
+    t0: float
+    t1: float
+    bands: tuple[str, ...]
+    label: str
+    numbers: dict[str, float]
+
+
+def _ordered(events: Sequence[dict]) -> list[dict]:
+    return sorted(events, key=lambda e: e["t"])
+
+
+def integrate(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
+    """Time-weighted mean of `value_fn` over `[t0, t1)`. An event holds its value until the next one."""
+    ordered = [e for e in _ordered(events) if e["t"] < t1]
+    total = width = 0.0
+    for i, event in enumerate(ordered):
+        seg0 = max(event["t"], t0)
+        seg1 = min(ordered[i + 1]["t"], t1) if i + 1 < len(ordered) else t1
+        if seg1 <= seg0:
+            continue
+        total += value_fn(event) * (seg1 - seg0)
+        width += seg1 - seg0
+    return total / width if width else 0.0
+
+
+def peak(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
+    """Max of `value_fn` over events with `t0 <= t < t1`, or 0.0 if none fall inside."""
+    return max((value_fn(e) for e in events if t0 <= e["t"] < t1), default=0.0)
+
+
+def delta(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
+    """Change of a monotone cumulative field strictly inside `[t0, t1)`, against its value at `t0`."""
+
+    def last_value(limit: float, inclusive: bool) -> float:
+        candidates = [e for e in events if (e["t"] <= limit if inclusive else e["t"] < limit)]
+        return value_fn(candidates[-1]) if candidates else 0.0
+
+    return last_value(t1, inclusive=False) - last_value(t0, inclusive=True)
+
+
+def _band_bounds(
+    events: Sequence[dict], t0: float, t1: float, band_fn: Callable[[dict], tuple[str, ...]]
+) -> list[tuple[float, float, tuple[str, ...]]]:
+    ordered = _ordered(events)
+    carry_in = [e for e in ordered if e["t"] <= t0][-1:]
+    inside = [e for e in ordered if t0 < e["t"] < t1]
+    active = carry_in + inside
+    if not active:
+        return []
+    bounds = [t0] + [e["t"] for e in active[1:]] + [t1]
+    bands = [band_fn(e) for e in active]
+    out_bounds, out_bands = [bounds[0]], [bands[0]]
+    for start, band in zip(bounds[1:-1], bands[1:]):
+        if band == out_bands[-1]:
+            continue
+        out_bounds.append(start)
+        out_bands.append(band)
+    out_bounds.append(bounds[-1])
+    return list(zip(out_bounds, out_bounds[1:], out_bands))
+
+
+def _merge_short(
+    raw: list[tuple[float, float, tuple[str, ...]]], min_segment_s: float
+) -> list[tuple[float, float, tuple[str, ...]]]:
+    out = list(raw)
+    i = 1
+    while i < len(out):
+        seg_t0, seg_t1, _ = out[i]
+        if seg_t1 - seg_t0 < min_segment_s:
+            prev_t0, _, prev_band = out[i - 1]
+            out[i - 1] = (prev_t0, seg_t1, prev_band)
+            del out[i]
+            continue
+        i += 1
+    if len(out) > 1 and out[0][1] - out[0][0] < min_segment_s:
+        first_t0, _, _ = out[0]
+        _, next_t1, next_band = out[1]
+        out[1] = (first_t0, next_t1, next_band)
+        del out[0]
+    return out
+
+
+def _collapse_adjacent(
+    raw: list[tuple[float, float, tuple[str, ...]]]
+) -> list[tuple[float, float, tuple[str, ...]]]:
+    """Merging a short segment away can leave two neighbours with the same band, so join them too."""
+    if not raw:
+        return raw
+    out = [raw[0]]
+    for seg_t0, seg_t1, band in raw[1:]:
+        prev_t0, prev_t1, prev_band = out[-1]
+        if band == prev_band:
+            out[-1] = (prev_t0, seg_t1, prev_band)
+        else:
+            out.append((seg_t0, seg_t1, band))
+    return out
+
+
+def cut_segments(
+    events: Sequence[dict],
+    t0: float,
+    t1: float,
+    *,
+    band_fn: Callable[[dict], tuple[str, ...]],
+    numbers_fn: Callable[[Sequence[dict], float, float], dict[str, float]],
+    min_segment_s: float,
+) -> list[Segment]:
+    """
+    Cut `[t0, t1)` into band-constant segments, merging anything shorter than `min_segment_s`.
+
+    Args:
+        events: The component's full, whole-run event list, unsliced.
+        t0 (float): The window start.
+        t1 (float): The window end.
+        band_fn: The band combination active at one event.
+        numbers_fn: Computes a segment's numbers from the full `events` list and its own `[t0, t1)`.
+        min_segment_s (float): A segment under this width is absorbed into a neighbour, never dropped.
+
+    Returns:
+        list[Segment]: In time order. Empty if no event is active anywhere in `[t0, t1)`.
+    """
+    raw = _collapse_adjacent(_merge_short(_band_bounds(events, t0, t1, band_fn), min_segment_s))
+    return [
+        Segment(t0=s0, t1=s1, bands=band, label="x".join(band), numbers=numbers_fn(events, s0, s1))
+        for s0, s1, band in raw
+    ]
+
+
+def fixed_bins(
+    events: Sequence[dict],
+    t0: float,
+    t1: float,
+    *,
+    n_bins: int,
+    numbers_fn: Callable[[Sequence[dict], float, float], dict[str, float]],
+) -> list[dict]:
+    """`n_bins` equal-width slices of `[t0, t1)`, each `{"t0", "t1", **numbers_fn(...)}`."""
+    if n_bins <= 0:
+        return []
+    width = (t1 - t0) / n_bins
+    return [
+        {"t0": t0 + i * width, "t1": t0 + (i + 1) * width, **numbers_fn(events, t0 + i * width, t0 + (i + 1) * width)}
+        for i in range(n_bins)
+    ]
