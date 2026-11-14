@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import pytest
 from test_telemetry_logging_neutral import _sim
 
+from srl.simulator.measure import concurrency
+
 
 ROOT = Path(__file__).resolve().parents[1]
 N_INSTANCES = 1
@@ -28,7 +30,6 @@ def _load(name: str, path: Path):
 probe = _load("headroom_probe", ROOT / "examples" / "analysis" / "headroom_probe.py")
 forecast = probe._load_forecast_accuracy()
 isolation = _load("long_tail_isolation_probe", ROOT / "examples" / "analysis" / "long_tail_isolation_probe.py")
-collect = _load("collect", ROOT / "workflow" / "validate" / "scripts" / "collect.py")
 
 
 def _fresh():
@@ -76,7 +77,7 @@ def test_total_preemptions_matches_the_containers_at_every_engine_step():
 def test_the_probe_and_the_validate_unit_measure_concurrency_the_same_way(finished):
     sim, _ = finished
     point = SimpleNamespace(n_instances=N_INSTANCES)
-    assert probe._concurrency(sim, point) == collect.concurrency(sim, N_INSTANCES), "The two measurements disagree."
+    assert probe._concurrency(sim, point) == concurrency(sim, N_INSTANCES), "The two measurements disagree."
     assert probe._concurrency(sim, point)[0] > 0, "No request was ever concurrent."
 
 
