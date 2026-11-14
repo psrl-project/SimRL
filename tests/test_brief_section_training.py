@@ -7,11 +7,9 @@ from srl.telemetry.store import JsonlStore
 
 def _store(tmp_path):
     store = JsonlStore(tmp_path / "logs", overwrite=True)
-    # recompute_time + train_time + sync_time must sum to exactly end - start (5.5 == 20.0 - 14.5):
-    # the sync segment's own width is "whatever is left before t1", not sync_time read back, so a
-    # fixture whose phase durations don't add up to active_s would make this test self-contradictory.
-    # sync_time is deliberately under 1.0s (the default min_segment_s), so Task 6's own mutation
-    # check -- reverting to the default merge threshold -- actually has something to merge away.
+    # recompute_time + train_time + sync_time must sum to exactly end - start (5.5 == 20.0 - 14.5).
+    # sync_time is deliberately under 1.0s (the default min_segment_s), so this section's own
+    # exemption from merging short segments has something to merge away if it were ever reverted.
     store.write("train", t=20.0, start=14.5, end=20.0, version=1, train_time=3.0, recompute_time=2.0,
                 sync_time=0.5, total_tokens=4000, n_reqs=8)
     store.close()
