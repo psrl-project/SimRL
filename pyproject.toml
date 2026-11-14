@@ -32,6 +32,7 @@ srl-verl-plot = "srl.cli.verl_plot:main"
 srl-staleness-plot = "srl.cli.staleness_plot:main"
 srl-compare = "srl.cli.compare:main"
 srl-workload = "srl.cli.workload:main"
+srl-bundle = "srl.cli.bundle:main"
 
 [build-system]
 requires = ["setuptools>=68.0"]
