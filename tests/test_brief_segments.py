@@ -54,6 +54,10 @@ class TestDelta:
         events = _events((0.0, 7))
         assert delta(events, 2.0, 5.0, lambda e: e["v"]) == 0
 
+    def test_a_change_exactly_at_t0_is_already_the_baseline_not_inside_the_window(self):
+        events = _events((0.0, 0), (5.0, 3))
+        assert delta(events, 5.0, 10.0, lambda e: e["v"]) == 0
+
 
 class TestCutSegments:
     def test_a_segment_starts_wherever_the_band_changes(self):
