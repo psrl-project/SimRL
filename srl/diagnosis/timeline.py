@@ -3,7 +3,7 @@
 The `instance_detail/N` stream records a resident's `generated`, `ctx` and
 `prefilled` at every committed change on that instance, so consecutive records
 bracket an interval whose kind is decided by the state at its start. A run
-without per-resident detail (`log_instance_detail=false`, the default) cannot
+without per-resident detail (any `telemetry.level` below `full`) cannot
 be reconstructed and says so. `prefilled < ctx` means context is still being
 computed, `prefilled >= ctx` with `generated` rising means decoding, and a drop
 of `prefilled` back below `ctx` after tokens already existed means an abort or
@@ -237,8 +237,7 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
     if not streams:
         raise ValueError(
             "Phase reconstruction reads `instance_detail/*`, but this run wrote none. "
-            "Re-run with `log_instance_detail=true`, and do not exclude "
-            "`instance_detail` from `log_exclude`."
+            "Replay at telemetry.level=full."
         )
     for stream in streams:
         for earlier, later in pairwise(store.iter(stream)):

@@ -82,8 +82,7 @@ def build_simulation(trace_dir: Path) -> Simulator:
         block_size=16,
         token_budget=2048,
         workload=GroupedWorkload.from_groups(groups),
-        log_telemetry=True,
-        log_instance_detail=True,
+        telemetry_level="full",
     )
     return Simulator(
         rollout_cost=UnifiedRoofline(F=0.01, G=1e-4, A_d=1e-6),

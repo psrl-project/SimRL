@@ -230,16 +230,11 @@ class Simulator:
         `SchedulingRuntime.train_state` for a strategy forecasting the training pipeline.
         """
 
-        # `cfg.log_telemetry=False` disables logging even if a `store` was
+        # `cfg.telemetry_level="off"` writes nothing even if a `store` was
         # passed in. See `SimTelemetry` for the stream schemas and the
         # commit-only bookkeeping (all the logging logic lives there, not
         # here, so this class only ever calls high-level telemetry methods).
-        self.telemetry = SimTelemetry(
-            store,
-            enabled=cfg.log_telemetry,
-            instance_detail=cfg.log_instance_detail,
-            route_decisions=cfg.log_route_decisions,
-        )
+        self.telemetry = SimTelemetry(store, level=cfg.telemetry_level)
 
         # After `self.telemetry`: whether an instance batches its iterations is a
         # property of which streams are written, which only the writer knows.
@@ -543,7 +538,7 @@ class Simulator:
         outright. `select` returned None because every candidate was gated
         out. Unlike `_commit_router_placement`, nothing was actually placed:
         no group admission, no `policy.on_route`. The trace is still logged
-        (if `log_route_decisions` is on, so a refusal is visible in the
+        (if `telemetry_level` is `full`, so a refusal is visible in the
         stream for a deep dive, with its `chosen_instance_id` set to None),
         but it is tallied separately from a placement's branch counts and
         token-loss sums. See `_fold_route_refusal`.
@@ -851,7 +846,7 @@ class Simulator:
         # instance's own clock and the global one, and charging that distance to
         # the tool would stretch every replayed `tool_latency` by up to a step.
         completed_at = req.complete_time if req.complete_time is not None else self.t
-        if self.cfg.log_agent_turns:
+        if self.telemetry.turns:
             # Written before `begin_tool_call`, which clears `complete_time`:
             # this row is the record of the turn that just ended.
             self.telemetry.write_request("park", completed_at, req)
@@ -885,13 +880,13 @@ class Simulator:
         """
         resumed = self.agent_proxy.commit()
         if resumed is None:
-            if self.cfg.log_agent_turns:
+            if self.telemetry.turns:
                 # The tool has returned and the scheduler is withholding the session. The row marks where
                 # the tool wait ends and the hang begins, which no other row records, since the matching
                 # resume is stamped when a tick continues it.
                 self.telemetry.write_request("hold", t_event, self.agent_proxy.held_request)
             return
-        if self.cfg.log_agent_turns:
+        if self.telemetry.turns:
             self.telemetry.write_request("resume", t_event, resumed)
         self.router.enqueue([resumed], self.t)
 
@@ -948,7 +943,7 @@ class Simulator:
         self._session_hangs += len(hang_result.hung) + len(hang_result.deferred)
         self._session_continues += len(resumed)
         if resumed:
-            if self.cfg.log_agent_turns:
+            if self.telemetry.turns:
                 for req in resumed:
                     self.telemetry.write_request("resume", t_event, req)
             self.router.enqueue(resumed, self.t)
@@ -1001,7 +996,7 @@ class Simulator:
                 traj = self.inv.trajectories[req.rid]
                 traj.begin_tool_call(self.t)
                 self.agent_proxy.accept(traj)
-                if self.cfg.log_agent_turns:
+                if self.telemetry.turns:
                     self.telemetry.write_request("park", self.t, req)
 
     def _refresh_agent_proxy_entry(self, queue: list[QueueEntry]) -> None:

@@ -11,6 +11,7 @@ from srl.cost.training import FixedTrainingLatency, FixedTrainingMemory, Trainin
 from srl.policy.psrl import PSRLPolicy
 from srl.policy.verl import VerlPolicy
 from srl.simulator import SimConfig, Simulator
+from srl.simulator.measure import gated_values
 from srl.telemetry import JsonlStore
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn
 from srl.workload.grouped import GroupedWorkload
@@ -48,8 +49,7 @@ def _policy(kind: type):
 def _sim(
     store,
     *,
-    log_telemetry: bool,
-    instance_detail: bool,
+    level: str,
     n_instances: int,
     kv_blocks: int,
     policy: type = VerlPolicy,
@@ -65,8 +65,7 @@ def _sim(
         kv_blocks=kv_blocks,
         token_budget=1024,
         n_instances=n_instances,
-        log_telemetry=log_telemetry,
-        log_instance_detail=instance_detail,
+        telemetry_level=level,
         **extra,
     )
     return Simulator(
@@ -105,9 +104,9 @@ def test_a_sweep_that_logs_nothing_equals_a_replay_that_logs_everything(
     tmp_path, policy, n_instances, kv_blocks, staleness
 ):
     shape = {"n_instances": n_instances, "kv_blocks": kv_blocks, "policy": policy, "staleness": staleness}
-    sweep = _sim(None, log_telemetry=False, instance_detail=False, **shape)
+    sweep = _sim(None, level="off", **shape)
     store = JsonlStore(tmp_path, overwrite=True)
-    replay = _sim(store, log_telemetry=True, instance_detail=True, **shape)
+    replay = _sim(store, level="full", **shape)
 
     swept = sweep.run()
     replayed = replay.run()
@@ -122,12 +121,36 @@ def test_a_sweep_that_logs_nothing_equals_a_replay_that_logs_everything(
 def test_only_writing_the_per_event_occupancy_stream_keeps_the_engine_from_batching(tmp_path):
     kwargs = {"n_instances": 2, "kv_blocks": 200}
 
-    def build(name: str, *, exclude=(), telemetry=True, detail=False, store=True) -> Simulator:
+    def build(name: str, *, exclude=(), level="standard", store=True) -> Simulator:
         made = JsonlStore(tmp_path / name, overwrite=True, exclude=exclude) if store else None
-        return _sim(made, log_telemetry=telemetry, instance_detail=detail, **kwargs)
+        return _sim(made, level=level, **kwargs)
 
-    assert not _batches(build("full")), "Writing the instance stream should keep the engine unbatched."
+    assert not _batches(build("standard")), "Writing the instance stream should keep the engine unbatched."
     assert _batches(build("none", store=False)), "A missing store should let the engine batch."
-    assert _batches(build("off", telemetry=False)), "log_telemetry=False should let the engine batch."
+    assert _batches(build("off", level="off")), "The off level should let the engine batch."
     assert _batches(build("ex", exclude=("instance",))), "Excluding the instance stream should let it batch."
-    assert not _batches(build("exd", exclude=("instance",), detail=True)), "instance_detail should keep it unbatched."
+    detailed = build("exd", exclude=("instance",), level="full")
+    assert not _batches(detailed), "Writing the detail stream should keep it unbatched."
+
+
+def test_the_three_levels_run_one_simulation_and_standard_and_full_write_the_same_requests(tmp_path):
+    shape = {"n_instances": 2, "kv_blocks": 120, "policy": VerlPolicy, "staleness": None}
+    runs = {}
+    for level in ("off", "standard", "full"):
+        store = None if level == "off" else JsonlStore(tmp_path / level, overwrite=True)
+        sim = _sim(store, level=level, **shape)
+        result = sim.run()
+        if store is not None:
+            store.close()
+        runs[level] = (gated_values(sim, result, shape["n_instances"]), _fingerprint(result))
+
+    assert runs["off"][0] == runs["standard"][0] == runs["full"][0], "The level changed a gated value."
+    assert runs["off"][1] == runs["standard"][1] == runs["full"][1], "The level changed the simulation."
+
+    standard = list(JsonlStore(tmp_path / "standard").iter("request"))
+    full = list(JsonlStore(tmp_path / "full").iter("request"))
+    turn_events = ("park", "hold", "resume")
+    assert not [row for row in standard if row["event"] in turn_events], "Standard wrote a turn row."
+    assert [row for row in full if row["event"] in turn_events], "Full wrote no turn row, so this proves little."
+    lifecycle = [row for row in full if row["event"] not in turn_events]
+    assert lifecycle == standard, "Standard and full disagree on the request lifecycle rows."

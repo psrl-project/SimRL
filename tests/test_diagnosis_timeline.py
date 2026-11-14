@@ -97,5 +97,5 @@ def test_a_preempted_request_reconstructs_without_losing_time(tmp_path):
 
 def test_missing_instance_detail_is_a_loud_error(tmp_path):
     store = run_single_request(tmp_path, instance_detail=False)
-    with pytest.raises(ValueError, match="log_instance_detail=true"):
+    with pytest.raises(ValueError, match="telemetry.level=full"):
         request_phases(store)

@@ -170,8 +170,7 @@ def test_a_tick_stamps_its_resume_rows_at_its_own_due_time_not_the_aligned_clock
         n_instances=3,
         kv_blocks=60,
         store=JsonlStore(tmp_path / "logs", overwrite=True),
-        log_telemetry=True,
-        log_agent_turns=True,
+        telemetry_level="full",
         session_scheduler="thunder_agent",
         session_scheduler_args={"check_interval_in_ms": 40.0, "buffer_per_session": 20},
     )
@@ -197,8 +196,7 @@ def _starved_run(tmp_path, scheduler: str):
         n_instances=3,
         kv_blocks=60,
         store=store,
-        log_telemetry=True,
-        log_agent_turns=True,
+        telemetry_level="full",
         session_scheduler=scheduler,
         session_scheduler_args=args,
     )

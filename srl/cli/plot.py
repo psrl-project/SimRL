@@ -56,7 +56,7 @@ def main() -> None:
     logs_dir = run_dir / args.logs_subdir
     if not logs_dir.is_dir():
         raise SystemExit(
-            f"No logs directory found at {logs_dir!s}. Did the run finish with log_telemetry enabled?"
+            f"No logs directory found at {logs_dir!s}. Was the run's telemetry.level off?"
         )
 
     store = JsonlStore(logs_dir)

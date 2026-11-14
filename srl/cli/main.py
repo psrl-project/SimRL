@@ -831,7 +831,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
     Args:
         cfg (DictConfig): The composed `simulate` config.
         store (JsonlStore | None): Where telemetry goes. None writes nothing, which is also what
-            `log_telemetry=false` means.
+            `telemetry.level=off` means.
 
     Returns:
         Simulator: Ready to `run()`. Nothing has been simulated yet.
@@ -842,10 +842,6 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
     training_parallelism = build_training_parallelism(training)
     admit = rollout.admission_control
     router = rollout.get("router", {})
-    log_telemetry = cfg.get("log_telemetry", True)
-    log_agent_turns = cfg.get("log_agent_turns", False)
-    log_instance_detail = cfg.get("log_instance_detail", False)
-    log_route_decisions = cfg.get("log_route_decisions", False)
 
     memory_mib = training.get("gpu_memory_mib", None)
     workload = build_workload(cfg.workload)
@@ -919,10 +915,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         max_output_length=_length_cap(job.get("max_output_length", None)),
         max_model_len=_max_model_len(job),
         livelock_rounds=rollout.get("livelock_rounds", 50),
-        log_telemetry=log_telemetry,
-        log_agent_turns=log_agent_turns,
-        log_instance_detail=log_instance_detail,
-        log_route_decisions=log_route_decisions,
+        telemetry_level=cfg.telemetry.level,
     )
 
     rollout_cost = build_rollout_cost(cfg.rollout_cost)
@@ -946,7 +939,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         f"x group_size={sim_cfg.group_size} = {sim_cfg.responses_per_step} responses/step, "
         f"max_prompt_length={sim_cfg.max_prompt_length!r}, "
         f"max_output_length={sim_cfg.max_output_length!r}, "
-        f"log_telemetry={log_telemetry}, log_instance_detail={log_instance_detail}."
+        f"telemetry.level={cfg.telemetry.level}."
     )
 
     backend = os.environ.get("SIMRL_BACKEND", "cpp")
@@ -965,24 +958,13 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
 
 def run_simulate(cfg: DictConfig) -> None:
     """Run a simulation from a resolved Hydra config."""
-    log_telemetry = cfg.get("log_telemetry", True)
+    level = cfg.telemetry.level
     output_dir = Path(cfg.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     setup_logging(level=cfg.get("log_level", "INFO"), log_file=output_dir / "run.log")
 
-    # Only create the logs directory / JSONL files at all when telemetry
-    # logging is switched on. `log_telemetry=False` must not touch disk.
-    # `log_exclude` drops individual streams, e.g. the large per-step ones a sweep never reads.
-    log_exclude = [
-        name.strip() for name in str(cfg.get("log_exclude", "") or "").split(",") if name.strip()
-    ]
-    store = (
-        JsonlStore(output_dir / "logs", overwrite=True, exclude=log_exclude)
-        if log_telemetry
-        else None
-    )
-    if log_exclude:
-        srl_logger.info(f"Telemetry streams suppressed: {', '.join(log_exclude)}.")
+    # `off` must not touch disk, so no store is created at all.
+    store = JsonlStore(output_dir / "logs", overwrite=True) if level != "off" else None
 
     sim = build_simulator(cfg, store)
     sim_cfg = sim.cfg
@@ -1092,7 +1074,7 @@ def run_simulate(cfg: DictConfig) -> None:
             print(f"    {p.name}")
         store.close()
     else:
-        srl_logger.info("log_telemetry=False: skipped writing logs and plots.")
+        srl_logger.info("telemetry.level=off: skipped writing logs, manifest and plots.")
 
 
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "config", "defaults")

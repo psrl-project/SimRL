@@ -121,6 +121,6 @@ export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/swe_gym_7b}"
 
 # Appended, not assigned: a caller studying one knob passes it in
 # EXTRA_OVERRIDES, and overwriting here would discard it silently.
-export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} log_agent_turns=true rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} ${EXTRA_OVERRIDES:-}"
+export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} telemetry.level=full rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} ${EXTRA_OVERRIDES:-}"
 
 bash "${SCRIPT_DIR}/simulate.sh"

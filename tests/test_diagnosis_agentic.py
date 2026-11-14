@@ -55,9 +55,7 @@ def _run(tmp_path: Path, scheduler: str):
         n_instances=3,
         kv_blocks=60,
         store=store,
-        log_telemetry=True,
-        log_instance_detail=True,
-        log_agent_turns=True,
+        telemetry_level="full",
         session_scheduler=scheduler,
         session_scheduler_args=args,
     )
@@ -254,9 +252,7 @@ def three_steps(tmp_path_factory):
         kv_blocks=400,
         token_budget=1024,
         n_instances=2,
-        log_telemetry=True,
-        log_instance_detail=True,
-        log_agent_turns=True,
+        telemetry_level="full",
     )
     sim = Simulator(
         rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),

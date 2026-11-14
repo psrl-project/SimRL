@@ -29,16 +29,15 @@ TRACE="${SNAP}/outputs/workload/dapo_64k/joint.jsonl"
 OV="workload.trace.path=${TRACE} rollout.max_concurrency=1024 \
 rollout.router.max_concurrent_seqs_per_instance=160 \
 rollout.router.max_waiting_after_preempt=1024 \
-rollout.router.reject_preempted_on_waiting=true \
-+log_exclude='instance'"
+rollout.router.reject_preempted_on_waiting=true"
 
 (
     echo "host=$(hostname -I | awk '{print $1}') load=$(cut -d' ' -f1-3 /proc/loadavg) py-spy=$(command -v py-spy || echo MISSING)"
 
-    # Phase 1: timing with the per-step streams suppressed.
+    # Phase 1: timing at the standard telemetry level.
     echo "=== phase 1: timing $(date +%T) ==="
     CAP=160 N_VERSIONS=4 REPEATS=3 PARALLEL=1 TRACE="${TRACE}" \
-        LOG_EXCLUDE="instance,rollout_step" OUT=/tmp/diag_timing \
+        TELEMETRY_LEVEL=standard OUT=/tmp/diag_timing \
         bash examples/analysis/bench_backends.sh >"${RES}/timing.log" 2>&1
     echo "=== phase 1 done $(date +%T) ==="
 

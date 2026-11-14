@@ -40,7 +40,7 @@ def test_a_never_firing_planner_is_byte_identical_to_the_static_fleet():
         workload=workload,
         kv_blocks=4000,
         token_budget=4096,
-        log_telemetry=False,
+        telemetry_level="off",
     )
 
     static_cfg = dataclasses.replace(base_cfg, n_instances=2)
@@ -84,7 +84,7 @@ def test_a_merge_fires_mid_round_and_the_run_still_completes_cleanly():
         workload=workload,
         kv_blocks=4000,
         token_budget=4096,
-        log_telemetry=False,
+        telemetry_level="off",
         dynamic_parallel=DynamicParallelConfig(
             tp_degrees=(1, 2),
             n_gpus=2,
@@ -117,7 +117,7 @@ def test_dynamic_parallel_on_the_cpp_backend_is_refused():
         batch_size=4,
         n_versions=1,
         workload=workload,
-        log_telemetry=False,
+        telemetry_level="off",
         dynamic_parallel=DynamicParallelConfig(
             tp_degrees=(1, 2), n_gpus=2, kv_blocks_per_tp={1: 4000, 2: 4000}
         ),
@@ -139,7 +139,7 @@ def test_dynamic_parallel_without_rollout_costs_is_refused():
         batch_size=4,
         n_versions=1,
         workload=workload,
-        log_telemetry=False,
+        telemetry_level="off",
         dynamic_parallel=DynamicParallelConfig(
             tp_degrees=(1, 2), n_gpus=2, kv_blocks_per_tp={1: 4000, 2: 4000}
         ),

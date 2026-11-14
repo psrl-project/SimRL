@@ -25,7 +25,7 @@ from srl.telemetry import JsonlStore
 
 def build(spec, output_dir=None):
     store = JsonlStore(output_dir, overwrite=True)
-    sim = _sim(store, log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
     return sim, 1
 """
 
@@ -90,7 +90,7 @@ def workspace(monkeypatch, tmp_path):
 def _row(workspace: Path) -> dict:
     """The row a validate sweep would have written: a plain run measured by `collect.measure`."""
     store = JsonlStore(workspace / "sweep", overwrite=True)
-    sim = _sim(store, log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
     result = sim.run()
     store.close()
     return {**collect.measure(sim, result, 1), "replay": {"script": "driver.py", "spec": {}}}

@@ -54,8 +54,7 @@ def run_mixed_verl(
         block_size=BLOCK_SIZE,
         token_budget=TOKEN_BUDGET,
         workload=GroupedWorkload.from_groups(groups),
-        log_telemetry=True,
-        log_instance_detail=instance_detail,
+        telemetry_level="full" if instance_detail else "standard",
     )
     trace_dir = tmp_path / "logs"
     store = JsonlStore(trace_dir, overwrite=True)

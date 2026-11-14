@@ -96,7 +96,7 @@ run_point () {  # $1=run_dir $2=policy $3=overrides
     (
         export OUTPUT_DIR="${run_dir}"
         export POLICY="${policy}"
-        export EXTRA_OVERRIDES="${overrides} +log_exclude='instance,rollout_step'"
+        export EXTRA_OVERRIDES="${overrides}"
         bash "${ROOT_DIR}/examples/simulate/psrl_aligned.sh" > "${run_dir}/run.out" 2>&1
     ) || echo "  [fail] ${run_dir}"
     rm -rf "${run_dir}/logs/instance" "${run_dir}/logs/rollout_step.jsonl"

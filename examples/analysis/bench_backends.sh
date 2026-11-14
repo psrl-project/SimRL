@@ -39,12 +39,10 @@ OV="workload.trace.path=${TRACE} rollout.max_concurrency=1024 \
 rollout.router.max_concurrent_seqs_per_instance=${CAP} \
 rollout.router.max_waiting_after_preempt=1024 \
 rollout.router.reject_preempted_on_waiting=true"
-# Telemetry streams to drop. Set it empty to time every stream a default run writes.
-LOG_EXCLUDE="${LOG_EXCLUDE-instance,rollout_step}"
-if [[ -n "${LOG_EXCLUDE}" ]]; then
-    OV="${OV} +log_exclude='${LOG_EXCLUDE}'"
-fi
-echo "log_exclude='${LOG_EXCLUDE}'"
+# Telemetry level of every arm: `standard` or `full`. The summary reads `request.jsonl`, so `off` is refused.
+TELEMETRY_LEVEL="${TELEMETRY_LEVEL:-standard}"
+OV="${OV} telemetry.level=${TELEMETRY_LEVEL}"
+echo "telemetry.level=${TELEMETRY_LEVEL}"
 # Per-step telemetry is deleted once read unless KEEP_TELEMETRY=1, since it is large.
 KEEP_TELEMETRY="${KEEP_TELEMETRY:-0}"
 

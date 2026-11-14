@@ -61,7 +61,7 @@ class TestPresentWhenTheStrategyTraces:
             == rd.decisions
         )
 
-    def test_the_stream_is_off_unless_also_asked_for(self, tmp_path):
+    def test_the_stream_is_off_below_the_full_level(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
         _sim(
             store=store,
@@ -74,11 +74,11 @@ class TestPresentWhenTheStrategyTraces:
         ).run()
         assert list(store.iter("route_decision")) == []
 
-    def test_the_stream_is_written_when_both_flags_are_on(self, tmp_path):
+    def test_the_stream_is_written_at_the_full_level(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
         result = _sim(
             store=store,
-            log_route_decisions=True,
+            telemetry_level="full",
             routing_strategy="cache_aware_v1",
             routing_strategy_args={
                 "enable_kv_admission_control": False,
@@ -123,7 +123,7 @@ class TestPresentWhenTheStrategyTraces:
         store = JsonlStore(tmp_path / "logs")
         result = _sim(
             store=store,
-            log_route_decisions=True,
+            telemetry_level="full",
             routing_strategy="cache_aware_v1",
             routing_strategy_args={
                 "enable_kv_admission_control": True,

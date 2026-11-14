@@ -10,9 +10,9 @@ Every experiment driver exposes:
     build(spec: dict, output_dir: Path | None) -> tuple[Simulator, int]
 
 returning an unstarted `Simulator` and the instance count `collect.measure`
-needs. `output_dir` of None means the driver leaves `log_telemetry` as the
-sweep had it, and a path means it writes full telemetry there, both `instance/*`
-and `instance_detail/*`, because diagnosis reads the latter.
+needs. `output_dir` of None means the driver leaves the telemetry
+level as the sweep had it, and a path means it runs at level `full` there, which
+writes both `instance/*` and `instance_detail/*`, because diagnosis reads the latter.
 """
 
 from __future__ import annotations

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..component.rollout.engine import Request
+from ..telemetry.levels import check_level
 from ..workload.agentic import AgenticTrajectory, AgenticWorkload, ToolTurn
 from ..workload.grouped import GroupedWorkload
 from .report import StalenessReport, summarize
@@ -295,42 +296,15 @@ class SimConfig:
     `backend="native"` and a `rollout_costs` map on `Simulator.__init__` covering every degree in
     `tp_degrees`."""
     livelock_rounds: int = 50
-    log_telemetry: bool = True
-    """Whether to log rollout/train/request telemetry via `SimTelemetry`.
+    telemetry_level: str = "standard"
+    """Which streams the run writes: `off`, `standard` or `full` (see `srl.telemetry.levels`).
 
-    When False, no JSONL files are written even if a `store` is passed to
-    `Simulator`. This takes priority over `store`.
-    """
-    log_instance_detail: bool = False
-    """Whether to write a per-resident snapshot to `instance_detail/{id}`.
-
-    Off by default. `running_len`/`waiting_len` are used for phase reconstruction
-    and read by `srl/diagnosis/timeline.py`, `scripts/analysis/stall_attribution.py`,
-    and `examples/analysis/diff_backends.py`; building them on every committed event
-    is most of a default run's wall clock.
-    """
-    log_agent_turns: bool = False
-    """Whether to write a `park`/`resume` request event per tool-call wait.
-
-    Off by default. The agentic timeline plot is the only consumer, and the
-    refactor gate's event trace records every telemetry call, so default-on would
-    change a calibration artifact for every agentic run.
-    """
-    log_route_decisions: bool = False
-    """Whether to log a `route_decision` record for every placement or
-    outright refusal whose strategy produced one (see
-    `component/rollout/router/strategy.py`'s `pop_decision_trace`). The
-    stream carries both outcomes. Only the aggregated `RouteDecisionStats`
-    separates a refusal out.
-
-    Off by default, like the other opt-in streams. Independent of whether the
-    strategy itself was asked to build a trace: this flag only gates the I/O,
-    not the compute, since a future strategy reusing this stream should be
-    able to turn on logging without being forced into the strategy's own
-    (possibly expensive) trace-building flag, and vice versa.
+    It is a simulation parameter, not only an output switch: when no per-event occupancy stream is
+    written, each rollout instance batches its iterations (`SimTelemetry.instance_stream_suppressed`).
     """
 
     def __post_init__(self) -> None:
+        check_level(self.telemetry_level)
         if self.batch_size < 1:
             raise ValueError(f"batch_size counts prompt groups and must be >= 1, got {self.batch_size}.")
         if self.group_size < 1:

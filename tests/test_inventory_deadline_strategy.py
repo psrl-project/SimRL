@@ -495,7 +495,7 @@ class TestEndToEnd:
         cfg = SimConfig(
             batch_size=4, group_size=4, staleness_horizon=max_staleness, n_versions=8,
             n_instances=n_instances, weight_load_time=1.0,
-            workload=GroupedWorkload.from_groups(groups), log_telemetry=False,
+            workload=GroupedWorkload.from_groups(groups), telemetry_level="off",
             routing_strategy="inventory_deadline", routing_strategy_args=routing_strategy_args or {},
         )
         sim = Simulator(

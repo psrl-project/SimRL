@@ -151,7 +151,7 @@ def main() -> None:
             token_budget=16384,
             kv_blocks=100_000,
             enable_prefix_caching=True,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         store = JsonlStore(Path(tempfile.mkdtemp(prefix="overhead-")), overwrite=True)
         sim = Simulator(

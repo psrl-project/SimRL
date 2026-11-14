@@ -30,7 +30,7 @@ N_INSTANCES = 2
 
 @pytest.fixture(scope="module")
 def finished():
-    sim = _sim(None, log_telemetry=False, instance_detail=False, n_instances=N_INSTANCES, kv_blocks=200)
+    sim = _sim(None, level="off", n_instances=N_INSTANCES, kv_blocks=200)
     return sim, sim.run()
 
 
@@ -64,6 +64,6 @@ def test_concurrency_is_positive_and_peak_covers_the_mean(finished):
 )
 def test_the_row_records_how_the_run_logged(tmp_path, full_logging, expected):
     store = JsonlStore(tmp_path, overwrite=True) if full_logging else None
-    sim = _sim(store, log_telemetry=full_logging, instance_detail=full_logging, n_instances=N_INSTANCES, kv_blocks=200)
+    sim = _sim(store, level="full" if full_logging else "off", n_instances=N_INSTANCES, kv_blocks=200)
     row = collect.measure(sim, sim.run(), N_INSTANCES)
     assert row["logging"] == expected, f"Unexpected logging record: {row['logging']!r}."

@@ -500,6 +500,11 @@ class RolloutConfig:
 
 
 @dataclass
+class TelemetryConfig:
+    level: str = "standard"
+
+
+@dataclass
 class SimulateConfig:
     """Top-level simulation configuration."""
 
@@ -514,12 +519,5 @@ class SimulateConfig:
     job: JobConfig = field(default_factory=JobConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     output_dir: str = "outputs"
-    log_telemetry: bool = True
-    log_instance_detail: bool = False
-    log_route_decisions: bool = False
-    # Emit a `park`/`resume` pair on the request stream for every tool-call wait.
-    # Off by default: the event trace the refactor gate compares records every
-    # telemetry call, so an unconditional emission would change that trace for
-    # every agentic run.
-    log_agent_turns: bool = False
+    telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     log_level: str = "INFO"

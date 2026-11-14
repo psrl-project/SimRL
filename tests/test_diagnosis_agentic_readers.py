@@ -53,9 +53,7 @@ def _run(tmp_path: Path, scheduler: str, probes: tuple[str, ...]):
         n_instances=3,
         kv_blocks=60,
         store=store,
-        log_telemetry=True,
-        log_instance_detail=True,
-        log_agent_turns=True,
+        telemetry_level="full",
         session_scheduler=scheduler,
         session_scheduler_args=args,
     )

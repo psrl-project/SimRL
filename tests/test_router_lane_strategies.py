@@ -133,7 +133,7 @@ class TestLaneStrategiesChangeARealRun:
             token_budget=8192,
             max_concurrency=8,
             weight_load_time=0.0,
-            log_telemetry=False,
+            telemetry_level="off",
             workload=GroupedWorkload(groups),
             staleness_horizon=1,
         )

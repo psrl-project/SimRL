@@ -3,6 +3,8 @@
 import pytest
 
 from srl.telemetry.levels import LEVELS, TURNS, check_level, writes
+from srl.telemetry.store import JsonlStore
+from srl.telemetry.writer import SimTelemetry
 
 STANDARD = ("instance/0", "instance/7", "rollout_step", "train", "request", "gateway", "buffer", "reshape", "agent")
 FULL_ONLY = ("instance_detail/0", TURNS, "route_decision")
@@ -36,3 +38,27 @@ def test_an_unknown_level_is_refused():
         check_level("verbose")
     with pytest.raises(ValueError):
         writes("verbose", "train")
+
+
+def test_off_drops_the_store_even_when_one_is_given(tmp_path):
+    telemetry = SimTelemetry(JsonlStore(tmp_path), level="off")
+    assert telemetry.store is None and not telemetry.enabled
+    assert not telemetry.instance_detail and not telemetry.turns
+
+
+def test_standard_writes_occupancy_but_not_detail_turns_or_routes(tmp_path):
+    telemetry = SimTelemetry(JsonlStore(tmp_path), level="standard")
+    assert telemetry.writes("instance/0") and telemetry.writes("agent")
+    assert not telemetry.instance_detail and not telemetry.turns and not telemetry.writes("route_decision")
+    assert not telemetry.instance_stream_suppressed(0)
+
+
+def test_full_writes_detail_turns_and_routes(tmp_path):
+    telemetry = SimTelemetry(JsonlStore(tmp_path), level="full")
+    assert telemetry.instance_detail and telemetry.turns and telemetry.writes("route_decision")
+
+
+def test_a_store_exclude_still_suppresses_inside_a_level(tmp_path):
+    telemetry = SimTelemetry(JsonlStore(tmp_path, exclude=("instance",)), level="full")
+    assert not telemetry.writes("instance/0") and telemetry.writes("instance_detail/0")
+    assert not telemetry.instance_stream_suppressed(0)

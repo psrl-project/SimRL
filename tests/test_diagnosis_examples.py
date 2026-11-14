@@ -152,7 +152,7 @@ def test_the_solo_finish_example_is_skipped_with_the_reason_on_a_run_without_det
 
 def test_the_ready_backlog_example_records_each_consume_and_publish_without_changing_the_run(registry, tmp_path):
     _load(EXAMPLES / "ready_backlog_probe.py")
-    kwargs = {"log_telemetry": True, "instance_detail": True, "n_instances": 1, "kv_blocks": 120}
+    kwargs = {"level": "full", "n_instances": 1, "kv_blocks": 120}
     plain = _sim(JsonlStore(tmp_path / "plain", overwrite=True), **kwargs).run()
 
     store = JsonlStore(tmp_path / "probed", overwrite=True)

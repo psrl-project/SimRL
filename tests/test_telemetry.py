@@ -13,7 +13,7 @@ from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
 
-def _run_with_store(tmp_path, n_instances=2, n_versions=6, log_instance_detail=False):
+def _run_with_store(tmp_path, n_instances=2, n_versions=6, telemetry_level="standard"):
     store = JsonlStore(tmp_path / "logs")
     cost = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
     cfg = SimConfig(
@@ -22,7 +22,7 @@ def _run_with_store(tmp_path, n_instances=2, n_versions=6, log_instance_detail=F
         n_versions=n_versions,
         n_instances=n_instances,
         workload=GroupedWorkload.from_lengths([512], uniform(100, 50, 150, seed=0)),
-        log_instance_detail=log_instance_detail,
+        telemetry_level=telemetry_level,
     )
     sim = Simulator(
         rollout_cost=cost,
@@ -50,16 +50,16 @@ class TestNoStoreIsNoOp:
         assert result.versions_done == 5
 
 
-class TestLogTelemetrySwitch:
-    def test_log_telemetry_false_disables_writes_even_with_a_store(self, tmp_path):
-        """`cfg.log_telemetry=False` must win over passing a real store in."""
+class TestTelemetryLevelSwitch:
+    def test_level_off_disables_writes_even_with_a_store(self, tmp_path):
+        """`cfg.telemetry_level="off"` must win over passing a real store in."""
         store = JsonlStore(tmp_path / "logs")
         cost = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
         cfg = SimConfig(
             batch_size=4,
             staleness_horizon=2,
             n_versions=5,
-            log_telemetry=False,
+            telemetry_level="off",
             workload=GroupedWorkload.from_lengths([512], uniform(50, 50, 100, seed=0)),
         )
         sim = Simulator(
@@ -75,7 +75,7 @@ class TestLogTelemetrySwitch:
         assert not result.livelocked
         assert store.list_streams() == []
 
-    def test_log_telemetry_true_is_the_default_and_writes_files(self, tmp_path):
+    def test_level_standard_is_the_default_and_writes_files(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
         cost = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
         cfg = SimConfig(
@@ -84,7 +84,7 @@ class TestLogTelemetrySwitch:
             n_versions=5,
             workload=GroupedWorkload.from_lengths([512], uniform(50, 50, 100, seed=0)),
         )
-        assert cfg.log_telemetry is True
+        assert cfg.telemetry_level == "standard"
         sim = Simulator(
             rollout_cost=cost,
             policy=PSRLPolicy(),
@@ -343,7 +343,7 @@ class TestInstanceDetailStream:
             assert list(store.iter(f"instance_detail/{iid}")) == []
 
     def test_detail_rows_appear_when_enabled(self, tmp_path):
-        store, _, cfg = _run_with_store(tmp_path, log_instance_detail=True)
+        store, _, cfg = _run_with_store(tmp_path, telemetry_level="full")
         for iid in range(cfg.n_instances):
             rows = list(store.iter(f"instance_detail/{iid}"))
             assert rows, f"instance {iid} has no detail rows"

@@ -54,16 +54,16 @@ def run(
         tuple: The finished simulator, its `SimResult`, and the instance count.
 
     Raises:
-        RuntimeError: When the driver did not enable `instance_detail`, or a probe wrote no record.
+        RuntimeError: When the driver did not run at the `full` telemetry level, or a probe wrote no record.
     """
     script = root / row["replay"]["script"]
     driver = _load(f"replay_driver_{abs(hash(script))}", script)
     trace_dir.mkdir(parents=True, exist_ok=True)
     sim, n_instances = driver.build(row["replay"]["spec"], trace_dir)
-    if not sim.telemetry.instance_detail:
+    if sim.telemetry.level != "full":
         raise RuntimeError(
-            f"{script.name} did not enable instance_detail; diagnose needs it. "
-            "Set log_instance_detail=True in the driver's build()."
+            f"{script.name} did not run at the full telemetry level, which diagnose needs. "
+            "Set telemetry_level='full' in the driver's build()."
         )
     bus = None
     if probes:

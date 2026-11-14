@@ -80,7 +80,7 @@ class TestDisabledIsNoOp:
 
     def test_enabled_false_disables_even_with_a_real_store(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
-        telemetry = SimTelemetry(store, enabled=False)
+        telemetry = SimTelemetry(store, level="off")
         assert not telemetry.enabled
         telemetry.write_request("admit", 0.0, _make_request())
         telemetry.write_train(
@@ -104,7 +104,7 @@ class TestWriteRouteDecision:
 
     def test_on_writes_the_trace_fields(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
-        telemetry = SimTelemetry(store, route_decisions=True)
+        telemetry = SimTelemetry(store, level="full")
         trace = {
             "branch": "imbalanced",
             "is_imbalanced": True,
@@ -128,7 +128,7 @@ class TestWriteRouteDecision:
 
     def test_disabled_telemetry_writes_nothing_even_if_requested(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
-        telemetry = SimTelemetry(store, enabled=False, route_decisions=True)
+        telemetry = SimTelemetry(store, level="off")
         telemetry.write_route_decision(0.0, _make_request(), {"branch": "scored"})
         assert store.list_streams() == []
 
@@ -262,7 +262,7 @@ class _QueueCounter:
 class TestInstanceDetailStream:
     def test_detail_is_opt_in(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
-        telemetry = SimTelemetry(store, instance_detail=True)
+        telemetry = SimTelemetry(store, level="full")
         inst = _make_instance()
         inst.add_request(_make_request(), 0.0)
         telemetry.emit_instance(inst)
@@ -286,7 +286,7 @@ class TestInstanceDetailStream:
 
     def test_detail_reads_each_queue_once(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
-        telemetry = SimTelemetry(store, instance_detail=True)
+        telemetry = SimTelemetry(store, level="full")
         inst = _QueueCounter(_make_instance())
         inst.add_request(_make_request(), 0.0)
         telemetry.emit_instance(inst)
@@ -296,11 +296,11 @@ class TestInstanceDetailStream:
     def test_batching_is_off_while_either_stream_is_written(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
         assert SimTelemetry(store).instance_stream_suppressed(0) is False
-        assert SimTelemetry(store, instance_detail=True).instance_stream_suppressed(0) is False
+        assert SimTelemetry(store, level="full").instance_stream_suppressed(0) is False
 
         aggregate_excluded = JsonlStore(tmp_path / "other", exclude=("instance",))
         assert SimTelemetry(aggregate_excluded).instance_stream_suppressed(0) is True
-        detail_only = SimTelemetry(aggregate_excluded, instance_detail=True)
+        detail_only = SimTelemetry(aggregate_excluded, level="full")
         assert detail_only.instance_stream_suppressed(0) is False
 
 
@@ -338,7 +338,7 @@ def test_buffer_stream_records_reserve_and_occupy(tmp_path):
 
 
 def test_buffer_stream_is_suppressible(tmp_path):
-    """`log_exclude` must switch the stream off at the source like the other streams."""
+    """A store `exclude` must switch the stream off at the source like the other streams."""
     store = JsonlStore(tmp_path / "logs", overwrite=True, exclude=("buffer",))
     sim = _sim(PSRLPolicy(), store=store, n_versions=2, batch_size=2, group_size=2)
     sim.run()

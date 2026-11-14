@@ -148,7 +148,7 @@ def test_park_and_resume_events_are_written_when_the_knob_is_on():
     )
     with tempfile.TemporaryDirectory() as tmp:
         store = JsonlStore(tmp, overwrite=True, exclude=("instance", "rollout_step"))
-        sim = _agentic_sim([traj], store=store, log_agent_turns=True)
+        sim = _agentic_sim([traj], store=store, telemetry_level="full")
         sim.run()
         store.close()
         rows = list(JsonlStore(tmp).iter("request"))

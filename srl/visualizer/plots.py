@@ -610,7 +610,7 @@ class SimPlotter:
         no engine slot and no KV, so occupancy alone cannot show it. Both sides
         write this the same way, as a `park` request event when a turn ends and a
         `resume` when the call returns: the simulator emits them under
-        `log_agent_turns`, and the real-run converter under
+        `telemetry.level=full`, and the real-run converter under
         `--include-agentic-turns`. A store without them gets a placeholder rather
         than an empty-looking figure.
         """
@@ -623,7 +623,7 @@ class SimPlotter:
         if not events:
             return self._empty_placeholder(
                 path,
-                "No agentic turn telemetry (set log_agent_turns, or convert with --include-agentic-turns)",
+                "No agentic turn telemetry (set telemetry.level=full, or convert with --include-agentic-turns)",
             )
         events.sort()
         times: list[float] = []

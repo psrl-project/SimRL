@@ -77,7 +77,7 @@ def load_run(run_dir: Path, cap: int) -> RunSummary:
     if not stream.is_file():
         raise FileNotFoundError(
             f"No request telemetry at {stream}. The run either did not finish or was "
-            f"made with log_telemetry=False."
+            f"made with telemetry.level=off."
         )
 
     span = 0.0

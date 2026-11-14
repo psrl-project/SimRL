@@ -411,7 +411,7 @@ class TestMembersOfAgainstARealRun:
             n_instances=2,
             weight_load_time=1.0,
             workload=workload,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         sim = Simulator(
             rollout_cost=UnifiedRoofline(F=0.004, W=0.001, G=0.0001, A_p=0, A_d=1e-7),

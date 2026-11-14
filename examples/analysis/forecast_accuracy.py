@@ -171,7 +171,7 @@ def _build(regime: Regime) -> _ForecastingSimulator:
         sync_time=0.5,
         max_concurrent_seqs_per_instance=regime.cap,
         workload=_workload(regime),
-        log_telemetry=False,
+        telemetry_level="off",
         routing_strategy=regime.strategy,
         routing_strategy_args=regime.strategy_args,
     )
@@ -612,8 +612,7 @@ def _build_medium(
         sync_time=0.5,
         max_concurrent_seqs_per_instance=regime.cap,
         workload=_medium_workload(regime, mdt_module),
-        log_telemetry=store is not None,
-        log_instance_detail=store is not None,
+        telemetry_level="full" if store is not None else "off",
         token_budget=MEDIUM_TOKEN_BUDGET,
         kv_blocks=kv_blocks,
         block_size=MEDIUM_BLOCK_SIZE,

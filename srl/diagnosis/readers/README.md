@@ -21,7 +21,7 @@ Before writing a new reader, check the table. If one of these already computes w
 ## For agentic runs (parked and resumed sessions), name them to run them
 
 They read `request`, `rollout_step`, `instance` and sometimes `instance_detail`. Run the replay with
-`log_instance_detail=true`. A run that never parks has nothing for them to report.
+`telemetry.level=full`. A run that never parks has nothing for them to report.
 
 | Reader | Section | Needs | Answers |
 |---|---|---|---|

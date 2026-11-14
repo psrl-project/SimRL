@@ -43,7 +43,7 @@ def registry(monkeypatch):
 
 def _run(tmp_path, n_instances, kv_blocks, probes=(), name="run"):
     store = JsonlStore(tmp_path / name, overwrite=True)
-    sim = _sim(store, log_telemetry=True, instance_detail=True, n_instances=n_instances, kv_blocks=kv_blocks)
+    sim = _sim(store, level="full", n_instances=n_instances, kv_blocks=kv_blocks)
     bus = attach_probes(sim, list(probes)) if probes else None
     result = sim.run()
     store.close()
@@ -79,34 +79,34 @@ def test_an_unknown_probe_lists_the_available_ones(registry):
 
 
 def test_attaching_to_a_run_with_no_store_is_refused():
-    sim = _sim(None, log_telemetry=True, instance_detail=False, n_instances=1, kv_blocks=120)
+    sim = _sim(None, level="standard", n_instances=1, kv_blocks=120)
     with pytest.raises(ValueError, match="real telemetry store"):
         attach_probes(sim, [Everything()])
 
 
 def test_attaching_with_telemetry_off_is_refused(tmp_path):
     store = JsonlStore(tmp_path, overwrite=True)
-    sim = _sim(store, log_telemetry=False, instance_detail=False, n_instances=1, kv_blocks=120)
+    sim = _sim(store, level="off", n_instances=1, kv_blocks=120)
     with pytest.raises(ValueError, match="real telemetry store"):
         attach_probes(sim, [Everything()])
 
 
 def test_attaching_when_the_store_excludes_the_probe_stream_is_refused(tmp_path):
     store = JsonlStore(tmp_path, overwrite=True, exclude=("probe",))
-    sim = _sim(store, log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
     with pytest.raises(ValueError, match="excludes probe/everything"):
         attach_probes(sim, [Everything()])
 
 
 def test_attaching_twice_is_refused(tmp_path):
-    sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(JsonlStore(tmp_path), level="full", n_instances=1, kv_blocks=120)
     attach_probes(sim, [Everything()])
     with pytest.raises(ValueError, match="already attached"):
         attach_probes(sim, [Everything()])
 
 
 def test_an_unregistered_probe_without_a_name_is_refused(tmp_path):
-    sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(JsonlStore(tmp_path), level="full", n_instances=1, kv_blocks=120)
     nameless = type("Nameless", (Probe,), {"events": ("stage",)})()
     with pytest.raises(ValueError, match="no name"):
         attach_probes(sim, [nameless])
@@ -147,7 +147,7 @@ def test_only_the_subscribed_methods_are_wrapped(tmp_path):
         def sample(self, event, snapshot, emit):
             emit()
 
-    sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(JsonlStore(tmp_path), level="full", n_instances=1, kv_blocks=120)
     attach_probes(sim, [OnlyPublish()])
     assert "_publish_weights" in vars(sim), "The subscribed method was not wrapped."
     assert not {"_stage", "_dispatch_router", "_run_engine"} & set(vars(sim)), "An unsubscribed method was wrapped."
@@ -177,7 +177,7 @@ def test_a_probe_may_not_set_a_reserved_field(tmp_path):
         def sample(self, event, snapshot, emit):
             emit(t=0.0)
 
-    sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(JsonlStore(tmp_path), level="full", n_instances=1, kv_blocks=120)
     attach_probes(sim, [Greedy()])
     with pytest.raises(ValueError, match="reserved"):
         sim.run()
@@ -194,7 +194,7 @@ def test_the_views_are_frozen_copies(tmp_path):
             captured.setdefault("inflight", snapshot.inflight())
             captured.setdefault("staged", snapshot.staged())
 
-    sim = _sim(JsonlStore(tmp_path), log_telemetry=True, instance_detail=True, n_instances=1, kv_blocks=120)
+    sim = _sim(JsonlStore(tmp_path), level="full", n_instances=1, kv_blocks=120)
     attach_probes(sim, [Grab()])
     sim.run()
     assert captured["inflight"], "No request was in flight when the probe looked."

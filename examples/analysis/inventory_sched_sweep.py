@@ -76,7 +76,7 @@ def _run_one(fa, regime, *, strategy: str, strategy_args: dict, cap: int) -> Arm
         sync_time=0.5,
         max_concurrent_seqs_per_instance=cap,
         workload=fa._workload(regime),
-        log_telemetry=False,
+        telemetry_level="off",
         routing_strategy=strategy,
         routing_strategy_args=strategy_args,
     )

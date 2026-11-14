@@ -32,7 +32,7 @@ isolation = _load("long_tail_isolation_probe", ROOT / "examples" / "analysis" / 
 
 
 def _fresh():
-    return _sim(None, log_telemetry=False, instance_detail=False, n_instances=N_INSTANCES, kv_blocks=KV_BLOCKS)
+    return _sim(None, level="off", n_instances=N_INSTANCES, kv_blocks=KV_BLOCKS)
 
 
 @pytest.fixture(scope="module")

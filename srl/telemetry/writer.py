@@ -9,8 +9,8 @@ class owns:
 - the small amount of bookkeeping needed to log *committed* state only (a
   de-dup key per instance, and a flush cursor into
   `RolloutBackend.step_stats`), and
-- the on/off switch: when disabled (`store=None` or `enabled=False`), every
-  method below is a no-op and nothing touches disk.
+- the level: `srl.telemetry.levels` decides which streams are written, and at `off`
+  or with `store=None` every method below is a no-op and nothing touches disk.
 
 See `srl.simulator.simulator.Simulator` for the call sites, and
 `srl.telemetry.store.JsonlStore` for the underlying file format.
@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from .levels import TURNS, check_level, writes
 from .store import JsonlStore
 
 if TYPE_CHECKING:
@@ -32,16 +33,9 @@ if TYPE_CHECKING:
 class SimTelemetry:
     """Commit-only JSONL telemetry sink for a single `Simulator` run."""
 
-    def __init__(
-        self,
-        store: JsonlStore | None,
-        enabled: bool = True,
-        instance_detail: bool = False,
-        route_decisions: bool = False,
-    ):
-        self.store = store if enabled else None
-        self.instance_detail = instance_detail and self.store is not None
-        self.route_decisions = route_decisions and self.store is not None
+    def __init__(self, store: JsonlStore | None, level: str = "standard"):
+        self.level = check_level(level)
+        self.store = store if level != "off" else None
         self._last_instance_key: dict[int, tuple] = {}
         self._last_detail_key: dict[int, tuple] = {}
         self._stats_cursor: dict[int, int] = {}
@@ -51,6 +45,19 @@ class SimTelemetry:
     @property
     def enabled(self) -> bool:
         return self.store is not None
+
+    def writes(self, stream: str) -> bool:
+        """Whether `stream` is written: the level includes it and the store does not exclude it."""
+        return self.store is not None and writes(self.level, stream) and not self.store.excluded(stream)
+
+    @property
+    def instance_detail(self) -> bool:
+        return self.writes("instance_detail")
+
+    @property
+    def turns(self) -> bool:
+        """Whether park/hold/resume rows go to the `request` stream."""
+        return self.writes(TURNS)
 
     # --- instance occupancy ("instance/{id}" and "instance_detail/{id}") ---
 
@@ -82,7 +89,7 @@ class SimTelemetry:
         list on every read, so a suppressed stream that still read them would pay O(n) per
         sync for output nobody keeps.
         """
-        return self.store is None or self.store.excluded(stream)
+        return not self.writes(stream)
 
     def emit_instance(self, inst: RolloutBackend) -> None:
         """Log one aggregate occupancy sample for `inst`, and optionally its residents.
@@ -95,7 +102,7 @@ class SimTelemetry:
         aggregate = f"instance/{inst.instance_id}"
         detail = f"instance_detail/{inst.instance_id}"
         want_aggregate = not self._suppressed(aggregate)
-        want_detail = self.instance_detail and not self._suppressed(detail)
+        want_detail = not self._suppressed(detail)
         if not want_aggregate and not want_detail:
             return
 
@@ -234,11 +241,7 @@ class SimTelemetry:
 
     def instance_stream_suppressed(self, instance_id: int) -> bool:
         """Whether neither per-event occupancy stream is written for `instance_id`."""
-        if not self._suppressed(f"instance/{instance_id}"):
-            return False
-        return not (
-            self.instance_detail and not self._suppressed(f"instance_detail/{instance_id}")
-        )
+        return self._suppressed(f"instance/{instance_id}") and self._suppressed(f"instance_detail/{instance_id}")
 
     def sync_all(self, instances: Iterable[RolloutBackend]) -> None:
         for inst in instances:
@@ -254,7 +257,7 @@ class SimTelemetry:
         drop_reason: str | None = None,
         retry: bool = False,
     ) -> None:
-        if self.store is None:
+        if self._suppressed("request"):
             return
         self.store.write(
             "request",
@@ -309,7 +312,7 @@ class SimTelemetry:
         are reserved by this method's own call to `store.write` below, and a
         collision raises `TypeError: got multiple values for keyword argument`.
         """
-        if not self.route_decisions:
+        if self._suppressed("route_decision"):
             return
         self.store.write(
             "route_decision",
@@ -348,7 +351,7 @@ class SimTelemetry:
         n_dropped_step: int,
         extrapolation_notes: list[str] | None = None,
     ) -> None:
-        if self.store is None:
+        if self._suppressed("train"):
             return
         payload: dict = dict(
             t=t,

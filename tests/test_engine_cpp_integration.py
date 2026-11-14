@@ -91,7 +91,7 @@ class TestCppBackendMatchesNative:
             batch_size=4,
             staleness_horizon=2,
             n_versions=8,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         lengths = uniform(80, 50, 200, seed=42)
         cfg.workload = GroupedWorkload.from_lengths([512], lengths)
@@ -104,7 +104,7 @@ class TestCppBackendMatchesNative:
             batch_size=4,
             staleness_horizon=2,
             n_versions=6,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         lengths = uniform(60, 50, 100, seed=0)
         cfg.workload = GroupedWorkload.from_lengths([256], lengths)
@@ -117,7 +117,7 @@ class TestCppBackendMatchesNative:
             batch_size=4,
             staleness_horizon=2,
             n_versions=6,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         lengths = uniform(60, 50, 100, seed=0)
         cfg.workload = GroupedWorkload.from_lengths([256], lengths)
@@ -130,7 +130,7 @@ class TestCppBackendMatchesNative:
             batch_size=4,
             staleness_horizon=1,
             n_versions=6,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         lengths = uniform(60, 50, 100, seed=0)
         cfg.workload = GroupedWorkload.from_lengths([256], lengths)
@@ -146,7 +146,7 @@ class TestCppBackendMatchesNative:
             staleness_horizon=2,
             n_versions=6,
             n_instances=2,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         lengths = uniform(60, 50, 100, seed=0)
         cfg.workload = GroupedWorkload.from_lengths([256], lengths)
@@ -161,7 +161,7 @@ class TestCppBackendMatchesNative:
             n_versions=4,
             n_instances=1,
             sync_time=0.25,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         cfg.workload = GroupedWorkload.from_lengths(
             [512], uniform(80, 200, 400, seed=0)
@@ -175,7 +175,7 @@ class TestCppBackendMatchesNative:
             batch_size=4,
             staleness_horizon=2,
             n_versions=6,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         lengths = bimodal(80, short_len=50, long_len=500, long_frac=0.25, seed=42)
         cfg.workload = GroupedWorkload.from_lengths([512], lengths)
@@ -260,7 +260,7 @@ class TestCppBackendGrouping:
             staleness_horizon=2,
             n_versions=4,
             workload=GroupedWorkload.from_groups(groups),
-            log_telemetry=False,
+            telemetry_level="off",
         )
         native = _make_sim(PSRLPolicy(), cfg, "native").run()
         cpp = _make_sim(PSRLPolicy(), cfg, "cpp").run()
@@ -273,7 +273,7 @@ class TestCppBackendAutoDetection:
     def test_auto_selects_cpp_when_available(self):
         cfg = SimConfig(
             batch_size=4, staleness_horizon=2, n_versions=2,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         cost = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
         sim = Simulator(

@@ -114,7 +114,7 @@ def build(point: TailPoint, cost_model, mod):
         sync_time=0.5,
         max_concurrent_seqs_per_instance=point.cap,
         workload=workload,
-        log_telemetry=False,
+        telemetry_level="off",
         token_budget=mod.MEDIUM_TOKEN_BUDGET,
         kv_blocks=kv_blocks,
         block_size=mod.MEDIUM_BLOCK_SIZE,

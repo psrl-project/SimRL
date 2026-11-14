@@ -485,7 +485,7 @@ class TestPartialRolloutPublish:
             n_versions=4,
             n_instances=1,
             sync_time=0.25,
-            log_instance_detail=True,
+            telemetry_level="full",
             workload=GroupedWorkload.from_lengths([512], uniform(80, 200, 400, seed=0)),
         )
         sim = Simulator(
@@ -811,7 +811,7 @@ class TestLengthCaps:
             workload=GroupedWorkload.from_lengths([100, 4000, 50], [500, 400, 10]),
             max_prompt_length=256,
             max_output_length=80,
-            log_telemetry=False,
+            telemetry_level="off",
         )
         result = _run_sim(PSRLPolicy(), None, cfg)
         requests = result.consumed + result.dropped
@@ -836,7 +836,7 @@ class TestGrouping:
             staleness_horizon=2,
             n_versions=6,
             workload=GroupedWorkload.from_groups(groups),
-            log_telemetry=False,
+            telemetry_level="off",
         )
         kwargs.update(overrides)
         return kwargs["workload"], SimConfig(**kwargs)

@@ -3,7 +3,7 @@
 # the way `plot_psrl_run.sh` draws a real PSRL run, so the two can be compared.
 #
 # This does not re-simulate. Point it at the output_dir of a prior `srl` run
-# that was made with log_telemetry enabled.
+# that was made with `telemetry.level` above off.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"

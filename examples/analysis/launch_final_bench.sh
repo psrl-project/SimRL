@@ -18,10 +18,10 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-4}"
 export CAP=160 N_VERSIONS=4 REPEATS=3 PARALLEL=1 MAX_OUTPUT_LENGTH=65536
 export TRACE="${SNAP}/outputs/workload/dapo_64k/joint.jsonl"
 (
-    echo "=== phase A: all telemetry on $(date +%T) host=$(hostname -I | awk '{print $1}') ==="
-    LOG_EXCLUDE="" OUT=/tmp/bench_final_teleon bash examples/analysis/bench_backends.sh
-    echo "=== phase B: log_exclude=instance,rollout_step $(date +%T) ==="
-    LOG_EXCLUDE="instance,rollout_step" OUT=/tmp/bench_final_teleoff \
+    echo "=== phase A: telemetry.level=full $(date +%T) host=$(hostname -I | awk '{print $1}') ==="
+    TELEMETRY_LEVEL=full OUT=/tmp/bench_final_teleon bash examples/analysis/bench_backends.sh
+    echo "=== phase B: telemetry.level=standard $(date +%T) ==="
+    TELEMETRY_LEVEL=standard OUT=/tmp/bench_final_teleoff \
         bash examples/analysis/bench_backends.sh
     echo "=== all done $(date +%T) ==="
 ) >"${RES}/final.log" 2>&1 </dev/null &

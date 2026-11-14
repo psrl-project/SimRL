@@ -17,12 +17,11 @@ export SIMRL_KV_CACHE="${SNAP}/outputs/bench_backends/kv_capacity.json"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-4}"
 export MAX_OUTPUT_LENGTH=65536 N_VERSIONS=4 POLICY=psrl ACTIVE_CAP=160
 TRACE="${SNAP}/outputs/workload/dapo_64k/joint.jsonl"
-# `rollout_step` is kept so `event_granularity.py` can count single-step events.
+# The standard telemetry level writes `rollout_step`, which `event_granularity.py` counts as single-step events.
 OV="workload.trace.path=${TRACE} rollout.max_concurrency=1024 \
 rollout.router.max_concurrent_seqs_per_instance=160 \
 rollout.router.max_waiting_after_preempt=1024 \
-rollout.router.reject_preempted_on_waiting=true \
-+log_exclude='instance'"
+rollout.router.reject_preempted_on_waiting=true"
 
 profile_one() {
     local name="$1" out="/tmp/diag_cpp_$1" pid=""

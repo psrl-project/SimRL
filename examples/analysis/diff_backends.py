@@ -91,11 +91,8 @@ def run(
     cfg_kwargs = dict(cfg_kwargs)
     group_size = cfg_kwargs.pop("group_size", 1)
     pause_mode = cfg_kwargs.pop("pause_mode", "abort")
-    # Per-resident detail is the finest cross-backend check, so it is on unless an
-    # excluded stream would make it moot.
-    cfg_kwargs.setdefault(
-        "log_instance_detail", "instance" not in exclude and "instance_detail" not in exclude
-    )
+    # The full level is the finest cross-backend check. A store exclude still drops streams from it.
+    cfg_kwargs.setdefault("telemetry_level", "full")
     if group_size == 1:
         workload = GroupedWorkload.from_lengths(prompts, lengths)
     else:

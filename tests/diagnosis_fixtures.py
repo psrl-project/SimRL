@@ -43,8 +43,7 @@ def run_single_request(tmp_path: Path, instance_detail: bool = True) -> JsonlSto
         block_size=BLOCK_SIZE,
         token_budget=TOKEN_BUDGET,
         workload=GroupedWorkload.from_lengths([400], [1]),
-        log_telemetry=True,
-        log_instance_detail=instance_detail,
+        telemetry_level="full" if instance_detail else "standard",
     )
     sim = Simulator(
         rollout_cost=_cost_model(),
@@ -84,8 +83,7 @@ def run_mixed(tmp_path: Path) -> JsonlStore:
         block_size=BLOCK_SIZE,
         token_budget=TOKEN_BUDGET,
         workload=GroupedWorkload.from_groups(groups),
-        log_telemetry=True,
-        log_instance_detail=True,
+        telemetry_level="full",
     )
     sim = Simulator(
         rollout_cost=_cost_model(),

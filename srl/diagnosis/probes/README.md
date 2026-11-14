@@ -22,7 +22,7 @@ them will refuse a probe that wrote no record unless `allow_silent_probes=True`.
 ## `session_hung`
 
 The built-in streams show a hang as a long tool wait, because a continued session's `resume` row is stamped at
-the tick that continued it. With `log_agent_turns` a `hold` request row marks where a hang starts, and this probe
+the tick that continued it. At `telemetry.level=full` a `hold` request row marks where a hang starts, and this probe
 adds who is held where, and how many tokens they carry.
 
 One record per change of the held set:
