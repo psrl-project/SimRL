@@ -46,6 +46,11 @@ _TRAIN_WINDOW_SHADE = "navajowhite"
 
 _FIG_DPI = 300
 
+
+def load_layout(has_gateway: bool, has_agent: bool, n_instances: int) -> list[float]:
+    """Height ratios of the `instance_load` subplots, top to bottom."""
+    return [*([0.5] if has_gateway else []), *([0.5] if has_agent else []), 0.35, *([1] * n_instances)]
+
 plt.rcParams.update(
     {
         "font.size": 13,
@@ -164,6 +169,9 @@ class SimPlotter:
     def _gateway_rows(self) -> list[dict]:
         return list(self.store.iter("gateway"))
 
+    def _agent_rows(self) -> list[dict]:
+        return sorted(self.store.iter("agent"), key=lambda r: r["t"])
+
     def _reshape_times(self) -> list[float]:
         """Commit times of every dynamic-parallel fleet reshape, or `[]` when the run never
         configured one (`reshape` stream missing)."""
@@ -187,6 +195,10 @@ class SimPlotter:
         `instance/*` and `train` streams this reads, so there is one drawing
         implementation rather than two that drift apart. A real run additionally
         writes `gateway`, which adds a router queue-depth row above the band.
+        A run with agentic turns, simulated or converted from a real one, also
+        writes `agent`, which adds a row of its own between the gateway row and
+        the band; its held-by-scheduler line is drawn only when the source
+        knows that count.
         """
         path = self.output_dir / "instance_load.png"
         instance_ids = self._instance_ids()
@@ -196,26 +208,34 @@ class SimPlotter:
         intervals = self._train_intervals()
         phase_blocks = self._train_phase_spans()
         gateway_rows = self._gateway_rows()
+        agent_rows = self._agent_rows()
         reshape_times = self._reshape_times()
 
         n = len(instance_ids)
-        heights = ([0.5] if gateway_rows else []) + [0.35] + [1] * n
+        heights = load_layout(bool(gateway_rows), bool(agent_rows), n)
+        extra_rows = (1 if gateway_rows else 0) + (1 if agent_rows else 0)
         fig, axes = plt.subplots(
             len(heights),
             1,
-            figsize=(10, 2 + 2.6 * n + (1.2 if gateway_rows else 0.0)),
+            figsize=(10, 2 + 2.6 * n + 1.2 * extra_rows),
             sharex=True,
             gridspec_kw={"height_ratios": heights},
         )
         axes = list(axes)
         gateway_ax = axes.pop(0) if gateway_rows else None
+        agent_ax = axes.pop(0) if agent_rows else None
         train_ax = axes[0]
         inst_axes = axes[1:]
 
         # Light shading spans the whole block on every row, so the training
         # block still reads as one region on the subplots below even though the
         # band itself is split into phases.
-        for ax in [*([gateway_ax] if gateway_ax is not None else []), *axes]:
+        shaded_axes = [
+            *([gateway_ax] if gateway_ax is not None else []),
+            *([agent_ax] if agent_ax is not None else []),
+            *axes,
+        ]
+        for ax in shaded_axes:
             for start, end in intervals:
                 ax.axvspan(start, end, color=_TRAIN_WINDOW_SHADE, alpha=0.35, zorder=0)
             # A reshape is a point event, not a span: a solid shade would read as "the fleet
@@ -229,6 +249,17 @@ class SimPlotter:
             gateway_ax.step(ts, queue, where="post", color=_ORANGE, zorder=2)
             gateway_ax.fill_between(ts, queue, step="post", color=_ORANGE, alpha=0.25, zorder=1)
             gateway_ax.set_ylabel("router\nqueue")
+
+        if agent_ax is not None:
+            ts = [r["t"] for r in agent_rows]
+            agent_ax.step(ts, [r["n_in_tool"] for r in agent_rows], where="post", color=_AQUA, label="in tool call")
+            if any(r["n_held"] is not None for r in agent_rows):
+                agent_ax.step(
+                    ts, [r["n_held"] or 0 for r in agent_rows], where="post", color=_ORANGE,
+                    label="held by scheduler",
+                )
+            agent_ax.set_ylabel("agent\nproxy")
+            agent_ax.legend(loc="upper left")
 
         drawn_phases: dict[str, str] = {}
         for spans in phase_blocks:

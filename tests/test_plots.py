@@ -6,7 +6,7 @@ from srl.cost.rollout import UnifiedRoofline
 from srl.policy.psrl import PSRLPolicy
 from srl.simulator import SimConfig, Simulator
 from srl.telemetry.store import JsonlStore
-from srl.visualizer.plots import _BLUE, SimPlotter
+from srl.visualizer.plots import _BLUE, SimPlotter, load_layout
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
@@ -342,3 +342,39 @@ class TestAgenticTimeline:
         plotter = SimPlotter(store, tmp_path / "plots")
         path = plotter.plot_agentic_timeline()
         assert path.exists()
+
+
+class TestAgentProxyRow:
+    """The agent-proxy row appears only for a run that recorded an `agent` stream."""
+
+    def test_the_layout_adds_one_row_per_present_component(self):
+        assert load_layout(False, False, 2) == [0.35, 1, 1]
+        assert load_layout(True, True, 2) == [0.5, 0.5, 0.35, 1, 1]
+        assert load_layout(False, True, 1) == [0.5, 0.35, 1]
+
+    def test_a_run_with_an_agent_stream_renders(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        for t, n in ((0.0, 0), (1.0, 2), (3.0, 1)):
+            store.write(
+                "instance/0", t=t, instance_id=0, tp=1, num_running_reqs=1, num_waiting_reqs=0,
+                kv_cache_usage=0.1,
+            )
+            store.write("agent", t=t, n_in_tool=n, n_held=None, n_sessions=None, returns=0, continues=None, hangs=None)
+        store.close()
+        path = SimPlotter(JsonlStore(tmp_path / "logs"), tmp_path / "plots").plot_instance_load()
+        assert path.is_file() and path.stat().st_size > 0
+
+    def test_absent_for_a_run_without_an_agent_stream(self, tmp_path):
+        """No `agent` stream falls back to the old two-row-per-instance layout."""
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        store.write("train", t=1.0, start=0.0, end=1.0, dt=1.0, version=1, train_time=1.0)
+        store.write(
+            "instance/0", t=0.0, instance_id=0, num_running_reqs=1, num_waiting_reqs=0,
+            kv_cache_usage=0.1,
+        )
+        store.close()
+        plotter = SimPlotter(JsonlStore(tmp_path / "logs"), tmp_path / "plots")
+        assert plotter._agent_rows() == []
+        assert load_layout(bool(plotter._gateway_rows()), bool(plotter._agent_rows()), 1) == [0.35, 1]
+        path = plotter.plot_instance_load()
+        assert path.is_file() and path.stat().st_size > 0
