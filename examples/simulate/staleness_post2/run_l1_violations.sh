@@ -53,7 +53,7 @@ for point in "${POINTS[@]}"; do
     (
         export OUTPUT_DIR="${run_dir}"
         export POLICY="${policy}"
-        export EXTRA_OVERRIDES="${overrides}"
+        export EXTRA_OVERRIDES="${overrides} telemetry.exclude=[instance,rollout_step]"
         bash "${ROOT_DIR}/examples/simulate/psrl_aligned.sh" > "${run_dir}/run.out" 2>&1
     )
     rm -rf "${run_dir}/logs/instance" "${run_dir}/logs/rollout_step.jsonl"

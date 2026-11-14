@@ -961,12 +961,15 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
 def run_simulate(cfg: DictConfig) -> None:
     """Run a simulation from a resolved Hydra config."""
     level = cfg.telemetry.level
+    exclude = list(cfg.telemetry.get("exclude", []) or [])
     output_dir = Path(cfg.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     setup_logging(level=cfg.get("log_level", "INFO"), log_file=output_dir / "run.log")
 
     # `off` must not touch disk, so no store is created at all.
-    store = JsonlStore(output_dir / "logs", overwrite=True) if level != "off" else None
+    store = JsonlStore(output_dir / "logs", overwrite=True, exclude=exclude) if level != "off" else None
+    if exclude:
+        srl_logger.info(f"Telemetry streams excluded in addition to the level: {', '.join(exclude)}.")
 
     sim = build_simulator(cfg, store)
     sim_cfg = sim.cfg

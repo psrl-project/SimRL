@@ -21,7 +21,8 @@ TRACE="${SNAP}/outputs/workload/dapo_64k/joint.jsonl"
 OV="workload.trace.path=${TRACE} rollout.max_concurrency=1024 \
 rollout.router.max_concurrent_seqs_per_instance=160 \
 rollout.router.max_waiting_after_preempt=1024 \
-rollout.router.reject_preempted_on_waiting=true"
+rollout.router.reject_preempted_on_waiting=true \
+telemetry.exclude=[instance]"
 
 profile_one() {
     local name="$1" out="/tmp/diag_cpp_$1" pid=""

@@ -61,7 +61,7 @@ run_point () {  # $1=run_dir  $2=overrides
     (
         export OUTPUT_DIR="${run_dir}"
         export POLICY="${PRESET}"
-        export EXTRA_OVERRIDES="${overrides}"
+        export EXTRA_OVERRIDES="${overrides} telemetry.exclude=[instance,rollout_step]"
         bash "${ROOT_DIR}/examples/simulate/psrl_aligned.sh" > "${run_dir}/sweep.log" 2>&1
     )
     # Only request.jsonl is read. The rest is dead weight on a full quota.

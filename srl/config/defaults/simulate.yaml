@@ -204,6 +204,9 @@ output_dir: outputs
 # decisions (analysis). See srl/telemetry/levels.py.
 telemetry:
   level: standard
+  # Stream-name prefixes to drop at the source regardless of level, e.g. [instance, rollout_step]. A sweep
+  # that wants request/train but not the per-step streams sets this instead of lowering the level.
+  exclude: []
 
 # Level for the "srl" logger (DEBUG, INFO, WARNING, ERROR).
 log_level: INFO

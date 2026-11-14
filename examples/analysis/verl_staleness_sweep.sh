@@ -86,7 +86,8 @@ policy.staleness_threshold=${thr} \
 rollout.max_concurrency=1024 \
 rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} \
 rollout.router.max_waiting_after_preempt=1024 \
-rollout.router.reject_preempted_on_waiting=true"
+rollout.router.reject_preempted_on_waiting=true \
+telemetry.exclude=[instance,rollout_step]"
         bash "${ROOT_DIR}/examples/simulate/psrl_aligned.sh" > "${RUN_BASE}/thr${thr}.log" 2>&1
         # Only `request.jsonl` is read. The rest is dead weight on a full quota.
         rm -rf "${run_dir}/logs/instance" "${run_dir}/logs/rollout_step.jsonl"

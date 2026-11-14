@@ -43,6 +43,12 @@ rollout.router.reject_preempted_on_waiting=true"
 TELEMETRY_LEVEL="${TELEMETRY_LEVEL:-standard}"
 OV="${OV} telemetry.level=${TELEMETRY_LEVEL}"
 echo "telemetry.level=${TELEMETRY_LEVEL}"
+# Telemetry streams to drop in addition to the level. Set it empty to time every stream the level writes.
+TELEMETRY_EXCLUDE="${TELEMETRY_EXCLUDE-instance,rollout_step}"
+if [[ -n "${TELEMETRY_EXCLUDE}" ]]; then
+    OV="${OV} telemetry.exclude=[${TELEMETRY_EXCLUDE}]"
+fi
+echo "telemetry.exclude='${TELEMETRY_EXCLUDE}'"
 # Per-step telemetry is deleted once read unless KEEP_TELEMETRY=1, since it is large.
 KEEP_TELEMETRY="${KEEP_TELEMETRY:-0}"
 

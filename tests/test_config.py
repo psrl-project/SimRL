@@ -124,6 +124,21 @@ class TestStructuredConfigs:
         assert default.telemetry.level == "standard"
         assert full.telemetry.level == "full"
 
+    def test_telemetry_exclude_override_composes_as_a_list(self) -> None:
+        from hydra import compose, initialize_config_dir
+
+        from srl.config import register_configs
+
+        register_configs()
+        config_dir = str(Path(srl.config.__file__).parent / "defaults")
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            default = compose(config_name="simulate")
+            excluding = compose(
+                config_name="simulate", overrides=["telemetry.exclude=[instance,rollout_step]"]
+            )
+        assert list(default.telemetry.exclude) == []
+        assert list(excluding.telemetry.exclude) == ["instance", "rollout_step"]
+
     def test_build_policy_reads_its_own_name(self) -> None:
         policy = build_policy(OmegaConf.create({"name": "areal", "max_head_offpolicyness": 0}))
         assert policy.name == "areal"

@@ -10,7 +10,8 @@
 # NOTE(claude): SCG is a rate, so runs are comparable only when they consumed the
 # same work. The plotter refuses runs whose consumed trajectory counts differ.
 #
-# The per-step streams are deleted once a run ends, since the plotter reads only `request.jsonl`.
+# `telemetry.exclude` suppresses the large per-step streams at the source, since a
+# run must fit on disk while it executes.
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -89,7 +90,8 @@ for pol in ${POLICIES}; do
 rollout.max_concurrency=1024 \
 rollout.router.max_concurrent_seqs_per_instance=${cap} \
 rollout.router.max_waiting_after_preempt=1024 \
-rollout.router.reject_preempted_on_waiting=true"
+rollout.router.reject_preempted_on_waiting=true \
+telemetry.exclude=[instance,rollout_step]"
             bash "${ROOT_DIR}/examples/simulate/psrl_aligned.sh" > "${run_dir%/*}/cap${cap}.log" 2>&1
             # Only `request.jsonl` is read. The per-step streams are large.
             rm -rf "${run_dir}/logs/instance" "${run_dir}/logs/rollout_step.jsonl"

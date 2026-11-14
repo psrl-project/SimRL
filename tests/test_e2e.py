@@ -919,7 +919,7 @@ class TestGrouping:
             SimConfig(batch_size=2, group_size=4, agentic_workload=agentic)
 
 
-def _simulate_cli(output_dir, level):
+def _simulate_cli(output_dir, level="standard", extra_overrides=None):
     """Run the simulator CLI end to end on the default config at a telemetry level."""
     from pathlib import Path
 
@@ -931,11 +931,10 @@ def _simulate_cli(output_dir, level):
 
     register_configs()
     config_dir = str(Path(srl.config.__file__).parent / "defaults")
+    overrides = [f"output_dir={output_dir}", "job.n_versions=2", f"telemetry.level={level}"]
+    overrides.extend(extra_overrides or [])
     with initialize_config_dir(config_dir=config_dir, version_base=None):
-        cfg = compose(
-            config_name="simulate",
-            overrides=[f"output_dir={output_dir}", "job.n_versions=2", f"telemetry.level={level}"],
-        )
+        cfg = compose(config_name="simulate", overrides=overrides)
     run_simulate(cfg)
 
 
@@ -956,3 +955,13 @@ class TestRunManifest:
         _simulate_cli(tmp_path, "off")
         assert not (tmp_path / "manifest.json").exists()
         assert not (tmp_path / "logs").exists()
+
+    def test_an_excluded_stream_is_absent_from_logs_and_the_manifest(self, tmp_path):
+        from srl.telemetry.manifest import read_manifest
+
+        output_dir = tmp_path / "run"
+        _simulate_cli(output_dir, extra_overrides=["telemetry.exclude=[instance]"])
+        assert not (output_dir / "logs" / "instance").exists()
+        manifest = read_manifest(output_dir)
+        assert not any(stream.startswith("instance") for stream in manifest["streams"])
+        assert any(stream == "request" for stream in manifest["streams"])

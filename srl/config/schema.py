@@ -502,6 +502,12 @@ class RolloutConfig:
 @dataclass
 class TelemetryConfig:
     level: str = "standard"
+    exclude: list[str] = field(default_factory=list)
+    """Stream-name prefixes to drop at the source regardless of level, e.g. `instance` or `rollout_step`.
+
+    A sweep that wants `request`/`train` but not the per-step streams sets this instead of lowering the
+    level, so the manifest's gated values stay available and the engine still takes its batched path.
+    """
 
 
 @dataclass
