@@ -12,7 +12,6 @@ from test_telemetry_logging_neutral import _sim
 
 from srl.simulator.measure import concurrency
 
-
 ROOT = Path(__file__).resolve().parents[1]
 N_INSTANCES = 1
 # Tight enough that requests are preempted, and the run ends with work still in flight.
