@@ -30,13 +30,13 @@ def build_brief(store, manifest: dict | None = None, thresholds: dict | None = N
 
     Returns:
         dict: `schema`, `thresholds`, `windows` (one per training step, each `{"version", "t0", "t1",
-            "duration_s", "wait_s", "active_s", "sections": {name: section.read() result}}`),
-            `fleet`, `run`.
+            "duration_s", "wait_s", "active_s", "sections": {name: section.read() result},
+            "skipped": {name: reason}}`), `fleet`, `run`.
     """
     merged_thresholds = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     windows = []
     for window in training_windows(store):
-        present, _skipped = run_brief_sections(store, window, merged_thresholds, _SECTION_NAMES)
+        present, skipped = run_brief_sections(store, window, merged_thresholds, _SECTION_NAMES)
         windows.append(
             {
                 "version": window.version,
@@ -46,6 +46,7 @@ def build_brief(store, manifest: dict | None = None, thresholds: dict | None = N
                 "wait_s": window.wait_s,
                 "active_s": window.active_s,
                 "sections": present,
+                "skipped": skipped,
             }
         )
     span_s = manifest["span_s"] if manifest else (windows[-1]["t1"] if windows else 0.0)

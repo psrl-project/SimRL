@@ -27,7 +27,10 @@ def _brief(args: argparse.Namespace) -> None:
     brief = build_brief(store, manifest=manifest)
     write_brief(bundle_dir, brief)
     present = sorted({name for window in brief["windows"] for name in window["sections"]})
+    skipped = sorted({name for window in brief["windows"] for name in window["skipped"]})
     print(f"{len(brief['windows'])} windows, sections present: {', '.join(present) or 'none'}")
+    if skipped:
+        print(f"  sections skipped (no stream): {', '.join(skipped)}")
 
 
 def _read_or_build(bundle_dir: Path) -> dict:

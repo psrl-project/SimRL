@@ -21,6 +21,8 @@ def test_the_brief_has_one_entry_per_window_and_every_present_section(tmp_path):
         # `run_mixed` is a non-agentic `PSRLPolicy` run, so rollout/router/training/buffer are
         # always present. No trajectory registers with the agent proxy, so "agent" never is.
         assert set(window["sections"]) == {"rollout", "router", "training", "buffer"}
+        # "agent" is skipped for the same reason it's never present: the run writes no such stream.
+        assert set(window["skipped"]) == {"agent"} and "agent" in window["skipped"]["agent"]
     assert "fleet" in brief and set(brief["fleet"]["imbalance"]) == {"0"}
     assert "run" in brief and brief["run"]["source"] is None
     assert brief["run"]["n_instances"] == 1
