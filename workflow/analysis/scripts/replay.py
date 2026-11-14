@@ -14,17 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-GATED_KEYS = (
-    "span",
-    "consumed_tokens",
-    "consumed_groups",
-    "tokens_per_group",
-    "mean_concurrency",
-    "peak_concurrency",
-    "preemptions",
-    "versions_done",
-    "dropped",
-)
+from srl.simulator.measure import GATED_KEYS
 
 
 def _load(name: str, path: Path):

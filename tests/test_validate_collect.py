@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from test_telemetry_logging_neutral import _sim
 
+from srl.simulator.measure import concurrency
 from srl.telemetry import JsonlStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +50,7 @@ def test_measure_reports_what_the_run_consumed(finished):
 
 def test_concurrency_is_positive_and_peak_covers_the_mean(finished):
     sim, _ = finished
-    mean, peak = collect.concurrency(sim, N_INSTANCES)
+    mean, peak = concurrency(sim, N_INSTANCES)
     assert mean > 0, f"No request was ever concurrent: {mean!r}."
     assert peak >= mean, f"The fleet peak {peak!r} is below the mean {mean!r}."
 
