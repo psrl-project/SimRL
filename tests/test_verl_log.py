@@ -4,9 +4,12 @@ simulator-shaped telemetry streams and a workload trace."""
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
+import srl.cli.verl_plot as verl_plot
+from srl.telemetry.manifest import read_manifest
 from srl.telemetry.store import JsonlStore
 from srl.telemetry.verl_log import convert_verl_logs, extract_workload_trace
 from srl.workload.trace import read_group_trace
@@ -216,3 +219,14 @@ class TestWorkloadTraceExtraction:
         )
         with pytest.raises(ValueError, match="No request trace files"):
             extract_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=4)
+
+
+class TestVerlPlotCLIWritesAManifest:
+    def test_the_bundle_manifest_names_the_source_and_the_raw_log_dir(self, tmp_path, monkeypatch):
+        log_dir = _build_log_dir(tmp_path)
+        output_dir = tmp_path / "bundle"
+        monkeypatch.setattr(sys, "argv", ["srl-verl-plot", str(log_dir), "--output-dir", str(output_dir)])
+        verl_plot.main()
+        manifest = read_manifest(output_dir)
+        assert manifest["source"] == "verl"
+        assert manifest["origin"] == str(log_dir)

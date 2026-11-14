@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import srl.cli.psrl_plot as psrl_plot
+from srl.telemetry.manifest import read_manifest
 from srl.telemetry.psrl_log import PsrlLogLayout, convert_psrl_logs, extract_agentic_workload_trace
 from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
@@ -551,3 +554,38 @@ class TestConvertWritesAgenticTurns:
         summary, store = _convert(tmp_path, log_dir)
         assert summary.n_agentic_turn_events == 0
         assert list(store.iter("request")) == []
+
+    def test_agent_rows_count_the_trajectories_in_a_tool_call(self, tmp_path):
+        log_dir = _build_log_dir(tmp_path)
+
+        def at(seconds):
+            return (_ORIGIN + timedelta(seconds=seconds)).strftime("%Y-%m-%d %H:%M:%S")
+
+        lines = [
+            _route(at(0), rid=1, pid=100, prompt_tokens=50),
+            _route(at(0), rid=2, pid=100, prompt_tokens=50),
+            _pop(at(5), rid=1, pid=100, prompt_tokens=50, response_tokens=10),
+            _pop(at(8), rid=2, pid=100, prompt_tokens=50, response_tokens=10),
+            _route(at(12), rid=2, pid=100, prompt_tokens=65),
+            _pop(at(14), rid=2, pid=100, prompt_tokens=65, response_tokens=8),
+            _route(at(15), rid=1, pid=100, prompt_tokens=65),
+            _pop(at(20), rid=1, pid=100, prompt_tokens=65, response_tokens=8),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+        _, store = _convert(tmp_path, log_dir, include_agentic_turns=True)
+        rows = sorted(store.iter("agent"), key=lambda r: r["t"])
+        in_tool = sum(a["n_in_tool"] * (b["t"] - a["t"]) for a, b in zip(rows, rows[1:]))
+        assert in_tool == pytest.approx(10.0 + 4.0)
+        assert rows[-1]["returns"] == 2 and rows[-1]["n_in_tool"] == 0
+        assert all(r["n_held"] is None and r["hangs"] is None for r in rows)
+
+
+class TestPsrlPlotCLIWritesAManifest:
+    def test_the_bundle_manifest_names_the_source_and_the_raw_log_dir(self, tmp_path, monkeypatch):
+        log_dir = _build_log_dir(tmp_path)
+        output_dir = tmp_path / "bundle"
+        monkeypatch.setattr(sys, "argv", ["srl-psrl-plot", str(log_dir), "--output-dir", str(output_dir)])
+        psrl_plot.main()
+        manifest = read_manifest(output_dir)
+        assert manifest["source"] == "psrl"
+        assert manifest["origin"] == str(log_dir)

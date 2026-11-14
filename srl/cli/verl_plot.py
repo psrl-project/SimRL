@@ -14,6 +14,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from .._logging import setup_logging
+from ..telemetry.manifest import write_manifest
 from ..telemetry.store import JsonlStore
 from ..telemetry.verl_log import VerlLogLayout, convert_verl_logs
 from ..visualizer.plots import SimPlotter
@@ -29,12 +30,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output-dir", required=True, help="Directory to write the converted logs and the plot into."
     )
     parser.add_argument("--time-label", default="Wall-clock Time (s)", help="X-axis label for the rendered figure.")
-    parser.add_argument(
-        "--logs-subdir", default="logs", help="Name of the logs subdirectory to write under output_dir."
-    )
-    parser.add_argument(
-        "--plots-subdir", default="plots", help="Name of the plots subdirectory to write under output_dir."
-    )
 
     layout_group = parser.add_argument_group("log layout overrides")
     for spec in fields(VerlLogLayout):
@@ -51,15 +46,15 @@ def main() -> None:
     layout = VerlLogLayout(**{spec.name: getattr(args, spec.name) for spec in fields(VerlLogLayout)})
 
     output_dir = Path(args.output_dir)
-    store = JsonlStore(output_dir / args.logs_subdir, overwrite=True)
+    store = JsonlStore(output_dir / "logs", overwrite=True)
     try:
         summary = convert_verl_logs(args.log_dir, store, layout=layout)
     finally:
         store.close()
 
     plotter = SimPlotter(
-        JsonlStore(output_dir / args.logs_subdir),
-        output_dir / args.plots_subdir,
+        JsonlStore(output_dir / "logs"),
+        output_dir / "plots",
         time_label=args.time_label,
     )
     path = plotter.plot_instance_load()
@@ -69,8 +64,20 @@ def main() -> None:
     print(f"  occupancy samples : {summary.n_instance_rows}")
     print(f"  completed requests: {summary.n_request_rows}")
     print(f"  time span         : {summary.duration_s:.1f} s")
-    print(f"Logs written to: {output_dir / args.logs_subdir}")
+    print(f"Logs written to: {output_dir / 'logs'}")
     print(f"Plot written to: {path}")
+
+    manifest_path = write_manifest(
+        output_dir,
+        source="verl",
+        level=None,
+        config=None,
+        n_instances=len(summary.instance_ids),
+        span_s=summary.duration_s,
+        gated=None,
+        origin=str(args.log_dir),
+    )
+    print(f"Manifest written to: {manifest_path}")
 
 
 if __name__ == "__main__":

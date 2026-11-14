@@ -267,7 +267,7 @@ def _select_instances(
 
 def _write_agentic_turns(store: JsonlStore, route_trace: Path, origin: float) -> int:
     """
-    Write one `park`/`resume` request event per tool-call wait.
+    Write one `park`/`resume` request event per tool-call wait, plus the `agent` stream.
 
     On the real side a trajectory's tool wait is the gap between a turn's `pop`
     and the next turn's `route`, so that pair of events is the exact analogue of
@@ -275,18 +275,25 @@ def _write_agentic_turns(store: JsonlStore, route_trace: Path, origin: float) ->
     reads (`t`, `event`, `rid`, `group_id`, `prompt_len`) rather than the full
     request schema, which describes a single engine-level request.
 
+    Every park/resume boundary is also a change to how many trajectories are in
+    a tool call, which is folded into one `agent` row per boundary. The real
+    side cannot tell a tool wait from a scheduler hold or a session, so
+    `n_held`, `n_sessions`, `continues` and `hangs` are written as None rather
+    than a guessed 0.
+
     Args:
         store: Destination store.
         route_trace: The run's `route_trace.log`.
         origin: Epoch seconds the other streams are rebased against.
 
     Returns:
-        int: Number of rows written.
+        int: Number of `request` rows written.
     """
     if not route_trace.is_file():
         raise ValueError(f"No route trace at {route_trace!s}, so agentic turns cannot be read.")
     events_by_rid, prompt_id_by_rid = _parse_route_events(route_trace)
     written = 0
+    changes: list[tuple[float, int]] = []
     for rid, events in events_by_rid.items():
         ordered = sorted(events, key=lambda event: (event[0], event[1] == "pop"))
         if len(ordered) < 2:
@@ -296,9 +303,11 @@ def _write_agentic_turns(store: JsonlStore, route_trace: Path, origin: float) ->
         for index, (t, kind, _, _) in enumerate(ordered):
             if kind != "pop" or index + 1 >= len(ordered):
                 continue
+            park_t = t - origin
+            resume_t = ordered[index + 1][0] - origin
             store.write(
                 "request",
-                t=t - origin,
+                t=park_t,
                 event="park",
                 rid=rid,
                 group_id=group_id,
@@ -306,13 +315,30 @@ def _write_agentic_turns(store: JsonlStore, route_trace: Path, origin: float) ->
             )
             store.write(
                 "request",
-                t=ordered[index + 1][0] - origin,
+                t=resume_t,
                 event="resume",
                 rid=rid,
                 group_id=group_id,
                 prompt_len=prompt_len,
             )
             written += 2
+            changes.append((park_t, 1))
+            changes.append((resume_t, -1))
+
+    returns = in_tool = 0
+    for t, delta in sorted(changes):
+        in_tool += delta
+        returns += delta < 0
+        store.write(
+            "agent",
+            t=t,
+            n_in_tool=in_tool,
+            n_held=None,
+            n_sessions=None,
+            returns=returns,
+            continues=None,
+            hangs=None,
+        )
     return written
 
 

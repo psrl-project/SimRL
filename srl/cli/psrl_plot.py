@@ -23,6 +23,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from .._logging import setup_logging
+from ..telemetry.manifest import write_manifest
 from ..telemetry.psrl_log import PsrlLogLayout, convert_psrl_logs
 from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
@@ -67,12 +68,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="X-axis label for the rendered figure.",
     )
     parser.add_argument(
-        "--logs-subdir", default="logs", help="Name of the logs subdirectory to write under output_dir."
-    )
-    parser.add_argument(
-        "--plots-subdir", default="plots", help="Name of the plots subdirectory to write under output_dir."
-    )
-    parser.add_argument(
         "--only",
         choices=("instance_load", "agentic_timeline"),
         default="instance_load",
@@ -108,7 +103,7 @@ def main() -> None:
     layout = PsrlLogLayout(**{spec.name: getattr(args, spec.name) for spec in fields(PsrlLogLayout)})
 
     output_dir = Path(args.output_dir)
-    store = JsonlStore(output_dir / args.logs_subdir, overwrite=True)
+    store = JsonlStore(output_dir / "logs", overwrite=True)
     try:
         summary = convert_psrl_logs(
             args.log_dir,
@@ -122,8 +117,8 @@ def main() -> None:
         store.close()
 
     plotter = SimPlotter(
-        JsonlStore(output_dir / args.logs_subdir),
-        output_dir / args.plots_subdir,
+        JsonlStore(output_dir / "logs"),
+        output_dir / "plots",
         time_label=args.time_label,
     )
     path = (
@@ -146,8 +141,20 @@ def main() -> None:
         f"  mean per step     : recompute {summary.mean_recompute_s:.2f} s, "
         f"train {summary.mean_train_s:.2f} s, sync {summary.mean_sync_s:.2f} s"
     )
-    print(f"Logs written to: {output_dir / args.logs_subdir}")
+    print(f"Logs written to: {output_dir / 'logs'}")
     print(f"Plot written to: {path}")
+
+    manifest_path = write_manifest(
+        output_dir,
+        source="psrl",
+        level=None,
+        config=None,
+        n_instances=len(summary.instance_ids),
+        span_s=summary.duration_s,
+        gated=None,
+        origin=str(args.log_dir),
+    )
+    print(f"Manifest written to: {manifest_path}")
 
 
 if __name__ == "__main__":
