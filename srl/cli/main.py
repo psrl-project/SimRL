@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 import hydra
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from .._logging import setup_logging, srl_logger
 from ..component.recompute.cost import (
@@ -46,6 +46,8 @@ from ..policy.registry import POLICY_REGISTRY
 from ..profiler.hf import load_hf_model_descriptor
 from ..profiler.schema import Parallelism, mib_to_bytes
 from ..simulator import SimConfig, Simulator
+from ..simulator.measure import gated_values
+from ..telemetry.manifest import write_manifest
 from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
 from ..workload.agentic import AgenticWorkload, read_agentic_trace
@@ -1073,6 +1075,16 @@ def run_simulate(cfg: DictConfig) -> None:
         for p in paths:
             print(f"    {p.name}")
         store.close()
+        write_manifest(
+            output_dir,
+            source="sim",
+            level=level,
+            config=OmegaConf.to_container(cfg, resolve=True),
+            n_instances=len(sim.instances),
+            span_s=result.sim_time,
+            gated=gated_values(sim, result, len(sim.instances)),
+        )
+        print(f"  Manifest: {output_dir / 'manifest.json'}")
     else:
         srl_logger.info("telemetry.level=off: skipped writing logs, manifest and plots.")
 

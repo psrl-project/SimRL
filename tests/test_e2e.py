@@ -1,5 +1,7 @@
 """End-to-end simulation tests."""
 
+import re
+
 import pytest
 
 from srl.component.rollout.engine import Request
@@ -915,3 +917,42 @@ class TestGrouping:
         )
         with pytest.raises(ValueError, match="does not match the workload"):
             SimConfig(batch_size=2, group_size=4, agentic_workload=agentic)
+
+
+def _simulate_cli(output_dir, level):
+    """Run the simulator CLI end to end on the default config at a telemetry level."""
+    from pathlib import Path
+
+    from hydra import compose, initialize_config_dir
+
+    import srl.config
+    from srl.cli.main import run_simulate
+    from srl.config import register_configs
+
+    register_configs()
+    config_dir = str(Path(srl.config.__file__).parent / "defaults")
+    with initialize_config_dir(config_dir=config_dir, version_base=None):
+        cfg = compose(
+            config_name="simulate",
+            overrides=[f"output_dir={output_dir}", "job.n_versions=2", f"telemetry.level={level}"],
+        )
+    run_simulate(cfg)
+
+
+class TestRunManifest:
+    def test_a_run_records_its_span_and_the_lines_it_wrote(self, tmp_path, capsys):
+        from srl.telemetry.manifest import read_manifest
+
+        _simulate_cli(tmp_path, "standard")
+        manifest = read_manifest(tmp_path)
+        printed = re.search(r"Simulation complete: \d+ versions in ([\d.]+)s", capsys.readouterr().out)
+        assert printed is not None, "The run printed no span."
+        assert manifest["gated"]["span"] == pytest.approx(float(printed.group(1)), abs=0.005)
+        assert manifest["telemetry_level"] == "standard" and manifest["source"] == "sim"
+        train_lines = (tmp_path / "logs" / "train.jsonl").read_text().splitlines()
+        assert manifest["streams"]["train"] == len(train_lines)
+
+    def test_an_off_run_leaves_no_bundle(self, tmp_path):
+        _simulate_cli(tmp_path, "off")
+        assert not (tmp_path / "manifest.json").exists()
+        assert not (tmp_path / "logs").exists()
