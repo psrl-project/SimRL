@@ -302,12 +302,12 @@ them.
 |---|---|---|
 | `--output-dir` | required | Where the converted logs, manifest and plot go |
 | `--time-label` | `Wall-clock Time (s)` | X-axis label |
-
-`--output-dir` always holds `logs/` and `plots/` directly; there is no option to rename either
-subdirectory.
 | `--request-trace-glob` | `request_trace_pid*.jsonl` | Per-process completion trace. One file per writer process (named by its own pid), so every match is read and merged |
 | `--stats-glob` | `stats_r*.jsonl` | Per-replica engine occupancy. `{r}` in the filename is the replica rank |
 | `--train-metrics-filename` | `train_metrics.jsonl` | One JSON object per training step. Optional: an older telemetry directory predating this file still converts, just without a `train` stream |
+
+`--output-dir` always holds `logs/` and `plots/` directly; there is no option to rename either
+subdirectory.
 
 ---
 
