@@ -75,7 +75,7 @@ The trajectory says whether the end is a handoff (`has_next_turn`), starts the c
 (`begin_tool_call`), and the proxy takes it over (`accept`). The response skips the completion
 bookkeeping, so it stays in flight. Its group is not whole and cannot join a batch until its last
 turn finishes, and it keeps its slot under `rollout.max_active_trajectories`
-({doc}`/pipeline/simulation/routing`). Under `log_agent_turns` a park and its resume each write a
+({doc}`/pipeline/simulation/routing`). At `telemetry.level=full` a park and its resume each write a
 request event, which {doc}`/pipeline/simulation/outputs` draws as the agentic timeline.
 
 ## What a pause does to the KV cache
