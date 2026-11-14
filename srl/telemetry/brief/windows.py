@@ -1,9 +1,9 @@
 """Training-step windows: the interval between one weight publish and the next.
 
 Publish, not train start, is the boundary: under async RL rollout and training overlap, publish
-is the instant rollout sees the new version. `end` is the publish instant on every producer (the
-simulator's own `write_train` always has `t == end == self.t`; the psrl and verl converters write no
-`t` at all, only `start`/`end`), so windows are cut from `end` alone.
+is the instant rollout sees the new version. `end` is the publish instant on every producer. The
+simulator's own `write_train` always has `t == end == self.t`, and the psrl and verl converters
+write no `t` at all, only `start`/`end`, so windows are cut from `end` alone.
 """
 
 from __future__ import annotations
