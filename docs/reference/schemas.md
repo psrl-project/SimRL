@@ -276,7 +276,8 @@ tables. Each is a JSON list of the result dataclasses in `srl/cost/kernel/holdou
 
 `SimTelemetry` in `srl/telemetry/writer.py` owns these schemas, and `JsonlStore` maps each stream
 name to `<run>/logs/<name>.jsonl`. A name containing `/` becomes a subdirectory. The store holds
-no history in memory, flushes every record, and skips any stream named by `log_exclude`. Only
+no history in memory, flushes every record, and skips any stream named by `telemetry.exclude`
+or outside the current `telemetry.level`. Only
 committed engine state is written, never an event that a speculative step may still undo. Plots and
 `srl-compare` read these files and nothing else. {doc}`/pipeline/simulation/outputs` describes how to read
 them.
@@ -284,10 +285,11 @@ them.
 | Stream | One row per | Main fields |
 |---|---|---|
 | `instance/<id>` | Change in an instance's occupancy | `t`, `instance_id`, `tp`, `num_running_reqs`, `num_waiting_reqs`, `kv_cache_usage` |
-| `instance_detail/<id>` | Change in an instance's occupancy or any resident's progress. Written only with `log_instance_detail=true` | `t`, `instance_id`, `running_len`, `waiting_len`, each a map from request id to `generated`, `target_len`, `ctx`, `prefilled` and `num_aborts` |
+| `instance_detail/<id>` | Change in an instance's occupancy or any resident's progress. Written only at `telemetry.level=full` | `t`, `instance_id`, `running_len`, `waiting_len`, each a map from request id to `generated`, `target_len`, `ctx`, `prefilled` and `num_aborts` |
 | `rollout_step` | Engine step record | `t`, `instance_id`, `phase`, `steps`, `n_prefill`, `n_prefill_hit`, `n_prefill_computed`, `n_decode`, `n_tokens`, `dt`, `saturated`, `saturated_steps` |
 | `gateway` | Change in the router queue | `t`, `queue_len`, `pending_request_num`, `running_request_num`, `queue_by_version`, `n_routed`, `n_reroutes`, `n_cross_instance_reroutes` |
 | `buffer` | Change in the staleness inventory | `t`, `train_version`, `rollout_version`, `buffers`, a list of `buffer_id`, `ready_num_entries`, `n_occupied`, `n_reserved` and `reserved_group_ids`. Written only by policies that keep an inventory |
+| `agent` | Change in the agent proxy's state | `t`, `n_in_tool`, `n_held`, `n_sessions`, `returns`, `continues`, `hangs`. Written for a run that has an agent proxy at all; on a converted psrl run `n_held`, `n_sessions`, `continues` and `hangs` are always `null` |
 | `request` | Lifecycle event of a request | `t`, `event`, request identity and group fields, `admit_time`, `dispatch_time`, `complete_time`, `consume_version`, `prompt_len`, `target_len`, `generated`, `ctx`, `v_traj`, `v_min`, `v_max`, `staleness_true`, `staleness_reported`, `num_preemptions`, `num_aborts`, `num_reroutes`, `reprefill_tokens`, `prefix_hit_tokens`, `drop_reason`, `retry` |
 | `train` | Training step | `t`, `start`, `end`, `dt`, `version`, `n_groups`, `group_size`, `n_reqs`, `total_tokens`, `train_time`, `peak_memory_bytes`, the four training parallelism degrees, `micro_batch_size`, `schedule`, `activation_recompute`, `sync_time`, `recompute_time`, `n_inflight`, `n_ready`, `n_pending`, `n_dropped_step`, and `extrapolation_notes` when a gate was relaxed |
 

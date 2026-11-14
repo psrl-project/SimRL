@@ -6,7 +6,7 @@
 |---|---|
 | `SimResult` | `sim_time`, `consumed`, `dropped`, `versions_done`, `livelocked`, `train_timestamps`, `throughput`, `scg_curve()` |
 | `sim.inv.consumed` | every request that was trained on, each with `generated`, `admit_time`, `complete_time`, `instance_id`, `group_id`, `staleness_true()` |
-| `logs/*.jsonl` | per-event telemetry, written when `log_telemetry` is on |
+| `logs/*.jsonl` | per-event telemetry, written when `telemetry_level` is not `"off"` |
 | `run.log` | the printed summary, including the throughput and staleness lines |
 
 `SimResult` is defined in `srl/simulator/config.py`.

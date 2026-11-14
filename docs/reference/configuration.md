@@ -13,7 +13,7 @@ srl policy=verl rollout_cost=roofline training_cost=fixed workload=bimodal job.b
 How the pieces fit:
 
 - The composed config is in Hydra struct mode, so an unknown key is an error. A key that exists
-  in no YAML or schema is appended with a leading plus sign, as `+log_exclude` is.
+  in no YAML or schema is appended with a leading plus sign, as `+rollout_cost.dtype` is.
 - `srl/config/schema.py` holds the typed dataclasses that mirror these blocks, and
   `register_configs()` stores them in Hydra's ConfigStore. Only the `policy` group is validated
   against a dataclass of the same name, and that is also where policy keys that have no YAML line
@@ -90,13 +90,17 @@ Notes that the comments do not carry:
   training model has no artifact. The `hidden_size`, `vocab_size` and `parameter_count` keys at the
   end of the YAML block are not read by any code. The geometry has no configured source by design.
 
-`log_telemetry`, `log_instance_detail` and `log_exclude`
-: With `log_telemetry=false` nothing is written under `logs/` and no plots are drawn.
-  `log_instance_detail=true` adds the per-resident `running_len`/`waiting_len` maps to
-  `instance_detail/{id}`; it is off by default because the per-resident maps are used
-  for phase reconstruction and read by diagnostic tools. `log_exclude` takes a
-  comma-separated string of stream names or prefixes to skip, for example
-  `+log_exclude='instance,rollout_step'`.
+`telemetry.level` and `telemetry.exclude`
+: `telemetry.level` is `off`, `standard` (the default) or `full`. `off` writes nothing under
+  `logs/`, no `manifest.json` and no plots. `standard` writes `instance/*`, `rollout_step`,
+  `train`, the `request` stream's lifecycle rows, `gateway`, `buffer`, `reshape` and `agent`.
+  `full` adds `instance_detail/*`, the `request` stream's `park`/`hold`/`resume` rows and
+  `route_decision`. `telemetry.exclude` is a separate, independent list of stream-name
+  prefixes dropped at the source regardless of level, for example
+  `telemetry.exclude=[instance,rollout_step]`; a sweep that wants `request` and `train` but
+  not the per-step streams sets this instead of lowering the level, since lowering the level
+  also drops the manifest's gated values. See {doc}`/pipeline/simulation/outputs` for the run
+  bundle this produces and {doc}`/reference/schemas` for every stream's fields.
 
 ---
 

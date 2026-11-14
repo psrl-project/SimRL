@@ -18,8 +18,8 @@ parked time is `tool_wait`, or `tool_wait` then `hang` when a session scheduler 
 session after its tool returned, which its `hold` row marks. The
 `train` stream supplies those windows, the last `dt - train_time - sync_time - recompute_time`
 seconds before each record's `end`. It raises `ValueError` when no `instance_detail/*` stream
-exists on disk, so a run started without `log_instance_detail=true` raises, and so does one that
-named `instance_detail` in `log_exclude`. The `Check` list it returns beside the timelines tests
+exists on disk, so a run started without `telemetry.level=full` raises, and so does one that
+named `instance_detail` in `telemetry.exclude`. The `Check` list it returns beside the timelines tests
 the reconstruction against those `request` totals instead of trusting its own arithmetic.
 
 **`steps(store, timelines)`** attributes each training step's idle time to the request that

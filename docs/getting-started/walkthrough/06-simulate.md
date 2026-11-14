@@ -292,11 +292,11 @@ srl --multirun \
     rollout_cost=roofline \
     rollout_cost.artifact_path=outputs/cost/qwen3_8b/rollout_roofline.json \
     workload=bimodal job.n_versions=10 job.batch_size=16 \
-    log_telemetry=false
+    telemetry.level=off
 ```
 
-Nine jobs, each in its own `multirun/<date>/<time>/<n>/` directory. `log_telemetry=false` skips
-the JSONL and plots, so a sweep that only reads the printed summary leaves no files behind.
+Nine jobs, each in its own `multirun/<date>/<time>/<n>/` directory. `telemetry.level=off` skips
+the JSONL, the manifest and the plots, so a sweep that only reads the printed summary leaves no files behind.
 Drop it and set `'output_dir=${hydra:runtime.output_dir}'` to keep each job's telemetry
 separate. Every job costs seconds instead of GPU hours, and every one either produces a number
 backed by measurement or refuses to.

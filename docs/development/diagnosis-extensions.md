@@ -103,7 +103,7 @@ stops a probe from writing through it. The check is behavioral: a replay with th
 reproduce the original sweep row on every field `workflow/analysis/scripts/replay.py` gates.
 
 `attach_probes` refuses a run that keeps no real store, because every record would be dropped
-without a sign. That covers `store=None`, `log_telemetry=False`, and a store that
+without a sign. That covers `store=None`, `telemetry_level="off"`, and a store that
 excludes the probe's stream. `replay.run` also errors when an attached probe wrote no record, unless
 `allow_silent_probes=True`.
 

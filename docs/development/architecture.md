@@ -284,7 +284,7 @@ cfg = SimConfig(
     n_versions=5,
     n_instances=2,
     workload=GroupedWorkload.from_lengths([512], lengths),
-    log_telemetry=False,
+    telemetry_level="off",
 )
 sim = Simulator(
     rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_d=1e-7),

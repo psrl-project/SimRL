@@ -79,7 +79,7 @@ Every run writes into its `OUTPUT_DIR`:
 | Path | Contents |
 |---|---|
 | `run.log` | stdout and structured log lines |
-| `logs/*.jsonl` | telemetry, one stream per event type, written only when `log_telemetry` is on |
+| `logs/*.jsonl` | telemetry, one stream per event type, written only when `telemetry.level` is not `off` |
 | `plots/` | plots produced by `SimPlotter` from the telemetry store |
 
 The in-process path returns the `SimResult` directly. Its fields are in

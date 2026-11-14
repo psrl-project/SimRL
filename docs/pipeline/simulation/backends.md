@@ -173,8 +173,9 @@ alignment target, so alignment never has to tolerate one that did.
 simulator lets the engine commit consecutive `ITERATION_DONE` events itself
 (`advance_iterations`), stopping at the first event that is not `ITERATION_DONE`, or does not
 sort before `queue_top(queue)`: whatever is nearest-pending in the shared queue right now, of any
-kind (another instance, training, or the agent proxy). `+log_exclude='instance'` is enough while
-`log_instance_detail` keeps its default of false. With it on, exclude `instance_detail` too. The
+kind (another instance, training, or the agent proxy). `telemetry.exclude=[instance]` is enough while
+`telemetry.level` stays at its default of `standard`. With `telemetry.level=full`, also exclude
+`instance_detail`. The
 order of steps is the same. Every committed state and written row is reproduced except the
 per-event occupancy samples, which is why it is only enabled when neither stream is written.
 

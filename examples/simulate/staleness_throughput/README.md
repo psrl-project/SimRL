@@ -92,7 +92,7 @@ the training batch, so it has no L3 counterpart here.
 - The engine `.so` md5 must be unchanged across the sweep. Another session
   rebuilding it in place kills running simulations with a native signal that
   reads like an engine bug.
-- `log_exclude=instance,rollout_step` on every run, and the instance stream
+- `telemetry.exclude=[instance,rollout_step]` on every run, and the instance stream
   deleted after. The shared filesystem quota is chronically full and a sweep that
   fills it produces truncated traces that look like failures.
 - At cap 38912 the training cost is extrapolated on `tokens`, `activation_bytes`,

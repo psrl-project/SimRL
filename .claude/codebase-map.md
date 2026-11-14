@@ -255,8 +255,10 @@ srl/
 │       ├── planner.py          # ReshapeState, ReshapePlanner, ResidentThresholdPlanner
 │       └── fleet.py             # SlotFleet: owns every slot's instance, reshapes the awake subset
 ├── telemetry/
+│   ├── levels.py            # (new) LEVELS = off/standard/full: which streams each telemetry.level writes
+│   ├── manifest.py          # (new) write_manifest/read_manifest: <dir>/manifest.json for a run bundle
 │   ├── store.py             # JsonlStore
-│   ├── writer.py            # SimTelemetry (instance/*, opt-in instance_detail/*, rollout_step, gateway, request, train)
+│   ├── writer.py            # SimTelemetry (instance/*, opt-in instance_detail/*, rollout_step, gateway, request, train, agent), gated by telemetry.level and telemetry.exclude
 │   ├── psrl_log.py          # convert_psrl_logs, extract_workload_trace
 │   └── verl_log.py          # (new) convert_verl_logs: a real verl separate_async run's telemetry -> JsonlStore
 ├── visualizer/
@@ -470,7 +472,7 @@ Post-hoc diagnosis of a finished run: reads only the JSONL telemetry streams the
 wrote, so a diagnosis never re-simulates and never changes what it measures.
 - `request_phases` (`timeline.py`): reconstructs each `RequestTimeline`'s phases (`router_queue`,
   `engine_wait`, `prefill`, `reprefill`, `decode`, `weight_load`, ...) from the opt-in
-  `instance_detail/N` stream (`log_instance_detail=true`), cross-checked against the `request`
+  `instance_detail/N` stream (`telemetry.level=full`), cross-checked against the `request`
   stream it does not use to build phases.
 - `steps` / `decompose` (`critical_path.py`): attribute each training step's wait to the request
   that bound it, the last member of that step's batch to finish.

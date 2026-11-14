@@ -37,7 +37,10 @@ srl policy=verl rollout_cost=roofline training_cost=fixed workload=bimodal \
 srl --cfg job policy=roll training_cost=fsdp
 
 # A key that is not in the composed config needs a leading plus sign.
-srl +log_exclude='instance,rollout_step'
+srl +rollout_cost.dtype=bfloat16
+
+# Drop telemetry streams at the source regardless of level.
+srl 'telemetry.exclude=[instance,rollout_step]'
 ```
 
 Hydra runs in struct mode, so a misspelt key such as `job.n_version=3` fails at composition
@@ -52,15 +55,16 @@ change directory):
 | Path | Content |
 |---|---|
 | `run.log` | The `srl` logger's output at `log_level` |
-| `logs/` | Telemetry JSONL streams, only when `log_telemetry=true`. Re-running into the same `output_dir` replaces the directory. See {doc}`/reference/schemas` |
+| `manifest.json` | What produced the run and which streams it holds, written at any `telemetry.level` except `off`. See {doc}`/pipeline/simulation/outputs` |
+| `logs/` | Telemetry JSONL streams, written at any `telemetry.level` except `off`. Re-running into the same `output_dir` replaces the directory. See {doc}`/reference/schemas` |
 | `plots/` | The plots rendered from `logs/` |
 
 The process prints a summary to stdout: versions done, requests consumed and dropped, throughput,
 the staleness distribution, the SCG(S) curve (tokens per second from trajectories whose
 staleness is at most S), a staleness report, and wasted tokens by reason. It prints a warning when
-the run livelocked. `log_exclude` is a comma-separated list of stream names or prefixes that the
-store skips, which is how a sweep avoids writing the large per-step streams. It is not a schema
-key, so it takes the `+` form shown above.
+the run livelocked. `telemetry.exclude` is a list of stream names or prefixes that the store skips
+regardless of `telemetry.level`, which is how a sweep avoids writing the large per-step streams.
+It is already in the schema, so no leading plus sign is needed.
 
 ### Environment variables
 
@@ -257,17 +261,20 @@ srl-psrl-plot LOG_DIR --output-dir DIR [options]
 
 Converts a real PSRL run's log directory into the telemetry streams a simulation writes, then
 renders the `instance_load` plot with the same plotter. `LOG_DIR` is read only. The converted
-streams land in `<output-dir>/logs`, so `srl-plot DIR` can re-render them later and
-`srl-compare` can read them.
+streams land in `<output-dir>/logs` and a `<output-dir>/manifest.json` is written alongside
+them (`source: psrl`, `telemetry_level: null`, `origin` set to `LOG_DIR`), so `srl-plot DIR` can
+re-render them later and `srl-compare` can read them.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--output-dir` | required | Where the converted logs and the plot go |
+| `--output-dir` | required | Where the converted logs, manifest and plot go |
 | `--role` | layout default | Replica role to plot. Validation replicas write the same stats files as rollout ones |
 | `--instances` | none | Replica indices such as `0,2`. Overrides role selection |
 | `--utc-offset-hours` | inferred | Offset of the text logs. Inferred from the logs when omitted |
 | `--time-label` | `Wall-clock Time (s)` | X-axis label |
-| `--logs-subdir`, `--plots-subdir` | `logs`, `plots` | Subdirectories under `--output-dir` |
+
+`--output-dir` always holds `logs/` and `plots/` directly; there is no option to rename either
+subdirectory.
 
 A second group of flags retargets the converter at differently named log files. Each defaults to
 the PSRL naming and is printed by `srl-psrl-plot --help`: `--stats-glob`, `--role-log-glob`,
@@ -286,14 +293,18 @@ srl-verl-plot LOG_DIR --output-dir DIR [options]
 The verl counterpart to `srl-psrl-plot`: converts a real verl `separate_async` run's telemetry
 directory into the same telemetry streams a simulation writes, via
 `telemetry.verl_log.convert_verl_logs`, then renders the `instance_load` plot with the same
-`SimPlotter`. `LOG_DIR` is read only. The converted streams land in `<output-dir>/logs`, so
-`srl-plot DIR` can re-render them later and `srl-compare` can read them.
+`SimPlotter`. `LOG_DIR` is read only. The converted streams land in `<output-dir>/logs` and a
+`<output-dir>/manifest.json` is written alongside them (`source: verl`, `telemetry_level: null`,
+`origin` set to `LOG_DIR`), so `srl-plot DIR` can re-render them later and `srl-compare` can read
+them.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--output-dir` | required | Where the converted logs and the plot go |
+| `--output-dir` | required | Where the converted logs, manifest and plot go |
 | `--time-label` | `Wall-clock Time (s)` | X-axis label |
-| `--logs-subdir`, `--plots-subdir` | `logs`, `plots` | Subdirectories under `--output-dir` |
+
+`--output-dir` always holds `logs/` and `plots/` directly; there is no option to rename either
+subdirectory.
 | `--request-trace-glob` | `request_trace_pid*.jsonl` | Per-process completion trace. One file per writer process (named by its own pid), so every match is read and merged |
 | `--stats-glob` | `stats_r*.jsonl` | Per-replica engine occupancy. `{r}` in the filename is the replica rank |
 | `--train-metrics-filename` | `train_metrics.jsonl` | One JSON object per training step. Optional: an older telemetry directory predating this file still converts, just without a `train` stream |

@@ -108,7 +108,7 @@ and the workload sources in {doc}`/pipeline/workload/index`.
 | `job` | `n_versions`, `batch_size` (groups per step), `group_size` (null reads it from the workload), `max_prompt_length`, `max_output_length` |
 | `rollout` | `n_instances`, `token_budget`, `kv_blocks` or `kv_cache_sizing`, `block_size`, `enable_prefix_caching`, `max_concurrency`, `max_inflight`, `admission_control`, `router`, `livelock_rounds` |
 | `sync_cost`, `recompute_cost` | the two small cost models described below |
-| `output_dir`, `log_telemetry`, `log_level` | where and whether to write, see {doc}`/pipeline/simulation/outputs` |
+| `output_dir`, `telemetry.level`, `telemetry.exclude`, `log_level` | where and whether to write, see {doc}`/pipeline/simulation/outputs` |
 
 ## Things that most often surprise people
 
@@ -168,8 +168,8 @@ Two small cost models are added to every training step.
 |---|---|---|
 | `SIMRL_BACKEND` | `srl/cli/main.py` | `cpp` (default), `auto`, `native`. See {doc}`/pipeline/simulation/backends` |
 
-Hydra's `+log_exclude='instance,rollout_step'` drops telemetry streams at the source, see
-{doc}`/pipeline/simulation/outputs`.
+`telemetry.exclude=[instance,rollout_step]` drops telemetry streams at the source regardless of
+`telemetry.level`, see {doc}`/pipeline/simulation/outputs`.
 
 ```{toctree}
 :maxdepth: 2

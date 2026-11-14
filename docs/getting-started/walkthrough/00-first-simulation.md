@@ -107,8 +107,9 @@ separates true from reported staleness.
 
 ```text
 outputs/
+├── manifest.json               what produced the run and which streams it holds
 ├── logs/
-│   ├── train.jsonl            one record per training step
+│   ├── train.jsonl             one record per training step
 │   ├── request.jsonl          one record per request lifecycle event
 │   ├── rollout_step.jsonl     one record per batch of engine steps
 │   ├── gateway.jsonl          router queue snapshots
@@ -132,8 +133,8 @@ outputs/
 ```
 
 Hydra's run directory is separate from `output_dir`. Re-running with the same `output_dir`
-replaces `logs/` instead of appending to it. {doc}`/pipeline/simulation/outputs` documents every
-stream. The ones used most are below.
+replaces `logs/` and `manifest.json` instead of appending to them. {doc}`/pipeline/simulation/outputs`
+documents every stream and the manifest's fields. The ones used most are below.
 
 One `train.jsonl` record from the first run:
 
@@ -226,7 +227,7 @@ srl --multirun policy=areal,roll rollout.n_instances=1,2,4 \
 ```
 
 Six jobs run in sequence under `multirun/<date>/<time>/<job number>/`, each with its own
-`logs/`, `plots/`, and `run.log`. Add `log_telemetry=false` when a sweep only needs the printed
+`logs/`, `plots/`, and `run.log`. Add `telemetry.level=off` when a sweep only needs the printed
 summary: nothing is written to disk and no plots are made.
 
 ## Next

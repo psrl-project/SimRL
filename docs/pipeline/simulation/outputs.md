@@ -50,20 +50,26 @@ generated tokens of dropped requests, and is printed only when something was dro
 A `WARNING: Simulation livelocked!` line is printed when the run gave up because it stopped
 making progress.
 
-## Output directory
+## The run bundle
+
+A run's `output_dir` is a bundle: `manifest.json`, `logs/` and `plots/`. Both a simulated run
+(at any `telemetry.level` except `off`) and a real run converted by `srl-psrl-plot` or
+`srl-verl-plot` write one, so downstream tools read one kind of directory either way.
 
 ```text
 <output_dir>/
+├── manifest.json
 ├── logs/
 │   ├── train.jsonl
 │   ├── request.jsonl
 │   ├── rollout_step.jsonl
 │   ├── gateway.jsonl
 │   ├── buffer.jsonl
+│   ├── agent.jsonl
 │   ├── instance/
 │   │   ├── 0.jsonl
 │   │   └── 1.jsonl
-│   └── instance_detail/          # only with log_instance_detail=true
+│   └── instance_detail/          # only at telemetry.level=full
 │       ├── 0.jsonl
 │       └── 1.jsonl
 ├── plots/
@@ -76,17 +82,40 @@ making progress.
 └── run.log
 ```
 
-Re-running into the same `output_dir` replaces `logs/`. `run.log` is always written.
+Re-running into the same `output_dir` replaces `logs/` and `manifest.json`. `run.log` is always
+written, even at `telemetry.level=off`.
+
+`telemetry.level` (`off`, `standard`, the default, or `full`) and `telemetry.exclude` are the two
+knobs that decide what a run writes.
 
 | Setting | Effect |
 |---|---|
-| `log_telemetry=false` | nothing but `run.log` is written, no plots. Telemetry has priority over any store |
-| `+log_exclude='instance,rollout_step'` | suppresses streams by name or prefix (`instance` covers every `instance/N` but not `instance_detail/N`, which is excluded by its own name) at the source, without building their records. For sweeps whose analysis reads only `request.jsonl` |
-| `log_instance_detail=true` | adds `instance_detail/{id}`: one record per committed instance change carrying `running_len`/`waiting_len`. Required by phase reconstruction, and off by default because it is most of a default run's wall clock |
+| `telemetry.level=off` | nothing but `run.log` is written: no `logs/`, no `manifest.json`, no plots |
+| `telemetry.level=standard` (default) | `instance/*`, `rollout_step`, `train`, the `request` stream's lifecycle rows, `gateway`, `buffer`, `reshape` and `agent` |
+| `telemetry.level=full` | `standard` plus `instance_detail/*`, the `request` stream's `park`/`hold`/`resume` rows and `route_decision` |
+| `telemetry.exclude=[instance,rollout_step]` | suppresses streams by name or prefix (`instance` covers every `instance/N` but not `instance_detail/N`, which is excluded by its own name) at the source, without building their records, regardless of level. For sweeps whose analysis reads only `request.jsonl` |
 
 All logging is **commit-only**: records are written when state is committed, never for an
-event that may still be undone. The writer is `SimTelemetry` (`srl/telemetry/writer.py`).
-Streams have no enforced schema beyond what it writes.
+event that may still be undone. The writer is `SimTelemetry` (`srl/telemetry/writer.py`), gated by
+`srl/telemetry/levels.py`. Streams have no enforced schema beyond what it writes.
+
+### `manifest.json`
+
+Written by `srl/telemetry/manifest.py` after `logs/` is complete, for a simulated run at any
+level except `off` and for every converted psrl or verl run.
+
+| Field | Meaning |
+|---|---|
+| `schema` | The manifest schema version |
+| `source` | `sim`, `verl` or `psrl` |
+| `telemetry_level` | The simulated run's `telemetry.level`. `null` for a converted real run |
+| `streams` | Row count per stream name, from the `logs/` directory just written |
+| `config` | The resolved Hydra config of a simulated run. `null` for a converted real run |
+| `git` | `head` and `dirty`, the repository state that produced the run |
+| `n_instances` | Rollout instances |
+| `span_s` | The run's span, in its own clock |
+| `gated` | The values `workflow/analysis/scripts/replay.py` checks a replay reproduces. `null` for a converted real run |
+| `origin` | The raw log directory a real run was converted from. `null` for a simulated run |
 
 ## Streams
 
@@ -167,7 +196,7 @@ the previous one in `t_local`, running and waiting counts and blocks used is ski
 
 ### `instance_detail/N.jsonl`: per-resident state
 
-Written only when `log_instance_detail=true`. One record per committed change, carrying the
+Written only at `telemetry.level=full`. One record per committed change, carrying the
 same `t` and `instance_id` plus the per-request maps phase reconstruction reads. This is the
 only stream that distinguishes an aborted waiter from a freshly admitted one.
 
@@ -225,19 +254,40 @@ One record per change in the router's queue, deduplicated the same way.
 A converted real run writes the same stream with the first four fields only, which lets one
 plot draw both.
 
+### `agent.jsonl`: agent proxy state
+
+One record per change in the agent proxy's state, written at `telemetry.level=standard` or
+above, for a run that has an agent proxy at all (a converted verl run never writes it, since
+no verl workload in this repo is agentic).
+
+| Field | Meaning |
+|---|---|
+| `t` | time of the change |
+| `n_in_tool` | trajectories parked on a tool call |
+| `n_held` | sessions a session scheduler is holding back from the router |
+| `n_sessions` | sessions the proxy or scheduler is tracking |
+| `returns` | tool calls that have fired so far, cumulative |
+| `continues` | sessions the scheduler has continued so far, cumulative |
+| `hangs` | sessions the scheduler has hung so far, cumulative |
+
+On a simulated run every field is populated. On a converted psrl run (only when
+`srl-psrl-plot` is run with `--include-agentic-turns`), only `t`, `n_in_tool` and `returns` are
+real; `n_held`, `n_sessions`, `continues` and `hangs` are always `null`, because the real side
+cannot distinguish a tool wait from a scheduler hold.
+
 ## Plots
 
 `SimPlotter` (`srl/visualizer/plots.py`) reads only the streams.
 
 | File | Contents |
 |---|---|
-| `instance_load.png` | router queue depth on top (when `gateway` exists), a training band, then one subplot per instance with request count (waiting plus running, and running), and KV utilisation shaded on a second axis. The band splits each training block into `recompute`, `train` and `sync` from the recorded durations, lightest to darkest. A phase with zero duration is not drawn. KV is interpolated rather than stepped, because a decode segment grows blocks continuously between events. A heterogeneous fleet is labelled by TP degree |
+| `instance_load.png` | router queue depth on top (when `gateway` exists), below it an agent proxy row (when `agent` exists) showing `n_in_tool` always and `n_held` only when the source populated it, then a training band, then one subplot per instance with request count (waiting plus running, and running), and KV utilisation shaded on a second axis. The band splits each training block into `recompute`, `train` and `sync` from the recorded durations, lightest to darkest. A phase with zero duration is not drawn. KV is interpolated rather than stepped, because a decode segment grows blocks continuously between events. A heterogeneous fleet is labelled by TP degree |
 | `rollout_step.png` | per instance, `dt` of each `mixed` step and `decode` segment against time, with training intervals shaded |
 | `staleness_distribution.png` | counts of consumed responses at each integer staleness, true and reported side by side |
 | `request_timeline.png` | generation duration against admission time for consumed responses, coloured by output length |
 | `throughput.png` | completions per 5 s window of simulated time |
 | `scg_curve.png` | SCG(S) as a step curve over `S = 0 .. max staleness` in tokens per second |
-| `agentic_timeline.png` | trajectories parked on a tool call (count over time) above running requests, with training intervals shaded. Parked time is invisible in occupancy: a parked trajectory holds no engine slot and no KV. Both sides write it from `park`/`resume` request events — the simulator under `log_agent_turns`, a converted real run under `--include-agentic-turns` |
+| `agentic_timeline.png` | trajectories parked on a tool call (count over time) above running requests, with training intervals shaded. Parked time is invisible in occupancy: a parked trajectory holds no engine slot and no KV. Both sides write it from `park`/`resume` request events — a simulated run at `telemetry.level=full`, a converted real run under `--include-agentic-turns` |
 
 A plot whose stream is empty is drawn as a titled placeholder rather than skipped.
 
@@ -250,7 +300,7 @@ srl-plot <output_dir> [--logs-subdir logs] [--plots-subdir plots] \
 ```
 
 It never touches the logs and exits with an error if `logs/` is missing, for example after
-a `log_telemetry=false` run. Without `--only` every plot is written.
+a `telemetry.level=off` run. Without `--only` every plot is written.
 
 (plotting-a-real-psrl-run)=
 ## Plotting a real PSRL run with `srl-psrl-plot`
@@ -263,12 +313,13 @@ the same `SimPlotter`, so two pieces of drawing code cannot drift apart.
 srl-psrl-plot /path/to/megatron_psrl_log/<experiment> --output-dir outputs/visualize/<experiment>
 ```
 
-It reads the PSRL directory read-only, writes `<output_dir>/logs/` in the standard layout and
-`<output_dir>/plots/instance_load.png`. The remaining plots need per-request and per-engine-step
-streams a PSRL run does not record, so they come out as placeholders — with one exception:
-`--only agentic_timeline --include-agentic-turns` parses `route_trace.log` and writes a
-`park`/`resume` pair per tool-call wait, which is the same input the simulator's
-`log_agent_turns` produces, so both timelines are drawn by the same code. The wrappers
+It reads the PSRL directory read-only, writes `<output_dir>/logs/` and `<output_dir>/manifest.json`
+in the standard bundle layout, and `<output_dir>/plots/instance_load.png`. The remaining plots need
+per-request and per-engine-step streams a PSRL run does not record, so they come out as
+placeholders — with one exception: `--only agentic_timeline --include-agentic-turns` parses
+`route_trace.log` and writes a `park`/`resume` pair per tool-call wait, which is the same input a
+simulated run at `telemetry.level=full` writes, so both timelines are drawn by the same code. The
+wrappers
 `examples/visualize/plot_psrl_run.sh` (set `PSRL_LOG_DIR`) and
 `examples/visualize/plot_simulate_run.sh` (set `SIM_RUN_DIR`) draw both sides with the same
 label and copy the figure beside themselves. `examples/visualize/plot_agentic_run.sh` is the
