@@ -206,6 +206,7 @@ class Simulator:
             self.agent_proxy.arm_tick(self._session_tick_interval_s)
         self._session_hangs = 0
         self._session_continues = 0
+        self._tool_returns = 0
         self._route_decision_totals = {
             "decisions": 0,
             "imbalanced": 0,
@@ -786,7 +787,12 @@ class Simulator:
             # has run out of turns, so the agent proxy stops tracking it (PSRL's
             # `/programs/release`). A no-op for a non-agentic request, which was
             # never registered.
+            # A non-agentic request was never registered with the proxy, and emitting
+            # here regardless would log a spurious all-zero row for every such run.
+            was_agentic_session = req.rid in self.agent_proxy.sessions
             self.agent_proxy.end_session(req.rid)
+            if was_agentic_session:
+                self._emit_agent(self.t)
             whole = self.inv.retire(req)
             # complete_time is already set by the engine via t_local. Do not overwrite.
             self.telemetry.write_request("complete", self.t, req)
@@ -809,6 +815,11 @@ class Simulator:
             else:
                 self.inv.release(group)
         self._emit_inventory()
+
+    def _emit_agent(self, t: float) -> None:
+        self.telemetry.emit_agent(
+            t, self.agent_proxy, self._tool_returns, self._session_continues, self._session_hangs
+        )
 
     def _park_for_tool_call(self, req: Request) -> bool:
         """Pause a just-retired agentic turn for its tool call instead of finishing it.
@@ -852,6 +863,7 @@ class Simulator:
             self.telemetry.write_request("park", completed_at, req)
         traj.begin_tool_call(completed_at)
         self.agent_proxy.accept(traj)
+        self._emit_agent(completed_at)
         return True
 
     def _resume_from_tool_call(self, t_event: float) -> None:
@@ -879,15 +891,18 @@ class Simulator:
         there is nothing to enqueue until a scheduler tick continues it.
         """
         resumed = self.agent_proxy.commit()
+        self._tool_returns += 1
         if resumed is None:
             if self.telemetry.turns:
                 # The tool has returned and the scheduler is withholding the session. The row marks where
                 # the tool wait ends and the hang begins, which no other row records, since the matching
                 # resume is stamped when a tick continues it.
                 self.telemetry.write_request("hold", t_event, self.agent_proxy.held_request)
+            self._emit_agent(t_event)
             return
         if self.telemetry.turns:
             self.telemetry.write_request("resume", t_event, resumed)
+        self._emit_agent(t_event)
         self.router.enqueue([resumed], self.t)
 
     def _generate_status_session_infos(self) -> list[SessionInfo]:
@@ -942,6 +957,11 @@ class Simulator:
         resumed = self.agent_proxy.apply_continue(to_continue)
         self._session_hangs += len(hang_result.hung) + len(hang_result.deferred)
         self._session_continues += len(resumed)
+        if hang_result.hung or hang_result.deferred or resumed:
+            # NOTE(claude): Only when the tick itself changed something. The alignment just
+            # above can overshoot `t_event` and collect a completion with its own, later
+            # physical time, which already has its own emission there.
+            self._emit_agent(t_event)
         if resumed:
             if self.telemetry.turns:
                 for req in resumed:
@@ -1105,7 +1125,12 @@ class Simulator:
             # One layer up from the trajectory entry `drop` removed: a
             # still-parked trajectory is also registered with the agent proxy,
             # which has no other way to learn this rid was written off.
+            # A non-agentic request was never registered with the proxy, and emitting
+            # here regardless would log a spurious all-zero row for every such drop.
+            was_agentic_session = req.rid in self.agent_proxy.sessions
             self.agent_proxy.discard(req.rid)
+            if was_agentic_session:
+                self._emit_agent(self.t)
             reason, retry = (group_reasons or {}).get(req.group_id, ("l2_cancel", False))
             self.telemetry.write_request("drop", self.t, req, drop_reason=reason, retry=retry)
         if to_cancel:

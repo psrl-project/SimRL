@@ -41,6 +41,7 @@ class SimTelemetry:
         self._stats_cursor: dict[int, int] = {}
         self._last_gateway_key: tuple | None = None
         self._last_inventory_key: tuple | None = None
+        self._last_agent_key: tuple | None = None
 
     @property
     def enabled(self) -> bool:
@@ -469,6 +470,38 @@ class SimTelemetry:
             train_version=train_version,
             rollout_version=rollout_version,
             buffers=buffers,
+        )
+
+    # --- agent proxy ("agent" stream) -----------------------------------
+
+    def emit_agent(self, t: float, proxy, returns: int, continues: int, hangs: int) -> None:
+        """
+        Log the agent proxy's state after a change, skipping exact duplicates.
+
+        Args:
+            t (float): The physical instant of the change. A turn's end for a park, the tool's
+                return for a hold or resume, the tick's due time for a scheduler decision, or
+                the aligned clock for a real completion or a discard. Not necessarily `self.t`.
+            proxy (AgentProxy): Read for its `pending`, `hung` and `sessions` sizes only.
+            returns (int): Tool calls that have fired so far.
+            continues (int): Sessions the scheduler has continued so far.
+            hangs (int): Sessions the scheduler has hung so far.
+        """
+        if self._suppressed("agent"):
+            return
+        state = (len(proxy.pending), len(proxy.hung), len(proxy.sessions), returns, continues, hangs)
+        if self._last_agent_key == (t, *state):
+            return
+        self._last_agent_key = (t, *state)
+        self.store.write(
+            "agent",
+            t=t,
+            n_in_tool=state[0],
+            n_held=state[1],
+            n_sessions=state[2],
+            returns=returns,
+            continues=continues,
+            hangs=hangs,
         )
 
     def close(self) -> None:
