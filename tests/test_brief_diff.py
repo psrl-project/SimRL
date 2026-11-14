@@ -122,12 +122,13 @@ def _with_rollout_instances(brief: dict, window_index: int, by_id: dict[str, flo
 def test_mismatched_instance_ids_pair_by_rank_not_by_name(tmp_path):
     base = build_brief(run_mixed(tmp_path))
     assert base["windows"][0]["sections"]["rollout"]["segments"], "the fixture must have a rollout section"
-    # Neither side shares an id with the other, and within each side the two instances have
-    # distinguishable mean_running so their rank order is unambiguous.
+    # a's rank order matches its sorted-id order ("1" is both the busier and the higher id), but
+    # b's is inverted ("2" is busier than "5", the lower id): an implementation that paired by
+    # sorted id instead of by rank would here produce a different, wrong set of pairs.
     a = _with_rollout_instances(base, 0, {"0": 1.0, "1": 5.0})
-    b = _with_rollout_instances(base, 0, {"2": 2.0, "5": 9.0})
+    b = _with_rollout_instances(base, 0, {"2": 9.0, "5": 2.0})
     diff = brief_diff(a, b)
     rollout_diff = diff["windows"][0]["sections"]["rollout"]
-    # The busiest instance on each side (a's "1", b's "5") pairs with the other side's busiest,
-    # not with whichever id happens to sort first or match by coincidence.
-    assert set(rollout_diff) == {"1~5", "0~2"}
+    # The busiest instance on each side (a's "1", b's "2") pairs with the other side's busiest.
+    # Sorted-id pairing would instead give {"0~2", "1~5"}.
+    assert set(rollout_diff) == {"1~2", "0~5"}
