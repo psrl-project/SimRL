@@ -99,3 +99,31 @@ def test_a_run_with_no_instance_stream_is_unavailable(tmp_path):
     store.close()
     store = JsonlStore(tmp_path / "logs")
     assert Rollout().unavailable_reason(store) is not None
+
+
+def test_a_synthetic_boundary_carries_forward_the_most_recent_occupancy_sample(tmp_path):
+    """A rollout_step boundary that lands between two instance/* samples must carry the later
+    sample's state, not revert to an earlier one just because that boundary was synthesized
+    before the later sample was considered."""
+    from srl.telemetry.brief.sections.rollout import _events
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=0.0, instance_id=0, tp=1, num_running_reqs=0, num_waiting_reqs=0,
+                kv_cache_usage=0.0, num_preemptions=0)
+    store.write("instance/0", t=10.0, instance_id=0, tp=1, num_running_reqs=5, num_waiting_reqs=2,
+                kv_cache_usage=0.5, num_preemptions=0)
+    store.write("instance/0", t=20.0, instance_id=0, tp=1, num_running_reqs=0, num_waiting_reqs=0,
+                kv_cache_usage=0.0, num_preemptions=0)
+    store.write("rollout_step", t=15.0, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=10, n_tokens=10, dt=10.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.write("rollout_step", t=18.0, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=1, n_tokens=1, dt=1.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    events = {e["t"]: e for e in _events(store, 0)}
+    assert (events[15.0]["running"], events[15.0]["waiting"], events[15.0]["kv"]) == (5, 2, 0.5)
+    assert (events[17.0]["running"], events[17.0]["waiting"], events[17.0]["kv"]) == (5, 2, 0.5)
+    assert (events[18.0]["running"], events[18.0]["waiting"], events[18.0]["kv"]) == (5, 2, 0.5)

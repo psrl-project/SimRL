@@ -1,6 +1,6 @@
 """The rollout-instance brief section.
 
-`instance/*` is a step function (running/waiting/KV, held until the next sample); `rollout_step`
+`instance/*` is a step function (running/waiting/KV, held until the next sample). `rollout_step`
 is a sequence of discrete, non-overlapping intervals (one per committed engine step, each with a
 phase). Neither alone has the full picture: KV comes only from `instance/*`, and "what kind of
 work" comes only from `rollout_step`. `_events` merges them into one event list carrying both,
@@ -62,7 +62,10 @@ def _events(store: JsonlStore, instance_id: int) -> list[dict]:
         if t in occupied_ts:
             continue
         prior = [e for e in events if e["t"] <= t]
-        base = prior[-1] if prior else {"running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0}
+        # The most recent prior event by its own time, not the last one appended: a boundary
+        # event synthesized for an earlier t sits later in this list than a genuinely more recent
+        # `instance/*` sample, since the two are appended in separate passes.
+        base = max(prior, key=lambda e: e["t"]) if prior else {"running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0}
         events.append({"t": t, "running": base["running"], "waiting": base["waiting"], "kv": base["kv"],
                         "preemptions": base["preemptions"]})
     events.sort(key=lambda e: e["t"])
