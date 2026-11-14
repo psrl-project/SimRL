@@ -576,8 +576,19 @@ class TestConvertWritesAgenticTurns:
         rows = sorted(store.iter("agent"), key=lambda r: r["t"])
         in_tool = sum(a["n_in_tool"] * (b["t"] - a["t"]) for a, b in zip(rows, rows[1:]))
         assert in_tool == pytest.approx(10.0 + 4.0)
+        # Pin the full returns sequence: parks at t=5,8 give returns=0,0;
+        # resumes at t=12,15 increment returns to 1,2.
+        assert [r["returns"] for r in rows] == [0, 0, 1, 2]
         assert rows[-1]["returns"] == 2 and rows[-1]["n_in_tool"] == 0
-        assert all(r["n_held"] is None and r["hangs"] is None for r in rows)
+        # All four null fields must remain None on a converted run (not present
+        # in the PSRL log, only in simulated runs).
+        assert all(
+            r["n_held"] is None
+            and r["n_sessions"] is None
+            and r["continues"] is None
+            and r["hangs"] is None
+            for r in rows
+        )
 
 
 class TestPsrlPlotCLIWritesAManifest:
