@@ -282,6 +282,14 @@ namespace {
 // The engine's eviction hook for a Python strategy, or an empty function for None,
 // which restores the vLLM default. Shared by `set_eviction` and the unpickler, so a
 // loaded instance consults its strategy exactly as a configured one does.
+//
+// Lifetime constraint: the function captures `strategy` as a py::object, and
+// pybind11's garbage collector support does not traverse what a std::function
+// captures. The collector therefore cannot see the edge from the instance to its
+// strategy. A strategy that holds a reference back to the instance it is installed
+// on forms a cycle the collector cannot break, so that instance is never freed.
+// Strategies must not keep a reference to their instance. The four shipped ones
+// (vllm_lru, longest_ctx, shortest_ctx, latest_deadline) do not.
 srl::engine::RolloutInstance::EvictionFn make_eviction_fn(const py::object& strategy) {
   if (strategy.is_none()) return nullptr;
   return [strategy](const std::vector<srl::engine::RequestPtr>& victims,
@@ -791,6 +799,20 @@ PYBIND11_MODULE(_engine_cpp, m) {
              out["eviction_count"] = pool.eviction_count;
              return out;
            })
+      // Test only. Points one free-list link of `block_id` at `target_id`, which
+      // builds a list the restore's checks never let through, so a test can show
+      // that a walk over a corrupt list raises. `forward` picks `next_free`,
+      // otherwise `prev_free`.
+      .def(
+          "_debug_set_free_link",
+          [](const srl::engine::RolloutInstance& self, int block_id, int target_id,
+             bool forward) {
+            const auto& blocks = self.kv().pool().blocks();
+            auto& block = const_cast<srl::engine::KvBlock&>(blocks.at(block_id));
+            auto* target = const_cast<srl::engine::KvBlock*>(&blocks.at(target_id));
+            (forward ? block.next_free : block.prev_free) = target;
+          },
+          py::arg("block_id"), py::arg("target_id"), py::arg("forward"))
       // Lists everything an instance holds at a settled boundary. A field added to
       // `srl::engine::InstanceState` or to the constructor must be added to the
       // state here as well, and to the tests of the whole instance.

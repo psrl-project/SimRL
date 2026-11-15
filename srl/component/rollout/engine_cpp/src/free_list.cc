@@ -7,7 +7,8 @@
 namespace srl::engine {
 
 FreeBlockList::FreeBlockList(std::vector<KvBlock>& blocks)
-    : num_free_(static_cast<int>(blocks.size())) {
+    : num_free_(static_cast<int>(blocks.size())),
+      capacity_(blocks.size()) {
   KvBlock* prev = &head_;
   for (auto& block : blocks) {
     prev->next_free = &block;
@@ -22,6 +23,11 @@ std::vector<int> FreeBlockList::ids() const {
   std::vector<int> out;
   auto* node = head_.next_free;
   while (node != nullptr && node != &tail_) {
+    if (out.size() >= capacity_) {
+      throw std::logic_error("Free list walk along next_free passed " +
+                             std::to_string(capacity_) +
+                             " blocks, so the list has a cycle.");
+    }
     out.push_back(node->block_id);
     node = node->next_free;
   }
@@ -32,6 +38,11 @@ std::vector<int> FreeBlockList::ids_reversed() const {
   std::vector<int> out;
   auto* node = tail_.prev_free;
   while (node != nullptr && node != &head_) {
+    if (out.size() >= capacity_) {
+      throw std::logic_error("Free list walk along prev_free passed " +
+                             std::to_string(capacity_) +
+                             " blocks, so the list has a cycle.");
+    }
     out.push_back(node->block_id);
     node = node->prev_free;
   }

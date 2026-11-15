@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cassert>
+#include <cstddef>
 #include <stdexcept>
 #include <vector>
 
@@ -16,10 +17,12 @@ class FreeBlockList {
 
   int num_free() const { return num_free_; }
 
-  // Block ids from head to tail along `next_free`.
+  // Block ids from head to tail along `next_free`. Throws std::logic_error if
+  // the walk takes more steps than the list can hold blocks, which only a cycle
+  // in the links can cause.
   std::vector<int> ids() const;
-  // Block ids from tail to head along `prev_free`. `ids()` reads the list one
-  // way only, so a wrong `prev_free` is invisible to it.
+  // Block ids from tail to head along `prev_free`, with the same bound. `ids()`
+  // reads the list one way only, so a wrong `prev_free` is invisible to it.
   std::vector<int> ids_reversed() const;
 
   // Replace the list with `ids`, in order, and rewire every block's links.
@@ -48,6 +51,8 @@ class FreeBlockList {
   KvBlock head_{kSentinelId};
   KvBlock tail_{kSentinelId};
   int num_free_ = 0;
+  // The most blocks the list can hold, which bounds every walk.
+  size_t capacity_ = 0;
 };
 
 }  // namespace srl::engine
