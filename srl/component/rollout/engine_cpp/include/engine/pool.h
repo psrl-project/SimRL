@@ -77,7 +77,7 @@ class BlockPool {
   PoolState state() const;
 
   // Throws std::invalid_argument unless `state` is a pool this engine could be
-  // in: a block count other than `num_blocks()`, a negative count, a free list
+  // in: a block count other than `num_blocks()`, a negative eviction count, a free list
   // that is not exactly the unreferenced blocks, or a map entry whose block does
   // not hold its hash. A restored pool that is later found inconsistent would
   // corrupt the engine silently, so the checks are not optional.

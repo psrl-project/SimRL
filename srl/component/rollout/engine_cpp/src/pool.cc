@@ -73,10 +73,6 @@ void BlockPool::validate(const PoolState& state) const {
   int n_unreferenced = 0;
   for (int id = 0; id < n; ++id) {
     int ref = state.blocks[id].ref_cnt;
-    if (ref < 0) {
-      throw std::invalid_argument("Block " + std::to_string(id) +
-                                  " has a negative reference count.");
-    }
     if (ref == 0) ++n_unreferenced;
   }
   std::vector<bool> is_free(n, false);

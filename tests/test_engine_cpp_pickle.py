@@ -271,21 +271,25 @@ def test_a_pickled_instance_keeps_the_prefix_cache():
     assert clone.debug_kv_state()["blocks"] == inst.debug_kv_state()["blocks"]
 
 
-def test_the_hash_map_is_restored_as_saved_not_derived_from_the_blocks():
-    """A block can hold a hash that the map names another block for, so deriving the map
-    from the blocks would silently move the entry."""
+@pytest.mark.parametrize("map_names_the_donor", [False, True])
+def test_the_hash_map_is_restored_as_saved_not_derived_from_the_blocks(map_names_the_donor):
+    """Two blocks can hold one hash while the map names only one of them. Deriving the map from the
+    blocks picks by block order, so it would get one of the two arrangements wrong."""
     inst = _advanced_sim(3, backend="cpp").instances[0]
     state = inst.__getstate__()
     kv = state["kv"]
     ((hash_key, mapped),) = kv["hash_map"][:1]
-    other = next(i for i, (ref, h) in enumerate(kv["blocks"]) if ref == 0 and h is None and i != mapped)
-    assert other in kv["free_list"], "The donor block is not free, so giving it a hash changes more than the hash."
-    kv["blocks"][other] = (0, hash_key)
-    clone = _loaded(state)
-    raw = clone.debug_kv_state()
-    assert raw["blocks"][other] == (0, hash_key), "The second holder of the hash was lost."
-    assert raw["hash_map"][hash_key] == mapped, "The map was rederived and now names the wrong block."
-    assert sum(1 for _, h in raw["blocks"] if h == hash_key) == 2
+    donor = next(i for i, (ref, h) in enumerate(kv["blocks"]) if ref == 0 and h is None and i != mapped)
+    assert donor in kv["free_list"], "The donor block is not free, so giving it a hash changes more than the hash."
+    kv["blocks"][donor] = (0, hash_key)
+    named = donor if map_names_the_donor else mapped
+    kv["hash_map"][0] = (hash_key, named)
+    assert kv["blocks"][mapped][1] == hash_key and kv["blocks"][donor][1] == hash_key
+
+    raw = _loaded(state).debug_kv_state()
+
+    assert raw["hash_map"][hash_key] == named, "The map was rederived and now names the other holder."
+    assert raw["blocks"][donor] == (0, hash_key) and raw["blocks"][mapped][1] == hash_key
 
 
 def _resident_is_tracked_by_identity(sim) -> tuple[list, bool]:
@@ -404,14 +408,14 @@ def test_every_counter_and_list_in_a_state_is_restored_from_it():
     """Each value is moved off what the engine holds, so a field the restore skips keeps its default."""
     state = _rich_instance_state()
     kv = state["kv"]
-    request = state["running"][0] if state["running"] else state["waiting"][0]
     probes = {
         "t_local": state["t_local"] + 12.5,
         "n_preemptions": state["n_preemptions"] + 7,
         "last_decode_blocked": not state["last_decode_blocked"],
     }
     state.update(probes)
-    state["completed"] = [request]
+    fresh = [cpp.CppRequest(rid=900 + i, prompt_len=8, target_len=16, v_traj=0) for i in range(4)]
+    state["waiting"], state["running"], state["completed"] = fresh[:2], fresh[2:3], fresh[3:]
     state["step_stats"] = state["step_stats"][:3]
     kv["queries"] += 11
     kv["hits"] += 5
@@ -424,7 +428,10 @@ def test_every_counter_and_list_in_a_state_is_restored_from_it():
     assert clone.t_local == probes["t_local"]
     assert clone.n_preemptions == probes["n_preemptions"]
     assert clone.__getstate__()["last_decode_blocked"] is probes["last_decode_blocked"]
-    assert len(clone.completed) == 1 and clone.completed[0] is request
+    assert (
+        list(clone.waiting) == fresh[:2] and list(clone.running) == fresh[2:3] and list(clone.completed) == fresh[3:]
+    )
+    assert all(a is b for a, b in zip([*clone.waiting, *clone.running, *clone.completed], fresh, strict=True))
     assert clone.n_step_stats == 3
     assert (clone.kv_queries, clone.kv_hits) == (kv["queries"], kv["hits"])
     raw = clone.debug_kv_state()
@@ -526,7 +533,8 @@ def _refuse_a_negative_eviction_count(st):
 
 
 def _refuse_a_request_held_twice(st):
-    st["kv"]["held"].append(st["kv"]["held"][0])
+    """With no blocks in the repeat, the reference counts still add up, so only the repeat is wrong."""
+    st["kv"]["held"].append((st["kv"]["held"][0][0], []))
 
 
 def _refuse_a_request_with_two_cached_counts(st):
@@ -604,9 +612,14 @@ def _preempting_instance(strategy: str, *, kv_blocks=96, seed=0):
 
 
 def _drive(inst, n_events=None) -> int:
-    """Run committed events until the instance is idle, or for `n_events` of them."""
+    """Run committed events until the instance is idle, or for `n_events` of them.
+
+    The cap is far above what the fixture needs, so a restored instance that never
+    goes idle fails here and does not hang the run.
+    """
     done = 0
     while n_events is None or done < n_events:
+        assert done < 20_000, "The instance never went idle."
         if inst.advance_one_event(0) is None:
             break
         inst.commit_last_event()

@@ -50,8 +50,8 @@ KvState KvCacheManager::state() const {
 }
 
 void KvCacheManager::restore(const KvState& state) {
-  // The pool first: with a consistent pool, a block is free exactly when it has
-  // no references, which is what the held checks below lean on.
+  // The pool first. A block that is free has no references, so a held list that
+  // names one disagrees with the reference counts and is refused below.
   pool_.validate(state.pool);
   const auto& blocks = state.pool.blocks;
   const int n = static_cast<int>(blocks.size());
@@ -67,10 +67,6 @@ void KvCacheManager::restore(const KvState& state) {
         throw std::invalid_argument("Request " + std::to_string(rid) +
                                     " holds block " + std::to_string(id) +
                                     ", outside the pool.");
-      }
-      if (blocks[id].ref_cnt == 0) {
-        throw std::invalid_argument("Block " + std::to_string(id) +
-                                    " is both free and held.");
       }
       ++holders[id];
     }

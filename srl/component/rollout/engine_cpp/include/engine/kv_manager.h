@@ -97,10 +97,10 @@ class KvCacheManager {
 
   // Replace the manager's contents with `state`. Throws std::invalid_argument
   // and changes nothing if `state` is not one the engine could be in. On top of
-  // the pool's own checks, a held list must name only blocks that are in the
-  // pool and referenced (a block with no references is free, so it cannot also
-  // be held), and each block's reference count must equal the number of held
-  // lists naming it.
+  // the pool's own checks, a held list must name only blocks in the pool, a
+  // request may be held once, and each block's reference count must equal the
+  // number of held lists naming it. That last rule also refuses a held list that
+  // names a free block, since a free block has no references.
   void restore(const KvState& state);
 
   // Read-only views for state comparison in tests and debugging.
