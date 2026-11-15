@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import pickle
 import subprocess
 import sys
 import warnings
@@ -494,6 +495,11 @@ def test_the_needs_a_store_message_offers_level_off(tmp_path):
     assert load_breakpoint(bp, level="off").cfg.telemetry_level == "off"
 
 
+UNPICKLABLE = (pickle.PicklingError, AttributeError, TypeError)
+"""What pickling a lambda raises. Which of these depends on whether the lambda is a
+module level or a local one, so the failing-save tests match the type and not the text."""
+
+
 def test_a_failed_save_leaves_nothing_and_a_retry_succeeds(tmp_path, monkeypatch):
     sim = _paused("native")
     sim._ballast = bytes(1 << 20)
@@ -503,7 +509,7 @@ def test_a_failed_save_leaves_nothing_and_a_retry_succeeds(tmp_path, monkeypatch
     monkeypatch.setattr(
         checkpoint._HashingWriter, "write", lambda self, data: written.append(len(data)) or real(self, data)
     )
-    with pytest.raises(Exception, match="pickle"):
+    with pytest.raises(UNPICKLABLE):
         save_breakpoint(sim, tmp_path / "bp")
     assert sum(written) > 0, "Nothing reached the staging file before the failure, so cleanup was not exercised."
     assert not (tmp_path / "bp").exists(), "A failed save left its directory."
@@ -518,7 +524,7 @@ def test_a_failed_save_into_an_existing_directory_keeps_the_directory(tmp_path):
     sim._unpicklable = lambda: 0
     (tmp_path / "bp").mkdir()
     (tmp_path / "bp" / "mine.txt").write_text("keep")
-    with pytest.raises(Exception, match="pickle"):
+    with pytest.raises(UNPICKLABLE):
         save_breakpoint(sim, tmp_path / "bp")
     assert sorted(p.name for p in (tmp_path / "bp").iterdir()) == ["mine.txt"]
 
