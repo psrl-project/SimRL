@@ -48,6 +48,7 @@ from ..policy.base import Cancel, CancelAction, CompleteAction, PauseMode, SimSt
 from ..policy.ledger import GroupLedger
 from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
+from .breakpoint import Pause
 from .config import (
     EngineTimeStats,
     RouteDecisionStats,
@@ -178,6 +179,10 @@ class Simulator:
         self.rollout_version: int = 0
         self.next_rid: int = 0
         self.next_group_id: int = 0
+        self._idle_rounds = 0
+        """`run`'s livelock counter, an attribute so it survives a pause."""
+        self._pause_target: float = math.inf
+        """The time `run_until` wants the run to stop at or after."""
         # A flow limit on dataset ingress, not a staleness bound. See `_stage`.
         self._ingress_group_credits = 0
         self._ingress_granted = 0
@@ -680,12 +685,45 @@ class Simulator:
         return group
 
     def run(self) -> SimResult:
-        idle_rounds = 0
+        """Simulate until the configured versions are done, or a livelock."""
+        result = self.run_until(math.inf)
+        assert isinstance(result, SimResult), "An infinite target cannot pause."
+        return result
+
+    def run_until(self, t_target: float) -> SimResult | Pause:
+        """Simulate until the clock reaches `t_target`, or the run ends.
+
+        The stop is not exact. The engine leaves only where it was already going
+        to be committed, aligned and holding no speculation, so the reported
+        time is at or after the target. Stopping anywhere else would mean
+        forcing an alignment or cutting a run of batched iterations short, and
+        both change the simulation being studied.
+
+        A later call continues from where this one stopped.
+
+        Args:
+            t_target: The time to stop at or after. A target at or behind the
+                current clock returns immediately without advancing anything.
+
+        Returns:
+            SimResult | Pause: A `Pause` if the clock reached the target, a
+                `SimResult` if the run finished or livelocked first.
+        """
+        if self.t >= t_target:
+            return Pause(t=self.t, train_version=self.train_version)
+        self._pause_target = t_target
+        try:
+            return self._run_rounds()
+        finally:
+            self._pause_target = math.inf
+
+    def _run_rounds(self) -> SimResult | Pause:
         pbar = tqdm(
             total=self.cfg.n_versions,
             desc="simulate versions",
             unit="ver",
             dynamic_ncols=True,
+            initial=self.train_version,
         )
         try:
             while self.train_version < self.cfg.n_versions:
@@ -694,23 +732,23 @@ class Simulator:
                 # The authoritative take, and the only one: `_run_engine`'s own
                 # check is a `consume=False` peek that deliberately does not run
                 # the policy's eviction hook. That split is the real framework's
-                # shape -- a trainer waits for a sampleable batch, assembles it,
+                # shape, a trainer waits for a sampleable batch, assembles it,
                 # re-checks it live, and goes back to waiting if the recheck
-                # emptied it -- so the extra rounds here are modelled, not noise.
+                # emptied it, so the extra rounds here are modelled, not noise.
                 batch = self._next_batch(consume=True)
                 if batch is not None:
                     self._start_training(batch)
-                    idle_rounds = 0
+                    self._idle_rounds = 0
                 else:
                     self.policy.on_batch_unavailable(self._state())
                     if not self.inv.inflight and self._stage() == 0 and not self._has_work_pending():
-                        idle_rounds += 1
-                        if idle_rounds > self.cfg.livelock_rounds:
+                        self._idle_rounds += 1
+                        if self._idle_rounds > self.cfg.livelock_rounds:
                             return self._result(livelocked=True)
                         continue
 
                 # One call, both cases. With a step running it advances to that
-                # step's deadline and publishes it; with none it advances until
+                # step's deadline and publishes it, with none it advances until
                 # a batch is worth taking. The engine reads which from
                 # `training_system`, so there is nothing to pass.
                 before = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
@@ -719,12 +757,16 @@ class Simulator:
                 if batch is not None:
                     pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
                     pbar.update(1)
+                    if self.t >= self._pause_target:
+                        return Pause(t=self.t, train_version=self.train_version)
                     continue
 
                 after = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
-                idle_rounds = 0 if after != before else idle_rounds + 1
-                if idle_rounds > self.cfg.livelock_rounds:
+                self._idle_rounds = 0 if after != before else self._idle_rounds + 1
+                if self._idle_rounds > self.cfg.livelock_rounds:
                     return self._result(livelocked=True)
+                if self.t >= self._pause_target:
+                    return Pause(t=self.t, train_version=self.train_version)
 
             return self._result()
         finally:
