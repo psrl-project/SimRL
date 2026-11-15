@@ -18,13 +18,16 @@ appended to one.
 
 Usage:
     python workflow/analysis/scripts/hypotheses.py add --file <hypotheses.json> --claim ... \\
-        --prediction ... --refutes-if ... --phenomenon ... [--parent H1]
+        --prediction ... --refutes-if ... --phenomenon ... [--parent H1] \\
+        [--observation O3 --observations-file observations.json]
     python workflow/analysis/scripts/hypotheses.py conclude --file <hypotheses.json> --id H1 \\
-        --status confirmed --confidence 0.85 --observed ... --evidence path#where::note ... --tool probe:name
+        --status confirmed --confidence 0.85 --observed ... --evidence path#where::note ... \\
+        --tool probe:name [--not-replayable]
     python workflow/analysis/scripts/hypotheses.py erratum --file <hypotheses.json> --id H1 --text ...
     python workflow/analysis/scripts/hypotheses.py decide --file <hypotheses.json>
     python workflow/analysis/scripts/hypotheses.py synthesize --file <hypotheses.json> --summary ... \\
-        --answer "question::answer" --rests-on H1 --rests-on H2 --unresolved H4 --confidence 0.8
+        --answer "question::answer" --rests-on H1 --rests-on H2 --unresolved H4 --confidence 0.8 \\
+        --verdict "O1::explained" --verdict "O2::expectation_met" --observations-file observations.json
     python workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>
 """
 

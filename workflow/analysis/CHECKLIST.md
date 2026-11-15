@@ -10,7 +10,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Row selection recorded, with one reason per row, at most 6 rows
 - [ ] Traces go to a local disk, not the shared filesystem
 
-## Preparing and observing (when the question is a comparison, not a sweep)
+## Preparing and observing (every run, including a single sweep row)
 
 - [ ] `prepare.py` produced `session.json`, and every bundle it names has `brief.json` and
       `plots/instance_load.png`

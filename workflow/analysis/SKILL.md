@@ -49,13 +49,15 @@ declare `converged`, or append to any `lessons.md`.
 
 ## Observing
 
-A comparison (sim against a reference run, or a treatment against a control, or a new feature
-against a written expectation) starts before any hypothesis, with `scripts/prepare.py`:
+Every run, comparison or sweep row alike, starts before any hypothesis, with `scripts/prepare.py`:
+a single sweep row needs this step too, with no reference, so that its one hypothesis root has an
+observation to cite.
 
 1. Build the bundle(s): `--row`/`--script`/`--bundle` for the run under study, optionally
-   `--ref-row`/`--ref-script`/`--ref-bundle`/`--expect` for what it is compared against. This
-   writes `session.json` pointing at each bundle's `brief.json` and `plots/instance_load.png`,
-   and `diff.json` when there are two bundles.
+   `--ref-row`/`--ref-script`/`--ref-bundle`/`--expect` for what it is compared against (a sweep
+   row with nothing to compare against passes none of these). This writes `session.json` naming
+   each bundle's directory, from which its `brief.json` and `plots/instance_load.png` are found by
+   convention, and `diff.json` when there are two bundles.
 2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
    Sonnet or above. It writes `observations.json`: at most 10 observations, each backed by
    pointers into a brief or the diff, or marked `source: figure` when only the PNG shows it so

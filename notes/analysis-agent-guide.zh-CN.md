@@ -83,9 +83,10 @@ analysis ──重放那一行，打开全部日志，读日志──▶ outputs
 
 analysis 的一次工作是这样一条流水线：
 
-（当问题是"这一次跑和参照差多少"而不是"扫过的哪些行该深挖"时，用
-workflow/analysis/scripts/prepare.py 的 --row/--script/--bundle 直接准备 bundle，
-不走①的 select.pick）
+（不管问题是"这一次跑和参照差多少"，还是"扫过的哪些行该深挖"，都要先用
+workflow/analysis/scripts/prepare.py 的 --row/--script/--bundle 准备 bundle、跑 observer、写
+observations.json，再进入下一步的假设树；单独一个 sweep 行也不例外，不带任何 --ref-*/--expect
+地跑一次 prepare.py --row 即可）
 
 ```
 summary.json

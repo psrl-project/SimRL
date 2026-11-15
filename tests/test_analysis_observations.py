@@ -24,7 +24,7 @@ check = obs_mod.check
 load = obs_mod.load
 save = obs_mod.save
 
-BRIEF = {"windows": [{"sections": {"rollout": {"0": {"segments": [{"numbers": {"peak_kv": 0.95}}]}}}}]}
+BRIEF = {"windows": [{"sections": {"rollout": {"segments": {"0": [{"numbers": {"peak_kv": 0.95}}]}}}}]}
 DIFF = {"windows": [{"sections": {"rollout": {"numbers": {"peak_kv": {"relative": 0.2}}}}}]}
 
 
@@ -32,7 +32,7 @@ def _obs(**over):
     base = dict(
         id="O1", component="rollout", instances=("0",), windows=(0,),
         statement="instance 0's KV occupancy peaks above 0.9",
-        kind="anomaly", numbers=("brief#/windows/0/sections/rollout/0/segments/0/numbers/peak_kv",),
+        kind="anomaly", numbers=("brief#/windows/0/sections/rollout/segments/0/0/numbers/peak_kv",),
         source="brief",
     )
     base.update(over)
@@ -82,7 +82,7 @@ def test_a_causal_word_in_the_statement_is_refused(word):
     assert any(word in p for p in problems)
 
 
-def test_because_inside_a_longer_english_word_is_not_a_false_hit():
+def test_a_substring_match_inside_a_longer_word_is_accepted_as_a_known_limitation():
     # "becausewise" does not exist, but this guards the substring-match choice directly:
     # a real word boundary is not checked, so this documents the accepted limitation.
     problems = check([_obs(statement="the because-shaped pattern is a deliberate substring check")], brief=BRIEF)

@@ -58,7 +58,7 @@ def _build_from_row(spec: str, out_dir: Path, root: Path) -> None:
 
     summary_path, row_id = _row(spec)
     row = next(r for r in json.loads(summary_path.read_text())["rows"] if r["row_id"] == row_id)
-    sim, result, n_instances = replay.run(row, root, out_dir)
+    sim, result, n_instances = replay.run(row, root, out_dir / "logs")
     measured = gated_values(sim, result, n_instances)
     bad = [c for c in replay.fidelity(row, measured) if not c[1]]
     if bad:
@@ -80,7 +80,7 @@ def _build_from_script(script: Path, overrides: Sequence[str], out_dir: Path, ro
     """Run a simulate script once with full telemetry. It writes its own manifest, logs and plots."""
     out_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
-    pieces = [f"output_dir={out_dir}", "telemetry.level=full", *overrides, env.get("EXTRA_OVERRIDES", "")]
+    pieces = [*overrides, env.get("EXTRA_OVERRIDES", ""), f"output_dir={out_dir}", "telemetry.level=full"]
     env["EXTRA_OVERRIDES"] = " ".join(piece for piece in pieces if piece)
     subprocess.run(["bash", str(script)], cwd=root, env=env, check=True)
 

@@ -8,10 +8,14 @@ from pathlib import Path
 
 import pytest
 from diagnosis_fixtures import run_mixed
+from test_telemetry_logging_neutral import _sim
 
+from srl.simulator.measure import gated_values
+from srl.telemetry import JsonlStore
 from srl.telemetry.manifest import write_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
+TESTS = Path(__file__).resolve().parent
 
 
 def _load():
@@ -39,6 +43,37 @@ def _args(**over):
                 expect=None, out=None)
     base.update(over)
     return argparse.Namespace(**base)
+
+
+DRIVER = f"""
+import sys
+sys.path.insert(0, {str(TESTS)!r})
+from test_telemetry_logging_neutral import _sim
+from srl.telemetry import JsonlStore
+
+
+def build(spec, output_dir=None):
+    store = JsonlStore(output_dir, overwrite=True)
+    sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
+    return sim, 1
+"""
+
+
+def _row_summary(workspace: Path) -> Path:
+    """Write a `summary.json` whose one row replays through a driver like `DRIVER`.
+
+    The row shape a validate sweep would have written: the gated measurements alongside
+    `row_id` and `replay`, which is all `prepare.py --row` needs to find and replay it.
+    """
+    (workspace / "driver.py").write_text(DRIVER)
+    store = JsonlStore(workspace / "sweep", overwrite=True)
+    sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
+    result = sim.run()
+    store.close()
+    row = {**gated_values(sim, result, 1), "row_id": "r1", "replay": {"script": "driver.py", "spec": {}}}
+    summary_path = workspace / "summary.json"
+    summary_path.write_text(json.dumps({"rows": [row]}))
+    return summary_path
 
 
 def test_an_existing_bundle_is_used_in_place_and_gains_a_brief_and_a_plot(tmp_path):
@@ -116,3 +151,15 @@ def test_a_converted_real_bundle_is_not_replayable(tmp_path):
     write_manifest(bundle_dir, source="psrl", level=None, config=None, n_instances=1, span_s=10.0, gated=None)
     session = prepare_mod.prepare(_args(bundle=bundle_dir, out=tmp_path / "session"))
     assert session["bundle_replayable"] is False
+
+
+def test_a_row_build_writes_its_streams_where_the_brief_is_built_from(tmp_path):
+    # Regression: `_build_from_row` once passed `out_dir` itself to `replay.run` as the trace
+    # directory, while the rest of this function (and `_ensure_brief`/`_ensure_plot`) always reads
+    # `out_dir / "logs"`. That silently produced an empty brief (0 windows), because the streams
+    # landed one directory up from where everything else looked for them.
+    summary_path = _row_summary(tmp_path)
+    out = tmp_path / "session"
+    session = prepare_mod.prepare(_args(row=f"{summary_path}#r1", out=out), root=tmp_path)
+    brief = json.loads(Path(session["bundle"], "brief.json").read_text())
+    assert len(brief["windows"]) > 0, "The replay's streams were not found where the brief was built from."
