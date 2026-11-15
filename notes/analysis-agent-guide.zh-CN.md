@@ -421,7 +421,7 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 以上都是 scratch。有价值的，报告里点名，由你判断后沉淀进 srl/diagnosis/。
 ```
 
-深挖是一棵假设树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动：先列若干假设（同一现象的竞争解释，或针对不同现象）。根节点必须引用`observations.json` 里的一条观察（`--observation <id>`），且那条观察的 `source` 不能是`figure`，也就是还没被 reader 在数据里证实过的、只在图里看到的东西不能直接变成假设。每条写好预测和证伪条件（加入时冻结）；据此写 reader/probe，重放，读日志，证实或证伪并给置信度，置信度必须指向存在的证据文件；结论之下可以继续长子假设。根节点最多 10 个，深度最多 10 层，子节点、probe 和重放数不另设限。节点写完结论后不改，但可以用 `erratum` 追加勘误。
+深挖是一棵假设树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动：先列若干假设（同一现象的竞争解释，或针对不同现象）。根节点必须引用 `observations.json` 里的一条观察（`--observation <id>`），且那条观察的 `source` 不能是 `figure`，也就是还没被 reader 在数据里证实过的、只在图里看到的东西不能直接变成假设。每条写好预测和证伪条件（加入时冻结）；据此写 reader/probe，重放，读日志，证实或证伪并给置信度，置信度必须指向存在的证据文件；结论之下可以继续长子假设。根节点最多 10 个，深度最多 10 层，子节点、probe 和重放数不另设限。节点写完结论后不改，但可以用 `erratum` 追加勘误。
 
 没有未检验节点之后，由调用者模型写一个总的 conclusion（`synthesize`）：回答分析一开始提的各个问题，并且把每个节点恰好归到"结论依据"或"未解决"之一；不确定或置信度低于 0.8 的节点必须归为未解决；整体置信度不高于它所依据的最弱节点。`synthesize` 还必须给 `observations.json` 里的每一条观察恰好一个结论（`explained`/`unexplained`/`expectation_met`/`expectation_unmet`），这样没人去查的观察也不会被悄悄漏掉。树加了新节点之后，`decide` 会报 conclusion 已过期。
 
