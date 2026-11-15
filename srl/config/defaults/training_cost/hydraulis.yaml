@@ -46,6 +46,16 @@ optimizer_state_dtype: fp32
 # When true, optimizer state is additionally sharded by DP.
 distributed_optimizer: true
 
+# Permit cp > 1 against an artifact fitted at cp == 1. The prediction is an
+# analytical projection (context parallelism splits the sequence across ranks),
+# not a measured cell; opt in only for a mesh that actually runs cp > 1.
+allow_context_parallel: false
+
+# Permit a memory query at a pipeline degree the artifact never measured, by
+# borrowing the calibration from a pp it does hold at the same tp. Latency
+# already crosses pp unconditionally; this is memory-only.
+allow_pp_extrapolation: false
+
 
 # Feature names for which out-of-domain queries are permitted instead of rejected.
 # Empty (the default) means strict. When a name is listed the prediction proceeds and the

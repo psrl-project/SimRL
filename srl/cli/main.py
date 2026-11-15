@@ -106,7 +106,9 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
     if model_type is None:
         raise ValueError(f"Unknown rollout cost model: {name!r}.")
     if name == "composed":
-        return _build_composed_rollout(cfg, parallelism)
+        model = _build_composed_rollout(cfg, parallelism)
+        model.parallelism = parallelism
+        return model
     if artifact_path:
         model = model_type.from_artifact(artifact_path, parallelism)
     elif name == "roofline":
@@ -135,6 +137,10 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
     else:
         raise AssertionError(f"Unhandled rollout cost registry entry: {name!r}.")
     model.prefill_attention = cfg.get("prefill_attention", "chunk_work")
+    # The fleet builder reads this to label each instance with the TP degree it
+    # actually runs at. The fitted models do not carry parallelism otherwise, and
+    # a default of TP1 mislabels every TP2 deployment in the instance-load plot.
+    model.parallelism = parallelism
     return model
 
 
@@ -331,6 +337,8 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
                 selectors[field] = value
         if "allow_pp_extrapolation" in parameters:
             selectors["allow_pp_extrapolation"] = cfg.get("allow_pp_extrapolation", False)
+        if "allow_context_parallel" in parameters:
+            selectors["allow_context_parallel"] = cfg.get("allow_context_parallel", False)
         return model_type.from_artifact(artifact_path, **selectors)
     raise ValueError(f"Unknown training cost model: {name!r}.")
 
@@ -452,6 +460,8 @@ def _build_composed_megatron(cfg: DictConfig) -> TrainingCostModel:
         selectors["distributed_optimizer"] = cfg.get("distributed_optimizer", True)
     if "allow_pp_extrapolation" in parameters:
         selectors["allow_pp_extrapolation"] = cfg.get("allow_pp_extrapolation", False)
+    if "allow_context_parallel" in parameters:
+        selectors["allow_context_parallel"] = cfg.get("allow_context_parallel", False)
     fitted = HydraulisTrainingCost.from_artifact(cfg.artifact_path, **selectors)
     return build_composed_megatron_cost(
         model,

@@ -267,7 +267,7 @@ def _make_cpp_cost(py_cost: RolloutCostModel):
     return PyWrappedCostModel(py_cost)
 
 
-def _make_cpp_instance(cpp_cost, cfg: SimConfig, instance_id: int):
+def _make_cpp_instance(cpp_cost, cfg: SimConfig, instance_id: int, tp: int = 1):
     """Build a CppRolloutInstance with the same parameters as the Python path."""
     from srl._engine_cpp import CppRolloutInstance
 
@@ -279,6 +279,7 @@ def _make_cpp_instance(cpp_cost, cfg: SimConfig, instance_id: int):
         max_running=-1 if cfg.max_concurrent is None else cfg.max_concurrent,
         max_concurrency=-1 if cfg.max_concurrency is None else cfg.max_concurrency,
         instance_id=instance_id,
+        tp=tp,
         reject_if_kv_full=cfg.reject_if_kv_full,
         reject_if_waiting=cfg.reject_if_waiting,
         reject_if_running_full=cfg.reject_if_running_full,
@@ -322,10 +323,15 @@ def build_rollout_fleet(
             backend = "native"
 
     instances: list[RolloutBackend] = []
+    # The TP degree this fleet runs at. It comes from the cost model because that
+    # is where the deployment's parallelism is configured; the instance-level
+    # default of 1 is only a placeholder and would mislabel every TP2 replica in
+    # the instance-load plot.
+    tp = int(getattr(getattr(rollout_cost, "parallelism", None), "tp", 1) or 1)
     if backend == "cpp":
         cpp_cost = _make_cpp_cost(rollout_cost)
         for i in range(cfg.n_instances):
-            instances.append(_make_cpp_instance(cpp_cost, cfg, instance_id=i))
+            instances.append(_make_cpp_instance(cpp_cost, cfg, instance_id=i, tp=tp))
         return instances, _cpp_request_class(), backend
 
     if cfg.dynamic_parallel is None:
@@ -339,6 +345,7 @@ def build_rollout_fleet(
                     max_running=cfg.max_concurrent,
                     max_concurrency=cfg.max_concurrency,
                     instance_id=i,
+                    tp=tp,
                     reject_if_kv_full=cfg.reject_if_kv_full,
                     reject_if_waiting=cfg.reject_if_waiting,
                     reject_if_running_full=cfg.reject_if_running_full,
