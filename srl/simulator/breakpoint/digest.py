@@ -1,35 +1,147 @@
-"""A canonical summary of a simulation's live state.
+"""A canonical summary of the simulator's live bookkeeping state.
 
-Used to assert that pausing and continuing a run reproduces the run it would
-have been, and later to check that a restored run landed on the state it
-claimed. Request ids rather than object identities, because `id()` values are
-not comparable across two processes.
+This is one of several comparisons that show a paused-and-continued run matches
+an uninterrupted one, not a complete state equality check. The others compare
+the written telemetry streams and the gated values. What the digest does cover
+is the clock, the version and ingress counters, the inventory containers, the
+state of every request reachable from them, each trajectory's content, each
+instance's queues and counters, the router's dwell queue in priority order, and
+the in-progress training step.
+
+What it does not cover, so a divergence in any of these is invisible to it:
+
+- The agent proxy: pending, hung and parked sessions and the held request.
+- Router internals: the group pins, the preempt loopbacks, the routed counter,
+  the sequence counter and any strategy state.
+- Each instance's KV prefix cache contents, its held blocks and cached counts.
+- The policy's own state.
+- The dynamic fleet's awake set.
+- The simulator's training deadline, its train timestamps, the route decision
+  totals and the ledger.
+
+Requests are identified by `rid` rather than object identity, because `id()`
+values are not comparable across two processes.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 if TYPE_CHECKING:
     from srl.simulator.simulator import Simulator
 
+_REQUEST_SCALARS = (
+    "prompt_len",
+    "target_len",
+    "v_traj",
+    "group_id",
+    "group_index",
+    "source_group_id",
+    "instance_id",
+    "admit_time",
+    "dispatch_time",
+    "generated",
+    "prefilled",
+    "complete_time",
+    "consume_version",
+    "num_aborts",
+    "num_preemptions",
+    "num_reroutes",
+    "router_enqueue_time",
+    "reprefill_tokens",
+    "prefix_hit_tokens",
+)
+"""Request fields read as they are. Every one exists on the Python `Request` and
+the C++ one. `status` is read by name and `segments` as a list, below."""
 
-def _rids(requests) -> list[int]:
+
+def _rids(requests: Iterable) -> list[int]:
     """Sorted ids, because membership is semantic in these containers and order is not."""
     return sorted(req.rid for req in requests)
 
 
 def _grouped(groups: dict[int, list]) -> dict[int, list[int]]:
+    """Each group's sorted member ids, keyed by group id."""
     return {group_id: _rids(reqs) for group_id, reqs in groups.items()}
 
 
+def _request_state(req) -> dict[str, Any]:
+    """Everything one request carries that an event or the router can change.
+
+    `segments` is read in full rather than as a length plus a tail, which is a
+    superset of what the undo journal captures.
+    """
+    state = {name: getattr(req, name) for name in _REQUEST_SCALARS}
+    state["status"] = req.status.name
+    state["segments"] = [[seg.version, seg.tokens] for seg in req.segments]
+    return state
+
+
+def _trajectory_state(traj) -> dict[str, Any]:
+    """A trajectory's own content. Its request is digested in the request table."""
+    wait = traj.tool_wait
+    return {
+        "rid": traj.request.rid,
+        "pending_turns": [[turn.tool_tokens, turn.tool_latency, turn.next_gen_len] for turn in traj.pending_turns],
+        "tool_wait": None if wait is None else [wait.fire_time, wait.tool_tokens, wait.next_gen_len],
+    }
+
+
+def _router_queue(queue) -> list[list]:
+    """The queue in the order it would dispatch, without draining it.
+
+    Each layer is a heap, so its storage order is a layout detail. Sorting a copy
+    on `(tie_break, seq)` gives the priority order, and the requests themselves
+    are not comparable so they are left out of the sort key.
+    """
+    return [
+        [version, tie_break, seq, req.rid]
+        for version in queue.versions()
+        for tie_break, seq, req in sorted(queue._layers[version], key=lambda entry: entry[:2])
+    ]
+
+
+def _all_requests(sim: "Simulator") -> Iterable:
+    """Every request reachable from a digested container, possibly more than once."""
+    inv = sim.inv
+    for group in inv.staged.values():
+        yield from group
+    yield from inv.inflight
+    for group in inv.pending.values():
+        yield from group
+    yield from inv.ready
+    for group in inv.ready_groups:
+        yield from group
+    yield from inv.consumed
+    yield from inv.dropped
+    for req, _ in inv.dropped_reasons:
+        yield req
+    for traj in inv.trajectories.values():
+        yield traj.request
+    for inst in sim.instances:
+        yield from inst.waiting
+        yield from inst.running
+    for layer in sim.router.queue._layers.values():
+        for entry in layer:
+            yield entry[2]
+    step = sim.training_system.step
+    if step is not None:
+        yield from step.batch
+
+
 def state_digest(sim: "Simulator") -> dict[str, Any]:
-    """Everything that distinguishes one live simulation state from another.
+    """Summarize the bookkeeping state of `sim`, as listed in the module docstring.
 
     Args:
         sim: The simulator to read. Nothing is mutated.
+
+    Returns:
+        A dict of plain values that compares equal for two simulators in the same
+        covered state. The `requests` entry maps each reachable `rid` to its full
+        per-request state, and the other entries say where those requests sit.
     """
     inv = sim.inv
+    step = sim.training_system.step
     return {
         "t": sim.t,
         "train_version": sim.train_version,
@@ -38,14 +150,19 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
         "next_group_id": sim.next_group_id,
         "ingress_group_credits": sim._ingress_group_credits,
         "ingress_granted": sim._ingress_granted,
+        "requests": {req.rid: _request_state(req) for req in _all_requests(sim)},
         "staged": _grouped(inv.staged),
+        "admitted_group_ids": sorted(inv.admitted_group_ids),
         "inflight": _rids(inv.inflight),
         "pending": _grouped(inv.pending),
         "ready": _rids(inv.ready),
         "ready_groups": sorted(_rids(group) for group in inv.ready_groups),
         "consumed": _rids(inv.consumed),
         "dropped": _rids(inv.dropped),
-        "trajectories": sorted(inv.trajectories),
+        "dropped_reasons": sorted((req.rid, reason) for req, reason in inv.dropped_reasons),
+        "n_admitted": inv.n_admitted,
+        "n_consumed": inv.n_consumed,
+        "trajectories": {rid: _trajectory_state(traj) for rid, traj in inv.trajectories.items()},
         "instances": {
             inst.instance_id: {
                 "t_local": inst.t_local,
@@ -54,20 +171,23 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
                 "free_blocks": inst.free_blocks(),
                 "committed_blocks": inst.committed_blocks(),
                 "n_step_stats": inst.n_step_stats,
+                "n_preemptions": inst.n_preemptions,
             }
             for inst in sim.instances
         },
-        "router_queue": [
-            rid
-            for version in sim.router.queue.versions()
-            for rid in (entry[2].rid for entry in sim.router.queue._layers[version])
-        ],
+        "router_queue": _router_queue(sim.router.queue),
         "training_step": (
             None
-            if sim.training_system.step is None
+            if step is None
             else {
-                "deadline": sim.training_system.step.deadline,
-                "batch": _rids(sim.training_system.step.batch),
+                "deadline": step.deadline,
+                "started_at": step.started_at,
+                "dropped_before": step.dropped_before,
+                "train_time": step.train_time,
+                "sync_time": step.sync_time,
+                "recompute_time": step.recompute_time,
+                "total_tokens": step.total_tokens,
+                "batch": _rids(step.batch),
             }
         ),
     }
