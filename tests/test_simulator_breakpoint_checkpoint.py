@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
 from test_simulator_breakpoint_telemetry import _assert_every_key_recorded, _keys
 from test_telemetry_logging_neutral import PSRLPolicy, _sim
 
+import srl
+import srl.simulator.breakpoint.checkpoint as checkpoint
 from srl.simulator.breakpoint import Pause, load_breakpoint, save_breakpoint, state_digest
 from srl.telemetry import JsonlStore
 from srl.telemetry.probe import HOOKS, Probe, attach_probes
@@ -226,6 +230,8 @@ def test_the_metadata_is_readable_without_unpickling(tmp_path):
     assert meta["backend"] == "native"
     assert meta["level"] == "off"
     assert len(meta["digest_sha256"]) == 64
+    assert meta["state_sha256"] == hashlib.sha256((tmp_path / "bp" / "state.pkl").read_bytes()).hexdigest()
+    assert meta["srl_path"] == str(Path(srl.__file__).parent)
 
 
 def test_saving_a_simulator_that_is_not_settled_is_refused(tmp_path):
@@ -269,7 +275,7 @@ def test_saving_over_an_existing_breakpoint_is_refused(tmp_path):
 def test_a_level_that_writes_needs_a_store(tmp_path):
     sim = _paused("native")
     save_breakpoint(sim, tmp_path / "bp")
-    with pytest.raises(ValueError, match="store"):
+    with pytest.raises(ValueError, match="needs a store"):
         load_breakpoint(tmp_path / "bp", level="full")
 
 
@@ -279,7 +285,7 @@ def test_a_saved_level_that_writes_is_the_default_and_needs_a_store(tmp_path):
     assert sim.cfg.telemetry_level == "full"
     save_breakpoint(sim, tmp_path / "bp")
     store.close()
-    with pytest.raises(ValueError, match="store"):
+    with pytest.raises(ValueError, match="needs a store"):
         load_breakpoint(tmp_path / "bp")
     again = JsonlStore(tmp_path / "s2", overwrite=True)
     assert load_breakpoint(tmp_path / "bp", store=again).cfg.telemetry_level == "full"
@@ -287,8 +293,6 @@ def test_a_saved_level_that_writes_is_the_default_and_needs_a_store(tmp_path):
 
 
 def test_a_digest_that_no_longer_matches_is_refused(tmp_path, monkeypatch):
-    import srl.simulator.breakpoint.checkpoint as checkpoint
-
     sim = _paused("native")
     save_breakpoint(sim, tmp_path / "bp")
     real = checkpoint.state_digest
@@ -296,3 +300,253 @@ def test_a_digest_that_no_longer_matches_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(checkpoint, "state_digest", lambda s: {**real(s), "t": -1.0})
     with pytest.raises(ValueError, match="digest"):
         load_breakpoint(tmp_path / "bp")
+
+
+def _saved(tmp_path, name="bp", **kwargs):
+    sim = _paused("native", **kwargs)
+    save_breakpoint(sim, tmp_path / name)
+    return sim, tmp_path / name
+
+
+def _meta(directory: Path) -> dict:
+    return json.loads((directory / "breakpoint.json").read_text())
+
+
+def _load_with_manifest(directory, monkeypatch, edit, **kwargs):
+    """Load `directory` while the recomputed manifest is the real one passed through `edit`."""
+    real = checkpoint._code_manifest()
+    patched = edit(dict(real))
+    assert patched != real, "The patched manifest equals the real one, so no drift could be seen."
+    monkeypatch.setattr(checkpoint, "_code_manifest", lambda: patched)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        load_breakpoint(directory, **kwargs)
+    return caught
+
+
+def test_a_save_records_the_code_it_ran_under(tmp_path):
+    _, bp = _saved(tmp_path)
+    manifest = json.loads((bp / "code.json").read_text())
+    root = Path(srl.__file__).parent
+    assert "simulator/breakpoint/checkpoint.py" in manifest, "The manifest omits a source file."
+    assert any(name.startswith("_engine_cpp") and name.endswith(".so") for name in manifest), (
+        "The extension is missing."
+    )
+    assert len(manifest) == len(list(root.rglob("*.py"))) + len(list(root.glob("_engine_cpp*.so")))
+    name = "simulator/breakpoint/checkpoint.py"
+    assert manifest[name] == hashlib.sha256((root / name).read_bytes()).hexdigest()
+    meta = _meta(bp)
+    assert meta["code_sha256"] == checkpoint._manifest_sha256(manifest)
+    assert len(meta["code_sha256"]) == 64
+    assert meta["code_sha256"] != checkpoint._manifest_sha256({**manifest, name: "0" * 64}), (
+        "The hash ignores content."
+    )
+    assert meta["srl_path"] == str(root)
+    assert (bp / "code.json").stat().st_mtime_ns <= (bp / "breakpoint.json").stat().st_mtime_ns
+
+
+def test_loading_the_same_code_warns_of_nothing(tmp_path):
+    _, bp = _saved(tmp_path)
+    saved = json.loads((bp / "code.json").read_text())
+    assert "simulator/breakpoint/checkpoint.py" in saved, "The saved manifest is empty, so no drift could be seen."
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        load_breakpoint(bp)
+
+
+def test_a_changed_source_file_warns_and_names_it(tmp_path, monkeypatch):
+    _, bp = _saved(tmp_path)
+    name = "simulator/breakpoint/checkpoint.py"
+    caught = _load_with_manifest(bp, monkeypatch, lambda m: {**m, name: "0" * 64})
+    assert len(caught) == 1, f"Expected one warning, got {[str(w.message) for w in caught]}."
+    assert caught[0].category is UserWarning
+    text = str(caught[0].message)
+    assert name in text and "0 added, 0 removed, 1 changed" in text and "different code" in text
+    assert caught[0].filename == __file__, "The warning points at the library, not at the caller."
+
+
+def test_added_and_removed_files_are_counted_and_named(tmp_path, monkeypatch):
+    _, bp = _saved(tmp_path)
+    gone = "simulator/breakpoint/digest.py"
+    assert gone in json.loads((bp / "code.json").read_text()), "The file to remove is not in the saved manifest."
+    caught = _load_with_manifest(
+        bp, monkeypatch, lambda m: {**{k: v for k, v in m.items() if k != gone}, "new_file.py": "1" * 64}
+    )
+    assert len(caught) == 1
+    text = str(caught[0].message)
+    assert "1 added, 1 removed, 0 changed" in text
+    assert "Added: new_file.py." in text and f"Removed: {gone}." in text
+
+
+def test_a_long_drift_lists_ten_files_and_counts_the_rest(tmp_path, monkeypatch):
+    _, bp = _saved(tmp_path)
+    saved = json.loads((bp / "code.json").read_text())
+    assert len(saved) > 12, "Too few files to overflow the list."
+    caught = _load_with_manifest(bp, monkeypatch, lambda m: {k: "0" * 64 for k in m})
+    text = str(caught[0].message)
+    assert f"{len(saved)} changed" in text
+    listed = text.split("Changed: ", 1)[1].split(" and ", 1)[0].split(", ")
+    assert len(listed) == 10
+    assert f"and {len(saved) - 10} more" in text
+
+
+def test_a_breakpoint_without_code_json_is_not_checked_for_code(tmp_path, monkeypatch):
+    _, bp = _saved(tmp_path)
+    (bp / "code.json").unlink()
+    name = "simulator/breakpoint/checkpoint.py"
+    caught = _load_with_manifest(bp, monkeypatch, lambda m: {**m, name: "0" * 64})
+    assert caught == [], "A breakpoint with no manifest was compared against the code."
+
+
+def test_a_path_that_does_not_exist_is_named_as_missing(tmp_path):
+    with pytest.raises(ValueError, match="does not exist"):
+        load_breakpoint(tmp_path / "nowhere")
+
+
+def test_a_path_that_is_a_file_is_named_as_not_a_directory(tmp_path):
+    (tmp_path / "plain").write_text("x")
+    assert (tmp_path / "plain").is_file()
+    with pytest.raises(ValueError, match="not a directory"):
+        load_breakpoint(tmp_path / "plain")
+
+
+def test_a_directory_without_the_json_is_an_interrupted_save(tmp_path):
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ValueError, match="interrupted save or not a breakpoint"):
+        load_breakpoint(tmp_path / "empty")
+
+
+def test_a_missing_state_file_is_named(tmp_path):
+    _, bp = _saved(tmp_path)
+    (bp / "state.pkl").unlink()
+    assert (bp / "breakpoint.json").is_file()
+    with pytest.raises(ValueError, match="no state.pkl"):
+        load_breakpoint(bp)
+
+
+def test_a_json_that_is_not_json_is_named(tmp_path):
+    _, bp = _saved(tmp_path)
+    (bp / "breakpoint.json").write_text("{ not json")
+    with pytest.raises(ValueError, match="breakpoint.json is not valid JSON"):
+        load_breakpoint(bp)
+
+
+def _damage(blob: bytes, how: str) -> bytes:
+    if how == "truncated":
+        return blob[: len(blob) // 2]
+    if how == "empty":
+        return b""
+    middle = len(blob) // 2
+    return blob[:middle] + bytes([blob[middle] ^ 0xFF]) + blob[middle + 1 :]
+
+
+@pytest.mark.parametrize("how", ["truncated", "empty", "flipped"])
+def test_a_damaged_state_file_is_reported_as_corrupt(tmp_path, how):
+    _, bp = _saved(tmp_path)
+    blob = (bp / "state.pkl").read_bytes()
+    damaged = _damage(blob, how)
+    assert damaged != blob, "The damage changed nothing."
+    (bp / "state.pkl").write_bytes(damaged)
+    assert hashlib.sha256(damaged).hexdigest() != _meta(bp)["state_sha256"]
+    with pytest.raises(ValueError, match="corrupt or truncated"):
+        load_breakpoint(bp)
+
+
+def test_an_unknown_level_is_reported_as_unknown(tmp_path):
+    _, bp = _saved(tmp_path)
+    assert _meta(bp)["level"] == "off"
+    with pytest.raises(ValueError, match="Unknown telemetry level"):
+        load_breakpoint(bp, level="verbose")
+    full, bp_full = _saved(tmp_path, name="bp_full", level="full", store=JsonlStore(tmp_path / "s", overwrite=True))
+    assert _meta(bp_full)["level"] == "full"
+    with pytest.raises(ValueError, match="Unknown telemetry level"):
+        load_breakpoint(bp_full, level="verbose")
+
+
+def test_a_store_with_level_off_is_refused(tmp_path):
+    _, bp = _saved(tmp_path)
+    assert _meta(bp)["level"] == "off"
+    store = JsonlStore(tmp_path / "s", overwrite=True)
+    with pytest.raises(ValueError, match="would receive nothing"):
+        load_breakpoint(bp, store=store, level="off")
+    with pytest.raises(ValueError, match="would receive nothing"):
+        load_breakpoint(bp, store=store)
+    store.close()
+    assert not list((tmp_path / "s").rglob("*.jsonl")), "The refused load wrote streams."
+
+
+def test_the_arguments_are_checked_before_the_state_file_is_read(tmp_path):
+    _, bp = _saved(tmp_path, level="full", store=JsonlStore(tmp_path / "s", overwrite=True))
+    (bp / "state.pkl").write_bytes(b"")
+    with pytest.raises(ValueError, match="needs a store"):
+        load_breakpoint(bp)
+    with pytest.raises(ValueError, match="Unknown telemetry level"):
+        load_breakpoint(bp, level="verbose")
+    with pytest.raises(ValueError, match="corrupt"):
+        load_breakpoint(bp, level="off")
+
+
+def test_the_needs_a_store_message_offers_level_off(tmp_path):
+    store = JsonlStore(tmp_path / "s", overwrite=True)
+    _, bp = _saved(tmp_path, level="full", store=store)
+    with pytest.raises(ValueError, match="level='off'"):
+        load_breakpoint(bp)
+    assert load_breakpoint(bp, level="off").cfg.telemetry_level == "off"
+
+
+def test_a_failed_save_leaves_nothing_and_a_retry_succeeds(tmp_path, monkeypatch):
+    sim = _paused("native")
+    sim._ballast = bytes(1 << 20)
+    sim._unpicklable = lambda: 0
+    written = []
+    real = checkpoint._HashingWriter.write
+    monkeypatch.setattr(
+        checkpoint._HashingWriter, "write", lambda self, data: written.append(len(data)) or real(self, data)
+    )
+    with pytest.raises(Exception, match="pickle"):
+        save_breakpoint(sim, tmp_path / "bp")
+    assert sum(written) > 0, "Nothing reached the staging file before the failure, so cleanup was not exercised."
+    assert not (tmp_path / "bp").exists(), "A failed save left its directory."
+    del sim._unpicklable, sim._ballast
+    save_breakpoint(sim, tmp_path / "bp")
+    assert load_breakpoint(tmp_path / "bp").t == sim.t
+
+
+def test_a_failed_save_into_an_existing_directory_keeps_the_directory(tmp_path):
+    sim = _paused("native")
+    sim._ballast = bytes(1 << 20)
+    sim._unpicklable = lambda: 0
+    (tmp_path / "bp").mkdir()
+    (tmp_path / "bp" / "mine.txt").write_text("keep")
+    with pytest.raises(Exception, match="pickle"):
+        save_breakpoint(sim, tmp_path / "bp")
+    assert sorted(p.name for p in (tmp_path / "bp").iterdir()) == ["mine.txt"]
+
+
+def test_a_save_taken_from_a_loaded_simulator_continues_to_the_uninterrupted_result(tmp_path):
+    want = _gated(_sim(None, level="off", **SHAPE).run())
+    sim = _paused("native", target=10.0)
+    save_breakpoint(sim, tmp_path / "first")
+    loaded = load_breakpoint(tmp_path / "first")
+    assert loaded is not sim
+    loaded._chain_marker = "from the loaded simulator"
+    assert not hasattr(sim, "_chain_marker")
+    first_t = loaded.t
+    assert isinstance(loaded.run_until(25.0), Pause), "The run finished before the second pause."
+    assert loaded.t > first_t, "The second pause is not later than the first."
+    save_breakpoint(loaded, tmp_path / "second")
+    meta1, meta2 = _meta(tmp_path / "first"), _meta(tmp_path / "second")
+    assert meta1["t"] == first_t and meta2["t"] == loaded.t and meta2["t"] > meta1["t"]
+    for name in ("state.pkl", "code.json", "breakpoint.json"):
+        assert (tmp_path / "second" / name).is_file(), f"The second save did not write {name}."
+    assert meta2["state_sha256"] == hashlib.sha256((tmp_path / "second" / "state.pkl").read_bytes()).hexdigest()
+    assert meta2["state_sha256"] != meta1["state_sha256"]
+    assert meta2["code_sha256"] == checkpoint._manifest_sha256(
+        json.loads((tmp_path / "second" / "code.json").read_text())
+    )
+    again = load_breakpoint(tmp_path / "second")
+    assert again._chain_marker == "from the loaded simulator", (
+        "The second save did not come from the loaded simulator."
+    )
+    assert state_digest(again) == state_digest(loaded)
+    assert _gated(again.run_until(math.inf)) == want, "The chained continuation differs from the uninterrupted run."
