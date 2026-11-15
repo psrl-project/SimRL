@@ -690,6 +690,28 @@ class Simulator:
         assert isinstance(result, SimResult), "An infinite target cannot pause."
         return result
 
+    def attach_telemetry(self, store: JsonlStore | None, level: str) -> None:
+        """Replace how this run is observed, without touching the simulation.
+
+        Used to continue a saved run under a different level or store than it was
+        written with. Nothing the simulation does depends on the level, which
+        `tests/test_telemetry_logging_neutral.py` establishes, but which instances
+        batch their iterations does follow from it, so that is recomputed. The
+        existing sink is rebound rather than replaced, so it keeps its write
+        position and its duplicate-sample keys.
+
+        Args:
+            store: Where to write, or None for no output.
+            level: The telemetry level, one of the names `check_level` accepts.
+
+        Raises:
+            ValueError: If `level` is not a known level.
+        """
+        self.telemetry.rebind(store, level, self.instances)
+        self.cfg.telemetry_level = level
+        for comp in self._rollout_components:
+            comp.batches_iterations = self.telemetry.instance_stream_suppressed(comp.cid)
+
     def run_until(self, t_target: float) -> SimResult | Pause:
         """Simulate until the clock reaches `t_target`, or the run ends.
 

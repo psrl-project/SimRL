@@ -244,6 +244,40 @@ class SimTelemetry:
         """Whether neither per-event occupancy stream is written for `instance_id`."""
         return self._suppressed(f"instance/{instance_id}") and self._suppressed(f"instance_detail/{instance_id}")
 
+    def rebind(self, store: JsonlStore | None, level: str, instances: Iterable[RolloutBackend]) -> None:
+        """Point this sink at a new store and level, for a run that is already under way.
+
+        The write position moves past every step row each instance has already made,
+        so the run's earlier history is not written into the new store. That is a
+        no-op when the sink was already writing, because at a settled boundary every
+        row has been flushed. The duplicate-sample keys describe the streams the old
+        level wrote, so they are kept when the level is unchanged, which makes a
+        resumed run write exactly what an uninterrupted one would, and cleared when
+        it changes, because the first sample of a newly written stream must appear.
+
+        Args:
+            store: Where to write, or None for no output.
+            level: The telemetry level.
+            instances: The fleet, whose step row counts set the write position.
+        """
+        changed = level != self.level
+        self.level = check_level(level)
+        self.store = store if level != "off" else None
+        for inst in instances:
+            self._stats_cursor[inst.instance_id] = inst.n_step_stats
+        if changed:
+            self._last_instance_key.clear()
+            self._last_detail_key.clear()
+            self._last_gateway_key = None
+            self._last_inventory_key = None
+            self._last_agent_key = None
+
+    def __getstate__(self) -> dict:
+        """The sink without its store, which is an open file and is the loader's to supply."""
+        state = self.__dict__.copy()
+        state["store"] = None
+        return state
+
     def sync_all(self, instances: Iterable[RolloutBackend]) -> None:
         for inst in instances:
             self.sync(inst)
