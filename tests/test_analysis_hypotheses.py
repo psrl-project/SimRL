@@ -353,7 +353,8 @@ def _finished(tmp_path, evidence):
 
 def test_a_conclusion_accounts_for_every_node_once(tmp_path, evidence):
     nodes = _finished(tmp_path, evidence)
-    done = hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8)
+    done = hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8,
+                            verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
     assert (done.confidence, done.capped) == (0.8, False)
     for rests, unresolved in (
         (["H1"], ["H3"]),
@@ -362,19 +363,22 @@ def test_a_conclusion_accounts_for_every_node_once(tmp_path, evidence):
         (["H1", "H2"], ["H9"]),
     ):
         with pytest.raises(ValueError):
-            hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=rests, unresolved=unresolved, confidence=0.8)
+            hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=rests, unresolved=unresolved, confidence=0.8,
+                           verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
 
 
 def test_a_weak_node_cannot_be_something_the_answer_rests_on(tmp_path, evidence):
     nodes = _finished(tmp_path, evidence)
     with pytest.raises(ValueError, match="unresolved"):
-        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2", "H3"], unresolved=[], confidence=0.5)
+        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2", "H3"], unresolved=[], confidence=0.5,
+                       verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
 
 
 def test_a_conclusion_is_never_more_confident_than_its_weakest_premise(tmp_path, evidence):
     nodes = _finished(tmp_path, evidence)
     done = hyp.synthesize(
-        nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.99
+        nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.99,
+        verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"]
     )
     assert (done.confidence, done.capped) == (0.85, True)
 
@@ -382,10 +386,12 @@ def test_a_conclusion_is_never_more_confident_than_its_weakest_premise(tmp_path,
 def test_a_conclusion_waits_for_every_node_to_be_concluded(tmp_path, evidence):
     nodes = _done(_tree(2), "H1", tmp_path, evidence)
     with pytest.raises(ValueError, match="not ready"):
-        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1"], unresolved=["H2"], confidence=0.8)
+        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1"], unresolved=["H2"], confidence=0.8,
+                       verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
     nodes = _done(_tree(2), "H1", tmp_path, evidence, fidelity_ok=False)
     with pytest.raises(ValueError, match="not ready"):
-        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=[], unresolved=["H1", "H2"], confidence=0.8)
+        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=[], unresolved=["H1", "H2"], confidence=0.8,
+                       verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
 
 
 def test_a_conclusion_needs_an_answer_to_each_question(tmp_path, evidence):
@@ -393,13 +399,15 @@ def test_a_conclusion_needs_an_answer_to_each_question(tmp_path, evidence):
     for answers in ([], [{"question": "q", "answer": " "}]):
         with pytest.raises(ValueError, match="answer"):
             hyp.synthesize(
-                nodes, summary="s", answers=answers, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8
+                nodes, summary="s", answers=answers, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8,
+                verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"]
             )
 
 
 def test_decide_reports_whether_the_conclusion_covers_the_tree(tmp_path, evidence):
     nodes = _finished(tmp_path, evidence)
-    done = hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8)
+    done = hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8,
+                            verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
     assert hyp.decide(nodes).conclusion == "missing"
     assert hyp.decide(nodes, done).conclusion == "current"
     grown = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H3")
@@ -409,6 +417,7 @@ def test_decide_reports_whether_the_conclusion_covers_the_tree(tmp_path, evidenc
 def test_the_cli_writes_and_renders_a_conclusion_and_keeps_it_when_nodes_change(tmp_path, capsys):
     file = str(tmp_path / "h.json")
     (tmp_path / "log.jsonl").write_text("{}\n")
+    (tmp_path / "observations_o1_only.json").write_text(json.dumps({"observations": [{"id": "O1", "source": "brief"}]}))
     hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
               "--observation", "O1", "--observations-file", _obs_file(tmp_path)])
     pointer = f"{tmp_path / 'log.jsonl'}#1"
@@ -443,6 +452,10 @@ def test_the_cli_writes_and_renders_a_conclusion_and_keeps_it_when_nodes_change(
                 "H1",
                 "--confidence",
                 "0.7",
+                "--verdict",
+                "O1::explained",
+                "--observations-file",
+                str(tmp_path / "observations_o1_only.json"),
             ]
         )
         == 0

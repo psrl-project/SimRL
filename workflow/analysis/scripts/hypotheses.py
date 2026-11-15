@@ -331,8 +331,8 @@ def synthesize(
     rests_on: list[str],
     unresolved: list[str],
     confidence: float,
-    verdicts: list[dict[str, str]] | None = None,
-    observation_ids: list[str] | None = None,
+    verdicts: list[dict[str, str]],
+    observation_ids: list[str],
 ) -> Conclusion:
     """
     Write the conclusion of a finished tree.
@@ -383,8 +383,6 @@ def synthesize(
         raise ValueError(f"Nodes {weak} are inconclusive or below {THRESHOLD}, so they belong in unresolved.")
     if not rests_on:
         raise ValueError("A conclusion must rest on at least one node.")
-    verdicts = verdicts or []
-    observation_ids = observation_ids or []
     bad_verdicts = [v["verdict"] for v in verdicts if v.get("verdict") not in VERDICTS]
     if bad_verdicts:
         raise ValueError(f"Each verdict must be one of {VERDICTS}, not {bad_verdicts}.")
@@ -532,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     closer.add_argument("--unresolved", action="append", default=[])
     closer.add_argument("--confidence", type=float, required=True)
     closer.add_argument("--verdict", action="append", default=[], help="<observation_id>::<verdict>, repeatable")
-    closer.add_argument("--observations-file", type=Path)
+    closer.add_argument("--observations-file", type=Path, required=True)
     args = parser.parse_args(argv)
 
     nodes = load(args.file)
@@ -573,9 +571,7 @@ def main(argv: list[str] | None = None) -> int:
         save(args.file, erratum(nodes, args.id, args.text), conclusion)
         return 0
     if args.command == "synthesize":
-        obs_ids = []
-        if args.observations_file is not None:
-            obs_ids = [o["id"] for o in json.loads(args.observations_file.read_text())["observations"]]
+        obs_ids = [o["id"] for o in json.loads(args.observations_file.read_text())["observations"]]
         conclusion = synthesize(
             nodes,
             summary=args.summary,
