@@ -56,8 +56,18 @@ the C++ one. `status` is read by name and `segments` as a list, below."""
 
 
 def _rids(requests: Iterable) -> list[int]:
-    """Sorted ids, because membership is semantic in these containers and order is not."""
+    """Sorted ids, for a container where membership is semantic and order is not."""
     return sorted(req.rid for req in requests)
+
+
+def _ordered_rids(requests: Iterable) -> list[int]:
+    """Ids in list order, for a container whose order decides what happens next.
+
+    An instance decodes `running[:n_decode]` and walks `waiting` first to last,
+    and a policy can take `ready_groups[:batch_size]`, so two states holding the
+    same requests in a different order are different states.
+    """
+    return [req.rid for req in requests]
 
 
 def _grouped(groups: dict[int, list]) -> dict[int, list[int]]:
@@ -155,8 +165,8 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
         "admitted_group_ids": sorted(inv.admitted_group_ids),
         "inflight": _rids(inv.inflight),
         "pending": _grouped(inv.pending),
-        "ready": _rids(inv.ready),
-        "ready_groups": sorted(_rids(group) for group in inv.ready_groups),
+        "ready": _ordered_rids(inv.ready),
+        "ready_groups": [_ordered_rids(group) for group in inv.ready_groups],
         "consumed": _rids(inv.consumed),
         "dropped": _rids(inv.dropped),
         "dropped_reasons": sorted((req.rid, reason) for req, reason in inv.dropped_reasons),
@@ -166,8 +176,8 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
         "instances": {
             inst.instance_id: {
                 "t_local": inst.t_local,
-                "waiting": _rids(inst.waiting),
-                "running": _rids(inst.running),
+                "waiting": _ordered_rids(inst.waiting),
+                "running": _ordered_rids(inst.running),
                 "free_blocks": inst.free_blocks(),
                 "committed_blocks": inst.committed_blocks(),
                 "n_step_stats": inst.n_step_stats,

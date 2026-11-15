@@ -145,6 +145,45 @@ def test_the_digest_is_order_independent_within_a_container():
     assert state_digest(sim) == before, "Container order is not semantic and must not be digested."
 
 
+# --- order is digested where order decides what happens next ------------------
+
+
+def test_reordering_an_instances_waiting_queue_moves_the_digest():
+    """`_promote_ready` and the preemption walk both read `waiting` first to last."""
+    sim = _advanced_sim(2)
+    inst = next(i for i in sim.instances if len(i.waiting) > 1)
+    before = state_digest(sim)
+    inst.waiting.reverse()
+    assert state_digest(sim) != before, "Waiting order decides who runs next and must be digested."
+
+
+def test_reordering_an_instances_running_list_moves_the_digest():
+    """An instance decodes `running[:n_decode]`, so which requests lead the list matters."""
+    sim = _advanced_sim(3)
+    inst = next(i for i in sim.instances if len(i.running) > 1)
+    before = state_digest(sim)
+    inst.running.reverse()
+    assert state_digest(sim) != before, "Running order decides who decodes and must be digested."
+
+
+def test_reordering_the_ready_groups_moves_the_digest():
+    """A policy can take `ready_groups[:batch_size]`, so which groups lead matters."""
+    sim = _rich_sim()
+    sim.inv.release([_request(1070 + i, group_id=907) for i in range(sim.inv.group_size)])
+    assert len(sim.inv.ready_groups) > 1, "Need at least two ready groups to reorder."
+    before = state_digest(sim)
+    sim.inv.ready_groups.reverse()
+    assert state_digest(sim) != before, "Ready group order decides the next batch and must be digested."
+
+
+def test_reordering_the_ready_list_moves_the_digest():
+    sim = _rich_sim()
+    assert len(sim.inv.ready) > 1, "Need at least two ready requests to reorder."
+    before = state_digest(sim)
+    sim.inv.ready.reverse()
+    assert state_digest(sim) != before, "Ready order must be digested."
+
+
 # --- the router queue is digested in priority order ---------------------------
 
 
