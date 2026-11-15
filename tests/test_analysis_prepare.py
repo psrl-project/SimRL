@@ -90,6 +90,14 @@ def test_an_expect_string_is_written_verbatim(tmp_path):
     assert Path(session["expect"]).read_text() == "throughput should not regress"
 
 
+def test_an_expect_string_longer_than_a_filename_does_not_crash(tmp_path):
+    bundle_dir = _make_bundle(tmp_path, "a")
+    out = tmp_path / "session"
+    long_text = "the span should not regress " * 20  # well past NAME_MAX (255 bytes on ext4)
+    session = prepare_mod.prepare(_args(bundle=bundle_dir, expect=long_text, out=out))
+    assert Path(session["expect"]).read_text() == long_text
+
+
 def test_an_expect_file_path_is_read_not_copied_verbatim(tmp_path):
     expect_file = tmp_path / "expect_source.txt"
     expect_file.write_text("the KV gate should bind in every window")

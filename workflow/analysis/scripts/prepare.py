@@ -180,7 +180,14 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
     expect_path = None
     if args.expect:
         maybe_file = Path(args.expect)
-        text = maybe_file.read_text() if maybe_file.is_file() else args.expect
+        try:
+            is_file = maybe_file.is_file()
+        except OSError:
+            # A literal expectation can be arbitrarily long prose. A path lookup on a string
+            # that long (or otherwise not representable as a path on this filesystem) raises
+            # instead of returning False, so a long expectation would crash here unguarded.
+            is_file = False
+        text = maybe_file.read_text() if is_file else args.expect
         expect_path = args.out / "expect.txt"
         expect_path.write_text(text)
 
