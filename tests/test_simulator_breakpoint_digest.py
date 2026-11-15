@@ -9,6 +9,7 @@ from test_telemetry_logging_neutral import _sim
 
 from srl.component.agent.trajectory import PendingToolCall, Trajectory
 from srl.component.rollout.engine import ReqStatus, Request, Segment
+from srl.component.rollout.engine.undo import NULL_RECORDER
 from srl.component.rollout.router.request_queue import RouterQueue, SortKey
 from srl.simulator.breakpoint import Pause, state_digest
 from srl.workload.agentic import ToolTurn
@@ -16,9 +17,9 @@ from srl.workload.agentic import ToolTurn
 _FRESH_RID = 1000
 
 
-def _advanced_sim(rounds: int = 2, *, n_instances: int = 2, kv_blocks: int = 120):
+def _advanced_sim(rounds: int = 2, *, n_instances: int = 2, kv_blocks: int = 120, backend: str = "native"):
     """A sim partway through a run, so the digest has non-empty containers to cover."""
-    sim = _sim(None, level="off", n_instances=n_instances, kv_blocks=kv_blocks)
+    sim = _sim(None, level="off", n_instances=n_instances, kv_blocks=kv_blocks, backend=backend)
     for _ in range(rounds):
         sim._stage()
         batch = sim._next_batch(consume=True)
@@ -309,6 +310,12 @@ def _instance_mutations():
         inst = sim.instances[0]
         inst.step_stats.append(inst.step_stats[-1])
 
+    def step_rows(sim):
+        sim.instances[0].step_stats[0].dt += 1.0
+
+    def kv(sim):
+        sim.instances[0].kv.queries += 1
+
     def waiting(sim):
         sim.instances[0].waiting.append(_request(1070))
 
@@ -322,6 +329,8 @@ def _instance_mutations():
         "free_blocks": free_blocks,
         "committed_blocks": committed_blocks,
         "n_step_stats": step_stats,
+        "step_rows": step_rows,
+        "kv": kv,
         "n_preemptions": lambda sim: setattr(sim.instances[0], "n_preemptions", sim.instances[0].n_preemptions + 1),
     }
 
@@ -624,3 +633,114 @@ def test_the_request_table_has_every_request_the_containers_name():
     named |= set(digest["training_step"]["batch"])
     named |= {entry[3] for entry in digest["router_queue"]}
     assert named <= set(digest["requests"])
+
+
+# --- the digest looks inside each instance's KV pool -------------------------
+
+
+def _kv(sim, iid=0):
+    return state_digest(sim)["instances"][iid]["kv"]
+
+
+def _assert_kv_fixture_has_structure(kv: dict) -> None:
+    """The state the KV tests rely on: held blocks, a long unsorted free list, multi-block requests."""
+    assert kv["held"], "The instance held no request, so the held map is untested."
+    assert any(len(ids) > 1 for ids in kv["held"].values()), "No request held more than one block."
+    assert len(kv["free_list"]) > 4, "The free list is too short to reorder."
+    assert kv["free_list"] != sorted(kv["free_list"]), "The free list is in id order, so an order bug hides."
+    assert kv["hash_map"], "The hash map is empty."
+    assert any(ref > 0 for ref, _ in kv["blocks"]), "No block is referenced."
+
+
+@pytest.mark.parametrize("backend", ["native", "cpp"])
+def test_the_digest_carries_the_full_kv_state(backend):
+    sim = _advanced_sim(3, backend=backend)
+    kv = _kv(sim)
+    assert set(kv) == {"free_list", "held", "n_cached", "hash_map", "blocks", "eviction_count", "queries", "hits"}
+    _assert_kv_fixture_has_structure(kv)
+    assert isinstance(kv["free_list"], list)
+    assert len(kv["blocks"]) == 120
+
+
+@pytest.mark.parametrize("backend", ["native", "cpp"])
+def test_the_kv_digest_is_plain_data_with_a_stable_shape(backend):
+    import json
+
+    kv = _kv(_advanced_sim(3, backend=backend))
+    assert json.loads(json.dumps(kv)) == json.loads(json.dumps(kv))
+    assert all(isinstance(entry, list) and len(entry) == 2 for entry in kv["hash_map"])
+    assert all(isinstance(key, list) for key, _ in kv["hash_map"])
+
+
+def _mutate_kv_native(sim, field):
+    inst = sim.instances[0]
+    pool = inst.kv.pool
+    if field == "free_list_order":
+        free = pool.free_list_ids()
+        assert len(free) > 2, "Too few free blocks to reorder."
+        first = pool.blocks[free[0]]
+        pool._free.remove(first, NULL_RECORDER)
+        pool._free.append(first, NULL_RECORDER)
+    elif field == "held":
+        rid = next(rid for rid, blocks in inst.kv._held.items() if len(blocks) > 1)
+        inst.kv._held[rid] = list(reversed(inst.kv._held[rid]))
+    elif field == "n_cached":
+        rid = next(iter(inst.kv._n_cached))
+        inst.kv._n_cached[rid] += 1
+    elif field == "ref_cnt":
+        next(b for b in pool.blocks if b.ref_cnt > 0).ref_cnt += 1
+    elif field == "block_hash":
+        block = next(b for b in pool.blocks if b.block_hash is not None)
+        block._block_hash = ("r", -1, 0)
+    elif field == "hash_map":
+        pool._hash_to_block.pop(next(iter(pool._hash_to_block)))
+    elif field == "eviction_count":
+        pool.eviction_count += 1
+    elif field == "queries":
+        inst.kv.queries += 1
+    elif field == "hits":
+        inst.kv.hits += 1
+    else:
+        raise AssertionError(field)
+
+
+_KV_FIELDS = [
+    "free_list_order",
+    "held",
+    "n_cached",
+    "ref_cnt",
+    "block_hash",
+    "hash_map",
+    "eviction_count",
+    "queries",
+    "hits",
+]
+
+
+@pytest.mark.parametrize("field", _KV_FIELDS)
+def test_changing_native_kv_state_moves_the_digest(field):
+    sim = _advanced_sim(3)
+    _assert_kv_fixture_has_structure(_kv(sim))
+    before = state_digest(sim)
+    _mutate_kv_native(sim, field)
+    assert state_digest(sim) != before, f"A changed {field} did not move the digest."
+
+
+def test_changing_a_step_rows_content_moves_the_digest_but_not_its_count():
+    sim = _advanced_sim(3)
+    inst = sim.instances[0]
+    assert inst.step_stats, "The instance made no step rows."
+    before = state_digest(sim)
+    inst.step_stats[0].dt += 1.0
+    after = state_digest(sim)
+    assert after["instances"][0]["n_step_stats"] == before["instances"][0]["n_step_stats"]
+    assert after["instances"][0]["step_rows"] != before["instances"][0]["step_rows"]
+    assert after != before, "A changed row with the same count did not move the digest."
+
+
+@pytest.mark.parametrize("backend", ["native", "cpp"])
+def test_two_runs_of_one_config_digest_the_same_kv_and_step_rows(backend):
+    one = state_digest(_advanced_sim(3, backend=backend))["instances"]
+    two = state_digest(_advanced_sim(3, backend=backend))["instances"]
+    assert one == two
+    assert one[0]["step_rows"] != "" and one[0]["kv"]["queries"] > 0

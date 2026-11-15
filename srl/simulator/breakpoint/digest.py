@@ -6,14 +6,16 @@ the written telemetry streams and the gated values. What the digest does cover
 is the clock, the version and ingress counters, the inventory containers, the
 state of every request reachable from them, each trajectory's content, each
 instance's queues and counters, the router's dwell queue in priority order, and
-the in-progress training step.
+the in-progress training step. It also looks inside each instance's KV pool
+(free list order, held blocks, cached counts, the hash map, every block's
+reference count and hash, the counters) and at the content of each step row
+rather than only their count.
 
 What it does not cover, so a divergence in any of these is invisible to it:
 
 - The agent proxy: pending, hung and parked sessions and the held request.
 - Router internals: the group pins, the preempt loopbacks, the routed counter,
   the sequence counter and any strategy state.
-- Each instance's KV prefix cache contents, its held blocks and cached counts.
 - The policy's own state.
 - The dynamic fleet's awake set.
 - The simulator's training deadline, its train timestamps, the route decision
@@ -25,6 +27,7 @@ values are not comparable across two processes.
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, Any, Iterable
 
 if TYPE_CHECKING:
@@ -111,6 +114,69 @@ def _router_queue(queue) -> list[list]:
     ]
 
 
+def _hash_key(value) -> list | None:
+    """A block hash as plain data. The native engine and C++ spell it differently, each kept as it is."""
+    if value is None:
+        return None
+    return list(value) if isinstance(value, tuple) else [repr(value)]
+
+
+def _kv_state(inst) -> dict[str, Any]:
+    """One instance's whole KV pool as plain data, so a wrong order or hash is visible.
+
+    Counters alone miss a reordered free list or a stale hash, which is how a hand
+    written rebuild goes wrong while every count stays right.
+    """
+    if hasattr(inst, "debug_kv_state"):
+        raw = inst.debug_kv_state()
+        return {
+            "free_list": list(raw["free_list"]),
+            "held": {rid: list(ids) for rid, ids in sorted(raw["held"].items())},
+            "n_cached": dict(sorted(raw["n_cached"].items())),
+            "hash_map": sorted([list(key), block_id] for key, block_id in raw["hash_map"].items()),
+            "blocks": [[ref, _hash_key(h)] for ref, h in raw["blocks"]],
+            "eviction_count": raw["eviction_count"],
+            "queries": inst.kv_queries,
+            "hits": inst.kv_hits,
+        }
+    kv = inst.kv
+    pool = kv.pool
+    return {
+        "free_list": list(pool.free_list_ids()),
+        "held": {rid: [b.block_id for b in blocks] for rid, blocks in sorted(kv._held.items())},
+        "n_cached": dict(sorted(kv._n_cached.items())),
+        "hash_map": sorted([_hash_key(key), block.block_id] for key, block in pool._hash_to_block.items()),
+        "blocks": [[b.ref_cnt, _hash_key(b.block_hash)] for b in pool.blocks],
+        "eviction_count": pool.eviction_count,
+        "queries": kv.queries,
+        "hits": kv.hits,
+    }
+
+
+def _step_rows(inst) -> str:
+    """A hash of every step row's content, since the row count alone cannot see a wrong duration."""
+    rows = repr(
+        [
+            (
+                s.t,
+                s.phase,
+                s.n_tokens,
+                s.n_decode,
+                s.n_prefill,
+                s.saturated,
+                s.steps,
+                s.saturated_steps,
+                s.dt,
+                s.dt_prefill,
+                s.n_prefill_hit,
+                s.n_prefill_computed,
+            )
+            for s in inst.step_stats
+        ]
+    )
+    return hashlib.sha256(rows.encode()).hexdigest()
+
+
 def _all_requests(sim: "Simulator") -> Iterable:
     """Every request reachable from a digested container, possibly more than once."""
     inv = sim.inv
@@ -182,6 +248,8 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
                 "free_blocks": inst.free_blocks(),
                 "committed_blocks": inst.committed_blocks(),
                 "n_step_stats": inst.n_step_stats,
+                "step_rows": _step_rows(inst),
+                "kv": _kv_state(inst),
                 "n_preemptions": inst.n_preemptions,
             }
             for inst in sim.instances
