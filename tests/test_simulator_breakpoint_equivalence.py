@@ -240,11 +240,14 @@ def test_pausing_while_generation_outpaces_training_changes_nothing(tmp_path, ba
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("shape", [SHAPE, BACKLOG_SHAPE], ids=["default", "backlog"])
 def test_the_livelock_counter_is_zero_at_every_pause(backend, shape):
-    """Why the counter is safe to carry across a pause: nothing that pauses leaves it raised.
+    """Observe that no pause in these shapes leaves the livelock counter raised.
 
-    A round that advances the clock zeroes it, and a round that does not cannot
-    newly reach the target. So a pause never holds a nonzero count, and only a
-    livelock leaves it above the limit.
+    This records the observation, it does not prove it. The counter is zero
+    everywhere in these runs, not only at pauses, so a search for a healthy
+    shape that raises it and recovers found none. What rules the case out is the
+    argument that a round advancing the clock zeroes the counter while a round
+    that does not advance it cannot newly reach the target, together with
+    `run_until` reporting a livelocked run rather than pausing it.
     """
     boundaries = _boundaries(shape, backend, "off")
     targets = sorted({*_midpoints(boundaries), *(0.5 * i for i in range(1, 400))})

@@ -121,4 +121,33 @@ def test_a_run_that_has_not_livelocked_still_pauses_behind_the_clock():
     first = sim.run_until(0.5)
     assert isinstance(first, Pause)
     assert sim._idle_rounds == 0
-    assert isinstance(sim.run_until(first.t), Pause)
+    again = sim.run_until(first.t)
+    assert isinstance(again, Pause)
+    assert again.t == first.t, "A target behind the clock advanced the run."
+
+
+def test_a_target_exactly_on_the_clock_advances_nothing():
+    """The boundary case a window-shaped caller hits, where `t0` is a previous pause time."""
+    sim = _sim(None, level="off", n_instances=2, kv_blocks=120)
+    first = sim.run_until(0.5)
+    assert isinstance(first, Pause)
+    consumed = len(sim.inv.consumed)
+    again = sim.run_until(first.t)
+    assert isinstance(again, Pause)
+    assert again.t == first.t, "An exactly-on-the-clock target advanced the run."
+    assert len(sim.inv.consumed) == consumed, "An exactly-on-the-clock target did work."
+
+
+def test_a_target_exactly_on_a_boundary_stops_on_that_boundary():
+    """A target equal to a reachable boundary stops there rather than running past it."""
+    probe = _sim(None, level="off", n_instances=2, kv_blocks=120)
+    first = probe.run_until(0.5)
+    assert isinstance(first, Pause)
+    second = probe.run_until(first.t + 1e-9)
+    assert isinstance(second, Pause)
+    assert second.t > first.t, "The probe found only one boundary, so this proves nothing."
+
+    sim = _sim(None, level="off", n_instances=2, kv_blocks=120)
+    landed = sim.run_until(second.t)
+    assert isinstance(landed, Pause)
+    assert landed.t == second.t, "An exact boundary target overshot it."

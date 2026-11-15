@@ -58,6 +58,8 @@ def _sim(
     training_latency: float = 0.5,
     **config,
 ) -> Simulator:
+    if staleness is not None and "staleness_horizon" in config:
+        raise TypeError("Pass the horizon as staleness= or staleness_horizon=, not both.")
     extra = ({} if staleness is None else {"staleness_horizon": staleness}) | config
     cfg = SimConfig(
         batch_size=2,
