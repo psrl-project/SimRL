@@ -255,6 +255,7 @@ _TOP_LEVEL = {
     "next_group_id": lambda sim: setattr(sim, "next_group_id", sim.next_group_id + 1),
     "ingress_group_credits": lambda sim: setattr(sim, "_ingress_group_credits", sim._ingress_group_credits + 1),
     "ingress_granted": lambda sim: setattr(sim, "_ingress_granted", sim._ingress_granted + 1),
+    "idle_rounds": lambda sim: setattr(sim, "_idle_rounds", sim._idle_rounds + 1),
     "requests": lambda sim: setattr(sim.inv.consumed[0], "generated", sim.inv.consumed[0].generated + 1),
     "staged": lambda sim: sim.inv.staged.pop(next(iter(sim.inv.staged))),
     "admitted_group_ids": lambda sim: sim.inv.admitted_group_ids.add(10_000),

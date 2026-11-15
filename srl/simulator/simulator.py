@@ -707,7 +707,10 @@ class Simulator:
 
         Returns:
             SimResult | Pause: A `Pause` if the clock reached the target, a
-                `SimResult` if the run finished or livelocked first.
+                `SimResult` if the run finished or livelocked first. A final
+                step that publishes at or after the target gives a `Pause`
+                whose `train_version` is already the configured total, and the
+                next call returns the `SimResult`.
         """
         if self.t >= t_target:
             return Pause(t=self.t, train_version=self.train_version)

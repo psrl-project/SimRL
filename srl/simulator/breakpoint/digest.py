@@ -160,6 +160,7 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
         "next_group_id": sim.next_group_id,
         "ingress_group_credits": sim._ingress_group_credits,
         "ingress_granted": sim._ingress_granted,
+        "idle_rounds": sim._idle_rounds,
         "requests": {req.rid: _request_state(req) for req in _all_requests(sim)},
         "staged": _grouped(inv.staged),
         "admitted_group_ids": sorted(inv.admitted_group_ids),
