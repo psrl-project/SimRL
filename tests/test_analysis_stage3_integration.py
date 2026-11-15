@@ -1,0 +1,87 @@
+"""Stage 3 end to end: two bundles, a diff, hand-written observations that pass the checker,
+a hypothesis root citing one of them, and a conclusion that gives every observation a verdict.
+
+This is the one test that exercises prepare.py, observations.py and hypotheses.py together,
+in the order the observer subagent and the caller's own model would use them.
+"""
+
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+from diagnosis_fixtures import run_mixed
+
+from srl.telemetry.manifest import write_manifest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(name: str, relative: str):
+    path = ROOT / "workflow" / "analysis" / "scripts" / relative
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+hyp = _load("stage3_hypotheses", "hypotheses.py")
+obs_mod = _load("stage3_observations", "observations.py")
+prepare_mod = _load("stage3_prepare", "prepare.py")
+
+
+def test_prepare_then_observe_then_hypothesize_round_trips(tmp_path):
+    a = tmp_path / "a"
+    run_mixed(a)
+    write_manifest(a, source="sim", level="full", config=None, n_instances=1, span_s=50.0, gated=None)
+    b = tmp_path / "b"
+    run_mixed(b)
+    write_manifest(b, source="sim", level="full", config=None, n_instances=1, span_s=90.0, gated=None)
+
+    out = tmp_path / "session"
+    args = argparse.Namespace(
+        row=None, script=None, bundle=a, bundle_source=None, override=[],
+        ref_row=None, ref_script=None, ref_bundle=b, ref_bundle_source=None, ref_override=[],
+        expect=None, out=out,
+    )
+    session = prepare_mod.prepare(args)
+    assert Path(session["diff"]).is_file()
+
+    diff = json.loads(Path(session["diff"]).read_text())
+    gap = obs_mod.Observation(
+        id="O1", component="run", instances=(), windows=(),
+        statement="the two bundles' spans differ",
+        kind="gap", numbers=("diff#/run/span_s/relative",), source="diff",
+    )
+    observations_path = out / "observations.json"
+    obs_mod.save(observations_path, [gap])
+    brief_a = json.loads((a / "brief.json").read_text())
+    brief_b = json.loads((b / "brief.json").read_text())
+    problems = obs_mod.check(
+        obs_mod.load(observations_path), brief=brief_a, ref_brief=brief_b, diff=diff,
+    )
+    assert problems == []
+
+    nodes = hyp.add(
+        [], claim="the reference bundle simply ran more training steps",
+        prediction="its train stream has more rows than the primary's",
+        refutes_if="the row counts are equal",
+        phenomenon="span gap", observation="O1",
+        observations=[{"id": "O1", "source": "diff"}],
+    )
+    nodes = hyp.conclude(
+        nodes, "H1", status="confirmed", confidence=0.9, observed="row counts differ as predicted",
+        evidence=[{"pointer": "brief.json#windows", "note": "a has fewer windows than b"}],
+        root=a,
+    )
+    conclusion = hyp.synthesize(
+        nodes, summary="the span gap is fully explained by step count, nothing left open",
+        answers=[{"question": "why do the spans differ", "answer": "different training step counts"}],
+        rests_on=["H1"], unresolved=[], confidence=0.9,
+        verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"],
+    )
+    decision = hyp.decide(nodes, conclusion)
+    assert decision.kind == "converged"
+    assert conclusion.verdicts == ({"observation": "O1", "verdict": "explained"},)
