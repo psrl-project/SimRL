@@ -254,6 +254,10 @@ class SimTelemetry:
         level wrote, so they are kept when the level is unchanged, which makes a
         resumed run write exactly what an uninterrupted one would, and cleared when
         it changes, because the first sample of a newly written stream must appear.
+        The keys are kept for an unchanged level even when the store is a different
+        one, so a first sample identical to the last one the old store received is not
+        written to the new store. A caller that wants a self-contained new store from
+        a run under way should change the level or accept that one skipped repeat.
 
         Args:
             store: Where to write, or None for no output.

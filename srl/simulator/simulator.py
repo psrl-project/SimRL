@@ -700,6 +700,10 @@ class Simulator:
         existing sink is rebound rather than replaced, so it keeps its write
         position and its duplicate-sample keys.
 
+        The level is written to this simulator's own `cfg`, which is the object the
+        constructor was given, so a `SimConfig` shared across simulators sees the new
+        level. A loaded simulator holds an unpickled copy and is not affected.
+
         Args:
             store: Where to write, or None for no output.
             level: The telemetry level, one of the names `check_level` accepts.

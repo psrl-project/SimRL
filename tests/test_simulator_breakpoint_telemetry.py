@@ -122,13 +122,61 @@ def test_rebinding_to_a_new_level_clears_the_duplicate_sample_keys(tmp_path):
     store.close()
 
 
-def test_pickling_a_telemetry_sink_drops_the_store(tmp_path):
+def test_pickling_a_telemetry_sink_drops_the_store_and_keeps_the_write_position(tmp_path):
     import pickle
 
     store = JsonlStore(tmp_path / "s", overwrite=True)
-    sim = _sim(store, level="full", **SHAPE)
-    sim.run_until(17.0)
+    sim = _sim(store, level="full", **KEYED)
+    assert isinstance(sim.run_until(17.0), Pause)
+    _assert_every_key_recorded(_keys(sim))
+    assert sim.telemetry._stats_cursor, "The sink had written no step rows, so its cursors are untested."
     clone = pickle.loads(pickle.dumps(sim.telemetry))
     assert clone.store is None
     assert clone.level == "full"
+    assert clone._stats_cursor == sim.telemetry._stats_cursor
+    assert dict(clone._last_instance_key) == dict(sim.telemetry._last_instance_key)
+    assert dict(clone._last_detail_key) == dict(sim.telemetry._last_detail_key)
+    assert clone._last_gateway_key == sim.telemetry._last_gateway_key
+    assert clone._last_inventory_key == sim.telemetry._last_inventory_key
+    assert clone._last_agent_key == sim.telemetry._last_agent_key
     store.close()
+
+
+def test_rebinding_at_an_unchanged_level_leaves_the_write_position_where_it_was(tmp_path):
+    store = JsonlStore(tmp_path / "s", overwrite=True)
+    sim = _sim(store, level="full", **SHAPE)
+    assert isinstance(sim.run_until(17.0), Pause)
+    before = dict(sim.telemetry._stats_cursor)
+    assert before and all(before[i.instance_id] == i.n_step_stats > 0 for i in sim.instances), (
+        "At a settled boundary the sink should already have written every row, or this proves nothing."
+    )
+    sim.attach_telemetry(store, "full")
+    assert dict(sim.telemetry._stats_cursor) == before
+    store.close()
+
+
+def _streams(root) -> dict[str, str]:
+    return {p.relative_to(root).as_posix(): p.read_text() for p in sorted(root.rglob("*.jsonl"))}
+
+
+@pytest.mark.parametrize("shape", [SHAPE, KEYED], ids=["verl", "psrl"])
+@pytest.mark.parametrize("level", ["full", "standard"])
+def test_reattaching_at_the_same_level_writes_what_an_uninterrupted_run_writes(tmp_path, shape, level):
+    plain = JsonlStore(tmp_path / "plain", overwrite=True)
+    _sim(plain, level=level, **shape).run()
+    plain.close()
+
+    split = JsonlStore(tmp_path / "split", overwrite=True)
+    sim = _sim(split, level=level, **shape)
+    pauses = 0
+    for target in (5.0, 17.0, 25.0, 33.0):
+        if isinstance(sim.run_until(target), Pause):
+            sim.attach_telemetry(split, level)
+            pauses += 1
+    sim.run_until(math.inf)
+    split.close()
+
+    assert pauses >= 3, "The run did not pause often enough to test repeated re-attaching."
+    want, got = _streams(tmp_path / "plain"), _streams(tmp_path / "split")
+    assert want, "The uninterrupted run wrote no streams."
+    assert got == want, "Re-attaching to the same store changed what the run wrote."
