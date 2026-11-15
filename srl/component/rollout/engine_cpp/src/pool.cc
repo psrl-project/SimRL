@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <type_traits>
 
 namespace srl::engine {
@@ -36,6 +38,100 @@ BlockPool::BlockPool(int num_blocks, bool enable_caching)
 KvBlock* BlockPool::cached_block(const BlockHash& hash) const {
   auto it = hash_to_block_.find(hash);
   return (it != hash_to_block_.end()) ? it->second : nullptr;
+}
+
+PoolState BlockPool::state() const {
+  PoolState out;
+  out.blocks.reserve(blocks_.size());
+  for (const auto& block : blocks_) {
+    out.blocks.push_back({block.ref_cnt, block.block_hash});
+  }
+  out.free_list = free_.ids();
+  out.hash_map.reserve(hash_to_block_.size());
+  for (const auto& [hash, block] : hash_to_block_) {
+    out.hash_map.emplace_back(hash, block->block_id);
+  }
+  std::sort(out.hash_map.begin(), out.hash_map.end(),
+            [](const auto& a, const auto& b) {
+              return std::tie(a.first.is_shared, a.first.id, a.first.index) <
+                     std::tie(b.first.is_shared, b.first.id, b.first.index);
+            });
+  out.eviction_count = eviction_count;
+  return out;
+}
+
+void BlockPool::validate(const PoolState& state) const {
+  const int n = static_cast<int>(blocks_.size());
+  if (static_cast<int>(state.blocks.size()) != n) {
+    throw std::invalid_argument(
+        "Pool state has " + std::to_string(state.blocks.size()) +
+        " blocks, expected " + std::to_string(n) + ".");
+  }
+  if (state.eviction_count < 0) {
+    throw std::invalid_argument("Pool state has a negative eviction count.");
+  }
+  int n_unreferenced = 0;
+  for (int id = 0; id < n; ++id) {
+    int ref = state.blocks[id].ref_cnt;
+    if (ref < 0) {
+      throw std::invalid_argument("Block " + std::to_string(id) +
+                                  " has a negative reference count.");
+    }
+    if (ref == 0) ++n_unreferenced;
+  }
+  std::vector<bool> is_free(n, false);
+  for (int id : state.free_list) {
+    if (id < 0 || id >= n) {
+      throw std::invalid_argument("Free list names block " +
+                                  std::to_string(id) + ", outside the pool.");
+    }
+    if (is_free[id]) {
+      throw std::invalid_argument("Free list names block " +
+                                  std::to_string(id) + " twice.");
+    }
+    if (state.blocks[id].ref_cnt != 0) {
+      throw std::invalid_argument("Block " + std::to_string(id) +
+                                  " is free but still referenced.");
+    }
+    is_free[id] = true;
+  }
+  if (static_cast<int>(state.free_list.size()) != n_unreferenced) {
+    throw std::invalid_argument(
+        "Free list holds " + std::to_string(state.free_list.size()) +
+        " blocks but " + std::to_string(n_unreferenced) +
+        " are unreferenced.");
+  }
+  std::unordered_map<BlockHash, int, BlockHashHasher> seen;
+  for (const auto& [hash, id] : state.hash_map) {
+    if (id < 0 || id >= n) {
+      throw std::invalid_argument("Hash map names block " +
+                                  std::to_string(id) + ", outside the pool.");
+    }
+    const auto& held = state.blocks[id].block_hash;
+    if (!held.has_value() || !(*held == hash)) {
+      throw std::invalid_argument("Hash map names block " +
+                                  std::to_string(id) +
+                                  ", which does not hold that hash.");
+    }
+    if (!seen.emplace(hash, id).second) {
+      throw std::invalid_argument("Hash map holds one hash twice.");
+    }
+  }
+}
+
+void BlockPool::restore(const PoolState& state) {
+  validate(state);
+  const int n = static_cast<int>(blocks_.size());
+  for (int id = 0; id < n; ++id) {
+    blocks_[id].ref_cnt = state.blocks[id].ref_cnt;
+    blocks_[id].block_hash = state.blocks[id].block_hash;
+  }
+  free_.rebuild(blocks_, state.free_list);
+  hash_to_block_.clear();
+  for (const auto& [hash, id] : state.hash_map) {
+    hash_to_block_.emplace(hash, &blocks_[id]);
+  }
+  eviction_count = state.eviction_count;
 }
 
 // --- Template implementations ---

@@ -1,6 +1,9 @@
 // srl/component/rollout/engine_cpp/src/free_list.cc
 #include "engine/free_list.h"
 
+#include <algorithm>
+#include <string>
+
 namespace srl::engine {
 
 FreeBlockList::FreeBlockList(std::vector<KvBlock>& blocks)
@@ -23,6 +26,39 @@ std::vector<int> FreeBlockList::ids() const {
     node = node->next_free;
   }
   return out;
+}
+
+std::vector<int> FreeBlockList::ids_reversed() const {
+  std::vector<int> out;
+  auto* node = tail_.prev_free;
+  while (node != nullptr && node != &head_) {
+    out.push_back(node->block_id);
+    node = node->prev_free;
+  }
+  return out;
+}
+
+void FreeBlockList::rebuild(std::vector<KvBlock>& blocks,
+                            const std::vector<int>& ids) {
+  for (auto& block : blocks) {
+    block.prev_free = nullptr;
+    block.next_free = nullptr;
+  }
+  head_.prev_free = nullptr;
+  head_.next_free = &tail_;
+  tail_.prev_free = &head_;
+  tail_.next_free = nullptr;
+  num_free_ = 0;
+  for (int id : ids) append(&blocks[id], kNullRecorder);
+
+  auto forward = this->ids();
+  auto backward = ids_reversed();
+  std::reverse(backward.begin(), backward.end());
+  if (forward != ids || backward != ids ||
+      static_cast<int>(ids.size()) != num_free_) {
+    throw std::invalid_argument(
+        "Rebuilt free list reads differently forward and backward.");
+  }
 }
 
 void FreeBlockList::unlink(KvBlock* block) {

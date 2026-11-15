@@ -74,6 +74,10 @@ class BlockPool:
         """
         return self._free.ids()
 
+    def free_list_ids_reversed(self) -> list[int]:
+        """The same ids read from the tail along `prev_free`. Diagnostics and tests."""
+        return self._free.ids_reversed()
+
     def cached_block(self, block_hash: Hashable) -> Optional[KvBlock]:
         """The block holding `block_hash`, or None on a miss."""
         return self._hash_to_block.get(block_hash)

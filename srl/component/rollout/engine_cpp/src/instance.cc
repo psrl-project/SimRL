@@ -105,6 +105,44 @@ void RolloutInstance::open_log() {
   }
 }
 
+InstanceState RolloutInstance::export_state() const {
+  if (log_) {
+    throw std::runtime_error(
+        "Cannot save an instance that holds a speculation: its last event is "
+        "undecided. Commit or undo it first.");
+  }
+  InstanceState out;
+  out.t_local = t_local_;
+  out.n_preemptions = n_preemptions_;
+  out.last_decode_blocked = last_decode_blocked_;
+  out.waiting = waiting_;
+  out.running = running_;
+  out.completed = completed_;
+  out.step_stats = step_stats_;
+  out.kv = kv_.state();
+  return out;
+}
+
+void RolloutInstance::restore_state(const InstanceState& state) {
+  if (log_) {
+    throw std::runtime_error(
+        "Cannot restore into an instance that holds a speculation.");
+  }
+  for (const auto* list : {&state.waiting, &state.running, &state.completed}) {
+    for (const auto& req : *list) {
+      if (!req) throw std::invalid_argument("Instance state holds a null request.");
+    }
+  }
+  kv_.restore(state.kv);
+  t_local_ = state.t_local;
+  n_preemptions_ = state.n_preemptions;
+  last_decode_blocked_ = state.last_decode_blocked;
+  waiting_ = state.waiting;
+  running_ = state.running;
+  completed_ = state.completed;
+  step_stats_ = state.step_stats;
+}
+
 void RolloutInstance::commit_last_event() {
   recycle_log();
 }

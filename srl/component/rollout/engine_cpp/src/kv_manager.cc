@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <type_traits>
+#include <unordered_set>
 
 namespace srl::engine {
 
@@ -26,6 +27,81 @@ KvCacheManager::KvCacheManager(int num_blocks, int block_size,
     throw std::invalid_argument(
         "Expected block_size > 0, got " + std::to_string(block_size) + ".");
   }
+}
+
+// --- State save and restore ---
+
+KvState KvCacheManager::state() const {
+  KvState out;
+  out.pool = pool_.state();
+  for (const auto& [rid, blocks] : held_) {
+    std::vector<int> ids;
+    ids.reserve(blocks.size());
+    for (const auto* block : blocks) ids.push_back(block->block_id);
+    out.held.emplace_back(rid, std::move(ids));
+  }
+  std::sort(out.held.begin(), out.held.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  out.n_cached.assign(n_cached_.begin(), n_cached_.end());
+  std::sort(out.n_cached.begin(), out.n_cached.end());
+  out.queries = queries;
+  out.hits = hits;
+  return out;
+}
+
+void KvCacheManager::restore(const KvState& state) {
+  // The pool first: with a consistent pool, a block is free exactly when it has
+  // no references, which is what the held checks below lean on.
+  pool_.validate(state.pool);
+  const auto& blocks = state.pool.blocks;
+  const int n = static_cast<int>(blocks.size());
+  std::vector<int> holders(n, 0);
+  std::unordered_set<int> rids;
+  for (const auto& [rid, ids] : state.held) {
+    if (!rids.insert(rid).second) {
+      throw std::invalid_argument("Request " + std::to_string(rid) +
+                                  " is held twice.");
+    }
+    for (int id : ids) {
+      if (id < 0 || id >= n) {
+        throw std::invalid_argument("Request " + std::to_string(rid) +
+                                    " holds block " + std::to_string(id) +
+                                    ", outside the pool.");
+      }
+      if (blocks[id].ref_cnt == 0) {
+        throw std::invalid_argument("Block " + std::to_string(id) +
+                                    " is both free and held.");
+      }
+      ++holders[id];
+    }
+  }
+  for (int id = 0; id < n; ++id) {
+    if (blocks[id].ref_cnt != holders[id]) {
+      throw std::invalid_argument(
+          "Block " + std::to_string(id) + " has " +
+          std::to_string(blocks[id].ref_cnt) + " references but " +
+          std::to_string(holders[id]) + " holders.");
+    }
+  }
+  std::unordered_set<int> cached_rids;
+  for (const auto& [rid, count] : state.n_cached) {
+    if (!cached_rids.insert(rid).second) {
+      throw std::invalid_argument("Request " + std::to_string(rid) +
+                                  " has two cached counts.");
+    }
+  }
+  pool_.restore(state.pool);
+
+  held_.clear();
+  for (const auto& [rid, ids] : state.held) {
+    auto& list = held_[rid];
+    list.reserve(ids.size());
+    for (int id : ids) list.push_back(pool_.block(id));
+  }
+  n_cached_.clear();
+  for (const auto& [rid, count] : state.n_cached) n_cached_[rid] = count;
+  queries = state.queries;
+  hits = state.hits;
 }
 
 // --- Read-only methods ---

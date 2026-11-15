@@ -277,6 +277,159 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   std::unordered_map<AttentionKey, double, AttentionKeyHash> attention_memo_;
 };
 
+namespace {
+
+// The engine's eviction hook for a Python strategy, or an empty function for None,
+// which restores the vLLM default. Shared by `set_eviction` and the unpickler, so a
+// loaded instance consults its strategy exactly as a configured one does.
+srl::engine::RolloutInstance::EvictionFn make_eviction_fn(const py::object& strategy) {
+  if (strategy.is_none()) return nullptr;
+  return [strategy](const std::vector<srl::engine::RequestPtr>& victims,
+                    double now) -> srl::engine::RequestPtr {
+    py::gil_scoped_acquire gil;
+    py::object chosen = strategy.attr("select")(victims, now);
+    if (chosen.is_none()) return nullptr;
+    return chosen.cast<srl::engine::RequestPtr>();
+  };
+}
+
+py::object hash_to_py(const srl::engine::BlockHash& h) {
+  return py::make_tuple(h.is_shared, h.id, h.index);
+}
+
+srl::engine::BlockHash hash_from_py(const py::handle& obj) {
+  auto t = py::cast<py::tuple>(obj);
+  if (t.size() != 3) throw std::invalid_argument("A block hash is a triple.");
+  return {t[0].cast<bool>(), t[1].cast<int>(), t[2].cast<int>()};
+}
+
+// Every key the saved KV state carries. Maps are lists of pairs, so a duplicate key
+// stays visible to the restore's checks instead of vanishing into a dict.
+py::dict kv_state_to_py(const srl::engine::KvState& kv) {
+  py::list blocks;
+  for (const auto& b : kv.pool.blocks) {
+    blocks.append(py::make_tuple(
+        b.ref_cnt, b.block_hash.has_value() ? hash_to_py(*b.block_hash) : py::object(py::none())));
+  }
+  py::list hash_map;
+  for (const auto& [h, id] : kv.pool.hash_map) hash_map.append(py::make_tuple(hash_to_py(h), id));
+  py::list held;
+  for (const auto& [rid, ids] : kv.held) held.append(py::make_tuple(rid, py::cast(ids)));
+  py::list n_cached;
+  for (const auto& [rid, n] : kv.n_cached) n_cached.append(py::make_tuple(rid, n));
+  py::dict out;
+  out["blocks"] = blocks;
+  out["free_list"] = kv.pool.free_list;
+  out["hash_map"] = hash_map;
+  out["eviction_count"] = kv.pool.eviction_count;
+  out["held"] = held;
+  out["n_cached"] = n_cached;
+  out["queries"] = kv.queries;
+  out["hits"] = kv.hits;
+  return out;
+}
+
+srl::engine::KvState kv_state_from_py(const py::dict& d) {
+  srl::engine::KvState kv;
+  for (auto item : d["blocks"]) {
+    auto t = py::cast<py::tuple>(item);
+    srl::engine::BlockRecord rec;
+    rec.ref_cnt = t[0].cast<int>();
+    if (!t[1].is_none()) rec.block_hash = hash_from_py(t[1]);
+    kv.pool.blocks.push_back(rec);
+  }
+  kv.pool.free_list = d["free_list"].cast<std::vector<int>>();
+  for (auto item : d["hash_map"]) {
+    auto t = py::cast<py::tuple>(item);
+    kv.pool.hash_map.emplace_back(hash_from_py(t[0]), t[1].cast<int>());
+  }
+  kv.pool.eviction_count = d["eviction_count"].cast<int>();
+  for (auto item : d["held"]) {
+    auto t = py::cast<py::tuple>(item);
+    kv.held.emplace_back(t[0].cast<int>(), t[1].cast<std::vector<int>>());
+  }
+  for (auto item : d["n_cached"]) {
+    auto t = py::cast<py::tuple>(item);
+    kv.n_cached.emplace_back(t[0].cast<int>(), t[1].cast<int>());
+  }
+  kv.queries = d["queries"].cast<int>();
+  kv.hits = d["hits"].cast<int>();
+  return kv;
+}
+
+// The constructor's arguments, by the names the constructor takes them under.
+py::dict instance_config_to_py(const srl::engine::RolloutInstance& inst) {
+  py::dict out;
+  out["token_budget"] = inst.token_budget();
+  out["kv_blocks"] = inst.kv_blocks();
+  out["block_size"] = inst.block_size();
+  out["max_running"] = inst.max_running();
+  out["max_concurrency"] = inst.max_concurrency();
+  out["chunk_cap"] = inst.chunk_cap();
+  out["instance_id"] = inst.instance_id();
+  out["tp"] = inst.tp();
+  out["reject_if_kv_full"] = inst.reject_if_kv_full();
+  out["reject_if_waiting"] = inst.reject_if_waiting();
+  out["reject_if_running_full"] = inst.reject_if_running_full();
+  out["enable_prefix_caching"] = inst.enable_prefix_caching();
+  return out;
+}
+
+// Pickle form for CppRolloutInstance. The instance has a Python `__dict__` (it holds
+// the eviction strategy), so the state carries it and `__setstate__` returns the new
+// instance together with that dict, which pybind11 puts back on the object. A
+// RolloutInstance cannot move, so it is built on the heap and handed over by pointer.
+py::dict instance_getstate(const py::object& self_obj) {
+  const auto& self = self_obj.cast<const srl::engine::RolloutInstance&>();
+  auto st = self.export_state();
+  py::dict out;
+  out["config"] = instance_config_to_py(self);
+  // The one wrapper every instance on the simulator shares, so pickle's memo keeps
+  // them sharing it.
+  out["cost"] = py::cast(self.cost());
+  out["t_local"] = st.t_local;
+  out["n_preemptions"] = st.n_preemptions;
+  out["last_decode_blocked"] = st.last_decode_blocked;
+  // The requests themselves, not copies: the inventory and the router hold the same
+  // objects, and pickle's memo only keeps that true if they are saved as objects.
+  out["waiting"] = py::cast(st.waiting);
+  out["running"] = py::cast(st.running);
+  out["completed"] = py::cast(st.completed);
+  out["step_stats"] = py::cast(st.step_stats);
+  out["kv"] = kv_state_to_py(st.kv);
+  out["attrs"] = self_obj.attr("__dict__");
+  return out;
+}
+
+std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_setstate(
+    const py::dict& state) {
+  auto config = py::cast<py::dict>(state["config"]);
+  auto inst = std::make_unique<srl::engine::RolloutInstance>(
+      state["cost"].cast<std::shared_ptr<srl::engine::RolloutCostModel>>(),
+      config["token_budget"].cast<int>(), config["kv_blocks"].cast<int>(),
+      config["block_size"].cast<int>(), config["max_running"].cast<int>(),
+      config["max_concurrency"].cast<int>(), config["chunk_cap"].cast<int>(),
+      config["instance_id"].cast<int>(), config["tp"].cast<int>(),
+      config["reject_if_kv_full"].cast<bool>(), config["reject_if_waiting"].cast<bool>(),
+      config["reject_if_running_full"].cast<bool>(),
+      config["enable_prefix_caching"].cast<bool>());
+  srl::engine::InstanceState st;
+  st.t_local = state["t_local"].cast<double>();
+  st.n_preemptions = state["n_preemptions"].cast<int>();
+  st.last_decode_blocked = state["last_decode_blocked"].cast<bool>();
+  st.waiting = state["waiting"].cast<std::vector<srl::engine::RequestPtr>>();
+  st.running = state["running"].cast<std::vector<srl::engine::RequestPtr>>();
+  st.completed = state["completed"].cast<std::vector<srl::engine::RequestPtr>>();
+  st.step_stats = state["step_stats"].cast<std::vector<srl::engine::StepStat>>();
+  st.kv = kv_state_from_py(py::cast<py::dict>(state["kv"]));
+  inst->restore_state(st);
+  auto attrs = py::cast<py::dict>(state["attrs"]);
+  if (attrs.contains("eviction")) inst->set_eviction(make_eviction_fn(attrs["eviction"]));
+  return {std::move(inst), attrs};
+}
+
+}  // namespace
+
 PYBIND11_MODULE(_engine_cpp, m) {
   m.doc() = "C++ rollout engine backend for SimRL";
   m.def("version", &srl::engine::version, "Engine version string");
@@ -609,6 +762,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
              const auto& pool = kv.pool();
              py::dict out;
              out["free_list"] = pool.free_list_ids();
+             out["free_list_reverse"] = pool.free_list_ids_reversed();
              py::dict held;
              for (const auto& [rid, blocks] : kv.held()) {
                py::list ids;
@@ -637,6 +791,10 @@ PYBIND11_MODULE(_engine_cpp, m) {
              out["eviction_count"] = pool.eviction_count;
              return out;
            })
+      // Lists everything an instance holds at a settled boundary. A field added to
+      // `srl::engine::InstanceState` or to the constructor must be added to the
+      // state here as well, and to the tests of the whole instance.
+      .def(py::pickle(&instance_getstate, &instance_setstate))
       .def_property("t_local",
                     &srl::engine::RolloutInstance::t_local,
                     &srl::engine::RolloutInstance::set_t_local)
@@ -648,18 +806,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
           [](py::object self_obj, py::object strategy) {
             auto& self = self_obj.cast<srl::engine::RolloutInstance&>();
             self_obj.attr("eviction") = strategy;
-            if (strategy.is_none()) {
-              self.set_eviction(nullptr);
-              return;
-            }
-            self.set_eviction(
-                [strategy](const std::vector<srl::engine::RequestPtr>& victims,
-                           double now) -> srl::engine::RequestPtr {
-                  py::gil_scoped_acquire gil;
-                  py::object chosen = strategy.attr("select")(victims, now);
-                  if (chosen.is_none()) return nullptr;
-                  return chosen.cast<srl::engine::RequestPtr>();
-                });
+            self.set_eviction(make_eviction_fn(strategy));
           },
           py::arg("strategy"))
       .def_property_readonly("instance_id",

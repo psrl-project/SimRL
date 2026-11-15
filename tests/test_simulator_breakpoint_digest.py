@@ -651,6 +651,7 @@ def _raw_kv_facts(inst) -> dict:
         return {
             "held": {rid: list(ids) for rid, ids in raw["held"].items()},
             "free_list": list(raw["free_list"]),
+            "free_list_reverse": list(raw["free_list_reverse"]),
             "n_cached": dict(raw["n_cached"]),
             "n_hash_map": len(raw["hash_map"]),
             "refs": [ref for ref, _ in raw["blocks"]],
@@ -665,6 +666,7 @@ def _raw_kv_facts(inst) -> dict:
     return {
         "held": {rid: [b.block_id for b in blocks] for rid, blocks in kv._held.items()},
         "free_list": list(pool.free_list_ids()),
+        "free_list_reverse": list(pool.free_list_ids_reversed()),
         "n_cached": dict(kv._n_cached),
         "n_hash_map": len(pool._hash_to_block),
         "refs": [b.ref_cnt for b in pool.blocks],
@@ -688,6 +690,7 @@ def _assert_kv_fixture_has_structure(sim, iid: int = 0) -> None:
     assert len(free) > 4, "The free list is too short to reorder."
     assert free != sorted(free), "The free list is in id order, so an order bug hides."
     assert free != free[::-1], "Reversing the free list is a no-op."
+    assert facts["free_list_reverse"] == free[::-1], "The free list reads differently backward."
     assert facts["n_cached"], "No request has a cached count."
     assert facts["n_hash_map"] > 1, "The hash map has fewer than two entries."
     assert any(ref > 0 for ref in facts["refs"]), "No block is referenced."
@@ -697,7 +700,17 @@ def _assert_kv_fixture_has_structure(sim, iid: int = 0) -> None:
     assert facts["queries"] != facts["hits"], "Queries equal hits, so swapping them hides."
 
 
-_KV_KEYS = {"free_list", "held", "n_cached", "hash_map", "blocks", "eviction_count", "queries", "hits"}
+_KV_KEYS = {
+    "free_list",
+    "free_list_reverse",
+    "held",
+    "n_cached",
+    "hash_map",
+    "blocks",
+    "eviction_count",
+    "queries",
+    "hits",
+}
 
 
 @pytest.mark.parametrize("backend", ["native", "cpp"])
@@ -748,6 +761,13 @@ def _mutate_kv_native(sim, field):
         first = pool.blocks[free[0]]
         pool._free.remove(first, NULL_RECORDER)
         pool._free.append(first, NULL_RECORDER)
+    elif field == "free_list_reverse":
+        free = pool.free_list_ids()
+        assert len(free) > 3, "Too few free blocks to skip one backward."
+        skipper, skipped_over, new_prev = (pool.blocks[free[k]] for k in (3, 2, 1))
+        assert skipper.prev_free is skipped_over and skipped_over.prev_free is new_prev
+        skipper.prev_free = new_prev
+        assert pool.free_list_ids() == free, "The edit changed the forward walk."
     elif field == "held":
         rid = next(rid for rid, blocks in inst.kv._held.items() if len(blocks) > 1)
         inst.kv._held[rid] = list(reversed(inst.kv._held[rid]))
@@ -773,6 +793,7 @@ def _mutate_kv_native(sim, field):
 
 _KV_FIELDS = [
     "free_list_order",
+    "free_list_reverse",
     "held",
     "n_cached",
     "ref_cnt",
@@ -793,6 +814,18 @@ def test_changing_native_kv_state_moves_the_digest(field):
     assert state_digest(sim) != before, f"A changed {field} did not move the digest."
 
 
+def test_a_wrong_prev_free_moves_only_the_reverse_free_list_key():
+    sim = _advanced_sim(3)
+    _assert_kv_fixture_has_structure(sim)
+    before = _kv(sim)
+    _mutate_kv_native(sim, "free_list_reverse")
+    after = _kv(sim)
+    assert before["free_list_reverse"] != after["free_list_reverse"]
+    assert {k: v for k, v in before.items() if k != "free_list_reverse"} == {
+        k: v for k, v in after.items() if k != "free_list_reverse"
+    }
+
+
 class _CountersOverridden:
     """A C++ instance with its two read-only KV counters replaced, everything else forwarded."""
 
@@ -807,6 +840,10 @@ class _CountersOverridden:
 
 def _edit_free_list(raw):
     raw["free_list"].reverse()
+
+
+def _edit_free_list_reverse(raw):
+    raw["free_list_reverse"].reverse()
 
 
 def _edit_held(raw):
@@ -847,6 +884,7 @@ def _edited_raw(original, edit):
 
 _CPP_RAW_EDITS = {
     "free_list": ("free_list", _edit_free_list),
+    "free_list_reverse": ("free_list_reverse", _edit_free_list_reverse),
     "held": ("held", _edit_held),
     "n_cached": ("n_cached", _edit_n_cached),
     "hash_map": ("hash_map", _edit_hash_map),

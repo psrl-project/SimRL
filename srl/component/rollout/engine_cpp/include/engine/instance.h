@@ -96,6 +96,21 @@ struct InstanceLoad {
   int n_active() const { return n_waiting + n_running; }
 };
 
+// What an instance holds at a settled boundary, as plain values and the shared
+// requests themselves. The constructor's own arguments are not in it, and
+// neither are the eviction function or the undo journal: the journal is empty
+// at a boundary and the strategy is a Python object the binding carries.
+struct InstanceState {
+  double t_local = 0.0;
+  int n_preemptions = 0;
+  bool last_decode_blocked = false;
+  std::vector<RequestPtr> waiting;
+  std::vector<RequestPtr> running;
+  std::vector<RequestPtr> completed;
+  std::vector<StepStat> step_stats;
+  KvState kv;
+};
+
 class RolloutInstance {
  public:
   RolloutInstance(std::shared_ptr<RolloutCostModel> cost, int token_budget,
@@ -133,6 +148,15 @@ class RolloutInstance {
   int instance_id() const { return instance_id_; }
   int tp() const { return tp_; }
   int kv_blocks() const { return kv_blocks_; }
+  int token_budget() const { return M_; }
+  int max_running() const { return max_running_; }
+  int max_concurrency() const { return max_concurrency_; }
+  int chunk_cap() const { return chunk_cap_; }
+  bool reject_if_kv_full() const { return reject_if_kv_full_; }
+  bool reject_if_waiting() const { return reject_if_waiting_; }
+  bool reject_if_running_full() const { return reject_if_running_full_; }
+  bool enable_prefix_caching() const { return enable_prefix_caching_; }
+  const std::shared_ptr<RolloutCostModel>& cost() const { return cost_; }
   int n_preemptions() const { return n_preemptions_; }
   int kv_queries() const { return kv_.queries; }
   int kv_hits() const { return kv_.hits; }
@@ -182,6 +206,16 @@ class RolloutInstance {
 
   void commit_last_event();
   void undo_last_event();
+
+  // The instance's state, for a breakpoint. Throws std::runtime_error if an
+  // event is in flight, since its journal is undecided state that cannot be
+  // written down.
+  InstanceState export_state() const;
+
+  // Replace this instance's state. Throws std::invalid_argument and changes
+  // nothing if `state` is inconsistent (see KvCacheManager::restore) or names a
+  // null request, and std::runtime_error if an event is in flight.
+  void restore_state(const InstanceState& state);
 
   std::vector<RequestPtr> abort_all(bool requeue = true);
   std::vector<RequestPtr> cancel(const std::vector<RequestPtr>& reqs,

@@ -7,9 +7,9 @@ is the clock, the version and ingress counters, the inventory containers, the
 state of every request reachable from them, each trajectory's content, each
 instance's queues and counters, the router's dwell queue in priority order, and
 the in-progress training step. It also looks inside each instance's KV pool
-(free list order, held blocks, cached counts, the hash map, every block's
-reference count and hash, the counters) and at the content of each step row
-rather than only their count.
+(the free list's order read forward and backward, held blocks, cached counts,
+the hash map, every block's reference count and hash, the counters) and at the
+content of each step row rather than only their count.
 
 What it does not cover, so a divergence in any of these is invisible to it:
 
@@ -128,12 +128,15 @@ def _kv_state(inst) -> dict[str, Any]:
     """One instance's whole KV pool as plain data, so a wrong order or hash is visible.
 
     Counters alone miss a reordered free list or a stale hash, which is how a hand
-    written rebuild goes wrong while every count stays right.
+    written rebuild goes wrong while every count stays right. The free list is
+    doubly linked and is read in both directions, because a rebuild that sets a
+    block's `prev_free` wrong leaves the forward walk intact.
     """
     if hasattr(inst, "debug_kv_state"):
         raw = inst.debug_kv_state()
         return {
             "free_list": list(raw["free_list"]),
+            "free_list_reverse": list(raw["free_list_reverse"]),
             "held": {rid: list(ids) for rid, ids in sorted(raw["held"].items())},
             "n_cached": dict(sorted(raw["n_cached"].items())),
             "hash_map": sorted([list(key), block_id] for key, block_id in raw["hash_map"].items()),
@@ -146,6 +149,7 @@ def _kv_state(inst) -> dict[str, Any]:
     pool = kv.pool
     return {
         "free_list": list(pool.free_list_ids()),
+        "free_list_reverse": list(pool.free_list_ids_reversed()),
         "held": {rid: [b.block_id for b in blocks] for rid, blocks in sorted(kv._held.items())},
         "n_cached": dict(sorted(kv._n_cached.items())),
         "hash_map": sorted([_hash_key(key), block.block_id] for key, block in pool._hash_to_block.items()),

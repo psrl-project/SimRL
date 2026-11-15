@@ -66,6 +66,20 @@ class FreeBlockList:
             node = node.next_free
         return out
 
+    def ids_reversed(self) -> list[int]:
+        """Block ids from tail to head, read along `prev_free`.
+
+        `ids` reads the list one way only, so a block whose `prev_free` is wrong
+        is invisible to it and corrupts the list on the next `remove`. For tests
+        and diagnostics, and O(num_free) like `ids`.
+        """
+        out: list[int] = []
+        node = self._tail.prev_free
+        while node is not None and node is not self._head:
+            out.append(node.block_id)
+            node = node.prev_free
+        return out
+
     def popleft(self, recorder: Recorder) -> KvBlock:
         """Take the least recently freed block.
 

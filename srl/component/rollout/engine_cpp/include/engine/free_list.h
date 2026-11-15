@@ -16,7 +16,18 @@ class FreeBlockList {
 
   int num_free() const { return num_free_; }
 
+  // Block ids from head to tail along `next_free`.
   std::vector<int> ids() const;
+  // Block ids from tail to head along `prev_free`. `ids()` reads the list one
+  // way only, so a wrong `prev_free` is invisible to it.
+  std::vector<int> ids_reversed() const;
+
+  // Replace the list with `ids`, in order, and rewire every block's links.
+  // Blocks outside `ids` end unlinked. The caller guarantees `ids` are distinct
+  // indices into `blocks`: BlockPool::restore checks that before calling. Throws
+  // std::invalid_argument if the rebuilt list does not read as `ids` from both
+  // ends, and the list is then unusable.
+  void rebuild(std::vector<KvBlock>& blocks, const std::vector<int>& ids);
 
   KvBlock* popleft(UndoLog& log);
   void append(KvBlock* block, UndoLog& log);

@@ -23,6 +23,16 @@
 
 namespace srl::engine {
 
+// The manager as plain ids and counters. Each held list keeps the order the
+// request took its blocks in, which decides the order they are freed in.
+struct KvState {
+  PoolState pool;
+  std::vector<std::pair<int, std::vector<int>>> held;  // by request id
+  std::vector<std::pair<int, int>> n_cached;           // by request id
+  int queries = 0;
+  int hits = 0;
+};
+
 class KvCacheManager {
  public:
   // Args:
@@ -81,6 +91,17 @@ class KvCacheManager {
   // Diagnostic counters (public for FieldSnapshot3 access).
   int queries = 0;
   int hits = 0;
+
+  // The whole manager as plain data, with both maps in request id order.
+  KvState state() const;
+
+  // Replace the manager's contents with `state`. Throws std::invalid_argument
+  // and changes nothing if `state` is not one the engine could be in. On top of
+  // the pool's own checks, a held list must name only blocks that are in the
+  // pool and referenced (a block with no references is free, so it cannot also
+  // be held), and each block's reference count must equal the number of held
+  // lists naming it.
+  void restore(const KvState& state);
 
   // Read-only views for state comparison in tests and debugging.
   const std::unordered_map<int, std::vector<KvBlock*>>& held() const { return held_; }
