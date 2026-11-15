@@ -45,17 +45,21 @@ THRESHOLD = 0.8
 UNEVIDENCED_CAP = 0.5
 CONCLUSIONS = ("confirmed", "refuted", "inconclusive")
 TOOL_KINDS = ("reader", "probe", "figure")
+VERDICTS = ("explained", "unexplained", "expectation_met", "expectation_unmet")
 
 
 @dataclass(frozen=True)
 class Node:
-    """One hypothesis. `claim`, `prediction`, `refutes_if` and `parent` never change after `add`."""
+    """One hypothesis. `claim`, `prediction`, `refutes_if`, `parent` and `observation` never
+    change after `add`. A root's `observation` names the `observations.json` entry it explains.
+    A child has none of its own, since it explains the same observation its ancestor root does."""
 
     id: str
     claim: str
     prediction: str
     refutes_if: str
     phenomenon: str
+    observation: str | None = None
     parent: str | None = None
     status: str = "open"
     confidence: float | None = None
@@ -76,6 +80,7 @@ class Conclusion:
     unresolved: tuple[str, ...]
     confidence: float
     capped: bool = False
+    verdicts: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,7 @@ def load(path: Path) -> list[Node]:
     for raw in json.loads(path.read_text())["nodes"]:
         fields = {**raw, "evidence": tuple(raw["evidence"]), "tools": tuple(raw["tools"])}
         fields["errata"] = tuple(raw.get("errata", ()))
+        fields.setdefault("observation", None)
         nodes.append(Node(**fields))
     return nodes
 
@@ -115,6 +121,7 @@ def load_conclusion(path: Path) -> Conclusion | None:
             "answers": tuple(raw["answers"]),
             "rests_on": tuple(raw["rests_on"]),
             "unresolved": tuple(raw["unresolved"]),
+            "verdicts": tuple(raw.get("verdicts", ())),
         }
     )
 
@@ -152,6 +159,8 @@ def add(
     prediction: str,
     refutes_if: str,
     phenomenon: str,
+    observation: str | None = None,
+    observations: list[dict[str, Any]] | None = None,
     parent: str | None = None,
 ) -> list[Node]:
     """
@@ -163,14 +172,21 @@ def add(
         prediction (str): What the logs or a probe will show if the claim is true.
         refutes_if (str): What they will show if it is false.
         phenomenon (str): Free-text label that groups competing hypotheses for the report.
+        observation (str | None): Required for a root: the id of the `observations.json` entry
+            this tree explains. A child leaves this None, since it explains the same observation
+            its root does.
+        observations (list[dict] | None): The loaded `observations.json` entries (each at least
+            `{"id": ..., "source": ...}`), checked against when `observation` is given.
         parent (str | None): A concluded node this one goes deeper under. None for a root.
 
     Returns:
         list[Node]: The tree with the new node appended, ids assigned as H1, H2, ...
 
     Raises:
-        ValueError: A field is empty, the tree already holds `MAX_ROOTS` roots, the new node would sit deeper than
-            `MAX_DEPTH`, or the parent is open or invalid.
+        ValueError: A field is empty, the tree already holds `MAX_ROOTS` roots, the new node would
+            sit deeper than `MAX_DEPTH`, the parent is open or invalid, a root has no `observation`
+            or names one absent from `observations` or one whose `source` is `"figure"`, or a child
+            was given an `observation`.
         KeyError: The parent does not exist.
     """
     fields = {"claim": claim, "prediction": prediction, "refutes_if": refutes_if, "phenomenon": phenomenon}
@@ -180,7 +196,19 @@ def add(
     if parent is None:
         if sum(node.parent is None for node in nodes) >= MAX_ROOTS:
             raise ValueError(f"The tree already holds {MAX_ROOTS} roots, which is the limit.")
+        if not observation or not observation.strip():
+            raise ValueError("A root hypothesis must cite the observation it explains.")
+        found = next((o for o in (observations or []) if o["id"] == observation), None)
+        if found is None:
+            raise ValueError(f"No observation {observation!r} in the observations given.")
+        if found["source"] == "figure":
+            raise ValueError(
+                f"Observation {observation!r} is source=figure: no reader has confirmed it in the "
+                "streams yet, so it cannot be a hypothesis root."
+            )
     else:
+        if observation is not None:
+            raise ValueError("Only a root cites an observation. A child explains the same one its root does.")
         above = _find(nodes, parent)
         if above.status in ("open", "invalid"):
             raise ValueError(f"Node {parent} is {above.status}, so nothing can go deeper under it.")
@@ -192,6 +220,7 @@ def add(
         prediction=prediction,
         refutes_if=refutes_if,
         phenomenon=phenomenon,
+        observation=observation,
         parent=parent,
     )
     return [*nodes, node]
@@ -213,6 +242,7 @@ def conclude(
     evidence: list[dict[str, str]] | None = None,
     tools: list[dict[str, str]] | None = None,
     fidelity_ok: bool = True,
+    replayable: bool = True,
     root: Path = ROOT,
 ) -> list[Node]:
     """
@@ -228,6 +258,8 @@ def conclude(
             A node with none is capped at `UNEVIDENCED_CAP`.
         tools (list[dict]): `{"kind": "reader" | "probe" | "figure", "name": ...}` items used.
         fidelity_ok (bool): Whether the replay behind this conclusion passed the fidelity gate.
+        replayable (bool): False for a node whose evidence comes from a real verl/psrl bundle,
+            which cannot be replayed with a probe attached.
         root (Path): What a relative evidence pointer is resolved against.
 
     Returns:
@@ -235,7 +267,8 @@ def conclude(
 
     Raises:
         ValueError: The node is not open, the status or a tool kind is unknown, the confidence is outside
-            0 to 1, or an evidence pointer names a file that does not exist.
+            0 to 1, an evidence pointer names a file that does not exist, or a non-reader tool is used
+            when replayable is False.
     """
     node = _find(nodes, node_id)
     if node.status != "open":
@@ -249,6 +282,11 @@ def conclude(
     for item in tools:
         if item.get("kind") not in TOOL_KINDS:
             raise ValueError(f"A tool kind must be one of {TOOL_KINDS}, not {item.get('kind')!r}.")
+    if not replayable and any(item.get("kind") != "reader" for item in tools):
+        raise ValueError(
+            "This node's evidence comes from a bundle that cannot be rerun (source is not sim), "
+            "so only reader tools are allowed."
+        )
     missing = [item["pointer"] for item in evidence if not _pointer_exists(item["pointer"], root)]
     if missing:
         raise ValueError(f"Evidence points at files that do not exist: {missing}.")
@@ -293,6 +331,8 @@ def synthesize(
     rests_on: list[str],
     unresolved: list[str],
     confidence: float,
+    verdicts: list[dict[str, str]] | None = None,
+    observation_ids: list[str] | None = None,
 ) -> Conclusion:
     """
     Write the conclusion of a finished tree.
@@ -305,13 +345,17 @@ def synthesize(
         unresolved (list[str]): Ids of the nodes the answers do not rest on. Every weak node must be here.
         confidence (float): Confidence in the whole conclusion. It is capped at the lowest confidence among
             `rests_on`.
+        verdicts (list[dict]): {"observation": <id>, "verdict": <one of VERDICTS>}, one per
+            observation the session produced.
+        observation_ids (list[str]): Every observation's id, so a missing or duplicated verdict is caught.
 
     Returns:
         Conclusion: The conclusion, with `capped` set when the confidence was lowered.
 
     Raises:
         ValueError: A node is open or invalid, the tree is empty, an answer is empty, the two lists overlap,
-            miss a node, or name an unknown one, or a weak node is listed in `rests_on`.
+            miss a node, or name an unknown one, a weak node is listed in `rests_on`, a verdict is not one
+            of VERDICTS, or verdicts and observation_ids do not name exactly the same set once each.
     """
     if not nodes:
         raise ValueError("There is nothing to conclude from an empty tree.")
@@ -339,6 +383,17 @@ def synthesize(
         raise ValueError(f"Nodes {weak} are inconclusive or below {THRESHOLD}, so they belong in unresolved.")
     if not rests_on:
         raise ValueError("A conclusion must rest on at least one node.")
+    verdicts = verdicts or []
+    observation_ids = observation_ids or []
+    bad_verdicts = [v["verdict"] for v in verdicts if v.get("verdict") not in VERDICTS]
+    if bad_verdicts:
+        raise ValueError(f"Each verdict must be one of {VERDICTS}, not {bad_verdicts}.")
+    named_obs = [v["observation"] for v in verdicts]
+    if len(named_obs) != len(set(named_obs)) or set(named_obs) != set(observation_ids):
+        raise ValueError(
+            "verdicts must name every observation exactly once, missing "
+            f"{sorted(set(observation_ids) - set(named_obs))}."
+        )
     ceiling = min(_find(nodes, node_id).confidence for node_id in rests_on)
     return Conclusion(
         summary=summary,
@@ -347,6 +402,7 @@ def synthesize(
         unresolved=tuple(unresolved),
         confidence=min(confidence, ceiling),
         capped=confidence > ceiling,
+        verdicts=tuple(verdicts),
     )
 
 
@@ -411,8 +467,9 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
             score = "-" if node.confidence is None else f"{node.confidence:.2f}"
             flag = " (capped: no evidence)" if node.capped else ""
             note = f" [{len(node.errata)} erratum]" if node.errata else ""
+            tag = f" <- {node.observation}" if node.observation else ""
             lines.append(
-                f"{'  ' * level}{node.id} [{node.phenomenon}] {node.status} {score}{flag}{note}: {node.claim}"
+                f"{'  ' * level}{node.id} [{node.phenomenon}]{tag} {node.status} {score}{flag}{note}: {node.claim}"
             )
             walk(node.id, level + 1)
 
@@ -424,6 +481,10 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
         lines.append(
             f"  rests on: {', '.join(conclusion.rests_on)}; unresolved: {', '.join(conclusion.unresolved) or 'none'}"
         )
+        if conclusion.verdicts:
+            lines.append(
+                "  verdicts: " + ", ".join(f"{v['observation']}={v['verdict']}" for v in conclusion.verdicts)
+            )
     return "\n".join(lines)
 
 
@@ -448,6 +509,10 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("claim", "prediction", "refutes-if", "phenomenon"):
         adder.add_argument(f"--{flag}", required=True)
     adder.add_argument("--parent")
+    adder.add_argument("--observation")
+    adder.add_argument(
+        "--observations-file", type=Path, help="observations.json, checked when --observation is given"
+    )
     ender = sub.choices["conclude"]
     ender.add_argument("--id", required=True)
     ender.add_argument("--status", required=True, choices=CONCLUSIONS)
@@ -456,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
     ender.add_argument("--evidence", action="append", default=[], help="<file>#<where>[::<note>], repeatable")
     ender.add_argument("--tool", action="append", default=[], help="<kind>:<name>, repeatable")
     ender.add_argument("--fidelity-failed", action="store_true")
+    ender.add_argument("--not-replayable", action="store_true")
     fixer = sub.choices["erratum"]
     fixer.add_argument("--id", required=True)
     fixer.add_argument("--text", required=True)
@@ -465,17 +531,24 @@ def main(argv: list[str] | None = None) -> int:
     closer.add_argument("--rests-on", action="append", default=[])
     closer.add_argument("--unresolved", action="append", default=[])
     closer.add_argument("--confidence", type=float, required=True)
+    closer.add_argument("--verdict", action="append", default=[], help="<observation_id>::<verdict>, repeatable")
+    closer.add_argument("--observations-file", type=Path)
     args = parser.parse_args(argv)
 
     nodes = load(args.file)
     conclusion = load_conclusion(args.file)
     if args.command == "add":
+        obs_list = []
+        if args.observations_file is not None:
+            obs_list = json.loads(args.observations_file.read_text())["observations"]
         nodes = add(
             nodes,
             claim=args.claim,
             prediction=args.prediction,
             refutes_if=args.refutes_if,
             phenomenon=args.phenomenon,
+            observation=args.observation,
+            observations=obs_list,
             parent=args.parent,
         )
         save(args.file, nodes, conclusion)
@@ -491,6 +564,7 @@ def main(argv: list[str] | None = None) -> int:
             evidence=_split(args.evidence, "pointer", "note"),
             tools=_tools(args.tool),
             fidelity_ok=not args.fidelity_failed,
+            replayable=not args.not_replayable,
         )
         save(args.file, nodes, conclusion)
         print(_find(nodes, args.id).status)
@@ -499,6 +573,9 @@ def main(argv: list[str] | None = None) -> int:
         save(args.file, erratum(nodes, args.id, args.text), conclusion)
         return 0
     if args.command == "synthesize":
+        obs_ids = []
+        if args.observations_file is not None:
+            obs_ids = [o["id"] for o in json.loads(args.observations_file.read_text())["observations"]]
         conclusion = synthesize(
             nodes,
             summary=args.summary,
@@ -506,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             rests_on=args.rests_on,
             unresolved=args.unresolved,
             confidence=args.confidence,
+            verdicts=_split(args.verdict, "observation", "verdict"),
+            observation_ids=obs_ids,
         )
         save(args.file, nodes, conclusion)
         print(f"{conclusion.confidence:.2f}")

@@ -23,6 +23,15 @@ def _load():
 
 hyp = _load()
 
+OBSERVATIONS = [{"id": "O1", "source": "brief"}, {"id": "O2", "source": "brief"}]
+
+
+def _obs_file(tmp_path) -> str:
+    """Write OBSERVATIONS to an observations.json the CLI's --observations-file can read."""
+    path = tmp_path / "observations.json"
+    path.write_text(json.dumps({"observations": OBSERVATIONS}))
+    return str(path)
+
 
 @pytest.fixture
 def evidence(tmp_path):
@@ -35,7 +44,13 @@ def _tree(n: int = 1) -> list:
     nodes: list = []
     for i in range(n):
         nodes = hyp.add(
-            nodes, claim=f"c{i}", prediction=f"p{i}", refutes_if=f"r{i}", phenomenon="idle" if i % 2 else "hang"
+            nodes,
+            claim=f"c{i}",
+            prediction=f"p{i}",
+            refutes_if=f"r{i}",
+            phenomenon="idle" if i % 2 else "hang",
+            observation="O1",
+            observations=OBSERVATIONS,
         )
     return nodes
 
@@ -53,14 +68,16 @@ def test_the_eleventh_root_is_refused():
     nodes = _tree(hyp.MAX_ROOTS)
     assert len(nodes) == 10
     with pytest.raises(ValueError, match="roots"):
-        hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x")
+        hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x",
+                observation="O1", observations=OBSERVATIONS)
 
 
 def test_children_do_not_use_up_the_root_budget(tmp_path, evidence):
     nodes = _tree(hyp.MAX_ROOTS - 1)
     nodes = _done(nodes, "H1", tmp_path, evidence)
     nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H1")
-    nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x")
+    nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x",
+                     observation="O1", observations=OBSERVATIONS)
     assert sum(n.parent is None for n in nodes) == hyp.MAX_ROOTS
 
 
@@ -77,7 +94,8 @@ def test_a_chain_cannot_go_deeper_than_the_limit(tmp_path, evidence):
 
 def test_a_hypothesis_without_a_prediction_is_refused():
     with pytest.raises(ValueError, match="prediction"):
-        hyp.add([], claim="c", prediction=" ", refutes_if="r", phenomenon="x")
+        hyp.add([], claim="c", prediction=" ", refutes_if="r", phenomenon="x",
+                 observation="O1", observations=OBSERVATIONS)
 
 
 def test_ids_are_assigned_in_order():
@@ -194,7 +212,8 @@ def test_an_inconclusive_node_never_converges_however_confident(tmp_path, eviden
 def test_the_cli_keeps_the_note_on_an_evidence_pointer(tmp_path):
     file = str(tmp_path / "h.json")
     (tmp_path / "log.jsonl").write_text("{}\n")
-    hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x"])
+    hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
+              "--observation", "O1", "--observations-file", _obs_file(tmp_path)])
     pointer = f"{tmp_path / 'log.jsonl'}#2::row two"
     args = ["conclude", "--file", file, "--id", "H1", "--status", "confirmed", "--confidence", "0.9"]
     assert hyp.main([*args, "--observed", "o", "--evidence", pointer]) == 0
@@ -257,7 +276,8 @@ def test_the_cli_walks_a_tree_and_exits_nonzero_exactly_when_it_stops(tmp_path, 
     (tmp_path / "log.jsonl").write_text("{}\n")
     assert (
         hyp.main(
-            ["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x"]
+            ["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
+             "--observation", "O1", "--observations-file", _obs_file(tmp_path)]
         )
         == 0
     )
@@ -389,7 +409,8 @@ def test_decide_reports_whether_the_conclusion_covers_the_tree(tmp_path, evidenc
 def test_the_cli_writes_and_renders_a_conclusion_and_keeps_it_when_nodes_change(tmp_path, capsys):
     file = str(tmp_path / "h.json")
     (tmp_path / "log.jsonl").write_text("{}\n")
-    hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x"])
+    hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
+              "--observation", "O1", "--observations-file", _obs_file(tmp_path)])
     pointer = f"{tmp_path / 'log.jsonl'}#1"
     hyp.main(
         [
@@ -431,3 +452,99 @@ def test_the_cli_writes_and_renders_a_conclusion_and_keeps_it_when_nodes_change(
     hyp.main(["render", "--file", file])
     out = capsys.readouterr().out
     assert "CONCLUSION 0.70: all of it" in out and "A: because" in out and "1 erratum" in out
+
+
+# --- observation link and verdicts ---
+
+
+def test_a_root_without_an_observation_is_refused():
+    with pytest.raises(ValueError, match="must cite the observation"):
+        hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph")
+
+
+def test_a_root_citing_an_unknown_observation_is_refused():
+    with pytest.raises(ValueError, match="No observation"):
+        hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                observation="O9", observations=OBSERVATIONS)
+
+
+def test_a_root_citing_a_figure_only_observation_is_refused():
+    figure_only = [{"id": "O3", "source": "figure"}]
+    with pytest.raises(ValueError, match="cannot be a hypothesis root"):
+        hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                observation="O3", observations=figure_only)
+
+
+def test_a_child_may_not_cite_an_observation(tmp_path, evidence):
+    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                     observation="O1", observations=OBSERVATIONS)
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+                          evidence=evidence, root=tmp_path)
+    with pytest.raises(ValueError, match="Only a root cites an observation"):
+        hyp.add(nodes, claim="c2", prediction="p2", refutes_if="r2", phenomenon="ph",
+                parent="H1", observation="O1")
+
+
+def test_a_node_with_a_non_reader_tool_cannot_conclude_against_an_unreplayable_bundle():
+    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                     observation="O1", observations=OBSERVATIONS)
+    with pytest.raises(ValueError, match="only reader tools are allowed"):
+        hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+                      tools=[{"kind": "probe", "name": "p"}], replayable=False)
+
+
+def test_reader_tools_are_fine_against_an_unreplayable_bundle():
+    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                     observation="O1", observations=OBSERVATIONS)
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+                          tools=[{"kind": "reader", "name": "r"}], replayable=False)
+    assert nodes[0].status == "confirmed"
+
+
+def test_synthesize_requires_a_verdict_for_every_observation(tmp_path, evidence):
+    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                     observation="O1", observations=OBSERVATIONS)
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+                          evidence=evidence, root=tmp_path)
+    with pytest.raises(ValueError, match="verdicts must name every observation exactly once"):
+        hyp.synthesize(nodes, summary="s", answers=[{"question": "q", "answer": "a"}],
+                        rests_on=["H1"], unresolved=[], confidence=0.9,
+                        verdicts=[{"observation": "O1", "verdict": "explained"}],
+                        observation_ids=["O1", "O2"])
+
+
+def test_synthesize_rejects_an_unknown_verdict_word(tmp_path, evidence):
+    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                     observation="O1", observations=OBSERVATIONS)
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+                          evidence=evidence, root=tmp_path)
+    with pytest.raises(ValueError, match="Each verdict must be one of"):
+        hyp.synthesize(nodes, summary="s", answers=[{"question": "q", "answer": "a"}],
+                        rests_on=["H1"], unresolved=[], confidence=0.9,
+                        verdicts=[{"observation": "O1", "verdict": "maybe"}], observation_ids=["O1"])
+
+
+def test_a_conclusion_with_a_complete_verdict_set_round_trips(tmp_path, evidence):
+    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
+                     observation="O1", observations=OBSERVATIONS)
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+                          evidence=evidence, root=tmp_path)
+    conclusion = hyp.synthesize(nodes, summary="s", answers=[{"question": "q", "answer": "a"}],
+                                 rests_on=["H1"], unresolved=[], confidence=0.9,
+                                 verdicts=[{"observation": "O1", "verdict": "explained"}],
+                                 observation_ids=["O1"])
+    path = tmp_path / "h.json"
+    hyp.save(path, nodes, conclusion)
+    assert hyp.load_conclusion(path).verdicts == ({"observation": "O1", "verdict": "explained"},)
+
+
+def test_an_old_file_with_no_observation_field_still_loads(tmp_path):
+    path = tmp_path / "h.json"
+    path.write_text(json.dumps({
+        "nodes": [{"id": "H1", "claim": "c", "prediction": "p", "refutes_if": "r", "phenomenon": "ph",
+                   "parent": None, "status": "open", "confidence": None, "observed": "",
+                   "evidence": [], "tools": [], "capped": False}],
+        "conclusion": None,
+    }))
+    nodes = hyp.load(path)
+    assert nodes[0].observation is None
