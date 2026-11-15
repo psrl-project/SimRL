@@ -4,9 +4,13 @@
 #include <pybind11/functional.h>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 #include "engine/cost_model.h"
 #include "engine/event.h"
 #include "engine/instance.h"
@@ -121,6 +125,9 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   }
 
   bool term_fast_path() const { return term_fast_path_; }
+
+  // The wrapped Python cost object, which is all a pickle needs to rebuild this wrapper.
+  py::object py_cost() const { return py_cost_; }
 
   // `phase` is unused because the Python model derives it from the step
   // arguments itself, and passing ours would let the two disagree.
@@ -287,7 +294,15 @@ PYBIND11_MODULE(_engine_cpp, m) {
   py::class_<srl::engine::Segment>(m, "CppSegment")
       .def(py::init<int, int>(), py::arg("version"), py::arg("tokens") = 0)
       .def_readwrite("version", &srl::engine::Segment::version)
-      .def_readwrite("tokens", &srl::engine::Segment::tokens);
+      .def_readwrite("tokens", &srl::engine::Segment::tokens)
+      .def(py::pickle(
+          [](const srl::engine::Segment& self) {
+            return py::make_tuple(self.version, self.tokens);
+          },
+          [](py::tuple t) {
+            if (t.size() != 2) throw std::runtime_error("Invalid CppSegment state.");
+            return srl::engine::Segment{t[0].cast<int>(), t[1].cast<int>()};
+          }));
 
   py::class_<srl::engine::Request,
              std::shared_ptr<srl::engine::Request>>(m, "CppRequest")
@@ -378,7 +393,57 @@ PYBIND11_MODULE(_engine_cpp, m) {
                throw std::runtime_error("Request was never consumed.");
              }
              return *self.consume_version - self.v_max();
-           });
+           })
+      // The state tuple lists every field of `srl::engine::Request`, in declaration
+      // order. A field left out comes back as its default and nothing else notices, so
+      // `tests/test_engine_cpp_pickle.py` enumerates the writable properties of this
+      // class and fails when one has no sample value. Add a new field to getstate,
+      // setstate, the size check and that test together. The pickle returns a
+      // `shared_ptr` because the class is held by one.
+      .def(py::pickle(
+          [](const srl::engine::Request& r) {
+            std::vector<std::pair<int, int>> segments;
+            segments.reserve(r.segments.size());
+            for (const auto& seg : r.segments) {
+              segments.emplace_back(seg.version, seg.tokens);
+            }
+            return py::make_tuple(
+                r.rid, r.prompt_len, r.target_len, r.v_traj, r.group_id,
+                r.group_index, r.source_group_id, r.instance_id, r.admit_time,
+                r.dispatch_time, segments, r.generated, r.prefilled,
+                static_cast<int>(r.status), r.complete_time, r.consume_version,
+                r.num_aborts, r.num_preemptions, r.num_reroutes,
+                r.router_enqueue_time, r.reprefill_tokens, r.prefix_hit_tokens);
+          },
+          [](py::tuple t) {
+            if (t.size() != 22) throw std::runtime_error("Invalid CppRequest state.");
+            auto r = std::make_shared<srl::engine::Request>();
+            r->rid = t[0].cast<int>();
+            r->prompt_len = t[1].cast<int>();
+            r->target_len = t[2].cast<int>();
+            r->v_traj = t[3].cast<int>();
+            r->group_id = t[4].cast<int>();
+            r->group_index = t[5].cast<int>();
+            r->source_group_id = t[6].cast<int>();
+            r->instance_id = t[7].cast<std::optional<int>>();
+            r->admit_time = t[8].cast<double>();
+            r->dispatch_time = t[9].cast<double>();
+            for (const auto& seg : t[10].cast<std::vector<std::pair<int, int>>>()) {
+              r->segments.push_back({seg.first, seg.second});
+            }
+            r->generated = t[11].cast<int>();
+            r->prefilled = t[12].cast<int>();
+            r->status = static_cast<srl::engine::ReqStatus>(t[13].cast<int>());
+            r->complete_time = t[14].cast<std::optional<double>>();
+            r->consume_version = t[15].cast<std::optional<int>>();
+            r->num_aborts = t[16].cast<int>();
+            r->num_preemptions = t[17].cast<int>();
+            r->num_reroutes = t[18].cast<int>();
+            r->router_enqueue_time = t[19].cast<double>();
+            r->reprefill_tokens = t[20].cast<int>();
+            r->prefix_hit_tokens = t[21].cast<int>();
+            return r;
+          }));
 
   py::enum_<srl::engine::EventKind>(m, "EventKind")
       .value("ITERATION_DONE", srl::engine::EventKind::kIterationDone)
@@ -411,7 +476,34 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_readwrite("n_prefill_hit",
                      &srl::engine::StepStat::n_prefill_hit)
       .def_readwrite("n_prefill_computed",
-                     &srl::engine::StepStat::n_prefill_computed);
+                     &srl::engine::StepStat::n_prefill_computed)
+      // Lists every field of `srl::engine::StepStat`. The pickle test enumerates the
+      // properties of this class, so a field added here must be added to getstate,
+      // setstate and the size check as well.
+      .def(py::pickle(
+          [](const srl::engine::StepStat& s) {
+            return py::make_tuple(s.n_tokens, s.n_decode, s.n_prefill,
+                                  s.saturated, s.steps, s.saturated_steps, s.dt,
+                                  s.dt_prefill, s.phase, s.t, s.n_prefill_hit,
+                                  s.n_prefill_computed);
+          },
+          [](py::tuple t) {
+            if (t.size() != 12) throw std::runtime_error("Invalid CppStepStat state.");
+            srl::engine::StepStat s;
+            s.n_tokens = t[0].cast<int>();
+            s.n_decode = t[1].cast<int>();
+            s.n_prefill = t[2].cast<int>();
+            s.saturated = t[3].cast<bool>();
+            s.steps = t[4].cast<int>();
+            s.saturated_steps = t[5].cast<int>();
+            s.dt = t[6].cast<double>();
+            s.dt_prefill = t[7].cast<double>();
+            s.phase = t[8].cast<std::string>();
+            s.t = t[9].cast<double>();
+            s.n_prefill_hit = t[10].cast<int>();
+            s.n_prefill_computed = t[11].cast<int>();
+            return s;
+          }));
 
   // --- Cost models ---
 
@@ -434,7 +526,14 @@ PYBIND11_MODULE(_engine_cpp, m) {
              std::shared_ptr<PyRolloutCostModel>>(m, "PyWrappedCostModel")
       .def(py::init<py::object>(), py::arg("py_cost"))
       .def_property_readonly("term_fast_path",
-                             &PyRolloutCostModel::term_fast_path);
+                             &PyRolloutCostModel::term_fast_path)
+      // Only the wrapped object is state. The two term memos are exact caches that
+      // refill on demand, so a rebuilt wrapper differs from the original in speed alone.
+      .def(py::pickle(
+          [](const PyRolloutCostModel& self) { return self.py_cost(); },
+          [](py::object py_cost) {
+            return std::make_shared<PyRolloutCostModel>(std::move(py_cost));
+          }));
 
   py::class_<srl::engine::PsrlCostModel,
              srl::engine::RolloutCostModel,
