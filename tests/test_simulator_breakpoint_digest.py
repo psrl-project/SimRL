@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 
 import pytest
 from test_telemetry_logging_neutral import _sim
@@ -12,6 +13,7 @@ from srl.component.rollout.engine import ReqStatus, Request, Segment
 from srl.component.rollout.engine.undo import NULL_RECORDER
 from srl.component.rollout.router.request_queue import RouterQueue, SortKey
 from srl.simulator.breakpoint import Pause, state_digest
+from srl.simulator.breakpoint.digest import STEP_FIELDS
 from srl.workload.agentic import ToolTurn
 
 _FRESH_RID = 1000
@@ -642,32 +644,97 @@ def _kv(sim, iid=0):
     return state_digest(sim)["instances"][iid]["kv"]
 
 
-def _assert_kv_fixture_has_structure(kv: dict) -> None:
-    """The state the KV tests rely on: held blocks, a long unsorted free list, multi-block requests."""
-    assert kv["held"], "The instance held no request, so the held map is untested."
-    assert any(len(ids) > 1 for ids in kv["held"].values()), "No request held more than one block."
-    assert len(kv["free_list"]) > 4, "The free list is too short to reorder."
-    assert kv["free_list"] != sorted(kv["free_list"]), "The free list is in id order, so an order bug hides."
-    assert kv["hash_map"], "The hash map is empty."
-    assert any(ref > 0 for ref, _ in kv["blocks"]), "No block is referenced."
+def _raw_kv_facts(inst) -> dict:
+    """What the fixture's KV pool holds, read from the engine itself and never from the digest."""
+    if hasattr(inst, "debug_kv_state"):
+        raw = inst.debug_kv_state()
+        return {
+            "held": {rid: list(ids) for rid, ids in raw["held"].items()},
+            "free_list": list(raw["free_list"]),
+            "n_cached": dict(raw["n_cached"]),
+            "n_hash_map": len(raw["hash_map"]),
+            "refs": [ref for ref, _ in raw["blocks"]],
+            "hashed": [h for _, h in raw["blocks"] if h is not None],
+            "eviction_count": raw["eviction_count"],
+            "queries": inst.kv_queries,
+            "hits": inst.kv_hits,
+            "n_blocks": len(raw["blocks"]),
+        }
+    kv = inst.kv
+    pool = kv.pool
+    return {
+        "held": {rid: [b.block_id for b in blocks] for rid, blocks in kv._held.items()},
+        "free_list": list(pool.free_list_ids()),
+        "n_cached": dict(kv._n_cached),
+        "n_hash_map": len(pool._hash_to_block),
+        "refs": [b.ref_cnt for b in pool.blocks],
+        "hashed": [b.block_hash for b in pool.blocks if b.block_hash is not None],
+        "eviction_count": pool.eviction_count,
+        "queries": kv.queries,
+        "hits": kv.hits,
+        "n_blocks": len(pool.blocks),
+    }
+
+
+def _assert_kv_fixture_has_structure(sim, iid: int = 0) -> None:
+    """The state the KV tests rely on, asserted on the engine so a degraded digest cannot satisfy it."""
+    facts = _raw_kv_facts(sim.instances[iid])
+    held = facts["held"]
+    free = facts["free_list"]
+    assert held, "The instance held no request, so the held map is untested."
+    assert any(len(ids) > 1 for ids in held.values()), "No request held more than one block."
+    assert any(len(ids) > 1 and ids != ids[::-1] for ids in held.values()), "Reversing every held list is a no-op."
+    assert len(held) > 1, "Only one request is held."
+    assert len(free) > 4, "The free list is too short to reorder."
+    assert free != sorted(free), "The free list is in id order, so an order bug hides."
+    assert free != free[::-1], "Reversing the free list is a no-op."
+    assert facts["n_cached"], "No request has a cached count."
+    assert facts["n_hash_map"] > 1, "The hash map has fewer than two entries."
+    assert any(ref > 0 for ref in facts["refs"]), "No block is referenced."
+    assert facts["hashed"], "No block carries a hash."
+    assert facts["eviction_count"] > 0, "The pool never evicted."
+    assert facts["queries"] > 0 and facts["hits"] > 0, "The pool saw no query or no hit."
+    assert facts["queries"] != facts["hits"], "Queries equal hits, so swapping them hides."
+
+
+_KV_KEYS = {"free_list", "held", "n_cached", "hash_map", "blocks", "eviction_count", "queries", "hits"}
 
 
 @pytest.mark.parametrize("backend", ["native", "cpp"])
 def test_the_digest_carries_the_full_kv_state(backend):
     sim = _advanced_sim(3, backend=backend)
+    _assert_kv_fixture_has_structure(sim)
     kv = _kv(sim)
-    assert set(kv) == {"free_list", "held", "n_cached", "hash_map", "blocks", "eviction_count", "queries", "hits"}
-    _assert_kv_fixture_has_structure(kv)
+    assert set(kv) == _KV_KEYS
     assert isinstance(kv["free_list"], list)
-    assert len(kv["blocks"]) == 120
+    assert len(kv["blocks"]) == _raw_kv_facts(sim.instances[0])["n_blocks"]
+
+
+_JSON_LEAVES = (int, float, str, bool, type(None))
+
+
+def _assert_json_native(value, where="kv") -> None:
+    """Only lists, dicts and scalar leaves, with no tuple left to be silently turned into a list."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            assert isinstance(key, (int, str)), f"{where} has a {type(key).__name__} key."
+            _assert_json_native(item, f"{where}[{key!r}]")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _assert_json_native(item, f"{where}[{index}]")
+    else:
+        assert isinstance(value, _JSON_LEAVES), f"{where} is a {type(value).__name__}, not a JSON type."
 
 
 @pytest.mark.parametrize("backend", ["native", "cpp"])
 def test_the_kv_digest_is_plain_data_with_a_stable_shape(backend):
     import json
 
-    kv = _kv(_advanced_sim(3, backend=backend))
-    assert json.loads(json.dumps(kv)) == json.loads(json.dumps(kv))
+    sim = _advanced_sim(3, backend=backend)
+    _assert_kv_fixture_has_structure(sim)
+    kv = _kv(sim)
+    assert json.dumps(kv, sort_keys=True)
+    _assert_json_native(kv)
     assert all(isinstance(entry, list) and len(entry) == 2 for entry in kv["hash_map"])
     assert all(isinstance(key, list) for key, _ in kv["hash_map"])
 
@@ -720,27 +787,179 @@ _KV_FIELDS = [
 @pytest.mark.parametrize("field", _KV_FIELDS)
 def test_changing_native_kv_state_moves_the_digest(field):
     sim = _advanced_sim(3)
-    _assert_kv_fixture_has_structure(_kv(sim))
+    _assert_kv_fixture_has_structure(sim)
     before = state_digest(sim)
     _mutate_kv_native(sim, field)
     assert state_digest(sim) != before, f"A changed {field} did not move the digest."
 
 
-def test_changing_a_step_rows_content_moves_the_digest_but_not_its_count():
+class _CountersOverridden:
+    """A C++ instance with its two read-only KV counters replaced, everything else forwarded."""
+
+    def __init__(self, inst, *, kv_queries: int, kv_hits: int):
+        self._inst = inst
+        self.kv_queries = kv_queries
+        self.kv_hits = kv_hits
+
+    def __getattr__(self, name):
+        return getattr(self._inst, name)
+
+
+def _edit_free_list(raw):
+    raw["free_list"].reverse()
+
+
+def _edit_held(raw):
+    rid, ids = next((rid, ids) for rid, ids in raw["held"].items() if len(ids) > 1 and ids != ids[::-1])
+    raw["held"][rid] = ids[::-1]
+
+
+def _edit_n_cached(raw):
+    rid = next(iter(raw["n_cached"]))
+    raw["n_cached"][rid] += 1
+
+
+def _edit_hash_map(raw):
+    raw["hash_map"].pop(next(iter(raw["hash_map"])))
+
+
+def _edit_blocks_ref(raw):
+    index = next(i for i, (ref, _) in enumerate(raw["blocks"]) if ref > 0)
+    ref, h = raw["blocks"][index]
+    raw["blocks"][index] = (ref + 1, h)
+
+
+def _edit_blocks_hash(raw):
+    index = next(i for i, (_, h) in enumerate(raw["blocks"]) if h is not None)
+    ref, _ = raw["blocks"][index]
+    raw["blocks"][index] = (ref, (True, -1, 0))
+
+
+def _edit_eviction_count(raw):
+    raw["eviction_count"] += 1
+
+
+def _edited_raw(original, edit):
+    raw = original()
+    edit(raw)
+    return raw
+
+
+_CPP_RAW_EDITS = {
+    "free_list": ("free_list", _edit_free_list),
+    "held": ("held", _edit_held),
+    "n_cached": ("n_cached", _edit_n_cached),
+    "hash_map": ("hash_map", _edit_hash_map),
+    "blocks_ref": ("blocks", _edit_blocks_ref),
+    "blocks_hash": ("blocks", _edit_blocks_hash),
+    "eviction_count": ("eviction_count", _edit_eviction_count),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CPP_RAW_EDITS))
+def test_changing_cpp_kv_state_moves_that_key(case):
+    key, edit = _CPP_RAW_EDITS[case]
+    sim = _advanced_sim(3, backend="cpp")
+    _assert_kv_fixture_has_structure(sim)
+    inst = sim.instances[0]
+    original = inst.debug_kv_state
+    untouched = original()
+    edited = original()
+    edit(edited)
+    assert edited[key] != untouched[key], f"The {case} edit changed nothing in the raw state."
+    before = _kv(sim)
+    inst.debug_kv_state = lambda: _edited_raw(original, edit)
+    after = _kv(sim)
+    assert before[key] != after[key], f"A changed {case} did not move the kv {key!r}."
+    assert {k: v for k, v in before.items() if k != key} == {k: v for k, v in after.items() if k != key}
+
+
+@pytest.mark.parametrize("counter", ["queries", "hits"])
+def test_changing_a_cpp_kv_counter_moves_that_key(counter):
+    sim = _advanced_sim(3, backend="cpp")
+    _assert_kv_fixture_has_structure(sim)
+    inst = sim.instances[0]
+    facts = _raw_kv_facts(inst)
+    before = _kv(sim)
+    counts = {"queries": facts["queries"], "hits": facts["hits"]}
+    counts[counter] += 1
+    sim.instances[0] = _CountersOverridden(inst, kv_queries=counts["queries"], kv_hits=counts["hits"])
+    after = _kv(sim)
+    assert after[counter] == facts[counter] + 1
+    assert before[counter] != after[counter], f"A changed {counter} did not move the kv {counter!r}."
+    assert {k: v for k, v in before.items() if k != counter} == {k: v for k, v in after.items() if k != counter}
+
+
+def test_the_insertion_order_of_the_cpp_hash_map_and_held_map_is_not_state():
+    sim = _advanced_sim(3, backend="cpp")
+    _assert_kv_fixture_has_structure(sim)
+    inst = sim.instances[0]
+    original = inst.debug_kv_state
+    raw = original()
+    assert list(raw["held"]) != sorted(raw["held"]) or list(raw["hash_map"]) != sorted(raw["hash_map"]), (
+        "The raw maps are already in key order, so reversing them proves nothing."
+    )
+    before = _kv(sim)
+
+    def reordered():
+        data = original()
+        data["held"] = dict(reversed(list(data["held"].items())))
+        data["hash_map"] = dict(reversed(list(data["hash_map"].items())))
+        return data
+
+    assert list(reordered()["held"]) != list(raw["held"])
+    inst.debug_kv_state = reordered
+    assert _kv(sim) == before
+
+
+def test_the_step_fields_are_the_ones_the_cpp_engine_exposes():
+    cpp = pytest.importorskip("srl._engine_cpp")
+    exposed = {name for name in dir(cpp.CppStepStat) if isinstance(getattr(cpp.CppStepStat, name, None), property)}
+    assert set(STEP_FIELDS) == exposed, (
+        "StepStat and CppStepStat disagree on their fields "
+        f"(only native: {sorted(set(STEP_FIELDS) - exposed)}, only C++: {sorted(exposed - set(STEP_FIELDS))}). "
+        "Add the new field to both engines and to the digest tests."
+    )
+
+
+def _changed(value):
+    """A value of the same type that differs, chosen by the field's current type."""
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, str):
+        return value + "_x"
+    if isinstance(value, int):
+        return value + 1
+    if isinstance(value, float):
+        return value + 1.0
+    raise AssertionError(f"No change is defined for {type(value).__name__}.")
+
+
+@pytest.mark.parametrize("field", STEP_FIELDS)
+def test_changing_one_step_row_field_moves_the_digest(field):
     sim = _advanced_sim(3)
+    _assert_kv_fixture_has_structure(sim)
     inst = sim.instances[0]
     assert inst.step_stats, "The instance made no step rows."
-    before = state_digest(sim)
-    inst.step_stats[0].dt += 1.0
-    after = state_digest(sim)
-    assert after["instances"][0]["n_step_stats"] == before["instances"][0]["n_step_stats"]
-    assert after["instances"][0]["step_rows"] != before["instances"][0]["step_rows"]
-    assert after != before, "A changed row with the same count did not move the digest."
+    row = inst.step_stats[0]
+    before = state_digest(sim)["instances"][0]
+    old = getattr(row, field)
+    setattr(row, field, _changed(old))
+    assert getattr(row, field) != old, f"The change to {field} was a no-op."
+    after = state_digest(sim)["instances"][0]
+    assert after["n_step_stats"] == before["n_step_stats"]
+    assert after["step_rows"] != before["step_rows"], f"A changed {field} did not move the step rows."
 
 
 @pytest.mark.parametrize("backend", ["native", "cpp"])
 def test_two_runs_of_one_config_digest_the_same_kv_and_step_rows(backend):
-    one = state_digest(_advanced_sim(3, backend=backend))["instances"]
+    first = _advanced_sim(3, backend=backend)
+    _assert_kv_fixture_has_structure(first)
+    one = state_digest(first)["instances"]
     two = state_digest(_advanced_sim(3, backend=backend))["instances"]
     assert one == two
-    assert one[0]["step_rows"] != "" and one[0]["kv"]["queries"] > 0
+    assert first.instances[0].n_step_stats > 0
+    rows = one[0]["step_rows"]
+    assert len(rows) == 64 and int(rows, 16) >= 0
+    assert rows != hashlib.sha256(repr([]).encode()).hexdigest()
+    assert one[0]["kv"]["queries"] > 0

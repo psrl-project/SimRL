@@ -27,8 +27,11 @@ values are not comparable across two processes.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from typing import TYPE_CHECKING, Any, Iterable
+
+from srl.component.rollout.engine.state import StepStat
 
 if TYPE_CHECKING:
     from srl.simulator.simulator import Simulator
@@ -153,27 +156,15 @@ def _kv_state(inst) -> dict[str, Any]:
     }
 
 
+STEP_FIELDS = tuple(f.name for f in dataclasses.fields(StepStat))
+"""Every field of a step row, read from the native dataclass so a field added to
+`StepStat` is digested without anyone remembering to list it. The C++ `CppStepStat`
+must expose the same names, which the digest tests check."""
+
+
 def _step_rows(inst) -> str:
     """A hash of every step row's content, since the row count alone cannot see a wrong duration."""
-    rows = repr(
-        [
-            (
-                s.t,
-                s.phase,
-                s.n_tokens,
-                s.n_decode,
-                s.n_prefill,
-                s.saturated,
-                s.steps,
-                s.saturated_steps,
-                s.dt,
-                s.dt_prefill,
-                s.n_prefill_hit,
-                s.n_prefill_computed,
-            )
-            for s in inst.step_stats
-        ]
-    )
+    rows = repr([tuple(getattr(s, name) for name in STEP_FIELDS) for s in inst.step_stats])
     return hashlib.sha256(rows.encode()).hexdigest()
 
 
