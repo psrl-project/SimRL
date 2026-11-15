@@ -46,6 +46,7 @@ from ..cost.training import (
 )
 from ..policy.base import Cancel, CancelAction, CompleteAction, PauseMode, SimState, StalenessPolicy
 from ..policy.ledger import GroupLedger
+from ..telemetry.probe import HOOKS
 from ..telemetry.store import JsonlStore
 from ..telemetry.writer import SimTelemetry
 from .breakpoint import Pause
@@ -689,6 +690,18 @@ class Simulator:
         result = self.run_until(math.inf)
         assert isinstance(result, SimResult), "An infinite target cannot pause."
         return result
+
+    def __getstate__(self) -> dict:
+        """Everything except how the run was being observed.
+
+        Probes wrap simulator methods with closures stored in the instance
+        dictionary, which cannot be pickled and are the loader's to attach again.
+        """
+        state = self.__dict__.copy()
+        for method in HOOKS.values():
+            state.pop(method, None)
+        state.pop("_probe_bus", None)
+        return state
 
     def attach_telemetry(self, store: JsonlStore | None, level: str) -> None:
         """Replace how this run is observed, without touching the simulation.
