@@ -3,84 +3,168 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from test_telemetry_logging_neutral import _sim
+from test_telemetry_logging_neutral import _batches, _sim
 
+from srl.policy.slime import SlimePolicy
 from srl.simulator.breakpoint import Pause, state_digest
 from srl.simulator.config import SimResult
 from srl.telemetry import JsonlStore
 
 BACKENDS = ["native", "cpp"]
 SHAPE = {"n_instances": 2, "kv_blocks": 120}
+BACKLOG_SHAPE = {
+    **SHAPE,
+    "policy": SlimePolicy,
+    "staleness": 3,
+    "training_latency": 20.0,
+}
+"""Generation outpaces training. slime takes `ready_groups[:batch_size]` in list
+order, the staleness widens the ingress window past one batch, and a slow step
+lets finished groups pile up, so at a pause boundary the order of the list
+decides which groups train."""
+
+
+@dataclass(frozen=True)
+class Replay:
+    """One run, reduced to what the comparison and the guards read.
+
+    Attributes:
+        gated: Everything a downstream gate reads, per consumed request.
+        digest: The canonical live state at the end.
+        streams: Every written jsonl stream by relative path, empty if nothing was written.
+        advanced: The pauses that moved the clock, which is what makes a pause real.
+        backlog: `len(ready_groups)` at each of those pauses.
+        idle: The livelock counter at each of those pauses.
+        batched: How many speculations committed a run of iterations on their own.
+        batches: Whether the engine was allowed to commit such runs at all.
+    """
+
+    gated: tuple
+    digest: dict
+    streams: dict[str, str]
+    advanced: list[Pause]
+    backlog: list[int]
+    idle: list[int]
+    batched: int
+    batches: bool
 
 
 def _gated(result: SimResult) -> tuple:
-    """Everything a downstream gate reads, per consumed request, in consumption order."""
     return (
         result.sim_time,
         tuple((r.rid, r.admit_time, r.complete_time, r.generated, r.num_aborts) for r in result.consumed),
     )
 
 
-def _streams(root: Path) -> dict[str, str]:
+def _streams(root: Path | None) -> dict[str, str]:
+    if root is None:
+        return {}
     return {str(path.relative_to(root)): path.read_text() for path in sorted(root.rglob("*.jsonl"))}
 
 
-def _uninterrupted(tmp_path: Path, backend: str) -> tuple[tuple, dict, dict[str, str]]:
-    root = tmp_path / f"plain_{backend}"
-    store = JsonlStore(root, overwrite=True)
-    sim = _sim(store, level="full", backend=backend, **SHAPE)
-    result = sim.run()
-    store.close()
-    return _gated(result), state_digest(sim), _streams(root)
+def _count_batched(sim) -> list[int]:
+    """Count the speculations that committed iterations on their own, the batched path's footprint."""
+    count = [0]
+    for component in sim._rollout_components:
+        speculate = component.speculate
+
+        def counted(*args, _speculate=speculate, _component=component, **kwargs):
+            event = _speculate(*args, **kwargs)
+            if _component.batched_through is not None:
+                count[0] += 1
+            return event
+
+        component.speculate = counted
+    return count
 
 
-def _paused(tmp_path: Path, backend: str, targets) -> tuple[tuple, dict, dict[str, str], list[Pause]]:
-    """Pause at each target in turn, then run to the end.
+def _boundaries(shape: dict, backend: str, level: str) -> list[float]:
+    """The times at which a round ends, read from the engine and not from `run_until`.
+
+    Every one of them is a place `run_until` can stop, so a target between two
+    consecutive ones stops at the later.
+    """
+    probe = _sim(None, level=level, backend=backend, **shape)
+    times: list[float] = []
+    run_engine = probe._run_engine
+
+    def record(*args, **kwargs):
+        run_engine(*args, **kwargs)
+        times.append(probe.t)
+
+    probe._run_engine = record
+    probe.run()
+    return sorted(set(times))
+
+
+def _midpoints(boundaries: list[float]) -> list[float]:
+    """One target per boundary, each falling strictly inside the gap before it."""
+    return [(earlier + later) / 2.0 for earlier, later in zip([0.0, *boundaries], boundaries)]
+
+
+def _replay(root: Path | None, shape: dict, backend: str, level: str, targets: list[float] | None) -> Replay:
+    """Run once, pausing at each target in turn, or straight through if there are none.
 
     A pause can land on the round that publishes the final step, so a `Pause`
     does not promise that more rounds remain. The result is therefore taken from
     whichever call finishes the run, and the run is never asked to finish twice.
     """
-    root = tmp_path / f"paused_{backend}"
-    store = JsonlStore(root, overwrite=True)
-    sim = _sim(store, level="full", backend=backend, **SHAPE)
-    pauses: list[Pause] = []
+    store = JsonlStore(root, overwrite=True) if root is not None else None
+    sim = _sim(store, level=level, backend=backend, **shape)
+    batched = _count_batched(sim)
+    advanced: list[Pause] = []
+    backlog: list[int] = []
+    idle: list[int] = []
     result = None
-    for target in targets:
+    for target in targets or []:
+        before = sim.t
         outcome = sim.run_until(target)
         if isinstance(outcome, SimResult):
             result = outcome
             break
         assert isinstance(outcome, Pause)
-        pauses.append(outcome)
+        if sim.t > before:
+            advanced.append(outcome)
+            backlog.append(len(sim.inv.ready_groups))
+            idle.append(sim._idle_rounds)
     if result is None:
         result = sim.run_until(math.inf)
-    store.close()
+    if store is not None:
+        store.close()
     assert isinstance(result, SimResult), "The run did not finish."
-    assert pauses, "No pause happened, so this proves nothing."
-    return _gated(result), state_digest(sim), _streams(root), pauses
+    return Replay(
+        _gated(result), state_digest(sim), _streams(root), advanced, backlog, idle, batched[0], _batches(sim)
+    )
+
+
+def _assert_same(got: Replay, want: Replay, what: str, *, streams: bool = True) -> None:
+    assert got.gated == want.gated, f"{what} changed the simulation."
+    assert got.digest == want.digest, f"{what} changed the final state."
+    if streams:
+        assert got.streams == want.streams, f"{what} changed what was logged."
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_one_pause_changes_nothing(tmp_path, backend):
-    want_gated, want_digest, want_streams = _uninterrupted(tmp_path, backend)
-    got_gated, got_digest, got_streams, _ = _paused(tmp_path, backend, [1.0])
-    assert got_gated == want_gated, "Pausing changed the simulation."
-    assert got_digest == want_digest, "Pausing changed the final state."
-    assert got_streams == want_streams, "Pausing changed what was logged."
+    want = _replay(tmp_path / "plain", SHAPE, backend, "full", None)
+    got = _replay(tmp_path / "paused", SHAPE, backend, "full", [1.0])
+    assert len(got.advanced) == 1, "The single target did not produce a real pause."
+    _assert_same(got, want, "Pausing")
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_many_pauses_change_nothing(tmp_path, backend):
-    want_gated, want_digest, want_streams = _uninterrupted(tmp_path, backend)
-    targets = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0]
-    got_gated, got_digest, got_streams, _ = _paused(tmp_path, backend, targets)
-    assert got_gated == want_gated, "Repeated pausing changed the simulation."
-    assert got_digest == want_digest, "Repeated pausing changed the final state."
-    assert got_streams == want_streams, "Repeated pausing changed what was logged."
+    """One target inside the gap before every round boundary, so every boundary is a real pause."""
+    boundaries = _boundaries(SHAPE, backend, "full")
+    assert len(boundaries) > 3, "The fixture has too few round boundaries to be called many."
+    want = _replay(tmp_path / "plain", SHAPE, backend, "full", None)
+    got = _replay(tmp_path / "paused", SHAPE, backend, "full", _midpoints(boundaries))
+    assert len(got.advanced) == len(boundaries), "Some targets did not produce a real pause."
+    _assert_same(got, want, "Repeated pausing")
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -101,21 +185,69 @@ def test_a_target_inside_a_training_step_changes_nothing(tmp_path, backend):
     assert deadline > begin, "The training step was instantaneous, so there is no inside to target."
     target = (begin + deadline) / 2.0
 
-    want_gated, want_digest, want_streams = _uninterrupted(tmp_path, backend)
-    got_gated, got_digest, got_streams, _ = _paused(tmp_path, backend, [target])
-    assert got_gated == want_gated, "A target inside a step changed the simulation."
-    assert got_digest == want_digest, "A target inside a step changed the final state."
-    assert got_streams == want_streams, "A target inside a step changed what was logged."
+    want = _replay(tmp_path / "plain", SHAPE, backend, "full", None)
+    got = _replay(tmp_path / "paused", SHAPE, backend, "full", [target])
+    assert len(got.advanced) == 1
+    assert got.advanced[0].t >= deadline, "The pause did not wait for the step to publish."
+    _assert_same(got, want, "A target inside a step")
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_dense_sweep_of_targets_changes_nothing(tmp_path, backend):
     """Targets across the whole run, so pauses land before, between and after training steps."""
-    want_gated, want_digest, want_streams = _uninterrupted(tmp_path, backend)
+    want = _replay(tmp_path / "plain", SHAPE, backend, "full", None)
     targets = [0.5 * i for i in range(1, 100)]
-    got_gated, got_digest, got_streams, pauses = _paused(tmp_path, backend, targets)
-    assert len({pause.t for pause in pauses}) > 1, "The pauses all landed on one time."
-    assert {pause.train_version for pause in pauses} > {0}, "No pause landed after a step published."
-    assert got_gated == want_gated, "A dense sweep of pauses changed the simulation."
-    assert got_digest == want_digest, "A dense sweep of pauses changed the final state."
-    assert got_streams == want_streams, "A dense sweep of pauses changed what was logged."
+    got = _replay(tmp_path / "paused", SHAPE, backend, "full", targets)
+    assert len(got.advanced) > 1, "Fewer than two pauses moved the clock."
+    assert {pause.train_version for pause in got.advanced} > {0}, "No pause landed after a step published."
+    _assert_same(got, want, "A dense sweep of pauses")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("shape", [SHAPE, BACKLOG_SHAPE], ids=["default", "backlog"])
+def test_pausing_on_the_batched_iteration_path_changes_nothing(backend, shape):
+    """The path that commits runs of iterations, which only a run that writes no instance stream takes.
+
+    With the instance stream off nothing is written, so this compares the gated
+    values and the final digest and cannot compare streams.
+    """
+    boundaries = _boundaries(shape, backend, "off")
+    want = _replay(None, shape, backend, "off", None)
+    got = _replay(None, shape, backend, "off", _midpoints(boundaries))
+    assert want.batches and got.batches, "This run does not batch iterations."
+    assert want.batched > 0 and got.batched > 0, "No speculation committed a run of iterations."
+    assert len(got.advanced) == len(boundaries) > 3, "Some targets did not produce a real pause."
+    _assert_same(got, want, "Pausing on the batched path", streams=False)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_pausing_while_generation_outpaces_training_changes_nothing(tmp_path, backend):
+    """Pauses at boundaries where more groups are ready than a batch takes, so their order decides.
+
+    The policy takes the first `batch_size` of `ready_groups` in list order. A
+    pause that reordered the list would train different groups, which shows in
+    the gated values, and one that only reordered the digest would show there.
+    """
+    boundaries = _boundaries(BACKLOG_SHAPE, backend, "full")
+    want = _replay(tmp_path / "plain", BACKLOG_SHAPE, backend, "full", None)
+    got = _replay(tmp_path / "paused", BACKLOG_SHAPE, backend, "full", _midpoints(boundaries))
+    batch_size = 2
+    assert len(got.advanced) == len(boundaries) > 3, "Some targets did not produce a real pause."
+    assert max(got.backlog) > batch_size, "No pause saw more ready groups than a batch takes."
+    _assert_same(got, want, "Pausing under a backlog")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("shape", [SHAPE, BACKLOG_SHAPE], ids=["default", "backlog"])
+def test_the_livelock_counter_is_zero_at_every_pause(backend, shape):
+    """Why the counter is safe to carry across a pause: nothing that pauses leaves it raised.
+
+    A round that advances the clock zeroes it, and a round that does not cannot
+    newly reach the target. So a pause never holds a nonzero count, and only a
+    livelock leaves it above the limit.
+    """
+    boundaries = _boundaries(shape, backend, "off")
+    targets = sorted({*_midpoints(boundaries), *(0.5 * i for i in range(1, 400))})
+    got = _replay(None, shape, backend, "off", targets)
+    assert len(got.advanced) == len(boundaries) > 3, "Some boundaries were not paused at."
+    assert set(got.idle) == {0}, "A pause left the livelock counter raised."

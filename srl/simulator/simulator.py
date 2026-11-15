@@ -180,7 +180,7 @@ class Simulator:
         self.next_rid: int = 0
         self.next_group_id: int = 0
         self._idle_rounds = 0
-        """`run`'s livelock counter, an attribute so it survives a pause."""
+        """The livelock counter of `_run_rounds`, an attribute so it survives a pause."""
         self._pause_target: float = math.inf
         """The time `run_until` wants the run to stop at or after."""
         # A flow limit on dataset ingress, not a staleness bound. See `_stage`.
@@ -703,15 +703,29 @@ class Simulator:
 
         Args:
             t_target: The time to stop at or after. A target at or behind the
-                current clock returns immediately without advancing anything.
+                current clock returns immediately without advancing anything,
+                unless the run is already over, which is reported instead.
 
         Returns:
-            SimResult | Pause: A `Pause` if the clock reached the target, a
-                `SimResult` if the run finished or livelocked first. A final
-                step that publishes at or after the target gives a `Pause`
-                whose `train_version` is already the configured total, and the
+            SimResult | Pause: A `SimResult` if the run is over, whether it
+                finished or livelocked, and for every target once it is, so a
+                finished run is never mistaken for a paused one. Otherwise a
+                `Pause`, whose `train_version` is already the configured total
+                if the final step published at or after the target, and the
                 next call returns the `SimResult`.
+
+        Raises:
+            ValueError: If `t_target` is NaN, which no clock reaches and which
+                would silently run to completion.
         """
+        if math.isnan(t_target):
+            raise ValueError("run_until needs a time to stop at, got NaN.")
+        if self.train_version >= self.cfg.n_versions:
+            return self._result()
+        # Only a livelock leaves the counter above its limit, since a round that
+        # advanced the clock zeroes it and a round that did not cannot pause.
+        if self._idle_rounds > self.cfg.livelock_rounds:
+            return self._result(livelocked=True)
         if self.t >= t_target:
             return Pause(t=self.t, train_version=self.train_version)
         self._pause_target = t_target

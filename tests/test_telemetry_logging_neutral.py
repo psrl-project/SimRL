@@ -43,7 +43,7 @@ def _workload() -> AgenticWorkload:
 
 
 def _policy(kind: type):
-    return PSRLPolicy() if kind is PSRLPolicy else VerlPolicy(staleness_threshold=2.0)
+    return VerlPolicy(staleness_threshold=2.0) if kind is VerlPolicy else kind()
 
 
 def _sim(
@@ -55,8 +55,10 @@ def _sim(
     policy: type = VerlPolicy,
     staleness: int | None = None,
     backend: str = "native",
+    training_latency: float = 0.5,
+    **config,
 ) -> Simulator:
-    extra = {} if staleness is None else {"staleness_horizon": staleness}
+    extra = ({} if staleness is None else {"staleness_horizon": staleness}) | config
     cfg = SimConfig(
         batch_size=2,
         group_size=_PER_GROUP,
@@ -71,7 +73,7 @@ def _sim(
     )
     return Simulator(
         rollout_cost=UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7),
-        training_cost=TrainingCostModel(FixedTrainingLatency(0.5), FixedTrainingMemory(0)),
+        training_cost=TrainingCostModel(FixedTrainingLatency(training_latency), FixedTrainingMemory(0)),
         policy=_policy(policy),
         cfg=cfg,
         backend=backend,
