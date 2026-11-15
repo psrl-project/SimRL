@@ -21,11 +21,19 @@ it is kept. Changing or deleting an existing line anywhere under `srl/` is never
 
 ## Input you need
 
-A path to a `validate` `summary.json`, and optionally the row ids to diagnose. Alternatively a
-workload point for a baseline-only diagnosis, in which case write your own driver under
-`experiments/` exposing `build(spec, output_dir=None) -> (Simulator, n_instances)`.
+One of four things:
 
-If you were given neither a summary nor a workload point, return the question instead of guessing.
+- A `validate` `summary.json`, and optionally the row ids to diagnose: today's sweep-coverage use.
+  `select.pick` chooses up to 6 rows when none are named.
+- `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--bundle <dir>` to
+  `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep.
+- The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-bundle`)
+  or `--expect <text or a file holding it>`, when the question is a comparison: how far a
+  simulation is from a real run, or whether a new feature behaves as intended.
+- A workload point for a baseline-only diagnosis with no sweep, in which case write your own
+  driver under `experiments/` exposing `build(spec, output_dir=None) -> (Simulator, n_instances)`.
+
+If you were given none of these, return the question instead of guessing.
 
 ## Before anything else
 
@@ -48,7 +56,9 @@ Fill `reference/report.md`. Do not return raw run logs or raw `diagnosis.json` c
 Stop and report instead of continuing when a replay is not bit-identical to its row, when a
 cross-source check fails, or when a replay exceeds its time budget. For a timeout, report the exact
 elapsed time and what completed. Never shrink the workload to make it finish: a smaller workload is
-a different question.
+a different question. A bundle whose `manifest.json` names a source other than `sim` cannot be
+replayed to attach a probe. Conclude a node about one with reader tools only, and pass
+`--not-replayable` to `hypotheses.py conclude`.
 
 Before you return, run `python workflow/_shared/scripts/tier_check.py check --unit analysis
 --state-dir /tmp/simrl_tier/<session>`. A non-empty `blocking` list means you changed something you

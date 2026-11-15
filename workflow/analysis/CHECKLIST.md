@@ -10,6 +10,15 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Row selection recorded, with one reason per row, at most 6 rows
 - [ ] Traces go to a local disk, not the shared filesystem
 
+## Preparing and observing (when the question is a comparison, not a sweep)
+
+- [ ] `prepare.py` produced `session.json`, and every bundle it names has `brief.json` and
+      `plots/instance_load.png`
+- [ ] The observer ran at Sonnet or above, never at a delegated model
+- [ ] `observations.py check` printed nothing against every bundle `session.json` names
+- [ ] At most 10 observations, every id unique, no statement contains a causal word
+- [ ] A `source: figure` observation has no pointers yet and is not cited by any hypothesis root
+
 ## Per row
 
 - [ ] Replay completed without livelock
@@ -28,6 +37,8 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 ## Deepening
 
+- [ ] Every root hypothesis cites an `--observation <id>` from `observations.json` that exists and
+      is not `source: figure`. A child cites none of its own
 - [ ] Every node was added with its claim, prediction and `refutes_if` before its evidence was read
 - [ ] The readers and probes under `srl/diagnosis/` were checked (their READMEs) before writing a new one
 - [ ] Each replay's `replay.spec` is byte-identical to the first one's
@@ -39,6 +50,9 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] A `converged` stop was declared by the caller's model, not a delegated one
 - [ ] The conclusion (`synthesize`) was written by the caller's model after no node was open, names every node
       once, and `decide` reports it `current`
+- [ ] `synthesize`'s `--verdict` flags name every observation in `observations.json` exactly once
+- [ ] A node whose evidence comes from a bundle with `bundle_replayable: false` used reader tools
+      only, and `conclude` was called with `--not-replayable`
 - [ ] The report carries `hypotheses.py render` and says what a `cap` left open
 - [ ] Every plugin is a scratch file under `experiments/{readers,probes,figures}/`, none is in `srl/`,
       and `tier_check.py check` has an empty `blocking`

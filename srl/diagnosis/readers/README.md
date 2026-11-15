@@ -9,6 +9,9 @@ The readers below are not default. Name the ones you want: `diagnose.write(..., 
 A reader whose streams were not written is skipped with the reason, and `diagnosis["readers"]["skipped"]` says why.
 
 Before writing a new reader, check the table. If one of these already computes what you need, use it.
+A reader's confirmation is also what promotes a `source: figure` entry in `observations.json` into a
+citable hypothesis root. See `workflow/analysis/observer/AGENT.md` and
+`workflow/analysis/scripts/hypotheses.py`.
 
 ## Built in, run by default
 

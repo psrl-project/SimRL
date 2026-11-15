@@ -2,7 +2,9 @@
 
 ## 1. What was diagnosed
 
-Experiment, `summary.json` path, rows selected and why. Workload shape in one line.
+Experiment, `summary.json` path, rows selected and why. Workload shape in one line. For a
+comparison: which entry point built each bundle (`--row`/`--script`/`--bundle`), and the
+reference's form, or the written expectation verbatim.
 
 ## 2. Session
 
@@ -41,7 +43,9 @@ below 0.8. Empty is a valid answer.
 
 ## 9. Hypothesis tree and conclusion
 
-Paste `python workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>`, which ends with the
+First, the observations: paste `observations.json`'s list (at most 10 lines) and, for each, the
+verdict `synthesize` gave it. Then paste `python
+workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>`, which ends with the
 conclusion. Then for each confirmed node: its share of total idle time, the evidence pointers, and the
 `validate` experiment that would falsify it. Refuted nodes stay, with what refuted them, and so do their errata.
 The conclusion answers each question the analysis started from. Put the nodes it lists as unresolved in section 10.

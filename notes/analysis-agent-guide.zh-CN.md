@@ -18,6 +18,7 @@
 | 权限规范和机械检查（`tier_check.py`） | 可用 |
 | 共享 lessons | 可用 |
 | analysis 自己往下深挖的假设树（`hypotheses.py`） | 可用，有测试；还没有用新协议在真实 case 上端到端重走 |
+| 入口泛化（row/script/bundle）与观察步骤（observer、observations.json） | 可用，有测试；还没有用新协议在真实对拍场景上端到端重走 |
 
 下面这些是**没做完**的，我不想让你以为做完了：
 
@@ -82,6 +83,10 @@ analysis ──重放那一行，打开全部日志，读日志──▶ outputs
 
 analysis 的一次工作是这样一条流水线：
 
+（当问题是"这一次跑和参照差多少"而不是"扫过的哪些行该深挖"时，用
+workflow/analysis/scripts/prepare.py 的 --row/--script/--bundle 直接准备 bundle，
+不走①的 select.pick）
+
 ```
 summary.json
    │ ① select.pick       挑最多 6 行来诊断（每个点的最好对照，加最差、最好、最典型的处理）
@@ -96,6 +101,8 @@ summary.json
    ▼
 diagnosis.json + figures/
    │ ⑤ hypotheses.decide  假设树还能不能继续、能不能停
+   │ ⓘ observer 子代理      读 brief(s)、diff、instance_load 图，写 observations.json，
+   │                        在任何假设之前
 ```
 
 ④ 里原来是写死的四五个计算，现在拆成了一个个 reader。默认有三个：
@@ -414,15 +421,15 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 以上都是 scratch。有价值的，报告里点名，由你判断后沉淀进 srl/diagnosis/。
 ```
 
-深挖是一棵假设树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动：先列若干假设（同一现象的竞争解释，或针对不同现象），每条写好预测和证伪条件（加入时冻结）；据此写 reader/probe，重放，读日志，证实或证伪并给置信度，置信度必须指向存在的证据文件；结论之下可以继续长子假设。根节点最多 10 个，深度最多 10 层，子节点、probe 和重放数不另设限。节点写完结论后不改，但可以用 `erratum` 追加勘误。
+深挖是一棵假设树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动：先列若干假设（同一现象的竞争解释，或针对不同现象）。根节点必须引用`observations.json` 里的一条观察（`--observation <id>`），且那条观察的 `source` 不能是`figure`，也就是还没被 reader 在数据里证实过的、只在图里看到的东西不能直接变成假设。每条写好预测和证伪条件（加入时冻结）；据此写 reader/probe，重放，读日志，证实或证伪并给置信度，置信度必须指向存在的证据文件；结论之下可以继续长子假设。根节点最多 10 个，深度最多 10 层，子节点、probe 和重放数不另设限。节点写完结论后不改，但可以用 `erratum` 追加勘误。
 
-没有未检验节点之后，由调用者模型写一个总的 conclusion（`synthesize`）：回答分析一开始提的各个问题，并且把每个节点恰好归到"结论依据"或"未解决"之一；不确定或置信度低于 0.8 的节点必须归为未解决；整体置信度不高于它所依据的最弱节点。树加了新节点之后，`decide` 会报 conclusion 已过期。
+没有未检验节点之后，由调用者模型写一个总的 conclusion（`synthesize`）：回答分析一开始提的各个问题，并且把每个节点恰好归到"结论依据"或"未解决"之一；不确定或置信度低于 0.8 的节点必须归为未解决；整体置信度不高于它所依据的最弱节点。`synthesize` 还必须给 `observations.json` 里的每一条观察恰好一个结论（`explained`/`unexplained`/`expectation_met`/`expectation_unmet`），这样没人去查的观察也不会被悄悄漏掉。树加了新节点之后，`decide` 会报 conclusion 已过期。
 
 停止有三种：`invalid`（保真门禁失败）、`cap`（再也加不出新假设且没收敛）、`converged`（没有未检验节点、没有 inconclusive、全部置信度 ≥ 0.8）。置信度是对"结论"的把握，被证伪的假设置信度 0.9 也算搞清楚了。注意：总节点数没有上限，所以 `cap` 在实践中几乎触发不到。
 
 已有的 reader 和 probe 列在 `srl/diagnosis/readers/README.md` 和 `srl/diagnosis/probes/README.md`，写新的之前先看，能用就直接按名字用。
 
-模型分工：判断力密集的事（选看什么、写 reader 或 probe、读两份诊断的差别、宣布收敛、写 conclusion）用 Sonnet 或更强。有明确对错的机械步骤（预检、权限检查、重放、保真比较、写诊断、判停）可以交给 Haiku。Haiku 可以因为"cap"或"重放不一致"停下，但不能写假设、给置信度、写 conclusion、宣布 `converged`，也不能写 lessons。
+模型分工：判断力密集的事（选看什么、写 reader 或 probe、读两份诊断的差别、跑 observer 步骤、宣布收敛、写 conclusion）用 Sonnet 或更强。有明确对错的机械步骤（预检、权限检查、`prepare.py`、重放、保真比较、写诊断、`observations.py check`、判停）可以交给 Haiku。Haiku 可以因为"cap"或"重放不一致"停下，但不能写假设、给置信度、写 conclusion、宣布 `converged`，也不能写 lessons。
 
 ---
 
@@ -457,3 +464,5 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 | 重放与保真 | `workflow/analysis/scripts/replay.py` |
 | 机械检查权限 | `workflow/_shared/scripts/tier_check.py` |
 | 假设树加节点、下结论、判停 | `workflow/analysis/scripts/hypotheses.py` |
+| 通用入口（row/script/bundle）准备 bundle，和参照对拍 | `workflow/analysis/scripts/prepare.py` |
+| 观察步骤：写 observations.json、和假设树的联系 | `workflow/analysis/scripts/observations.py`、`workflow/analysis/observer/AGENT.md` |

@@ -1,6 +1,6 @@
 ---
 name: analysis
-description: Diagnose where span goes in one simulator run. Replays a selected validate row with full telemetry and attributes its idle time to the requests that bound each training step.
+description: Diagnose where span goes in one simulator run, or how two runs (a simulation against a reference, or a treatment against a control) differ. Replays a selected validate row, or prepares any row, script or bundle, with full telemetry, and attributes idle time to the requests that bound each training step.
 ---
 
 # Analysis
@@ -12,7 +12,9 @@ description: Diagnose where span goes in one simulator run. Replays a selected v
    stop there.
 2. **Every number comes from a replayed real run that passed the fidelity gate.** If the replay
    disagrees with the row on any gated field, stop and report the mismatch. Do not diagnose a run
-   that is not the one the row measured.
+   that is not the one the row measured. A real-run bundle (`manifest.json`'s `source` is `verl` or
+   `psrl`) is never replayed. Its numbers come straight from its own streams, and there is nothing
+   to gate them against.
 3. **Every cross-source check must pass.** The reconstruction is checked against streams it did not
    read. A failure means the reconstruction or the telemetry is wrong. Fix the simulator's missing
    sync point, do not widen the tolerance.
@@ -23,12 +25,14 @@ description: Diagnose where span goes in one simulator run. Replays a selected v
    (below) is where they come from.
 
 **Model split.** Choosing what to observe, writing a reader or a probe, reading a diff of two
-diagnoses, and deciding the loop has converged need judgment, so do them at the caller's own model
-(Sonnet or above). The mechanical steps have a pass or fail answer and can go to the `analysis`
-subagent with an explicit `model: "haiku"` on that `Agent` call: preflight, the permission check,
-`replay.run` and `fidelity`, `diagnose.write`, `observe.py`, and `hypotheses.py decide`. A Haiku run may stop on a
-`cap` or `invalid` result. It may not `add`, `conclude`, `erratum` or `synthesize`, give a confidence, declare
-`converged`, or append to any `lessons.md`.
+diagnoses, running the observer step, and deciding the loop has converged need judgment, so do
+them at the caller's own model (Sonnet or above). The observer subagent itself is never dispatched
+at a cheaper model, for the same reason. The mechanical steps have a pass or fail answer and can
+go to the `analysis` subagent with an explicit `model: "haiku"` on that `Agent` call: preflight,
+the permission check, `scripts/prepare.py`, `replay.run` and `fidelity`, `diagnose.write`,
+`observe.py`, `observations.py check`, and `hypotheses.py decide`. A Haiku run may stop on a `cap`
+or `invalid` result. It may not `add`, `conclude`, `erratum` or `synthesize`, give a confidence,
+declare `converged`, or append to any `lessons.md`.
 
 ## Steps
 
@@ -43,15 +47,37 @@ subagent with an explicit `model: "haiku"` on that `Agent` call: preflight, the 
    idle time moved, and by how much. That diff is what explains a win or a loss.
 6. Fill `reference/report.md`. Append mechanism lessons to `memory/lessons.md` under its own rules.
 
+## Observing
+
+A comparison (sim against a reference run, or a treatment against a control, or a new feature
+against a written expectation) starts before any hypothesis, with `scripts/prepare.py`:
+
+1. Build the bundle(s): `--row`/`--script`/`--bundle` for the run under study, optionally
+   `--ref-row`/`--ref-script`/`--ref-bundle`/`--expect` for what it is compared against. This
+   writes `session.json` pointing at each bundle's `brief.json` and `plots/instance_load.png`,
+   and `diff.json` when there are two bundles.
+2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
+   Sonnet or above. It writes `observations.json`: at most 10 observations, each backed by
+   pointers into a brief or the diff, or marked `source: figure` when only the PNG shows it so
+   far.
+3. Run `scripts/observations.py check` against it. A non-empty result means the observer's file
+   is wrong, not that the run is: send it back to the observer, do not patch its output yourself.
+
+Every hypothesis root in the next section cites one of these observations by id. A `source:
+figure` observation is not citable until a reader confirms it in the streams and the observation
+is rewritten with real pointers.
+
 ## Deepening
 
 The first diagnosis shows where time went. Deepening asks why, as a tree of hypotheses kept in
 `outputs/analysis/<experiment>/<row>/hypotheses.json` and driven by `scripts/hypotheses.py`.
 
-1. **List hypotheses first.** Each is a node with a `claim`, a `prediction` (what you will see if it is
-   true), `refutes_if` (what you will see if it is false) and a free-text `phenomenon`. Start with several.
-   They may compete to explain one phenomenon, or concern different ones. The prediction is frozen when
-   the node is added, so evidence cannot rewrite it.
+1. **List hypotheses first.** Each root cites an observation from `observations.json` by id
+   (`--observation O3`), which must exist and must not be `source: figure`. Each node is a
+   `claim`, a `prediction` (what you will see if it is true), `refutes_if` (what you will see if
+   it is false) and a free-text `phenomenon`. Start with several. They may compete to explain one
+   observation, or concern different ones. The prediction is frozen when the node is added, so
+   evidence cannot rewrite it.
 2. **Test a node.** Write the reader, probe or figure its prediction needs (table below), replay, read the
    logs, and `conclude` the node as `confirmed`, `refuted` or `inconclusive`. A node may use several tools.
 3. **Give a confidence** between 0 and 1 in the *conclusion*, not in the hypothesis. A refuted claim held
@@ -61,11 +87,15 @@ The first diagnosis shows where time went. Deepening asks why, as a tree of hypo
    cannot have any.
 5. Run `python workflow/analysis/scripts/hypotheses.py decide --file <hypotheses.json>`. Exit 1 means stop.
 
-6. **Conclude the tree.** When no node is open, write one conclusion with `hypotheses.py synthesize`. It
-   answers the questions the analysis started from, one `--answer "question::answer"` each. It must name every
-   node exactly once, as something the answer `--rests-on` or as `--unresolved`, and every `inconclusive` node
-   or node below 0.8 must be unresolved. Its confidence is capped at the weakest node it rests on. Only the
-   caller's model writes it, because it needs the whole tree and every diagnosis in view.
+6. **Conclude the tree.** When no node is open, write one conclusion with `hypotheses.py
+   synthesize`. It answers the questions the analysis started from, one `--answer
+   "question::answer"` each. It must name every node exactly once, as something the answer
+   `--rests-on` or as `--unresolved`, and every `inconclusive` node or node below 0.8 must be
+   unresolved. It must also give every observation in `observations.json` exactly one `--verdict
+   "<id>::<verdict>"` (`explained`, `unexplained`, `expectation_met` or `expectation_unmet`), so
+   an observation nobody got around to investigating is still accounted for, not silently
+   dropped. Its confidence is capped at the weakest node it rests on. Only the caller's model
+   writes it, because it needs the whole tree and every diagnosis in view.
 
 A tree holds at most 10 roots and goes at most 10 levels deep. Nothing else is limited: any number of
 children, probes, readers and replays (`select.pick` still bounds the rows). A concluded node cannot be
@@ -80,7 +110,7 @@ rewritten, but `hypotheses.py erratum` appends a correction to it.
 `decide` also says whether the conclusion is `missing`, `current`, or `stale` because nodes were added
 after it was written. A `cap` is a result: report what it left open, and do not raise the limits.
 
-| The observation is | Use | Write the file in |
+| The signal you want to measure is | Use | Write the file in |
 |---|---|---|
 | Already in a stream, or derivable from the reconstruction | A reader | `workflow/analysis/experiments/readers/` |
 | Not in any stream, and visible at a simulator event | A probe | `workflow/analysis/experiments/probes/` |
@@ -121,5 +151,6 @@ which is `validate`'s job, and you never claim a speedup.
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
-| `scripts/` | Deterministic work: preflight, select, replay, diagnose, observe, hypotheses |
+| `scripts/` | Deterministic work: preflight, select, replay, diagnose, observe, prepare, observations, hypotheses |
 | `srl/diagnosis/readers/README.md`, `srl/diagnosis/probes/README.md` | The readers and probes that already exist, and what each answers |
+| `observer/AGENT.md` | The observer subagent's system prompt, dispatched via `.claude/agents/observer.md` |
