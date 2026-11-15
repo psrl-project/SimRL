@@ -54,6 +54,7 @@ def _sim(
     kv_blocks: int,
     policy: type = VerlPolicy,
     staleness: int | None = None,
+    backend: str = "native",
 ) -> Simulator:
     extra = {} if staleness is None else {"staleness_horizon": staleness}
     cfg = SimConfig(
@@ -73,7 +74,7 @@ def _sim(
         training_cost=TrainingCostModel(FixedTrainingLatency(0.5), FixedTrainingMemory(0)),
         policy=_policy(policy),
         cfg=cfg,
-        backend="native",
+        backend=backend,
         store=store,
     )
 
