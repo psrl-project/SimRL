@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import copy
+import gc
 import math
+import os
 import pickle
+import re
+import subprocess
+import sys
+import textwrap
+import weakref
+from pathlib import Path
 
 import pytest
 from test_simulator_breakpoint_digest import _advanced_sim, _assert_kv_fixture_has_structure
@@ -197,9 +205,24 @@ def _request_fields(req):
 
 
 def _instance_view(inst):
-    state = inst.__getstate__()
+    """What an instance shows through its public accessors, and nothing read from `__getstate__`.
+
+    Reading the pickle's own state on both sides would compare the pickle with itself, so a field it
+    leaves out would never show. `last_decode_blocked` and the constructor limits that have no
+    accessor are left out here and covered by the tests that edit a state and read the result.
+    """
+    load = inst.get_load()
     return {
-        "scalars": {k: state[k] for k in ("config", "t_local", "n_preemptions", "last_decode_blocked")},
+        "scalars": {
+            "t_local": inst.t_local,
+            "n_preemptions": inst.n_preemptions,
+            "kv_blocks": inst.kv_blocks,
+            "block_size": inst.block_size,
+            "tp": inst.tp,
+            "instance_id": inst.instance_id,
+            "load": (load.n_waiting, load.n_running, load.kv_utilization, load.total_ctx),
+            "blocks": (inst.blocks_used(), inst.free_blocks(), inst.committed_blocks()),
+        },
         "waiting": [_request_fields(r) for r in inst.waiting],
         "running": [_request_fields(r) for r in inst.running],
         "completed": [_request_fields(r) for r in inst.completed],
@@ -545,25 +568,48 @@ def _refuse_a_null_request(st):
     st["waiting"] = [None, *st["waiting"]]
 
 
+# Each refusal with the text of the one check meant to catch it, which the C++ puts in that
+# check's own message. Matching the type alone would pass for any other check that also throws.
 _REFUSALS = {
-    "free_id_out_of_range": _refuse_free_id_out_of_range,
-    "free_id_negative": _refuse_free_id_negative,
-    "held_id_out_of_range": _refuse_held_id_out_of_range,
-    "hash_map_id_out_of_range": _refuse_hash_map_id_out_of_range,
-    "block_both_free_and_held": _refuse_a_block_both_free_and_held,
-    "held_block_with_no_references": _refuse_a_held_block_with_no_references,
-    "free_list_names_a_referenced_block": _refuse_a_free_list_that_names_a_referenced_block,
-    "free_list_misses_an_unreferenced_block": _refuse_a_free_list_that_misses_an_unreferenced_block,
-    "free_list_names_a_block_twice": _refuse_a_free_list_that_names_a_block_twice,
-    "hash_map_entry_whose_block_holds_another_hash": _refuse_a_hash_map_entry_whose_block_holds_another_hash,
-    "hash_map_repeats_a_hash": _refuse_a_hash_map_that_repeats_a_hash,
-    "reference_count_disagrees_with_the_holders": _refuse_a_reference_count_that_disagrees_with_the_holders,
-    "pool_of_the_wrong_size": _refuse_a_pool_of_the_wrong_size,
-    "negative_reference_count": _refuse_a_negative_reference_count,
-    "negative_eviction_count": _refuse_a_negative_eviction_count,
-    "request_held_twice": _refuse_a_request_held_twice,
-    "request_with_two_cached_counts": _refuse_a_request_with_two_cached_counts,
-    "null_request": _refuse_a_null_request,
+    "free_id_out_of_range": (_refuse_free_id_out_of_range, r"Free list names block \d+, outside the pool"),
+    "free_id_negative": (_refuse_free_id_negative, r"Free list names block -1, outside the pool"),
+    "held_id_out_of_range": (_refuse_held_id_out_of_range, r"Request \d+ holds block \d+, outside the pool"),
+    "hash_map_id_out_of_range": (_refuse_hash_map_id_out_of_range, r"Hash map names block \d+, outside the pool"),
+    "block_both_free_and_held": (_refuse_a_block_both_free_and_held, r"Block \d+ has 0 references but 1 holders"),
+    "held_block_with_no_references": (
+        _refuse_a_held_block_with_no_references,
+        r"Block \d+ has 0 references but 1 holders",
+    ),
+    "free_list_names_a_referenced_block": (
+        _refuse_a_free_list_that_names_a_referenced_block,
+        r"Block \d+ is free but still referenced",
+    ),
+    "free_list_misses_an_unreferenced_block": (
+        _refuse_a_free_list_that_misses_an_unreferenced_block,
+        r"Free list holds \d+ blocks but \d+ are unreferenced",
+    ),
+    "free_list_names_a_block_twice": (
+        _refuse_a_free_list_that_names_a_block_twice,
+        r"Free list names block \d+ twice",
+    ),
+    "hash_map_entry_whose_block_holds_another_hash": (
+        _refuse_a_hash_map_entry_whose_block_holds_another_hash,
+        r"Hash map names block \d+, which does not hold that hash",
+    ),
+    "hash_map_repeats_a_hash": (_refuse_a_hash_map_that_repeats_a_hash, r"Hash map holds one hash twice"),
+    "reference_count_disagrees_with_the_holders": (
+        _refuse_a_reference_count_that_disagrees_with_the_holders,
+        r"Block \d+ has 2 references but 1 holders",
+    ),
+    "pool_of_the_wrong_size": (_refuse_a_pool_of_the_wrong_size, r"Pool state has \d+ blocks, expected \d+"),
+    "negative_reference_count": (_refuse_a_negative_reference_count, r"Block \d+ is free but still referenced"),
+    "negative_eviction_count": (_refuse_a_negative_eviction_count, r"Pool state has a negative eviction count"),
+    "request_held_twice": (_refuse_a_request_held_twice, r"Request \d+ is held twice"),
+    "request_with_two_cached_counts": (
+        _refuse_a_request_with_two_cached_counts,
+        r"Request \d+ has two cached counts",
+    ),
+    "null_request": (_refuse_a_null_request, r"Instance state holds a null request"),
 }
 
 
@@ -585,10 +631,11 @@ def test_an_inconsistent_state_is_refused(case):
     state = _rich_instance_state()
     plain = ("config", "t_local", "n_preemptions", "last_decode_blocked", "step_stats", "kv")
     untouched = copy.deepcopy({k: state[k] for k in plain})
-    _REFUSALS[case](state)
+    edit, message = _REFUSALS[case]
+    edit(state)
     changed = {k: state[k] for k in plain}
     assert changed != untouched or case == "null_request", f"The {case} edit changed nothing."
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         _loaded(state)
 
 
@@ -682,3 +729,356 @@ def test_blocks_shared_by_several_requests_round_trip():
     inst.abort_all()
     clone.abort_all()
     assert clone.debug_kv_state() == inst.debug_kv_state()
+
+
+# --- a corrupt free list raises and does not hang ----------------------------
+
+_CYCLE_SCRIPT = textwrap.dedent(
+    """
+    import resource
+    import sys
+    from srl import _engine_cpp as cpp
+    from srl.cost.rollout import UnifiedRoofline
+
+    # A walk that never ends fills memory as it goes, so cap the child at 2 GiB above what it
+    # already maps. It then dies with an allocation error well before the test's timeout.
+    mapped = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
+    resource.setrlimit(resource.RLIMIT_AS, (mapped + 2**31, mapped + 2**31))
+    forward = sys.argv[1] == "forward"
+    cost = cpp.PyWrappedCostModel(UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7))
+    inst = cpp.CppRolloutInstance(cost=cost, token_budget=512, kv_blocks=8)
+    raw = inst.debug_kv_state()
+    assert raw["free_list"] == list(range(8)) and raw["free_list_reverse"] == list(range(8))[::-1], raw
+    # Block 7 is the tail and block 0 the head, so these links close a loop that skips the sentinel.
+    if forward:
+        inst._debug_set_free_link(7, 3, True)
+    else:
+        inst._debug_set_free_link(0, 4, False)
+    try:
+        inst.debug_kv_state()
+    except RuntimeError as err:
+        print("RAISED", err)
+    else:
+        print("RETURNED")
+    """
+)
+
+
+@pytest.mark.parametrize("direction", ["forward", "backward"])
+def test_a_cycle_in_the_free_list_makes_the_walk_raise_instead_of_hang(direction):
+    """The walk runs in a child process, so a walk that never ends fails this test at the timeout
+    and does not stall the suite."""
+    root = Path(cpp.__file__).resolve().parent.parent
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _CYCLE_SCRIPT, direction],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**os.environ, "PYTHONPATH": str(root)},
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"The {direction} walk over a cyclic free list did not end.")
+    assert done.returncode == 0, f"The {direction} walk did not end and ran out of memory: {done.stderr[-300:]}"
+    link = "next_free" if direction == "forward" else "prev_free"
+    assert done.stdout.startswith("RAISED Free list walk along " + link), done.stdout
+
+
+# --- a member added to the C++ and not to the pickle -------------------------
+
+_ENGINE_INCLUDE = Path(__file__).resolve().parent.parent / "srl/component/rollout/engine_cpp/include/engine"
+
+# Every data member of the classes a pickled instance is made of, and what the pickle does with it.
+# Python cannot list the private members of a C++ class, so this table is read against the header
+# text. A member added to a header fails the test until it is named here, and naming it means
+# deciding what the pickle does with it:
+#   "pickled"            the saved state carries its value
+#   "rebuilt"            the load recomputes it from other saved state
+#   "not saved: <why>"   the value is not needed at a pause, and the reason says why
+_MEMBER_DISPOSITIONS = {
+    ("instance.h", "RolloutInstance"): {
+        "cost_": "pickled",
+        "eviction_": "rebuilt",
+        "M_": "pickled",
+        "kv_blocks_": "pickled",
+        "block_size_": "pickled",
+        "max_running_": "pickled",
+        "max_concurrency_": "pickled",
+        "chunk_cap_": "pickled",
+        "instance_id_": "pickled",
+        "tp_": "pickled",
+        "reject_if_kv_full_": "pickled",
+        "reject_if_waiting_": "pickled",
+        "reject_if_running_full_": "pickled",
+        "enable_prefix_caching_": "pickled",
+        "kv_": "pickled",
+        "t_local_": "pickled",
+        "waiting_": "pickled",
+        "running_": "pickled",
+        "step_stats_": "pickled",
+        "n_preemptions_": "pickled",
+        "completed_": "pickled",
+        "last_decode_blocked_": "pickled",
+        "log_": "not saved: null at a settled boundary, and saving refuses an instance with an event in flight",
+        "spare_log_": "not saved: always an empty log kept for reuse of its storage",
+    },
+    ("kv_manager.h", "KvCacheManager"): {
+        "queries": "pickled",
+        "hits": "pickled",
+        "block_size_": "rebuilt",
+        "enable_caching_": "rebuilt",
+        "pool_": "pickled",
+        "held_": "pickled",
+        "n_cached_": "pickled",
+    },
+    ("pool.h", "BlockPool"): {
+        "eviction_count": "pickled",
+        "num_blocks_": "rebuilt",
+        "enable_caching_": "rebuilt",
+        "blocks_": "pickled",
+        "free_": "pickled",
+        "hash_to_block_": "pickled",
+    },
+    ("free_list.h", "FreeBlockList"): {
+        "head_": "rebuilt",
+        "tail_": "rebuilt",
+        "num_free_": "rebuilt",
+        "capacity_": "rebuilt",
+    },
+    ("block.h", "KvBlock"): {
+        "block_id": "rebuilt",
+        "ref_cnt": "pickled",
+        "block_hash": "pickled",
+        "prev_free": "rebuilt",
+        "next_free": "rebuilt",
+    },
+}
+
+_DISPOSITION_FORM = re.compile(r"pickled|rebuilt|not saved: \S.*")
+_ACCESS_SPECIFIER = re.compile(r"\s*(?:public|private|protected)\s*:")
+_NON_MEMBER_START = re.compile(r"^(?:friend|using|typedef|static|template|enum|struct|class|union)\b")
+_MEMBER = re.compile(
+    r"^(?:mutable\s+)?(?P<type>.+?[\s*&>])\s*(?P<name>[A-Za-z_]\w*)\s*(?:=[^\x3b]*|\{[^\x3b]*\})?\x3b$"
+)
+
+
+class UnparsedDeclaration(AssertionError):
+    pass
+
+
+def _without_angle_brackets(text: str) -> str:
+    previous = None
+    while previous != text:
+        previous, text = text, re.sub(r"<[^<>]*>", "", text)
+    return text
+
+
+def _is_function(statement: str) -> bool:
+    """A statement whose text up to the first `=`, `{` or semicolon has a name followed by a parenthesis outside
+    any template. A parenthesis after `*` is a function pointer, which is data and must not match."""
+    head = re.split(r"[={\x3b]", re.sub(r"\boperator\s*[^\s(]+", "operator", _without_angle_brackets(statement)), 1)[0]
+    return re.search(r"[\w>]\s*\((?!\s*[*&])", head) is not None
+
+
+_TYPE_MODIFIER = {"const", "unsigned", "signed", "long", "short", "volatile", "struct"}
+
+
+def _is_one_type(text: str) -> bool:
+    """One type name, with qualifiers, pointers and template arguments. Two names or a comma means a
+    declaration this reader does not model, such as two names declared together."""
+    bare = _without_angle_brackets(text)
+    names = [t for t in re.findall(r"[\w:]+", bare) if t not in _TYPE_MODIFIER]
+    return len(names) <= 1 and "," not in bare
+
+
+def _statements(body: str, first_line: int) -> list[tuple[int, str]]:
+    """The class body split into declarations: at each semicolon outside braces, and after a function body."""
+    found, buf, depth, line, start = [], [], 0, first_line, None
+    for ch in body:
+        if ch == "\n":
+            line += 1
+        if start is None and not ch.isspace():
+            start = line
+        buf.append(ch)
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            text = "".join(buf)
+            if depth == 0 and _is_function(text.split("{", 1)[0] + "{"):
+                found.append((start, text))
+                buf, start = [], None
+        elif ch == "\x3b" and depth == 0:
+            found.append((start, "".join(buf)))
+            buf, start = [], None
+        elif ch == ":" and depth == 0 and _ACCESS_SPECIFIER.fullmatch("".join(buf)):
+            buf, start = [], None
+    leftover = "".join(buf).strip()
+    if leftover:
+        raise UnparsedDeclaration(f"line {start}: text after the last declaration: {leftover!r}")
+    return found
+
+
+def _data_members(header: str, class_name: str) -> dict[str, tuple[str, int]]:
+    """Name to (type, line) for every non-static data member declared in `class_name`.
+
+    Every declaration that is neither a function, a type, an alias nor a friend must be a
+    `type name` form, with an optional initialiser. Anything else raises and names the line, so
+    a declaration this reader does not understand can never be skipped without notice.
+    """
+    lines = [re.sub(r"//.*$", "", raw) for raw in header.split("\n")]
+    text = "\n".join(lines)
+    opening = re.search(rf"^\s*(?:class|struct)\s+{class_name}\b[^\x3b{{]*\{{", text, re.M)
+    if opening is None:
+        raise UnparsedDeclaration(f"No definition of {class_name} in the header.")
+    depth, end = 1, opening.end()
+    while depth:
+        depth += {"{": 1, "}": -1}.get(text[end], 0)
+        end += 1
+    first_line = text.count("\n", 0, opening.end()) + 1
+    members = {}
+    for line, raw in _statements(text[opening.end() : end - 1], first_line):
+        statement = " ".join(raw.split())
+        if _NON_MEMBER_START.match(statement) or _is_function(statement):
+            continue
+        parsed = _MEMBER.match(statement)
+        if parsed is None or not _is_one_type(parsed["type"]):
+            raise UnparsedDeclaration(f"line {line}: cannot read {statement!r} as a data member.")
+        members[parsed["name"]] = (parsed["type"].strip(), line)
+    return members
+
+
+def _members_of(header_name: str, class_name: str) -> dict[str, tuple[str, int]]:
+    return _data_members((_ENGINE_INCLUDE / header_name).read_text(), class_name)
+
+
+@pytest.mark.parametrize(
+    "declaration, name, type_",
+    [
+        ("std::vector<RequestPtr> waiting_\x3b", "waiting_", "std::vector<RequestPtr>"),
+        ("mutable KvCacheManager kv_\x3b", "kv_", "KvCacheManager"),
+        ("std::unique_ptr<UndoLog> log_\x3b", "log_", "std::unique_ptr<UndoLog>"),
+        ("double t_local_ = 0.0\x3b  // the clock", "t_local_", "double"),
+        ("KvBlock head_{kSentinelId}\x3b", "head_", "KvBlock"),
+        ("KvBlock* prev_free = nullptr\x3b", "prev_free", "KvBlock*"),
+        ("std::optional<BlockHash> block_hash\x3b", "block_hash", "std::optional<BlockHash>"),
+        ("std::function<RequestPtr(const std::vector<RequestPtr>&, double)> hook_\x3b", "hook_", "std::function"),
+        ("int total_ = compute(3)\x3b", "total_", "int"),
+    ],
+)
+def test_the_member_reader_understands_every_declaration_form_the_headers_use(declaration, name, type_):
+    found = _data_members(
+        f"class Thing {{\n public:\n  int size() const {{ return 1\x3b }}\n\n private:\n  {declaration}\n}}\x3b",
+        "Thing",
+    )
+    assert list(found) == [name], found
+    assert found[name][0].startswith(type_)
+    assert found[name][1] == 6
+
+
+def test_the_member_reader_skips_what_is_not_per_instance_data():
+    header = textwrap.dedent(
+        """
+        class Thing {
+         public:
+          using Fn = std::function<int(int)>\x3b
+          struct Batch {
+            int n = 0\x3b
+          }\x3b
+          Thing(const Thing&) = delete\x3b
+          Thing& operator=(const Thing&) = delete\x3b
+          int size() const { return a_.size()\x3b }
+          void relink(int a, int b)\x3b
+          static constexpr int kLimit = 4\x3b
+         private:
+          friend struct Peer\x3b
+          template <typename R>
+          void work(R& rec)\x3b
+          void recycle() {
+            if (log_) {
+              log_->clear()\x3b
+            }
+          }
+          int a_\x3b
+        }\x3b
+        """
+    )
+    assert list(_data_members(header, "Thing")) == ["a_"]
+
+
+@pytest.mark.parametrize("declaration", ["int a_, b_\x3b", "int (*callback_)(int)\x3b", "Thing<int> x_ y_\x3b"])
+def test_a_declaration_the_member_reader_cannot_parse_fails_and_names_its_line(declaration):
+    with pytest.raises(UnparsedDeclaration, match=r"line 4"):
+        _data_members(f"class Thing {{\n public:\n  int ok_\x3b\n  {declaration}\n}}\x3b", "Thing")
+
+
+def test_the_member_reader_finds_what_the_instance_header_declares():
+    """A reader that finds nothing would make the table check below pass for any table that is empty."""
+    found = _members_of("instance.h", "RolloutInstance")
+    assert len(found) >= 20
+    assert found["kv_"][0] == "KvCacheManager"
+    assert found["waiting_"][0] == "std::vector<RequestPtr>"
+    assert found["log_"][0] == "std::unique_ptr<UndoLog>"
+    assert found["eviction_"][0] == "EvictionFn"
+    assert "IterationBatch" not in found and "recycle_log" not in found
+
+
+@pytest.mark.parametrize("key", sorted(_MEMBER_DISPOSITIONS), ids=lambda k: k[1])
+def test_every_data_member_of_a_pickled_class_has_a_stated_disposition(key):
+    header_name, class_name = key
+    actual = _members_of(header_name, class_name)
+    table = _MEMBER_DISPOSITIONS[key]
+    added = {name: line for name, (_, line) in actual.items() if name not in table}
+    removed = sorted(set(table) - set(actual))
+    assert not added, (
+        f"{class_name} in {header_name} gained {added} (name: line). Decide what the pickle does with "
+        "each: carry it in the state in bindings.cc, rebuild it on load, or say why it is not needed, "
+        "and record that in _MEMBER_DISPOSITIONS."
+    )
+    assert not removed, f"{class_name} no longer declares {removed}. Remove them from _MEMBER_DISPOSITIONS."
+    for name, disposition in table.items():
+        assert _DISPOSITION_FORM.fullmatch(disposition), f"{class_name}.{name}: {disposition!r} is not a disposition."
+
+
+# --- the eviction strategy's lifetime -----------------------------------------
+
+_SHIPPED_STRATEGIES = ["vllm_lru", "longest_ctx", "shortest_ctx", "latest_deadline"]
+
+
+def _instance_with_strategy(strategy):
+    cost = cpp.PyWrappedCostModel(UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7))
+    inst = cpp.CppRolloutInstance(cost=cost, token_budget=512, kv_blocks=8)
+    inst.set_eviction(strategy)
+    return inst
+
+
+@pytest.mark.parametrize("name", _SHIPPED_STRATEGIES)
+def test_an_instance_with_a_shipped_eviction_strategy_is_collected(name):
+    from srl.component.rollout.engine.eviction import build_eviction
+
+    strategy = build_eviction(name)
+    inst = _instance_with_strategy(strategy)
+    assert inst.eviction is strategy, "The strategy was not installed, so its lifetime is untested."
+    ref = weakref.ref(inst)
+    assert ref() is inst
+    del inst
+    gc.collect()
+    assert ref() is None, f"An instance holding the {name} strategy was not collected."
+
+
+def test_a_strategy_that_refers_back_to_its_instance_keeps_the_instance_alive():
+    """The constraint the binding's comment states. It also shows the collection test above can fail."""
+
+    class Holder:
+        instance = None
+
+        def select(self, victims, now):
+            return None
+
+    strategy = Holder()
+    inst = _instance_with_strategy(strategy)
+    strategy.instance = inst
+    ref = weakref.ref(inst)
+    del inst, strategy
+    gc.collect()
+    assert ref() is not None, "A cycle through the C++ hook was collected, so the constraint no longer holds."
