@@ -54,6 +54,11 @@ def test_a_missing_file_is_an_empty_list(tmp_path):
 
 
 def test_more_than_the_cap_is_refused():
+    # Hardcoded, not derived from MAX_OBSERVATIONS: the fixture below reads the module's own
+    # constant to build "one over the cap", so a test built only on that relative relationship
+    # can never catch a change to the cap's value itself (it would just re-derive the new value
+    # and still pass). This literal pins the value Stage 3 actually requires.
+    assert obs_mod.MAX_OBSERVATIONS == 10
     many = [_obs(id=f"O{i}", numbers=()) for i in range(obs_mod.MAX_OBSERVATIONS + 1)]
     # Each uses source="figure" so the missing-pointer rule does not also fire.
     many = [Observation(**{**o.__dict__, "source": "figure"}) for o in many]
