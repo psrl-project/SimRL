@@ -150,6 +150,101 @@ def test_a_probe_writes_records_inside_the_zoom_only(tmp_path):
     assert not parent_probe.exists(), "The probe wrote into the parent bundle, not only the zoom."
 
 
+def test_a_first_zoom_leaves_a_breakpoint_at_its_window_start(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=2, root=tmp_path)
+    saved = sorted((parent / "breakpoints").iterdir())
+    assert len(saved) == 1, "A cold zoom should leave exactly one breakpoint."
+    assert json.loads((saved[0] / "breakpoint.json").read_text())["t"] == brief["windows"][2]["t0"]
+    assert out["from_breakpoint"] is None
+
+
+def test_a_later_zoom_starts_from_the_cached_breakpoint_and_agrees(tmp_path):
+    parent = parent_bundle(tmp_path)
+    cold = zoom_mod.zoom(parent, tmp_path / "z1", window=1, root=tmp_path)
+    warm = zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
+    assert Path(warm["from_breakpoint"]).parent == parent / "breakpoints"
+    uncached = zoom_mod.zoom(parent, tmp_path / "z3", window=2, root=tmp_path, cache=False)
+    assert uncached["from_breakpoint"] is None
+    a = (Path(warm["bundle"]) / "logs" / "train.jsonl").read_text()
+    b = (Path(uncached["bundle"]) / "logs" / "train.jsonl").read_text()
+    assert a == b, "Starting from a cached breakpoint changed the window."
+    assert cold["from_breakpoint"] is None, "The first zoom had nothing to start from yet."
+
+
+def test_a_cache_written_under_other_code_is_ignored_not_used(tmp_path, monkeypatch):
+    parent = parent_bundle(tmp_path)
+    zoom_mod.zoom(parent, tmp_path / "z1", window=1, root=tmp_path)
+    assert list((parent / "breakpoints").iterdir()), "This test needs a breakpoint already on disk."
+    monkeypatch.setattr(zoom_mod, "code_fingerprint", lambda: "0" * 64)
+    out = zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
+    assert out["from_breakpoint"] is None and out["fidelity"] == "ok"
+
+
+def test_a_corrupt_cache_entry_costs_time_and_not_correctness(tmp_path):
+    parent = parent_bundle(tmp_path)
+    zoom_mod.zoom(parent, tmp_path / "z1", window=1, root=tmp_path)
+    entry = next((parent / "breakpoints").iterdir())
+    assert (entry / "state.pkl").is_file(), "This test needs a real breakpoint state file to corrupt."
+    (entry / "state.pkl").write_bytes(b"not a pickle")
+    out = zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
+    assert out["from_breakpoint"] is None and out["fidelity"] == "ok"
+
+
+def test_the_first_window_saves_no_breakpoint(tmp_path):
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=0, root=tmp_path)
+    assert out["t0"] == 0.0, "This test needs the first window to start at time zero."
+    assert not (parent / "breakpoints").exists() or not list((parent / "breakpoints").iterdir())
+
+
+def test_cache_off_neither_reads_nor_writes_a_breakpoint(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    assert brief["windows"][2]["t0"] > 0.0, "This test needs a window start worth caching."
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=2, root=tmp_path, cache=False)
+    assert out["from_breakpoint"] is None
+    assert not (parent / "breakpoints").exists()
+
+
+def test_a_cache_entry_past_the_window_start_is_never_used(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    assert brief["windows"][1]["t0"] < brief["windows"][2]["t0"], (
+        "This test needs window 1 to start strictly before window 2."
+    )
+    later = zoom_mod.zoom(parent, tmp_path / "z_later", window=2, root=tmp_path)
+    assert later["from_breakpoint"] is None, "Nothing was cached yet for this cold run."
+    saved = list((parent / "breakpoints").iterdir())
+    assert len(saved) == 1, "This test needs exactly one breakpoint, saved after window 1's start."
+
+    out = zoom_mod.zoom(parent, tmp_path / "z_earlier", window=1, root=tmp_path)
+    assert out["from_breakpoint"] is None, "A breakpoint saved after the window start must not be used."
+    step_log = Path(out["bundle"]) / "logs" / "rollout_step.jsonl"
+    rows = [json.loads(line) for line in step_log.read_text().splitlines()]
+    assert rows, "The zoom wrote no step rows."
+    assert min(r["t"] for r in rows) >= brief["windows"][1]["t0"] - 1e-9
+
+
+def test_a_diverged_continuation_from_a_cached_breakpoint_is_still_refused(tmp_path, monkeypatch):
+    parent = parent_bundle(tmp_path)
+    zoom_mod.zoom(parent, tmp_path / "z1", window=1, root=tmp_path)
+    warm_check = zoom_mod.zoom(parent, tmp_path / "zcheck", window=2, root=tmp_path)
+    assert warm_check["from_breakpoint"] is not None, (
+        "This test needs window 2 to actually start from the cached breakpoint."
+    )
+
+    real = zoom_mod._compare_train_rows
+
+    def _perturbed(mine, theirs):
+        return real([{**mine[0], "end": mine[0]["end"] + 1.0}], theirs)
+
+    monkeypatch.setattr(zoom_mod, "_compare_train_rows", _perturbed)
+    with pytest.raises(zoom_mod.ZoomDivergence):
+        zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(

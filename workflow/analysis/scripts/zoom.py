@@ -23,11 +23,13 @@ import json
 import shutil
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any
 
+from srl.component.rollout.backend import BACKENDS
 from srl.simulator import Simulator
-from srl.simulator.breakpoint import Pause
+from srl.simulator.breakpoint import Pause, code_fingerprint, load_breakpoint, save_breakpoint
 from srl.telemetry.brief.brief import build_brief, write_brief
 from srl.telemetry.brief.brief import read_brief as _read_brief
 from srl.telemetry.manifest import read_manifest, write_manifest
@@ -35,6 +37,7 @@ from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
 
 ROOT = Path(__file__).resolve().parents[3]
+_RESOLVED_BACKENDS = tuple(name for name in BACKENDS if name != "auto")
 
 
 class NotZoomable(ValueError):
@@ -122,6 +125,70 @@ def _require_pause_at(result: Any, t: float, when: str) -> None:
         raise ValueError(f"run_until({t!r}) did not stop exactly at the {when}: got {result!r}.")
 
 
+def _breakpoint_dir(bundle: Path) -> Path:
+    return bundle / "breakpoints"
+
+
+def _breakpoint_name(t: float) -> str:
+    """A directory name for window start `t` that round trips through `float` and is shell safe."""
+    return f"t_{t!r}"
+
+
+def _has_breakpoint_at(bundle: Path, t: float) -> bool:
+    return (_breakpoint_dir(bundle) / _breakpoint_name(t) / "breakpoint.json").is_file()
+
+
+def _newest_breakpoint_at_or_before(bundle: Path, t0: float) -> Path | None:
+    """The breakpoint directory with the largest recorded `t` at or before `t0`, if any.
+
+    An entry whose `breakpoint.json` cannot be read or parsed is skipped rather than
+    raised on, since this is only picking a candidate to try, not using one yet.
+    """
+    root = _breakpoint_dir(bundle)
+    if not root.is_dir():
+        return None
+    best_t: float | None = None
+    best_path: Path | None = None
+    for entry in root.iterdir():
+        try:
+            t = float(json.loads((entry / "breakpoint.json").read_text())["t"])
+        except Exception:
+            continue
+        if t <= t0 and (best_t is None or t > best_t):
+            best_t, best_path = t, entry
+    return best_path
+
+
+def _start_from_cache(bundle: Path, window_t0: float) -> tuple[Simulator | None, Path | None]:
+    """A simulator paused exactly at `window_t0`, continued from the newest usable breakpoint.
+
+    Returns `(None, None)` on anything from no breakpoint directory to a stale fingerprint
+    to a corrupt or drifted save, each ignored rather than raised, since a cache problem here
+    must only cost the time this function spent, never correctness. The fidelity gate the
+    caller runs afterward is what makes a cache-started zoom safe, not this function.
+    """
+    path = _newest_breakpoint_at_or_before(bundle, window_t0)
+    if path is None:
+        return None, None
+    try:
+        meta = json.loads((path / "breakpoint.json").read_text())
+        if meta.get("code_sha256") != code_fingerprint():
+            return None, None
+        if not (isinstance(meta.get("n_versions"), int) and meta["n_versions"] > 0):
+            return None, None
+        if meta.get("backend") not in _RESOLVED_BACKENDS:
+            return None, None
+        saved_t = float(meta["t"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            sim = load_breakpoint(path, level="off")
+        if saved_t < window_t0:
+            _require_pause_at(sim.run_until(window_t0), window_t0, "window start")
+        return sim, path
+    except Exception:
+        return None, None
+
+
 def zoom(
     bundle: Path,
     out: Path,
@@ -144,10 +211,14 @@ def zoom(
         t1: Explicit window end, instead of `window`.
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
         root: Repository root a `{script, spec}` config's `script` is relative to.
-        cache: Accepted, not yet used.
+        cache: When true, start from a saved breakpoint of this bundle's prefix at or
+            before the window start when one exists for the current code, and leave a
+            breakpoint at the window start behind for a later zoom to start from.
 
     Returns:
-        dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window), `fidelity`.
+        dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window),
+            `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
+            or `None` when it rebuilt the prefix from the manifest instead).
 
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.
@@ -168,8 +239,16 @@ def zoom(
         )
     window_t0, window_t1, version = _resolve_window(bundle, window, t0, t1)
 
-    sim = _rebuild(manifest, root)
-    _require_pause_at(sim.run_until(window_t0), window_t0, "window start")
+    from_breakpoint = None
+    sim = None
+    if cache:
+        sim, from_breakpoint = _start_from_cache(bundle, window_t0)
+    if sim is None:
+        sim = _rebuild(manifest, root)
+        _require_pause_at(sim.run_until(window_t0), window_t0, "window start")
+
+    if cache and window_t0 > 0 and not _has_breakpoint_at(bundle, window_t0):
+        save_breakpoint(sim, _breakpoint_dir(bundle) / _breakpoint_name(window_t0))
 
     store = JsonlStore(out / "logs", overwrite=True)
     sim.attach_telemetry(store, "full")
@@ -198,7 +277,12 @@ def zoom(
         n_instances=len(sim.instances),
         span_s=window_t1 - window_t0,
         gated=None,
-        zoom={"parent": str(bundle), "t0": window_t0, "t1": window_t1},
+        zoom={
+            "parent": str(bundle),
+            "t0": window_t0,
+            "t1": window_t1,
+            "from_breakpoint": str(from_breakpoint) if from_breakpoint is not None else None,
+        },
     )
     written_manifest = read_manifest(out)
     brief = build_brief(store, manifest=written_manifest)
@@ -211,6 +295,7 @@ def zoom(
         "t1": window_t1,
         "version": version,
         "fidelity": "ok",
+        "from_breakpoint": str(from_breakpoint) if from_breakpoint is not None else None,
     }
 
 
