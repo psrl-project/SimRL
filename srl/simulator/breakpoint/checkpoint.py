@@ -74,9 +74,17 @@ def _manifest_sha256(manifest: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(sorted(manifest.items())).encode()).hexdigest()
 
 
-def code_fingerprint() -> str:
-    """Return the sha256 of the current code manifest, the value a save records as `code_sha256`."""
-    return _manifest_sha256(_code_manifest())
+def code_fingerprint(manifest: dict[str, str] | None = None) -> str:
+    """Return the sha256 of a code manifest, the value a save records as `code_sha256`.
+
+    Args:
+        manifest: An already-computed manifest to hash, from a caller that just took one
+            itself and must not drift from it by taking a second, separate pass over every
+            source file. Omit it to read a fresh manifest from disk now.
+    """
+    if manifest is None:
+        manifest = _code_manifest()
+    return _manifest_sha256(manifest)
 
 
 def _code_drift(saved: dict[str, str], now: dict[str, str]) -> str | None:
@@ -177,7 +185,7 @@ def save_breakpoint(sim: "Simulator", path: Path) -> Path:
             "level": sim.cfg.telemetry_level,
             "digest_sha256": _digest_sha256(digest),
             "state_sha256": writer.sha256.hexdigest(),
-            "code_sha256": code_fingerprint(),
+            "code_sha256": code_fingerprint(manifest),
             "srl_path": str(Path(srl.__file__).parent),
             "python": sys.version.split()[0],
         }

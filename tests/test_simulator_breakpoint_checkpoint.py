@@ -673,3 +673,37 @@ def test_the_fingerprint_moves_when_a_source_file_changes(monkeypatch):
     real = checkpoint._code_manifest
     monkeypatch.setattr(checkpoint, "_code_manifest", lambda: {**real(), "simulator/simulator.py": "0" * 64})
     assert checkpoint.code_fingerprint() != before
+
+
+def test_code_fingerprint_accepts_an_already_computed_manifest():
+    real = checkpoint._code_manifest()
+    assert checkpoint.code_fingerprint(real) == checkpoint._manifest_sha256(real)
+    other = {**real, "simulator/simulator.py": "0" * 64}
+    assert checkpoint.code_fingerprint(other) != checkpoint.code_fingerprint(real)
+
+
+def test_save_breakpoint_hashes_the_code_manifest_only_once(tmp_path, monkeypatch):
+    """Before this fix, `save_breakpoint` computed the manifest once for `code.json` and then
+    called `code_fingerprint()` with no argument for `code_sha256`, a second, independent pass
+    over every source file. A file edited between the two passes could make `code.json` and
+    `code_sha256` disagree even though they are meant to describe the same manifest. Patching
+    `_code_manifest` to return a different value on every call reproduces that drift directly:
+    only a fix that calls `_code_manifest` exactly once, and derives both `code.json` and
+    `code_sha256` from that one call, can pass this."""
+    real = checkpoint._code_manifest()
+    calls = []
+
+    def _counted():
+        calls.append(None)
+        # A different manifest on every call, so two calls could never agree with each other.
+        return {**real, "simulator/simulator.py": hashlib.sha256(str(len(calls)).encode()).hexdigest()}
+
+    monkeypatch.setattr(checkpoint, "_code_manifest", _counted)
+    sim = _paused("native")
+    save_breakpoint(sim, tmp_path / "bp")
+    assert len(calls) == 1, f"_code_manifest was called {len(calls)} times, not once."
+    manifest = json.loads((tmp_path / "bp" / "code.json").read_text())
+    meta = json.loads((tmp_path / "bp" / "breakpoint.json").read_text())
+    assert meta["code_sha256"] == checkpoint._manifest_sha256(manifest), (
+        "code.json and breakpoint.json's code_sha256 describe different manifests."
+    )
