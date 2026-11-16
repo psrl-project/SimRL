@@ -2,12 +2,42 @@
 
 import pytest
 
+import srl.telemetry.brief.segments as segments_mod
 from srl.telemetry.brief.segments import cut_segments, delta, fixed_bins, integrate, peak
 
 
 def _events(*pairs):
     """`pairs` is a sequence of `(t, value)` tuples, each wrapped into `{"t": t, "v": value}`."""
     return [{"t": t, "v": v} for t, v in pairs]
+
+
+class TestSortedWithTimesCache:
+    def test_repeated_calls_on_the_same_events_list_sort_only_once(self, monkeypatch):
+        """`integrate`, `peak` and `delta` are each called once per segment and once per bin,
+        many times per window, always with the same `events` list. Re-sorting it from scratch on
+        every call is what made a brief with a few hundred thousand events cost that sort's
+        length again for each call."""
+        events = _events((0.0, 1.0), (5.0, 2.0), (9.0, 3.0))
+        calls = []
+        real_sorted = sorted
+
+        def counting_sorted(iterable, **kwargs):
+            calls.append(None)
+            return real_sorted(iterable, **kwargs)
+
+        monkeypatch.setattr(segments_mod, "sorted", counting_sorted, raising=False)
+        for _ in range(5):
+            integrate(events, 0.0, 10.0, lambda e: e["v"])
+            peak(events, 0.0, 10.0, lambda e: e["v"])
+            delta(events, 0.0, 10.0, lambda e: e["v"])
+        assert len(calls) == 1, f"sorted() ran {len(calls)} times, not once, for the same events list."
+
+    def test_two_different_events_lists_do_not_share_a_cached_sort(self):
+        a = _events((0.0, 1.0), (5.0, 2.0))
+        b = _events((0.0, 10.0), (5.0, 20.0))
+        assert integrate(a, 0.0, 10.0, lambda e: e["v"]) != integrate(b, 0.0, 10.0, lambda e: e["v"])
+        assert peak(a, 0.0, 10.0, lambda e: e["v"]) == 2.0
+        assert peak(b, 0.0, 10.0, lambda e: e["v"]) == 20.0
 
 
 class TestIntegrate:

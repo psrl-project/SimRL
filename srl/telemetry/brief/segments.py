@@ -5,6 +5,7 @@ segments or fixed bins, with three small primitives (`integrate`, `peak`, `delta
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -24,31 +25,70 @@ def _ordered(events: Sequence[dict]) -> list[dict]:
     return sorted(events, key=lambda e: e["t"])
 
 
+_SORTED_CACHE: dict[int, tuple[list[dict], list[float]]] = {}
+
+
+def _sorted_with_times(events: Sequence[dict]) -> tuple[list[dict], list[float]]:
+    """`events` sorted by `t`, and that sort's `t` values on their own, memoized by `events`'s own
+    identity.
+
+    `integrate`, `peak` and `delta` each call this, and a section's `numbers_fn` calls the three
+    of them together once per segment and once per bin, many times per window, always with the
+    same `events` list. Re-sorting (or linearly rescanning) that list from scratch on every one
+    of those calls is what made a brief with a few hundred thousand events per instance cost that
+    sort's or scan's length again for each call. A `list` is not hashable, so it cannot key a
+    `dict` directly, and (unlike a plain object) it cannot be weakly referenced either, so there
+    is no callback to clean this entry up when the list it was built from is no longer live.
+    `id(events)` is used as the key anyway, accepting that entries accumulate for the life of the
+    process: every caller of this module is a short-lived CLI invocation (`prepare.py`, `zoom.py`)
+    building a brief for one or two bundles, each with a few dozen distinct `events` lists across
+    all sections and instances combined, which is a bounded, small number of entries, not a
+    growing one, for every process this runs in today.
+    """
+    key = id(events)
+    cached = _SORTED_CACHE.get(key)
+    if cached is None:
+        ordered = sorted(events, key=lambda e: e["t"])
+        cached = (ordered, [e["t"] for e in ordered])
+        _SORTED_CACHE[key] = cached
+    return cached
+
+
 def integrate(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
     """Time-weighted mean of `value_fn` over `[t0, t1)`. An event holds its value until the next one."""
-    ordered = [e for e in _ordered(events) if e["t"] < t1]
+    ordered, times = _sorted_with_times(events)
+    n = len(ordered)
+    # The segment covering t0 can start at or before t0, at the last event with t <= t0 (or at
+    # index 0 if none precedes t0, matching the original's "no defined value before the first
+    # event" treatment). Nothing before that index can still be active at or after t0.
+    i = max(bisect.bisect_right(times, t0) - 1, 0)
     total = width = 0.0
-    for i, event in enumerate(ordered):
+    while i < n and times[i] < t1:
+        event = ordered[i]
         seg0 = max(event["t"], t0)
-        seg1 = min(ordered[i + 1]["t"], t1) if i + 1 < len(ordered) else t1
-        if seg1 <= seg0:
-            continue
-        total += value_fn(event) * (seg1 - seg0)
-        width += seg1 - seg0
+        seg1 = min(times[i + 1], t1) if i + 1 < n else t1
+        if seg1 > seg0:
+            total += value_fn(event) * (seg1 - seg0)
+            width += seg1 - seg0
+        i += 1
     return total / width if width else 0.0
 
 
 def peak(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
     """Max of `value_fn` over events with `t0 <= t < t1`, or 0.0 if none fall inside."""
-    return max((value_fn(e) for e in events if t0 <= e["t"] < t1), default=0.0)
+    ordered, times = _sorted_with_times(events)
+    lo = bisect.bisect_left(times, t0)
+    hi = bisect.bisect_left(times, t1)
+    return max((value_fn(ordered[i]) for i in range(lo, hi)), default=0.0)
 
 
 def delta(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
     """Change of a monotone cumulative field strictly inside `[t0, t1)`, against its value at `t0`."""
+    ordered, times = _sorted_with_times(events)
 
     def last_value(limit: float, inclusive: bool) -> float:
-        candidates = [e for e in events if (e["t"] <= limit if inclusive else e["t"] < limit)]
-        return value_fn(candidates[-1]) if candidates else 0.0
+        idx = bisect.bisect_right(times, limit) if inclusive else bisect.bisect_left(times, limit)
+        return value_fn(ordered[idx - 1]) if idx > 0 else 0.0
 
     return last_value(t1, inclusive=False) - last_value(t0, inclusive=True)
 
