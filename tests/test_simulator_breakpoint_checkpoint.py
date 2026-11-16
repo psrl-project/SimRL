@@ -13,6 +13,7 @@ import warnings
 from pathlib import Path
 
 import pytest
+from test_simulator_breakpoint_equivalence import _boundaries, _midpoints
 from test_simulator_breakpoint_telemetry import _assert_every_key_recorded, _keys
 from test_telemetry_logging_neutral import PSRLPolicy, _sim
 
@@ -28,7 +29,9 @@ SHAPE = {"n_instances": 2, "kv_blocks": 120}
 KEYED = {**SHAPE, "policy": PSRLPolicy, "staleness": 2}
 """A shape whose policy exposes an inventory, so every duplicate-sample key is populated."""
 SHAPES = [pytest.param(SHAPE, id="plain"), pytest.param(KEYED, id="keyed")]
-BACKENDS = ["native"]
+PREEMPT_SHAPE = {"n_instances": 4, "kv_blocks": 90}
+"""The shape stage 1's digest tests use to force eviction, where blocks are shared, freed and evicted."""
+BACKENDS = ["native", "cpp"]
 
 
 def _gated(res) -> list:
@@ -122,6 +125,65 @@ out = [res.sim_time, [[r.rid, r.admit_time, r.complete_time, r.generated, r.num_
     after = _streams(tmp_path / "split")
     assert len(after["rollout_step.jsonl"]) > len(before["rollout_step.jsonl"]), "The child wrote no step rows."
     assert after == _streams(tmp_path / "plain"), "The two processes together did not write what one run writes."
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_dense_sweep_of_fresh_process_pauses_each_continues_to_the_uninterrupted_result(tmp_path, backend):
+    """Four pause targets spread across a probe run's real round boundaries, each saved and loaded in
+    its own fresh process, must each continue to the run's uninterrupted result.
+
+    One pause point is thin: this picks four targets that land on different
+    boundaries and asserts they stay distinct, so the sweep cannot silently
+    collapse to testing the same pause four times.
+    """
+    boundaries = _boundaries(SHAPE, backend, "off")
+    assert len(boundaries) >= 8, "Too few round boundaries to spread four targets across."
+    midpoints = _midpoints(boundaries)
+    n = len(midpoints)
+    targets = [midpoints[i] for i in (0, n // 3, 2 * n // 3, n - 1)]
+    want = _gated(_sim(None, level="off", backend=backend, **SHAPE).run())
+    pause_times = []
+    for i, target in enumerate(targets):
+        sim = _sim(None, level="off", backend=backend, **SHAPE)
+        outcome = sim.run_until(target)
+        assert isinstance(outcome, Pause), f"Target {target} did not pause."
+        assert sim.t > 0.0, f"Target {target} did not move the clock."
+        pause_times.append(sim.t)
+        save_breakpoint(sim, tmp_path / f"bp{i}")
+        got = _fresh_process(
+            f"""
+from srl.simulator.breakpoint import load_breakpoint
+sim = load_breakpoint({str(tmp_path / f"bp{i}")!r})
+res = sim.run_until(math.inf)
+out = [res.sim_time, [[r.rid, r.admit_time, r.complete_time, r.generated, r.num_aborts] for r in res.consumed]]
+""",
+            hashseed=str(900 + i),
+        )
+        assert got == want, f"Target {target} did not continue to the uninterrupted result."
+    assert len(set(pause_times)) == 4, "The four targets collapsed to fewer than four distinct pause times."
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_preempting_shape_pauses_and_continues_in_a_fresh_process(tmp_path, backend):
+    """KV pressure forces eviction before the pause, which is where a hand-written restore of a
+    shared and partly freed pool is most likely to diverge from the run it is standing in for."""
+    want = _gated(_sim(None, level="off", backend=backend, **PREEMPT_SHAPE).run())
+    sim = _paused(backend, target=18.0, shape=PREEMPT_SHAPE)
+    assert sum(inst.n_preemptions for inst in sim.instances) > 0, "The fixture preempted nothing before the pause."
+    assert sum(inst.n_running for inst in sim.instances) > 0, (
+        "No request was running and holding blocks at the pause, so the restore of held blocks is untested."
+    )
+    save_breakpoint(sim, tmp_path / "bp")
+    got = _fresh_process(
+        f"""
+from srl.simulator.breakpoint import load_breakpoint
+sim = load_breakpoint({str(tmp_path / "bp")!r})
+res = sim.run_until(math.inf)
+out = [res.sim_time, [[r.rid, r.admit_time, r.complete_time, r.generated, r.num_aborts] for r in res.consumed]]
+""",
+        hashseed="313",
+    )
+    assert got == want, "A loaded breakpoint from a preempting shape did not continue to the uninterrupted result."
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
