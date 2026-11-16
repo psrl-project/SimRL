@@ -35,7 +35,8 @@ def build_brief(store, manifest: dict | None = None, thresholds: dict | None = N
     """
     merged_thresholds = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     windows = []
-    for window in training_windows(store):
+    t_start = (manifest.get("zoom") or {}).get("t0", 0.0) if manifest else 0.0
+    for window in training_windows(store, t_start=t_start):
         present, skipped = run_brief_sections(store, window, merged_thresholds, _SECTION_NAMES)
         windows.append(
             {

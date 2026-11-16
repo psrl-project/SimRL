@@ -49,6 +49,7 @@ def write_manifest(
     span_s: float,
     gated: dict | None,
     origin: str | None = None,
+    zoom: dict | None = None,
 ) -> Path:
     """
     Write `bundle_dir/manifest.json` after `bundle_dir/logs` is complete.
@@ -62,6 +63,7 @@ def write_manifest(
         span_s (float): Span of the run in its own clock.
         gated (dict | None): `srl.simulator.measure.gated_values` of a simulated run, which a rerun must reproduce.
         origin (str | None): The raw log directory a real run was converted from.
+        zoom (dict | None): The parent run and instant this bundle zoomed in on, or None if it is not a zoom.
 
     Returns:
         Path: The manifest written.
@@ -79,6 +81,7 @@ def write_manifest(
         "span_s": span_s,
         "gated": gated,
         "origin": origin,
+        "zoom": zoom,
     }
     path = Path(bundle_dir) / "manifest.json"
     path.write_text(json.dumps(manifest, indent=1, default=str))

@@ -27,19 +27,21 @@ class TrainWindow:
     """Time this step actually spent computing, within this window."""
 
 
-def training_windows(store: JsonlStore) -> list[TrainWindow]:
+def training_windows(store: JsonlStore, t_start: float = 0.0) -> list[TrainWindow]:
     """
     Cut the run into one window per `train` row, in publish order.
 
     Args:
         store (JsonlStore): A finished run's log store.
+        t_start (float): The instant the first window starts at. Zero for a full run. A zoom
+            bundle's logs begin partway through its parent, so its first window starts there.
 
     Returns:
         list[TrainWindow]: Empty if the run wrote no `train` stream.
     """
     rows = sorted(store.iter("train"), key=lambda r: r["end"])
     out = []
-    t0 = 0.0
+    t0 = t_start
     for row in rows:
         t1 = row["end"]
         wait_s = max(0.0, row["start"] - t0)
