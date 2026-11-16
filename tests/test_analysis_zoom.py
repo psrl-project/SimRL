@@ -374,3 +374,47 @@ def test_a_breakpoint_saved_during_a_diverged_window_is_still_reused_cleanly(tmp
     )
 
 
+def test_resolve_window_rejects_window_given_with_t0(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="window"):
+        zoom_mod._resolve_window(parent, 1, 5.0, None)
+
+
+def test_resolve_window_rejects_window_given_with_t1(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="window"):
+        zoom_mod._resolve_window(parent, 1, None, 5.0)
+
+
+def test_resolve_window_rejects_neither_window_nor_a_full_t0_t1_pair(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="either"):
+        zoom_mod._resolve_window(parent, None, None, None)
+
+
+def test_resolve_window_rejects_only_t0(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="either"):
+        zoom_mod._resolve_window(parent, None, 5.0, None)
+
+
+def test_resolve_window_rejects_only_t1(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="either"):
+        zoom_mod._resolve_window(parent, None, None, 5.0)
+
+
+def test_resolve_window_accepts_explicit_t0_and_t1(tmp_path):
+    parent = parent_bundle(tmp_path)
+    t0, t1, version = zoom_mod._resolve_window(parent, None, 1.0, 5.0)
+    assert (t0, t1, version) == (1.0, 5.0, None)
+
+
+def test_resolve_window_accepts_a_window_index(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    t0, t1, version = zoom_mod._resolve_window(parent, 1, None, None)
+    window = brief["windows"][1]
+    assert (t0, t1, version) == (float(window["t0"]), float(window["t1"]), int(window["version"]))
+
+

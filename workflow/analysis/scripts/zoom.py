@@ -98,6 +98,11 @@ def _resolve_window(
 ) -> tuple[float, float, int | None]:
     """(t0, t1, version), from a brief window index or from explicit times."""
     if window is not None:
+        if t0 is not None or t1 is not None:
+            raise ValueError(
+                f"window={window!r} was given together with t0={t0!r} and/or t1={t1!r}. "
+                f"zoom needs either window=, or both t0= and t1=, not a mix."
+            )
         brief = _read_brief(bundle)
         chosen = brief["windows"][window]
         return float(chosen["t0"]), float(chosen["t1"]), int(chosen["version"])
