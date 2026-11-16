@@ -47,6 +47,15 @@ original row is the check that the two runs agree. `measure` records how each ru
 For a long sweep, delegate to the `validate` subagent so run logs stay out of the
 caller's context.
 
+**Parallelize a grid of independent points.** A sweep over independent `(spec) -> build -> run`
+points (no point's result depends on another's) gains nothing from a plain `for` loop on a
+real-engine workload: a 12-point sweep once ran ~2 hours on one core of a 384-core host. Use
+`scripts/parallel.run_grid(fn, specs, on_result=...)` instead of writing your own loop. Its default
+worker count is deliberately conservative, not `os.cpu_count()` -- see the module docstring for why
+(redundant per-worker cost-model loads, a shared host, and the `ProcessPoolExecutor` import race
+`workflow/_shared/lessons.md` already records). Keep writing the partial summary from `on_result`,
+the same way a serial loop writes it after every point.
+
 **Model split, to control cost.** Writing the experiment script (step 2) and reading the gated
 result to write the report (step 6) are the steps that need judgment -- which arms, which workload
 shape, which failure is a real gate miss versus an unwired flag, what the report's "Not
@@ -112,5 +121,6 @@ and still had to be caught on four things. Each is a rule above for this reason.
 | `reference/gates.md` | Gate definitions, thresholds, and why each exists |
 | `reference/report.md` | Report template and the fields every report must carry |
 | `scripts/preflight.py` | Session check: workspace, env script, binary hashes, dirty tree |
+| `scripts/parallel.py` | Run an independent-point grid across worker processes |
 | `reference/reading-results.md` | Result fields, telemetry layout, reusable analysis entry points |
 | `experiments/smoke.py` | Smallest experiment that exercises both arms and every gate |

@@ -135,3 +135,15 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   `rollout.session_scheduler_args={a: 1}` fails with "Could not override", and only the
   per-key form `+rollout.session_scheduler_args.a=1` composes. Same for
   `rollout.router.strategy_args`.
+- 2026-11-16: `rollout.kv_blocks` (or a probed `capacity_tokens`) is a measured physical capacity
+  tied to the GPU count one instance spans, not a model-level constant. A value probed at TP=N
+  (`examples/profile/kv/kv_capacity.sh`) applied unchanged to a TP=M point silently over- or
+  under-credits that point's real KV pool -- `SimConfig` accepts any int, no warning. Before
+  comparing across TP degrees (or any other knob that changes GPUs-per-instance), probe or derive
+  KV capacity per degree; do not reuse one degree's measured value for another.
+- 2026-11-16: A grid of independent `build -> run` points gains nothing from a plain `for` loop on
+  a real-engine workload -- one 12-point sweep ran ~2 hours on a single core of a 384-core shared
+  host. `workflow/validate/scripts/parallel.py` now provides `run_grid` for this; its default
+  worker count is deliberately conservative (not core count), see its module docstring. Related to
+  the `ProcessPoolExecutor` import race recorded above -- more simultaneous worker starts make that
+  race more likely.
