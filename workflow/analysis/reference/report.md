@@ -55,7 +55,9 @@ No speedup claims.
 
 One row per zoom run against an observation's window: the bundle, the window index, the probes
 attached, `from_breakpoint` (or that it rebuilt the prefix from the manifest), and the fidelity
-result. Empty when no window needed a closer look.
+result. Empty when no window needed a closer look. `from_breakpoint`, when not null, points into
+`breakpoints/` inside the PARENT bundle's own directory, not under `outputs/analysis/`, where
+`zoom.py` caches a breakpoint of each rebuilt prefix for a later zoom to start from.
 
 ## 10. Not established
 

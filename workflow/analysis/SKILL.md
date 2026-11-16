@@ -76,11 +76,20 @@ telemetry against: the coarse bundle's brief has no more detail than a window su
 step when an observation names windows and the hypothesis you are about to write needs a probe or
 a reader at full telemetry to test its prediction there. Skip it, and use readers directly on the
 coarse bundle instead, when `session.json` reports the bundle `bundle_replayable: false`: that
-bundle's manifest carries no config, so there is no run `zoom.py` can rebuild.
+bundle's manifest names a source other than `sim`, or is `sim`-sourced but carries no config, so
+there is no run `zoom.py` can rebuild.
+
+Zoom into one window of interest per run: one zoom bundle covers one window, never several at
+once, and the same window is not re-zoomed again and again without a reason (a code change, a
+different probe set, a cache gone stale). `zoom.py` caches a breakpoint of the prefix it rebuilds
+up to each window's start in `breakpoints/` inside the PARENT bundle's own directory, not under
+`outputs/analysis/`, so nothing that cleans up analysis outputs removes it.
 
 1. `python workflow/analysis/scripts/zoom.py --bundle <session bundle> --window <index> --probe
    <name> --out <dir>`, naming the window index the observation gave in its `windows` field and
-   the probe (repeatable, omit it for readers only) the hypothesis needs.
+   the probe (repeatable, omit it for readers only) the hypothesis needs. Pass `--t0 <seconds>
+   --t1 <seconds>` instead of `--window` to name an explicit span, when the window of interest is
+   not one of the brief's own windows.
 2. Read the zoom bundle's `brief.json` and, when a probe was attached, its `probe/<name>` records
    under `<dir>/logs`.
 3. Cite these pointers from the hypothesis node, the same way a reader's output is cited. Record

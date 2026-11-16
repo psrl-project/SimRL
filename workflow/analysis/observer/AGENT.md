@@ -16,10 +16,13 @@ The path to a `session.json` written by `workflow/analysis/scripts/prepare.py`:
 "expect": <path to expect.txt or null>}`.
 
 `bundle_replayable: true` means the bundle's manifest carries a config `zoom.py` can rebuild a
-simulator from, so any window named in an observation about this bundle can be zoomed into.
-`bundle_replayable: false` means the manifest has no config (a real `verl`/`psrl` bundle, or a
-`sim`-sourced bundle whose manifest was written without one): there is nothing to rebuild, so
-evidence about it stays reader-only and passes `--not-replayable` to `hypotheses.py conclude`.
+simulator from, so any window named in an observation about this bundle can be zoomed into. A
+zoom this way also caches a breakpoint of the rebuilt prefix in `breakpoints/` inside that
+bundle's own directory, not under `outputs/analysis/`, for a later zoom to start from.
+`bundle_replayable: false` means the manifest's source is something other than `sim` (a real
+`verl`/`psrl` bundle), or its source is `sim` but the manifest carries no config: there is nothing
+to rebuild, so evidence about it stays reader-only and passes `--not-replayable` to
+`hypotheses.py conclude`.
 
 An observation's `windows` field names brief window indices. Each one is the same integer a later
 zoom step passes as `--window` to `workflow/analysis/scripts/zoom.py` to rerun that window alone

@@ -127,13 +127,21 @@ python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --wind
     --probe <假设需要的 probe 名字> --out <目录>
 ```
 
+想指定具体的时间段而不是 brief 里的 window 序号时，把 `--window <index>` 换成 `--t0 <秒>
+--t1 <秒>`。
+
 `zoom.py` 从 bundle 的 manifest 里记的那份 config 重建仿真器，悄悄快进到这个 window 的开头，打开
 全量遥测再跑到结尾，写出来的 `train` 行必须和原 bundle 逐位相同，对不上就报 `ZoomDivergence`。读
 zoom 结果的 `brief.json`，挂了 probe 的话再读 `<目录>/logs` 下的 `probe/<名字>` 流，把这些指针当
 作假设的证据。
 
+重建前缀这步会在 PARENT bundle 自己的目录下（不在 `outputs/analysis/` 底下，清理 analysis 输出时
+不会连带删掉）留一个 `breakpoints/` 缓存目录，记这次重建到 window 开头的断点，给后面再 zoom 晚一点
+的 window 时直接续着跑，不用重新从头重建。一次 zoom 只摘一个 window，不要一次覆盖好几个 window，
+也不要没理由地反复重 zoom 同一个 window。
+
 什么时候不要用它：`session.json` 里这个 bundle 的 `bundle_replayable` 是 `false`，就说明它的
-manifest 没有 config（真实的 verl/psrl bundle，或者 manifest 本来就没记 config 的 sim bundle），
+manifest 的 source 不是 `sim`（真实的 verl/psrl bundle），或者 source 是 `sim` 但没记 config，
 没有东西可以重建，只能用 reader，`hypotheses.py conclude` 要传 `--not-replayable`。
 
 ---

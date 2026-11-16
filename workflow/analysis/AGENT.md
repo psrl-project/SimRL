@@ -61,7 +61,10 @@ bundle whose manifest carries no config, cannot be rebuilt into a simulator: `pr
 `session.json` reports it as `bundle_replayable: false`. Conclude a node about one with reader
 tools only, and pass `--not-replayable` to `hypotheses.py conclude`. A bundle `bundle_replayable:
 true` reports can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's
-config and reruns one window at full telemetry with probes attached.
+config and reruns one window at full telemetry with probes attached. A zoom this way also caches
+a breakpoint of the rebuilt prefix in `breakpoints/` inside that bundle's own directory, not under
+`outputs/analysis/`, for a later zoom into a later window to start from instead of rebuilding
+from scratch.
 
 Before you return, run `python workflow/_shared/scripts/tier_check.py check --unit analysis
 --state-dir /tmp/simrl_tier/<session>`. A non-empty `blocking` list means you changed something you
