@@ -127,3 +127,61 @@ def test_a_synthetic_boundary_carries_forward_the_most_recent_occupancy_sample(t
     assert (events[15.0]["running"], events[15.0]["waiting"], events[15.0]["kv"]) == (5, 2, 0.5)
     assert (events[17.0]["running"], events[17.0]["waiting"], events[17.0]["kv"]) == (5, 2, 0.5)
     assert (events[18.0]["running"], events[18.0]["waiting"], events[18.0]["kv"]) == (5, 2, 0.5)
+
+
+def test_a_boundary_after_several_tied_occupancy_samples_carries_the_first_of_them(tmp_path):
+    """Several `instance/*` samples can share one exact `t` (several things committed in one
+    simulated instant). A later boundary must carry forward whichever of those tied samples a
+    `max(prior, key=lambda e: e["t"])` over all of them resolves ties to, which is the FIRST one
+    in write order, not the last. A real run (sky_swe_9b_sweep_kv/b16_thunder) hit this: three
+    `instance/0` rows at one `t` with `num_waiting_reqs` 0, 1, 2 in that order."""
+    from srl.telemetry.brief.sections.rollout import _events
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=10.0, instance_id=0, tp=1, num_running_reqs=5, num_waiting_reqs=0,
+                kv_cache_usage=0.1, num_preemptions=0)
+    store.write("instance/0", t=10.0, instance_id=0, tp=1, num_running_reqs=5, num_waiting_reqs=1,
+                kv_cache_usage=0.1, num_preemptions=0)
+    store.write("instance/0", t=10.0, instance_id=0, tp=1, num_running_reqs=5, num_waiting_reqs=2,
+                kv_cache_usage=0.1, num_preemptions=0)
+    store.write("rollout_step", t=12.0, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=1, n_tokens=1, dt=2.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    events = {e["t"]: e for e in _events(store, 0)}
+    assert events[12.0]["waiting"] == 0, (
+        "The boundary after a tied group of occupancy samples should carry the FIRST of them, "
+        "not the last."
+    )
+
+
+def test_phase_at_an_overlap_between_adjacent_intervals_keeps_the_earlier_starting_one(tmp_path):
+    """Two `rollout_step` intervals for one instance can genuinely overlap by a sliver in real
+    logs: one step's `dt` and the next step's start do not always land on the exact same float.
+    The phase at a `t` inside such an overlap must be the EARLIER-starting interval's, the same
+    answer a front-to-back scan gives, not the later-starting one a plain bisect on start times
+    alone would pick. A real run (sky_swe_9b_sweep_kv/b16_thunder) hit this with a ~5 microsecond
+    overlap. This uses a larger, deliberately obvious one."""
+    from srl.telemetry.brief.sections.rollout import _events
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=0.0, instance_id=0, tp=1, num_running_reqs=1, num_waiting_reqs=0,
+                kv_cache_usage=0.1, num_preemptions=0)
+    # Interval A: [0.0, 5.0), 'mixed'.
+    store.write("rollout_step", t=5.0, instance_id=0, phase="mixed", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=1, n_tokens=1, dt=5.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    # Interval B: [4.999, 9.0), 'decode'. Starts 0.001 before A ends.
+    store.write("rollout_step", t=9.0, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=1, n_tokens=1, dt=4.001,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    events = {e["t"]: e for e in _events(store, 0)}
+    assert events[4.999]["phase"] == "mixed", (
+        "A t inside the overlap between two adjacent intervals should resolve to the "
+        "earlier-starting one, as a front-to-back scan would."
+    )

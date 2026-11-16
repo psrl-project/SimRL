@@ -10,6 +10,7 @@ definition of idle.
 
 from __future__ import annotations
 
+import bisect
 from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
@@ -35,16 +36,37 @@ def _phase_intervals(store: JsonlStore, instance_id: int) -> list[tuple[float, f
     return sorted((r["t"] - r["dt"], r["t"], r["phase"]) for r in rows)
 
 
-def _phase_at(intervals: list[tuple[float, float, str]], t: float) -> str | None:
-    for start, end, phase in intervals:
-        if start <= t < end:
-            return phase
-    return None
+def _phase_at(starts: list[float], intervals: list[tuple[float, float, str]], t: float) -> str | None:
+    """The phase of the interval containing `t`, found by bisecting `starts`.
+
+    `starts` is `[start for start, _, _ in intervals]`, kept sorted by the caller. The docstring
+    above calls `rollout_step` intervals non-overlapping, but real logs do not always honor that
+    by more than a few microseconds: one committed step's `dt` and the next one's start do not
+    always land on the exact same float, so a handful of consecutive intervals per instance can
+    overlap by a sliver. The original scanned `intervals` from the front for every `t` and
+    returned the FIRST (earliest-starting) one containing it, which this must still return when
+    an overlap puts `t` inside more than one. A plain bisect alone would return the LATEST-
+    starting one instead, disagreeing with the original on exactly those slivers. So after
+    bisecting to the latest start at or before `t`, this walks backward only as long as the
+    interval just before still ends after `t`, i.e. only as long as an overlap is actually
+    possible, which is a handful of steps even on a run where this is common, not the whole list.
+    """
+    idx = bisect.bisect_right(starts, t) - 1
+    if idx < 0:
+        return None
+    best = idx if intervals[idx][0] <= t < intervals[idx][1] else None
+    j = idx - 1
+    while j >= 0 and intervals[j][1] > t:
+        if intervals[j][0] <= t:
+            best = j
+        j -= 1
+    return intervals[best][2] if best is not None else None
 
 
 def _events(store: JsonlStore, instance_id: int) -> list[dict]:
     occ = sorted(store.iter(f"instance/{instance_id}"), key=lambda r: r["t"])
     intervals = _phase_intervals(store, instance_id)
+    starts = [start for start, _, _ in intervals]
     boundary_ts = sorted({start for start, _, _ in intervals} | {end for _, end, _ in intervals})
     events: list[dict] = []
     for row in occ:
@@ -58,19 +80,40 @@ def _events(store: JsonlStore, instance_id: int) -> list[dict]:
             }
         )
     occupied_ts = {e["t"] for e in events}
+    # `occ` and `boundary_ts` are each already sorted by t, so the most recent occupancy sample
+    # at or before any boundary can be found by walking `occ` once with a single forward pointer,
+    # instead of re-scanning the whole `events` list built so far for every boundary (quadratic
+    # in the event count, which is what made this loop the other half of the same cost blowup
+    # `_phase_at` had). A synthesized boundary event only ever copies an occupancy sample's
+    # fields forward, so it never carries information `occ` alone does not already have, which is
+    # what lets this pointer ignore previously synthesized boundary events and still agree with
+    # the original "scan everything so far" definition exactly. One more thing the original's
+    # `max(prior, key=lambda e: e["t"])` did, easy to miss: several `instance/*` samples can share
+    # the exact same `t` (several things committed in one simulated instant), and `max` resolves a
+    # tie to the FIRST one it meets, i.e. the oldest of that instant, not the newest. `state` is
+    # therefore only overwritten on the first row of a run of equal `t`, matching that tie-break
+    # instead of the newest-wins choice a naive forward walk would otherwise make.
+    occ_idx = 0
+    state = {"running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0}
+    state_t: float | None = None
     for t in boundary_ts:
+        while occ_idx < len(occ) and occ[occ_idx]["t"] <= t:
+            row = occ[occ_idx]
+            if row["t"] != state_t:
+                state = {
+                    "running": row["num_running_reqs"],
+                    "waiting": row["num_waiting_reqs"],
+                    "kv": row.get("kv_cache_usage", 0.0),
+                    "preemptions": row.get("num_preemptions", 0),
+                }
+                state_t = row["t"]
+            occ_idx += 1
         if t in occupied_ts:
             continue
-        prior = [e for e in events if e["t"] <= t]
-        # The most recent prior event by its own time, not the last one appended: a boundary
-        # event synthesized for an earlier t sits later in this list than a genuinely more recent
-        # `instance/*` sample, since the two are appended in separate passes.
-        base = max(prior, key=lambda e: e["t"]) if prior else {"running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0}
-        events.append({"t": t, "running": base["running"], "waiting": base["waiting"], "kv": base["kv"],
-                        "preemptions": base["preemptions"]})
+        events.append({"t": t, **state})
     events.sort(key=lambda e: e["t"])
     for event in events:
-        event["phase"] = _phase_at(intervals, event["t"])
+        event["phase"] = _phase_at(starts, intervals, event["t"])
     return events
 
 
