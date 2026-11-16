@@ -5,6 +5,7 @@ import pytest
 from srl.telemetry.brief.base import (
     BRIEF_SECTION_REGISTRY,
     BriefSection,
+    cached_events,
     register_brief_section,
     run_brief_sections,
     segment_to_dict,
@@ -75,3 +76,41 @@ def test_registering_the_same_name_twice_is_refused():
                     return {"segments": [], "bins": []}
     finally:
         BRIEF_SECTION_REGISTRY.pop("dup_a", None)
+
+
+def _store(tmp_path, name):
+    store = JsonlStore(tmp_path / name, overwrite=True)
+    store.close()
+    return JsonlStore(tmp_path / name)
+
+
+def test_cached_events_builds_once_per_store_and_key(tmp_path):
+    """A section's `read()` runs once per training window, several windows per run. Several
+    sections rebuild their whole event list from scratch on every call. `cached_events` is what
+    turns that back into one build, reused by every later window."""
+    store = _store(tmp_path, "logs")
+    calls = []
+
+    def build():
+        calls.append(None)
+        return [{"n": len(calls)}]
+
+    first = cached_events(store, ("x",), build)
+    second = cached_events(store, ("x",), build)
+    assert first is second, "A second call with the same store and key should return the same list object."
+    assert len(calls) == 1, f"build() ran {len(calls)} times, not once, for the same store and key."
+
+
+def test_cached_events_keys_are_independent_per_section_and_per_store(tmp_path):
+    """The cache must key on both the store and the section's own key, not either alone, since
+    two sections share one store and the same key can recur across different stores."""
+    store1 = _store(tmp_path, "a")
+    store2 = _store(tmp_path, "b")
+
+    assert cached_events(store1, ("rollout", 0), lambda: ["A0"]) == ["A0"]
+    assert cached_events(store1, ("rollout", 1), lambda: ["A1"]) == ["A1"]
+    assert cached_events(store2, ("rollout", 0), lambda: ["B0"]) == ["B0"]
+    # A build that would return something else must still be ignored: the first result for this
+    # exact (store, key) is already cached.
+    assert cached_events(store1, ("rollout", 0), lambda: ["WRONG"]) == ["A0"]
+    assert cached_events(store2, ("rollout", 0), lambda: ["WRONG"]) == ["B0"]

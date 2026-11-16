@@ -5,6 +5,7 @@ reconstruction's cost, one at a stream's. `srl.telemetry.brief` does not import 
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +14,25 @@ from .segments import Segment
 if TYPE_CHECKING:
     from ..store import JsonlStore
     from .windows import TrainWindow
+
+_EVENTS_CACHE: "weakref.WeakKeyDictionary[Any, dict[tuple, Any]]" = weakref.WeakKeyDictionary()
+
+
+def cached_events(store: "JsonlStore", key: tuple, build: Callable[[], list[dict]]) -> list[dict]:
+    """Memoize one store's `build()` result under `key`, for that store's lifetime.
+
+    `run_brief_sections` calls every section's `read()` once per training window, and several
+    sections otherwise rebuild one stream's whole sorted event list from scratch on every one of
+    those calls, turning a run with many windows into that many redundant passes over the same
+    data. This caches the first call's result per store (weakly, so an entry is dropped once the
+    store itself is, never growing unbounded across unrelated builds) and per section-chosen
+    key (e.g. the section's name and an instance id, for a section with one list per instance),
+    so only the first window pays the cost and every later one reuses it.
+    """
+    per_store = _EVENTS_CACHE.setdefault(store, {})
+    if key not in per_store:
+        per_store[key] = build()
+    return per_store[key]
 
 
 def segment_to_dict(segment: Segment) -> dict:

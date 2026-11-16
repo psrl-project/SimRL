@@ -7,6 +7,37 @@ from srl.telemetry.brief.sections.rollout import Rollout
 from srl.telemetry.brief.windows import training_windows
 
 
+def test_build_events_runs_once_per_instance_across_many_windows(tmp_path, monkeypatch):
+    """`run_brief_sections` builds a fresh `Rollout()` per call, once per training window, so
+    per-instance caching cannot live on the section object itself. `_build_events` must still run
+    once per (store, instance), no matter how many windows or fresh `Rollout()` instances read
+    it, which is what made a first-time brief build on a run with many windows and instances cost
+    their product in rebuilds rather than their sum."""
+    import srl.telemetry.brief.sections.rollout as rollout_mod
+
+    store = run_mixed(tmp_path)
+    windows = training_windows(store)
+    assert len(windows) > 1, "This regression needs more than one window to be meaningful."
+
+    calls = []
+    real_build = rollout_mod._build_events
+
+    def counting_build(store, instance_id):
+        calls.append(instance_id)
+        return real_build(store, instance_id)
+
+    monkeypatch.setattr(rollout_mod, "_build_events", counting_build)
+    for window in windows:
+        Rollout().read(store, window, {})
+
+    instance_ids = {int(i) for i in rollout_mod._instance_ids(store)}
+    assert set(calls) == instance_ids
+    assert len(calls) == len(instance_ids), (
+        f"_build_events ran {len(calls)} times across {len(windows)} windows for "
+        f"{len(instance_ids)} instances. Expected exactly one run per instance."
+    )
+
+
 def test_every_segment_of_every_instance_stays_inside_its_window(tmp_path):
     store = run_mixed(tmp_path)
     windows = training_windows(store)

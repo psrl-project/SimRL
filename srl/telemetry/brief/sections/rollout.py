@@ -14,7 +14,7 @@ import bisect
 from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
-from ..base import BriefSection, register_brief_section, segment_to_dict
+from ..base import BriefSection, cached_events, register_brief_section, segment_to_dict
 from ..segments import cut_segments, delta, fixed_bins, integrate, peak
 
 if TYPE_CHECKING:
@@ -64,6 +64,10 @@ def _phase_at(starts: list[float], intervals: list[tuple[float, float, str]], t:
 
 
 def _events(store: JsonlStore, instance_id: int) -> list[dict]:
+    return cached_events(store, ("rollout", instance_id), lambda: _build_events(store, instance_id))
+
+
+def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
     occ = sorted(store.iter(f"instance/{instance_id}"), key=lambda r: r["t"])
     intervals = _phase_intervals(store, instance_id)
     starts = [start for start, _, _ in intervals]

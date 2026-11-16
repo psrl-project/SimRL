@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
-from ..base import BriefSection, register_brief_section, segment_to_dict
+from ..base import BriefSection, cached_events, register_brief_section, segment_to_dict
 from ..segments import cut_segments, fixed_bins, integrate
 
 if TYPE_CHECKING:
@@ -25,6 +25,10 @@ def _v_traj_of_group(store: JsonlStore) -> dict[int, int]:
 
 
 def _events(store: JsonlStore) -> list[dict]:
+    return cached_events(store, ("buffer",), lambda: _build_events(store))
+
+
+def _build_events(store: JsonlStore) -> list[dict]:
     v_traj = _v_traj_of_group(store)
     events = []
     for rec in sorted(store.iter("buffer"), key=lambda r: r["t"]):

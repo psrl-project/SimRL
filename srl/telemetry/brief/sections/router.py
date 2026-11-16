@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
-from ..base import BriefSection, register_brief_section, segment_to_dict
+from ..base import BriefSection, cached_events, register_brief_section, segment_to_dict
 from ..segments import cut_segments, delta, fixed_bins, integrate, peak
 
 if TYPE_CHECKING:
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def _events(store: JsonlStore) -> list[dict]:
-    return sorted(store.iter("gateway"), key=lambda r: r["t"])
+    return cached_events(store, ("router",), lambda: sorted(store.iter("gateway"), key=lambda r: r["t"]))
 
 
 def _band(event: dict) -> tuple[str, ...]:
