@@ -230,6 +230,14 @@ def zoom(
     bundle = Path(bundle)
     out = Path(out)
     root = Path(root)
+    bundle_resolved = bundle.resolve()
+    out_resolved = out.resolve()
+    if out_resolved == bundle_resolved or out_resolved.is_relative_to(bundle_resolved):
+        raise ValueError(
+            f"out ({out_resolved}) is {bundle_resolved} or a path inside it. Zooming there "
+            f"would overwrite the parent bundle at {bundle_resolved} before the fidelity "
+            f"compare could read it back, destroying it."
+        )
     manifest = read_manifest(bundle)
     if manifest["source"] != "sim" or manifest.get("config") is None:
         has_config = manifest.get("config") is not None

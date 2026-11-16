@@ -275,3 +275,36 @@ def test_a_hydra_config_bundle_is_rebuilt_through_build_simulator(tmp_path):
     assert out["fidelity"] == "ok" and out["t0"] == 0.0
     manifest = json.loads((Path(out["bundle"]) / "manifest.json").read_text())
     assert "script" not in manifest["config"]
+
+
+def test_zoom_into_the_parents_own_directory_is_refused_and_does_not_destroy_it(tmp_path):
+    parent = parent_bundle(tmp_path)
+    before = (parent / "logs" / "train.jsonl").read_bytes()
+    with pytest.raises(ValueError, match="destroy"):
+        zoom_mod.zoom(parent, parent, window=1, root=tmp_path)
+    assert (parent / "logs" / "train.jsonl").read_bytes() == before, (
+        "A refused zoom into the parent's own directory still touched its logs."
+    )
+
+
+def test_zoom_into_a_path_inside_the_parent_is_refused_and_does_not_destroy_it(tmp_path):
+    parent = parent_bundle(tmp_path)
+    before = (parent / "logs" / "train.jsonl").read_bytes()
+    with pytest.raises(ValueError, match="destroy"):
+        zoom_mod.zoom(parent, parent / "sub", window=1, root=tmp_path)
+    assert (parent / "logs" / "train.jsonl").read_bytes() == before, (
+        "A refused zoom into a path inside the parent still touched its logs."
+    )
+
+
+def test_sibling_directories_sharing_a_name_prefix_are_not_treated_as_overlapping(tmp_path):
+    """`run` and `run2` share a string prefix but `run2` is not inside `run`. The overlap check
+    must be real path containment (`is_relative_to`), not a string prefix match, or this would be
+    wrongly refused."""
+    bundle = tmp_path / "run"
+    bundle.mkdir()
+    out = tmp_path / "run2"
+    with pytest.raises(FileNotFoundError):
+        zoom_mod.zoom(bundle, out, window=1, root=tmp_path)
+
+
