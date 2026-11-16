@@ -317,6 +317,47 @@ def test_saving_a_simulator_holding_a_speculation_is_refused(tmp_path):
     assert not (tmp_path / "bp" / "breakpoint.json").exists(), "A refused save still wrote a breakpoint."
 
 
+def test_an_exception_mid_round_leaves_the_simulator_unsettled_and_a_save_is_refused(tmp_path, monkeypatch):
+    """`run_until`'s `finally` resets the pause target to the settled sentinel whether or not
+    `_run_rounds` actually reached a `Pause`. A caller that catches an exception raised mid-round
+    (a `KeyboardInterrupt`, a bug in policy code) and then calls `save_breakpoint` must be refused,
+    since the round the exception interrupted was never finished."""
+    sim = _sim(None, level="off", **SHAPE)
+    assert sim._settled, "A freshly built simulator should start settled, or this proves nothing."
+
+    reached = []
+
+    def _boom(self, batch):
+        reached.append(self.t)
+        raise RuntimeError("boom mid round")
+
+    monkeypatch.setattr(type(sim), "_start_training", _boom)
+    with pytest.raises(RuntimeError, match="boom mid round"):
+        sim.run_until(100.0)
+    assert reached, "The patched method was never reached, so the exception did not happen mid-round."
+    assert sim._pause_target == math.inf, (
+        "The pause target was still reset by the finally clause, which is exactly why that "
+        "check alone cannot see this failure."
+    )
+    assert not sim._settled, "An exception raised mid-round must leave the simulator unsettled."
+
+    with pytest.raises(ValueError, match="settled"):
+        save_breakpoint(sim, tmp_path / "bp")
+    assert not (tmp_path / "bp" / "breakpoint.json").exists(), "A refused save still wrote a breakpoint."
+
+
+def test_a_normal_pause_after_the_mid_round_fix_still_saves_and_loads(tmp_path):
+    """The fix for the mid-round refusal above must not make every later save refuse: a
+    simulator that reaches a real `Pause` through `run_until` must still save and reload."""
+    want = _gated(_sim(None, level="off", **SHAPE).run())
+    sim = _paused("native")
+    assert sim._settled, "A simulator that genuinely paused should read as settled."
+    save_breakpoint(sim, tmp_path / "bp")
+    loaded = load_breakpoint(tmp_path / "bp")
+    assert loaded._settled, "A loaded simulator should read as settled, since only a settled one can be saved."
+    assert _gated(loaded.run_until(math.inf)) == want, "The reloaded run did not continue to the uninterrupted one."
+
+
 def test_an_interrupted_save_is_refused_on_load(tmp_path):
     sim = _paused("native")
     save_breakpoint(sim, tmp_path / "bp")

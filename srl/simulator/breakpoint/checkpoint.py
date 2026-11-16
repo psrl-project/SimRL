@@ -8,11 +8,13 @@ them the hash of `state.pkl` and of the code manifest. The JSON is written last,
 a directory without it is an interrupted save, and a failed save removes what it
 wrote.
 
-Loading checks three things. The state file must match its recorded hash before it
-is unpickled, so a truncated or damaged file is reported as such. The unpickled
-state must match the digest taken at save. And the code manifest is recomputed and
-compared, which only warns, because other edits under `srl/` are usually unrelated
-to the run, and the warning names the files so the reader can judge. A continuation
+Loading checks three things. The code manifest is recomputed first, before anything else is
+read, so that if either of the other two checks then fails, the raised error can say whether
+the code has drifted since the save and name the files. The state file must match its recorded
+hash before it is unpickled, so a truncated or damaged file is reported as such. The unpickled
+state must match the digest taken at save. When the code manifest differs but the other two
+checks pass anyway, that difference only warns, because other edits under `srl/` are usually
+unrelated to the run, and the warning names the files so the reader can judge. A continuation
 under different code is not a continuation of the coarse run.
 
 Loading runs code from the pickle, so only load a breakpoint this checkout wrote.
@@ -49,10 +51,23 @@ def _digest_sha256(digest: dict) -> str:
 
 
 def _code_manifest() -> dict[str, str]:
-    """Map each `srl` source file and engine extension, by path under the package, to its sha256."""
+    """Map each `srl` source file and engine extension, by path under the package, to its sha256.
+
+    A file that disappears or cannot be read between being listed and being hashed is recorded
+    as changed rather than raised, with a note instead of a digest. Another session editing
+    files under `srl/` while this one saves or loads is routine, and that must not turn into a
+    hard failure here.
+    """
     root = Path(srl.__file__).parent
     files = [*root.rglob("*.py"), *root.glob("_engine_cpp*.so")]
-    return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
+    manifest: dict[str, str] = {}
+    for p in sorted(files):
+        name = p.relative_to(root).as_posix()
+        try:
+            manifest[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError as err:
+            manifest[name] = f"unreadable at manifest time: {err}"
+    return manifest
 
 
 def _manifest_sha256(manifest: dict[str, str]) -> str:
@@ -104,12 +119,16 @@ def _read_json(path: Path) -> dict:
 
 
 def _require_settled(sim: "Simulator") -> None:
-    """Refuse a simulator that is between a speculation and its decision."""
+    """Refuse a simulator that is between a speculation and its decision, or mid-round."""
     holding = [comp.kind.name for comp in sim.components.values() if comp.has_speculation]
-    if holding or sim._pause_target != math.inf:
+    if holding or sim._pause_target != math.inf or not sim._settled:
         raise ValueError(
             f"A breakpoint is only taken where the engine is settled, as `run_until` leaves it. "
-            f"Components holding a speculation: {holding}. Pause target: {sim._pause_target}."
+            f"Components holding a speculation: {holding}. Pause target: {sim._pause_target}. "
+            f"Settled: {sim._settled}. A simulator reads as unsettled either because it is "
+            f"between a speculation and its decision, or because the last `run_until` call "
+            f"raised partway through a round (a `KeyboardInterrupt` or a policy exception) "
+            f"and never reached a `Pause` or a `SimResult`, leaving the round incomplete."
         )
 
 
@@ -172,10 +191,14 @@ def load_breakpoint(path: Path, *, store: "JsonlStore | None" = None, level: str
     """Read the simulator in the breakpoint at `path`, ready to continue.
 
     The arguments are checked against `breakpoint.json` before the state file is
-    read. The state file is hashed before it is unpickled. If the srl code now on
-    disk differs from the code recorded at save, a `UserWarning` names how many files
-    differ and which, since the continuation then runs under different code. A
-    breakpoint without `code.json` is not checked for code.
+    read. If the srl code now on disk differs from the code recorded at save, that
+    is noted before the state is touched. The state file is then hashed before it
+    is unpickled. If the hash check, the unpickle, or the digest check then fails
+    and the code had drifted, the raised error names the files that changed,
+    since that drift is a likely cause. If every check passes despite the drift,
+    a `UserWarning` names how many files differ and which, since the continuation
+    then runs under different code. A breakpoint without `code.json` is not
+    checked for code.
 
     Args:
         path: A directory `save_breakpoint` wrote.
@@ -193,7 +216,8 @@ def load_breakpoint(path: Path, *, store: "JsonlStore | None" = None, level: str
             is not a directory, has no `breakpoint.json` (an interrupted save or
             not a breakpoint) or no `state.pkl`, if a JSON file is not valid, if
             `state.pkl` does not match its recorded hash, or if the loaded state
-            does not match the digest taken when it was saved.
+            does not match the digest taken when it was saved. The message
+            includes the drifted files when code drift is the likely cause.
     """
     path = Path(path)
     if not path.exists():
@@ -222,19 +246,34 @@ def load_breakpoint(path: Path, *, store: "JsonlStore | None" = None, level: str
     state_path = path / STATE_FILE
     if not state_path.is_file():
         raise ValueError(f"{path} has {META_FILE} but no {STATE_FILE}, so this breakpoint is damaged.")
-    blob = state_path.read_bytes()
-    if hashlib.sha256(blob).hexdigest() != meta["state_sha256"]:
-        raise ValueError(f"{state_path} is corrupt or truncated: it does not match the hash recorded at save.")
-    saved = pickle.loads(blob)
-    sim = saved["sim"]
-    if state_digest(sim) != saved["digest"]:
-        raise ValueError(
-            "The loaded state does not match the digest taken when it was saved, "
-            "so this checkout reads the saved state differently than the one that wrote it."
-        )
+
+    # Computed before the state is touched, so that a failure anywhere below can report
+    # whether the code has drifted, which is often the actual cause of that failure.
+    drift = None
     if (path / CODE_FILE).is_file():
         drift = _code_drift(_read_json(path / CODE_FILE), _code_manifest())
-        if drift is not None:
-            warnings.warn(drift, UserWarning, stacklevel=2)
+
+    try:
+        blob = state_path.read_bytes()
+        if hashlib.sha256(blob).hexdigest() != meta["state_sha256"]:
+            raise ValueError(f"{state_path} is corrupt or truncated: it does not match the hash recorded at save.")
+        saved = pickle.loads(blob)
+        sim = saved["sim"]
+        if state_digest(sim) != saved["digest"]:
+            raise ValueError(
+                "The loaded state does not match the digest taken when it was saved, "
+                "so this checkout reads the saved state differently than the one that wrote it."
+            )
+    except Exception as err:
+        if drift is None:
+            raise
+        message = f"{err} {drift} The code drift above is likely why this load failed."
+        try:
+            raise type(err)(message) from err
+        except TypeError:
+            raise RuntimeError(message) from err
+
+    if drift is not None:
+        warnings.warn(drift, UserWarning, stacklevel=2)
     sim.attach_telemetry(store, effective)
     return sim

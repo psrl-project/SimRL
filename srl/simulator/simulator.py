@@ -184,6 +184,15 @@ class Simulator:
         """The livelock counter of `_run_rounds`, an attribute so it survives a pause."""
         self._pause_target: float = math.inf
         """The time `run_until` wants the run to stop at or after."""
+        self._settled: bool = True
+        """Whether the last `run_until` returned instead of raising mid-round.
+
+        `run_until` clears this before it starts a round and only sets it back on a
+        path that actually reaches a `Pause` or a `SimResult`. An exception raised
+        out of `_run_rounds` therefore leaves it `False`, which `_require_settled`
+        reads to refuse a breakpoint taken on a simulator that never finished its
+        round.
+        """
         # A flow limit on dataset ingress, not a staleness bound. See `_stage`.
         self._ingress_group_credits = 0
         self._ingress_granted = 0
@@ -760,15 +769,19 @@ class Simulator:
         if math.isnan(t_target):
             raise ValueError("run_until needs a time to stop at, got NaN.")
         if self.train_version >= self.cfg.n_versions:
+            self._settled = True
             return self._result()
         # Only a livelock leaves the counter above its limit, since a round that
         # advanced the clock zeroes it and a round that did not cannot pause.
         if self._idle_rounds > self.cfg.livelock_rounds:
+            self._settled = True
             return self._result(livelocked=True)
         if self.t >= t_target:
+            self._settled = True
             return Pause(t=self.t, train_version=self.train_version)
         self._pause_target = t_target
         try:
+            self._settled = False
             return self._run_rounds()
         finally:
             self._pause_target = math.inf
@@ -800,6 +813,7 @@ class Simulator:
                     if not self.inv.inflight and self._stage() == 0 and not self._has_work_pending():
                         self._idle_rounds += 1
                         if self._idle_rounds > self.cfg.livelock_rounds:
+                            self._settled = True
                             return self._result(livelocked=True)
                         continue
 
@@ -814,16 +828,20 @@ class Simulator:
                     pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
                     pbar.update(1)
                     if self.t >= self._pause_target:
+                        self._settled = True
                         return Pause(t=self.t, train_version=self.train_version)
                     continue
 
                 after = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
                 self._idle_rounds = 0 if after != before else self._idle_rounds + 1
                 if self._idle_rounds > self.cfg.livelock_rounds:
+                    self._settled = True
                     return self._result(livelocked=True)
                 if self.t >= self._pause_target:
+                    self._settled = True
                     return Pause(t=self.t, train_version=self.train_version)
 
+            self._settled = True
             return self._result()
         finally:
             pbar.close()
