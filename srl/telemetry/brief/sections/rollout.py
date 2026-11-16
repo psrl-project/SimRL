@@ -137,9 +137,43 @@ def _band_fn(kv_low: float, kv_high: float):
     return band
 
 
+def _rollout_rows(store: JsonlStore, instance_id: int) -> tuple[list[dict], list[int], list[float]]:
+    return cached_events(store, ("rollout_rows", instance_id), lambda: _build_rollout_rows(store, instance_id))
+
+
+def _build_rollout_rows(store: JsonlStore, instance_id: int) -> tuple[list[dict], list[int], list[float]]:
+    """Every `rollout_step` row for `instance_id`, in the file's own order, plus an index into it
+    sorted by `t` for `_attributed_steps` to bisect without rebuilding or reordering anything.
+
+    One instance's own rows are not always already in strict `t` order within the shared
+    `rollout_step` stream: a later-committed row's own `t` can be very slightly earlier than one
+    committed just before it (confirmed on a real run, about 15 milliseconds apart). Returning
+    the rows in `t` order instead of file order would be an observable change for any caller
+    this function's original full rescan never had, even though the only current caller only
+    sums over the result, so `order` is kept separate and the match is re-sorted back to the
+    original row order before it is returned.
+    """
+    rows = [r for r in store.iter("rollout_step") if r["instance_id"] == instance_id]
+    order = sorted(range(len(rows)), key=lambda i: rows[i]["t"])
+    return rows, order, [rows[i]["t"] for i in order]
+
+
 def _attributed_steps(store: JsonlStore, instance_id: int, t0: float, t1: float) -> list[dict]:
-    """`rollout_step` rows whose own end time falls in `[t0, t1)`: a step is never split."""
-    return [r for r in store.iter("rollout_step") if r["instance_id"] == instance_id and t0 <= r["t"] < t1]
+    """`rollout_step` rows whose own end time falls in `[t0, t1)`, in file order: a step is never
+    split.
+
+    `cut_segments` and `fixed_bins` each call this once per segment or bin, many times per
+    window. Rescanning the whole stream for every call, as this used to, is what made a brief
+    with hundreds of thousands of rows per instance cost that scan's full length again for each
+    of those many calls. Bisecting the one cached index from `_rollout_rows` instead costs only
+    the slice each call actually needs, plus sorting that slice's row numbers back into file
+    order, which costs less than the original scan unless a call's own window covers nearly the
+    whole run.
+    """
+    rows, order, ts = _rollout_rows(store, instance_id)
+    lo = bisect.bisect_left(ts, t0)
+    hi = bisect.bisect_left(ts, t1)
+    return [rows[i] for i in sorted(order[lo:hi])]
 
 
 def _numbers_fn(store: JsonlStore, instance_id: int):

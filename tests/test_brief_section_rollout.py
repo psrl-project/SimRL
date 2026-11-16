@@ -7,6 +7,40 @@ from srl.telemetry.brief.sections.rollout import Rollout
 from srl.telemetry.brief.windows import training_windows
 
 
+def test_attributed_steps_matches_a_full_rescan_even_when_t_is_not_monotonic(tmp_path):
+    """`_attributed_steps` used to rescan the whole `rollout_step` stream for every call, which
+    was correct but, called once per segment and once per bin, made a brief with many rows cost
+    that scan's length again for each call. Bisecting a cached, time-sorted index instead must
+    still return the same rows in the same order as the full rescan, including when one
+    instance's own rows are not strictly increasing in `t` (confirmed on a real run), which is
+    where returning rows in `t` order instead of file order would silently differ."""
+    from srl.telemetry.brief.sections.rollout import _attributed_steps
+    from srl.telemetry.store import JsonlStore
+
+    def write_step(store, t, dt, n_decode):
+        store.write("rollout_step", t=t, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                    n_prefill_hit=0, n_prefill_computed=0, n_decode=n_decode, n_tokens=1, dt=dt,
+                    dt_prefill=0.0, saturated=False, saturated_steps=0)
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    # Committed in this order, but the third row's own t is slightly earlier than the second's,
+    # the out-of-order case a real run hit.
+    write_step(store, t=5.0, dt=5.0, n_decode=1)
+    write_step(store, t=10.0, dt=5.0, n_decode=2)
+    write_step(store, t=9.9, dt=4.9, n_decode=3)
+    write_step(store, t=15.0, dt=5.1, n_decode=4)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+
+    def full_rescan(store, instance_id, t0, t1):
+        return [r for r in store.iter("rollout_step") if r["instance_id"] == instance_id and t0 <= r["t"] < t1]
+
+    for t0, t1 in [(0.0, 20.0), (0.0, 10.0), (9.0, 11.0), (9.95, 10.05), (0.0, 9.95)]:
+        expected = full_rescan(store, 0, t0, t1)
+        actual = _attributed_steps(store, 0, t0, t1)
+        assert actual == expected, f"window ({t0}, {t1}): expected {expected}, got {actual}."
+
+
 def test_build_events_runs_once_per_instance_across_many_windows(tmp_path, monkeypatch):
     """`run_brief_sections` builds a fresh `Rollout()` per call, once per training window, so
     per-instance caching cannot live on the section object itself. `_build_events` must still run
@@ -34,6 +68,35 @@ def test_build_events_runs_once_per_instance_across_many_windows(tmp_path, monke
     assert set(calls) == instance_ids
     assert len(calls) == len(instance_ids), (
         f"_build_events ran {len(calls)} times across {len(windows)} windows for "
+        f"{len(instance_ids)} instances. Expected exactly one run per instance."
+    )
+
+
+def test_build_rollout_rows_runs_once_per_instance_across_many_windows(tmp_path, monkeypatch):
+    """The same redundant-rebuild bug as `_build_events`, in `_attributed_steps`'s own backing
+    data: `_build_rollout_rows` must run once per (store, instance), not once per segment or bin
+    (many of each per window)."""
+    import srl.telemetry.brief.sections.rollout as rollout_mod
+
+    store = run_mixed(tmp_path)
+    windows = training_windows(store)
+    assert len(windows) > 1, "This regression needs more than one window to be meaningful."
+
+    calls = []
+    real_build = rollout_mod._build_rollout_rows
+
+    def counting_build(store, instance_id):
+        calls.append(instance_id)
+        return real_build(store, instance_id)
+
+    monkeypatch.setattr(rollout_mod, "_build_rollout_rows", counting_build)
+    for window in windows:
+        Rollout().read(store, window, {})
+
+    instance_ids = {int(i) for i in rollout_mod._instance_ids(store)}
+    assert set(calls) == instance_ids
+    assert len(calls) == len(instance_ids), (
+        f"_build_rollout_rows ran {len(calls)} times across {len(windows)} windows for "
         f"{len(instance_ids)} instances. Expected exactly one run per instance."
     )
 
