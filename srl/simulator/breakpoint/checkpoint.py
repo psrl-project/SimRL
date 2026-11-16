@@ -74,6 +74,11 @@ def _manifest_sha256(manifest: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(sorted(manifest.items())).encode()).hexdigest()
 
 
+def code_fingerprint() -> str:
+    """Return the sha256 of the current code manifest, the value a save records as `code_sha256`."""
+    return _manifest_sha256(_code_manifest())
+
+
 def _code_drift(saved: dict[str, str], now: dict[str, str]) -> str | None:
     """Describe how `now` differs from `saved`, or return None when they are the same."""
     added = sorted(set(now) - set(saved))
@@ -172,7 +177,7 @@ def save_breakpoint(sim: "Simulator", path: Path) -> Path:
             "level": sim.cfg.telemetry_level,
             "digest_sha256": _digest_sha256(digest),
             "state_sha256": writer.sha256.hexdigest(),
-            "code_sha256": _manifest_sha256(manifest),
+            "code_sha256": code_fingerprint(),
             "srl_path": str(Path(srl.__file__).parent),
             "python": sys.version.split()[0],
         }

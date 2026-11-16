@@ -659,3 +659,17 @@ def test_a_save_taken_from_a_loaded_simulator_continues_to_the_uninterrupted_res
     )
     assert state_digest(again) == state_digest(loaded)
     assert _gated(again.run_until(math.inf)) == want, "The chained continuation differs from the uninterrupted run."
+
+
+def test_the_public_fingerprint_equals_what_a_save_records(tmp_path):
+    sim = _paused("native")
+    save_breakpoint(sim, tmp_path / "bp")
+    meta = json.loads((tmp_path / "bp" / "breakpoint.json").read_text())
+    assert checkpoint.code_fingerprint() == meta["code_sha256"]
+
+
+def test_the_fingerprint_moves_when_a_source_file_changes(monkeypatch):
+    before = checkpoint.code_fingerprint()
+    real = checkpoint._code_manifest
+    monkeypatch.setattr(checkpoint, "_code_manifest", lambda: {**real(), "simulator/simulator.py": "0" * 64})
+    assert checkpoint.code_fingerprint() != before
