@@ -561,6 +561,47 @@ class TestPreemptLoopback:
         assert router.dispatch(t=1.0) == []
         assert router.queue.peek() is victim
 
+    def test_the_loopback_is_recorded_by_rid_not_by_object_identity(self):
+        """`_preempt_loopbacks` must hold `req.rid`, a plain pickled int, not `id(req)`, a
+        process-local memory address with no defined relationship across a pickle round
+        trip. This stands in for that round trip: a new `Request` object carrying the
+        victim's `rid` is what unpickling into a fresh process would hand back, a
+        different Python object with the same logical identity. The router must still
+        recognise it as the loopback it is, by `rid`, not lose that status because its
+        `id()` changed."""
+        instances = _instances(1)
+        router = _router(
+            instances,
+            gate=AdmissionGate(reject_preempted_on_waiting=True),
+            max_waiting_after_preempt=1,
+        )
+        assert instances[0].add_request(_req(0), 0.0)
+        victim = _req(1)
+        assert instances[0].add_request(victim, 0.0)
+        victim.num_preemptions = 1
+        assert router.reclaim_preempted(t=1.0) == [victim]
+
+        assert victim.rid in router._preempt_loopbacks, "The loopback was not recorded by rid."
+        assert id(victim) not in router._preempt_loopbacks, (
+            "The set holds an object id, which a pickle round trip cannot preserve."
+        )
+
+        reborn = _req(victim.rid)
+        assert reborn is not victim and reborn.rid == victim.rid, (
+            "The stand-in must be a distinct object carrying the victim's rid, as unpickling would produce."
+        )
+        assert id(reborn) != id(victim), "The stand-in coincidentally shares the victim's id, so this proves nothing."
+
+        # Swap the queued object for the stand-in without touching `_preempt_loopbacks`,
+        # which is what a fresh process's unpickle does: the rid survives, the object does not.
+        assert router.queue.remove([victim]) == [victim]
+        router.enqueue([reborn], t=1.0)
+
+        assert router.dispatch(t=1.0) == [], (
+            "The stand-in was placed despite carrying a reclaimed rid, so the loopback status was lost."
+        )
+        assert router.queue.peek() is reborn
+
     def test_only_preempted_requests_are_taken(self):
         """A fresh admission has not been preempted, so it is not overflow."""
         instances = _instances(1)

@@ -150,7 +150,7 @@ class Router:
         self._group_pin: dict[int, int] = {}
         """Group id -> instance id, written once at the group's first placement."""
         self._preempt_loopbacks: set[int] = set()
-        """Object ids whose current router dwell came from preemption overflow."""
+        """Request ids (`req.rid`) whose current router dwell came from preemption overflow."""
         self._last_decision_trace: dict | None = None
         """The active strategy's diagnostic trace for the placement `_place`
         just attempted, or None. Scratch state, not part of the router's own
@@ -196,7 +196,7 @@ class Router:
         the simulator has already written off.
         """
         removed = self.queue.remove(reqs)
-        self._preempt_loopbacks.difference_update(id(req) for req in removed)
+        self._preempt_loopbacks.difference_update(req.rid for req in removed)
         return removed
 
     def rekey(self, reqs: list[Request]) -> None:
@@ -257,7 +257,7 @@ class Router:
         `req.instance_id` is still None so it defers to the group pin.
         """
         all_views = [(inst.instance_id, self._view(inst)) for inst in self._active_instances()]
-        is_preempt_loopback = id(req) in self._preempt_loopbacks
+        is_preempt_loopback = req.rid in self._preempt_loopbacks
         views = [
             pair
             for pair in all_views
@@ -312,7 +312,7 @@ class Router:
             self._last_decision_trace = None
             return None
 
-        self._preempt_loopbacks.discard(id(req))
+        self._preempt_loopbacks.discard(req.rid)
         if self.enable_group_sticky:
             self._group_pin.setdefault(req.group_id, instance_id)
         self.n_routed += 1
@@ -459,6 +459,6 @@ class Router:
             if victims:
                 reclaimed.extend(inst.cancel(victims, keep_tokens=True, requeue=False))
         for req in reclaimed:
-            self._preempt_loopbacks.add(id(req))
+            self._preempt_loopbacks.add(req.rid)
             self.queue.push(req, t)
         return reclaimed
