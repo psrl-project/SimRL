@@ -51,6 +51,12 @@ conclusion. Then for each confirmed node: its share of total idle time, the evid
 The conclusion answers each question the analysis started from. Put the nodes it lists as unresolved in section 10.
 No speedup claims.
 
+### Zooms
+
+One row per zoom run against an observation's window: the bundle, the window index, the probes
+attached, `from_breakpoint` (or that it rebuilt the prefix from the manifest), and the fidelity
+result. Empty when no window needed a closer look.
+
 ## 10. Not established
 
 What this diagnosis does not show. The nodes the conclusion lists as unresolved. Single seed, single workload,

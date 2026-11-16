@@ -56,12 +56,12 @@ Fill `reference/report.md`. Do not return raw run logs or raw `diagnosis.json` c
 Stop and report instead of continuing when a replay is not bit-identical to its row, when a
 cross-source check fails, or when a replay exceeds its time budget. For a timeout, report the exact
 elapsed time and what completed. Never shrink the workload to make it finish: a smaller workload is
-a different question. A bundle whose `manifest.json` names a source other than `sim` cannot be
-replayed to attach a probe. Conclude a node about one with reader tools only, and pass
-`--not-replayable` to `hypotheses.py conclude`. The same applies to a `sim`-sourced bundle built via
-`--script` or a pre-existing `--bundle`: `prepare.py`'s `bundle_replayable: true` only reflects
-`source: sim` in the manifest, and only a `--row`-built bundle has an actual rerun-with-probes path
-today (through `replay.py`/`observe.py`), so treat the other two the same as a real bundle here.
+a different question. A bundle whose manifest names a source other than `sim`, or a `sim`-sourced
+bundle whose manifest carries no config, cannot be rebuilt into a simulator: `prepare.py`'s
+`session.json` reports it as `bundle_replayable: false`. Conclude a node about one with reader
+tools only, and pass `--not-replayable` to `hypotheses.py conclude`. A bundle `bundle_replayable:
+true` reports can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's
+config and reruns one window at full telemetry with probes attached.
 
 Before you return, run `python workflow/_shared/scripts/tier_check.py check --unit analysis
 --state-dir /tmp/simrl_tier/<session>`. A non-empty `blocking` list means you changed something you

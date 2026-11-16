@@ -15,11 +15,15 @@ The path to a `session.json` written by `workflow/analysis/scripts/prepare.py`:
 "ref_bundle_replayable": bool or null, "diff": <path to diff.json or null>,
 "expect": <path to expect.txt or null>}`.
 
-`bundle_replayable: true` currently only means the bundle's manifest says `source: sim`. Only a
-bundle built via `--row` has an actual rerun-with-probes path today, through `replay.py` and
-`observe.py`. A `--script`-built bundle or a pre-existing `--bundle` that happens to be `sim`-sourced
-has no such tool support yet, so treat it the same as a real (`verl`/`psrl`) bundle for the purposes
-of attaching new probes: evidence from either passes `--not-replayable` to `hypotheses.py conclude`.
+`bundle_replayable: true` means the bundle's manifest carries a config `zoom.py` can rebuild a
+simulator from, so any window named in an observation about this bundle can be zoomed into.
+`bundle_replayable: false` means the manifest has no config (a real `verl`/`psrl` bundle, or a
+`sim`-sourced bundle whose manifest was written without one): there is nothing to rebuild, so
+evidence about it stays reader-only and passes `--not-replayable` to `hypotheses.py conclude`.
+
+An observation's `windows` field names brief window indices. Each one is the same integer a later
+zoom step passes as `--window` to `workflow/analysis/scripts/zoom.py` to rerun that window alone
+at full telemetry, when the bundle is replayable.
 
 Read `<bundle>/brief.json`, `<bundle>/plots/instance_load.png`, and when they are not null,
 `<ref_bundle>/brief.json`, `<ref_bundle>/plots/instance_load.png`, `diff.json`, and `expect.txt`.

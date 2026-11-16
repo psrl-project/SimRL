@@ -12,7 +12,7 @@ from test_telemetry_logging_neutral import _sim
 
 from srl.simulator.measure import gated_values
 from srl.telemetry import JsonlStore
-from srl.telemetry.manifest import write_manifest
+from srl.telemetry.manifest import read_manifest, write_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = Path(__file__).resolve().parent
@@ -30,10 +30,10 @@ def _load():
 prepare_mod = _load()
 
 
-def _make_bundle(tmp_path, name, span_s=50.0):
+def _make_bundle(tmp_path, name, span_s=50.0, config=None):
     bundle_dir = tmp_path / name
     run_mixed(bundle_dir)
-    write_manifest(bundle_dir, source="sim", level="full", config=None, n_instances=1, span_s=span_s, gated=None)
+    write_manifest(bundle_dir, source="sim", level="full", config=config, n_instances=1, span_s=span_s, gated=None)
     return bundle_dir
 
 
@@ -78,12 +78,21 @@ def _row_summary(workspace: Path) -> Path:
 
 def test_an_existing_bundle_is_used_in_place_and_gains_a_brief_and_a_plot(tmp_path):
     bundle_dir = _make_bundle(tmp_path, "a")
+    assert read_manifest(bundle_dir)["config"] is None
     session = prepare_mod.prepare(_args(bundle=bundle_dir, out=tmp_path / "session1"))
     assert session["bundle"] == str(bundle_dir)
     assert (bundle_dir / "brief.json").is_file()
     assert (bundle_dir / "plots" / "instance_load.png").is_file()
-    assert session["bundle_replayable"] is True
+    assert session["bundle_replayable"] is False
     assert session["ref_bundle"] is None and session["diff"] is None
+
+
+def test_a_bundle_whose_manifest_carries_a_config_is_zoomable(tmp_path):
+    config = {"script": "driver.py", "spec": {}}
+    bundle_dir = _make_bundle(tmp_path, "a", config=config)
+    assert read_manifest(bundle_dir)["config"] == config
+    session = prepare_mod.prepare(_args(bundle=bundle_dir, out=tmp_path / "session1"))
+    assert session["bundle_replayable"] is True
 
 
 def test_a_bundle_with_an_existing_brief_is_not_rebuilt(tmp_path, monkeypatch):
@@ -109,10 +118,11 @@ def test_a_raw_bundle_with_no_bundle_source_is_refused(tmp_path):
 def test_two_bundles_produce_a_diff_and_a_complete_session(tmp_path):
     a = _make_bundle(tmp_path, "a")
     b = _make_bundle(tmp_path, "b", span_s=60.0)
+    assert read_manifest(b)["config"] is None
     out = tmp_path / "session"
     session = prepare_mod.prepare(_args(bundle=a, ref_bundle=b, out=out))
     assert session["ref_bundle"] == str(b)
-    assert session["ref_bundle_replayable"] is True
+    assert session["ref_bundle_replayable"] is False
     diff = json.loads((out / "diff.json").read_text())
     assert diff["run"]["span_s"]["a"] == 50.0 and diff["run"]["span_s"]["b"] == 60.0
     assert json.loads((out / "session.json").read_text()) == session
@@ -149,6 +159,7 @@ def test_a_converted_real_bundle_is_not_replayable(tmp_path):
     bundle_dir.mkdir()
     (bundle_dir / "logs").mkdir()
     write_manifest(bundle_dir, source="psrl", level=None, config=None, n_instances=1, span_s=10.0, gated=None)
+    assert read_manifest(bundle_dir)["source"] == "psrl"
     session = prepare_mod.prepare(_args(bundle=bundle_dir, out=tmp_path / "session"))
     assert session["bundle_replayable"] is False
 
@@ -163,3 +174,4 @@ def test_a_row_build_writes_its_streams_where_the_brief_is_built_from(tmp_path):
     session = prepare_mod.prepare(_args(row=f"{summary_path}#r1", out=out), root=tmp_path)
     brief = json.loads(Path(session["bundle"], "brief.json").read_text())
     assert len(brief["windows"]) > 0, "The replay's streams were not found where the brief was built from."
+    assert session["bundle_replayable"] is True

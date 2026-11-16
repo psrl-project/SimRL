@@ -135,6 +135,11 @@ def _ensure_plot(bundle_dir: Path) -> None:
     SimPlotter(JsonlStore(bundle_dir / "logs"), bundle_dir / "plots").plot_instance_load()
 
 
+def _zoomable(manifest: dict) -> bool:
+    """Whether `zoom.py` can rebuild a simulator from this bundle's manifest."""
+    return manifest["source"] == "sim" and manifest.get("config") is not None
+
+
 def _one(row: str | None, script: Path | None, bundle: Path | None, out_dir: Path,
          bundle_source: str | None, overrides: Sequence[str], root: Path) -> Path:
     if row:
@@ -193,9 +198,9 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
 
     session = {
         "bundle": str(bundle_dir),
-        "bundle_replayable": read_manifest(bundle_dir)["source"] == "sim",
+        "bundle_replayable": _zoomable(read_manifest(bundle_dir)),
         "ref_bundle": str(ref_dir) if ref_dir else None,
-        "ref_bundle_replayable": (read_manifest(ref_dir)["source"] == "sim") if ref_dir else None,
+        "ref_bundle_replayable": _zoomable(read_manifest(ref_dir)) if ref_dir else None,
         "diff": str(diff_path) if diff_path else None,
         "expect": str(expect_path) if expect_path else None,
     }

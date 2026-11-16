@@ -69,6 +69,23 @@ Every hypothesis root in the next section cites one of these observations by id.
 figure` observation is not citable until a reader confirms it in the streams and the observation
 is rewritten with real pointers.
 
+## Zooming
+
+An observation that names windows is not yet something a hypothesis can cite a probe or finer
+telemetry against: the coarse bundle's brief has no more detail than a window summary. Run this
+step when an observation names windows and the hypothesis you are about to write needs a probe or
+a reader at full telemetry to test its prediction there. Skip it, and use readers directly on the
+coarse bundle instead, when `session.json` reports the bundle `bundle_replayable: false`: that
+bundle's manifest carries no config, so there is no run `zoom.py` can rebuild.
+
+1. `python workflow/analysis/scripts/zoom.py --bundle <session bundle> --window <index> --probe
+   <name> --out <dir>`, naming the window index the observation gave in its `windows` field and
+   the probe (repeatable, omit it for readers only) the hypothesis needs.
+2. Read the zoom bundle's `brief.json` and, when a probe was attached, its `probe/<name>` records
+   under `<dir>/logs`.
+3. Cite these pointers from the hypothesis node, the same way a reader's output is cited. Record
+   the zoom in `reference/report.md`: window, probes, `from_breakpoint`, fidelity.
+
 ## Deepening
 
 The first diagnosis shows where time went. Deepening asks why, as a tree of hypotheses kept in
@@ -153,6 +170,6 @@ which is `validate`'s job, and you never claim a speedup.
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
-| `scripts/` | Deterministic work: preflight, select, replay, diagnose, observe, prepare, observations, hypotheses |
+| `scripts/` | Deterministic work: preflight, select, replay, diagnose, observe, prepare, observations, hypotheses, zoom |
 | `srl/diagnosis/readers/README.md`, `srl/diagnosis/probes/README.md` | The readers and probes that already exist, and what each answers |
 | `observer/AGENT.md` | The observer subagent's system prompt, dispatched via `.claude/agents/observer.md` |

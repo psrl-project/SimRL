@@ -19,6 +19,15 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] At most 10 observations, every id unique, no statement contains a causal word
 - [ ] A `source: figure` observation has no pointers yet and is not cited by any hypothesis root
 
+## Zooming (when an observation names windows a hypothesis needs a probe or finer telemetry for)
+
+- [ ] `session.json`'s `bundle_replayable` (or `ref_bundle_replayable`) for the bundle is `true`
+      before `zoom.py` is run against it, otherwise readers ran on the coarse bundle instead
+- [ ] `zoom.py` was given the observation's window index and the probe(s) the hypothesis needs
+- [ ] the zoom's fidelity is `ok`
+- [ ] the hypothesis cites the zoom bundle's brief and probe records, not the coarse bundle's
+- [ ] the zoom is recorded in `reference/report.md`: window, probes, `from_breakpoint`, fidelity
+
 ## Per row
 
 - [ ] Replay completed without livelock

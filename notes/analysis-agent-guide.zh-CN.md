@@ -116,6 +116,26 @@ diagnosis.json + figures/
 
 reader 之外还有 probe（往日志里加新的观察）和 figure（画图），下一节讲。
 
+### zoom：把某个 window 单独摘出来重跑
+
+当 `observations.json` 里某条观察指名了具体的 window，而下一步要写的假设需要在那几个 window 上挂
+probe 或者看比 brief 更细的遥测时，先用 `workflow/analysis/scripts/zoom.py` 把那个 window 单独重
+跑一遍：
+
+```bash
+python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
+    --probe <假设需要的 probe 名字> --out <目录>
+```
+
+`zoom.py` 从 bundle 的 manifest 里记的那份 config 重建仿真器，悄悄快进到这个 window 的开头，打开
+全量遥测再跑到结尾，写出来的 `train` 行必须和原 bundle 逐位相同，对不上就报 `ZoomDivergence`。读
+zoom 结果的 `brief.json`，挂了 probe 的话再读 `<目录>/logs` 下的 `probe/<名字>` 流，把这些指针当
+作假设的证据。
+
+什么时候不要用它：`session.json` 里这个 bundle 的 `bundle_replayable` 是 `false`，就说明它的
+manifest 没有 config（真实的 verl/psrl bundle，或者 manifest 本来就没记 config 的 sim bundle），
+没有东西可以重建，只能用 reader，`hypotheses.py conclude` 要传 `--not-replayable`。
+
 ---
 
 ## 4. reader、probe、figure 各是什么
@@ -467,3 +487,4 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 | 假设树加节点、下结论、判停 | `workflow/analysis/scripts/hypotheses.py` |
 | 通用入口（row/script/bundle）准备 bundle，和参照对拍 | `workflow/analysis/scripts/prepare.py` |
 | 观察步骤：写 observations.json、和假设树的联系 | `workflow/analysis/scripts/observations.py`、`workflow/analysis/observer/AGENT.md` |
+| 把观察指名的 window 单独摘出来重跑、挂 probe | `workflow/analysis/scripts/zoom.py` |
