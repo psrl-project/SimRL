@@ -1,0 +1,182 @@
+"""zoom: a window of a coarse bundle, rerun alone at full telemetry."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(name: str):
+    path = ROOT / "workflow" / "analysis" / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"zoom_test_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+zoom_mod = _load("zoom")
+
+from test_analysis_prepare import _args, _row_summary, prepare_mod  # noqa: E402
+
+from srl.telemetry.manifest import write_manifest  # noqa: E402
+
+
+def parent_bundle(tmp_path: Path) -> Path:
+    """A real coarse bundle, built the way `prepare.py --row` builds one.
+
+    `_row_summary` writes a replay driver and a `summary.json` row under `tmp_path`, and
+    `prepare` replays it, so the bundle's manifest config is `{"script": "driver.py", "spec": {}}`
+    and zoom must resolve that script relative to `tmp_path`, not the repository root.
+    """
+    summary = _row_summary(tmp_path)
+    session = prepare_mod.prepare(_args(row=f"{summary}#r1", out=tmp_path / "session"), root=tmp_path)
+    return Path(session["bundle"])
+
+
+def bundle_without_config(tmp_path: Path) -> Path:
+    """A simulated bundle whose manifest carries no config, so there is nothing to rebuild from."""
+    bundle = tmp_path / "noconfig"
+    (bundle / "logs").mkdir(parents=True)
+    write_manifest(bundle, source="sim", level="full", config=None, n_instances=1, span_s=1.0, gated=None)
+    (bundle / "brief.json").write_text(json.dumps({"windows": [{"version": 1, "t0": 0.0, "t1": 1.0}]}))
+    return bundle
+
+
+def test_the_parent_fixture_has_a_real_middle_window_at_a_nonzero_start(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    train_rows = [json.loads(line) for line in (parent / "logs" / "train.jsonl").read_text().splitlines()]
+    assert len(train_rows) >= 3, "The parent has too few train rows for a meaningful zoom."
+    assert len(brief["windows"]) >= 3, "The parent has no middle window to zoom into."
+    assert brief["windows"][1]["t0"] > 0.0, "The middle window's prefix is trivial."
+
+
+def test_a_middle_window_zoom_writes_a_bundle_with_only_that_window(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    assert len(brief["windows"]) >= 3, "The parent has no middle window to zoom into."
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    child = json.loads((Path(out["bundle"]) / "brief.json").read_text())
+    assert [w["version"] for w in child["windows"]] == [brief["windows"][1]["version"]]
+    assert child["windows"][0]["t0"] == brief["windows"][1]["t0"]
+    assert child["windows"][0]["t1"] == brief["windows"][1]["t1"]
+
+
+def test_the_zoom_manifest_names_its_parent_and_window(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    manifest = json.loads((Path(out["bundle"]) / "manifest.json").read_text())
+    window = brief["windows"][1]
+    assert manifest["zoom"]["t0"] == window["t0"] and manifest["zoom"]["t1"] == window["t1"]
+    assert Path(manifest["zoom"]["parent"]) == parent
+    assert manifest["telemetry_level"] == "full"
+    assert manifest["gated"] is None
+
+
+def test_the_zoom_wrote_no_row_from_before_its_start(tmp_path):
+    parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    step_log = Path(out["bundle"]) / "logs" / "rollout_step.jsonl"
+    rows = [json.loads(line) for line in step_log.read_text().splitlines()]
+    assert rows, "The zoom wrote no step rows."
+    assert min(r["t"] for r in rows) >= brief["windows"][1]["t0"] - 1e-9
+
+
+def test_the_zooms_train_rows_equal_the_parents_for_that_version(tmp_path):
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    assert out["fidelity"] == "ok"
+    mine = [json.loads(line) for line in (Path(out["bundle"]) / "logs" / "train.jsonl").read_text().splitlines()]
+    theirs = {r["version"]: r for r in map(json.loads, (parent / "logs" / "train.jsonl").read_text().splitlines())}
+    assert mine, "The zoom wrote no train row."
+    for row in mine:
+        assert all(row[k] == theirs[row["version"]][k] for k in row.keys() & theirs[row["version"]].keys())
+
+
+def test_a_diverged_continuation_is_refused_and_not_written(tmp_path, monkeypatch):
+    parent = parent_bundle(tmp_path)
+    real = zoom_mod._compare_train_rows
+
+    def _perturbed(mine, theirs):
+        return real([{**mine[0], "end": mine[0]["end"] + 1.0}], theirs)
+
+    monkeypatch.setattr(zoom_mod, "_compare_train_rows", _perturbed)
+    with pytest.raises(zoom_mod.ZoomDivergence):
+        zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    assert not (tmp_path / "z" / "manifest.json").exists(), "A diverged zoom was left looking valid."
+    assert not (tmp_path / "z" / "brief.json").exists(), "A diverged zoom was left looking valid."
+
+
+def test_a_bundle_with_no_config_is_not_zoomable(tmp_path):
+    bundle = bundle_without_config(tmp_path)   # a manifest whose config is None
+    with pytest.raises(zoom_mod.NotZoomable):
+        zoom_mod.zoom(bundle, tmp_path / "z", window=0, root=tmp_path)
+
+
+def test_a_window_index_outside_the_brief_is_refused(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(IndexError):
+        zoom_mod.zoom(parent, tmp_path / "z", window=999, root=tmp_path)
+
+
+def test_the_first_window_zooms_from_time_zero(tmp_path):
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=0, root=tmp_path)
+    assert out["t0"] == 0.0 and out["fidelity"] == "ok"
+
+
+def test_a_zoom_bundle_can_be_zoomed_again(tmp_path):
+    parent = parent_bundle(tmp_path)
+    first = zoom_mod.zoom(parent, tmp_path / "z1", window=0, root=tmp_path)
+    again = zoom_mod.zoom(Path(first["bundle"]), tmp_path / "z2", window=0, root=tmp_path)
+    assert again["fidelity"] == "ok"
+
+
+def test_a_probe_writes_records_inside_the_zoom_only(tmp_path):
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["session_hung"], root=tmp_path)
+    path = Path(out["bundle"]) / "logs" / "probe" / "session_hung.jsonl"
+    assert path.is_file() and path.read_text().strip(), "The probe wrote nothing in the window."
+    parent_probe = parent / "logs" / "probe" / "session_hung.jsonl"
+    assert not parent_probe.exists(), "The probe wrote into the parent bundle, not only the zoom."
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "srl.cli.main.build_simulator passes SimConfig a max_model_len kwarg SimConfig does not "
+        "accept, a pre-existing break in the CLI rebuild path unrelated to zoom.py. See "
+        "tests/test_e2e.py::TestRunManifest, which fails the same way on this worktree."
+    ),
+)
+def test_a_hydra_config_bundle_is_rebuilt_through_build_simulator(tmp_path):
+    from test_e2e import _simulate_cli
+
+    from srl.telemetry.brief.brief import build_brief, write_brief
+    from srl.telemetry.manifest import read_manifest
+    from srl.telemetry.store import JsonlStore
+
+    bundle = tmp_path / "hydra_bundle"
+    _simulate_cli(bundle, level="standard")
+    manifest = read_manifest(bundle)
+    assert manifest["config"] is not None and "script" not in manifest["config"], (
+        "The fixture's manifest config is not a Hydra config."
+    )
+    write_brief(bundle, build_brief(JsonlStore(bundle / "logs"), manifest=manifest))
+
+    brief = json.loads((bundle / "brief.json").read_text())
+    assert len(brief["windows"]) >= 1, "The Hydra fixture produced no training window."
+
+    out = zoom_mod.zoom(bundle, tmp_path / "z", window=0, root=tmp_path)
+    assert out["fidelity"] == "ok" and out["t0"] == 0.0
+    manifest = json.loads((Path(out["bundle"]) / "manifest.json").read_text())
+    assert "script" not in manifest["config"]

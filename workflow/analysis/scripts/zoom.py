@@ -1,0 +1,243 @@
+"""Rerun one window of a coarse bundle alone, at full telemetry, with probes attached.
+
+An analysis agent picks one training window out of a coarse simulated bundle's brief. This
+script rebuilds the run the bundle came from, fast-forwards it silently to the window's start,
+switches on full telemetry there, and runs it to the window's end. The result is a small bundle
+whose `train` rows for that window must equal the parent's, which the existing brief/diff/
+hypothesis tooling reads exactly like any other bundle.
+
+Two kinds of parent config are rebuilt: a `{script, spec}` row (as `prepare.py --row` writes),
+rebuilt through the driver the row names, and a resolved Hydra config (as a CLI run writes),
+rebuilt through `srl.cli.main.build_simulator`.
+
+Usage:
+    python workflow/analysis/scripts/zoom.py --bundle outputs/analysis/session1/bundle \\
+        --window 3 --probe session_hung --out /tmp/simrl_zoom/z3
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from srl.simulator import Simulator
+from srl.simulator.breakpoint import Pause
+from srl.telemetry.brief.brief import build_brief, write_brief
+from srl.telemetry.brief.brief import read_brief as _read_brief
+from srl.telemetry.manifest import read_manifest, write_manifest
+from srl.telemetry.store import JsonlStore
+from srl.visualizer.plots import SimPlotter
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class NotZoomable(ValueError):
+    """The bundle carries nothing a simulator can be rebuilt from."""
+
+
+class ZoomDivergence(RuntimeError):
+    """The zoomed window did not reproduce its parent's training."""
+
+
+def _load(name: str, path: Path):
+    """Load a script by path. The scripts under this directory are not a package."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _rebuild_from_script(config: dict, root: Path) -> Simulator:
+    """Build an unstarted simulator from a `{script, spec}` row config, at level off."""
+    script = root / config["script"]
+    driver = _load(f"zoom_driver_{abs(hash(script))}", script)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="zoom_rebuild_"))
+    try:
+        sim, _ = driver.build(config["spec"], tmp_dir)
+        old_store = sim.telemetry.store
+        sim.attach_telemetry(None, "off")
+        if old_store is not None:
+            old_store.close()
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return sim
+
+
+def _rebuild_from_hydra(config: dict) -> Simulator:
+    """Build an unstarted simulator from a resolved Hydra config, at level off."""
+    from omegaconf import OmegaConf
+
+    from srl.cli.main import build_simulator
+
+    cfg = OmegaConf.create(config)
+    cfg.telemetry.level = "off"
+    return build_simulator(cfg, None)
+
+
+def _rebuild(manifest: dict, root: Path) -> Simulator:
+    """An unstarted simulator for this bundle's run, at level off with no store."""
+    config = manifest["config"]
+    if "script" in config and "spec" in config:
+        return _rebuild_from_script(config, root)
+    return _rebuild_from_hydra(config)
+
+
+def _resolve_window(
+    bundle: Path, window: int | None, t0: float | None, t1: float | None
+) -> tuple[float, float, int | None]:
+    """(t0, t1, version), from a brief window index or from explicit times."""
+    if window is not None:
+        brief = _read_brief(bundle)
+        chosen = brief["windows"][window]
+        return float(chosen["t0"]), float(chosen["t1"]), int(chosen["version"])
+    if t0 is None or t1 is None:
+        raise ValueError("zoom needs either window= or both t0= and t1=.")
+    return float(t0), float(t1), None
+
+
+def _compare_train_rows(mine: list[dict], theirs: dict[int, dict]) -> None:
+    """Raise ZoomDivergence naming the first differing version and field."""
+    for row in mine:
+        version = row["version"]
+        parent_row = theirs.get(version)
+        if parent_row is None:
+            raise ZoomDivergence(f"Version {version} has no matching parent train row.")
+        for key in sorted(row.keys() & parent_row.keys()):
+            if row[key] != parent_row[key]:
+                raise ZoomDivergence(
+                    f"Version {version} diverged from its parent in {key!r}: "
+                    f"zoom={row[key]!r} parent={parent_row[key]!r}."
+                )
+
+
+def _require_pause_at(result: Any, t: float, when: str) -> None:
+    if not isinstance(result, Pause) or result.t != t:
+        raise ValueError(f"run_until({t!r}) did not stop exactly at the {when}: got {result!r}.")
+
+
+def zoom(
+    bundle: Path,
+    out: Path,
+    *,
+    window: int | None = None,
+    t0: float | None = None,
+    t1: float | None = None,
+    probes: tuple[str, ...] = (),
+    root: Path = ROOT,
+    cache: bool = True,
+) -> dict:
+    """
+    Rerun one window of `bundle` alone, at full telemetry, into `out`.
+
+    Args:
+        bundle: A simulated bundle (manifest `source` is `sim`) to zoom into.
+        out: Where the zoom bundle is written.
+        window: A brief window index. Mutually exclusive with `t0`/`t1`.
+        t0: Explicit window start, instead of `window`.
+        t1: Explicit window end, instead of `window`.
+        probes: Registered probe names to attach for the window, each writing `probe/<name>`.
+        root: Repository root a `{script, spec}` config's `script` is relative to.
+        cache: Accepted, not yet used.
+
+    Returns:
+        dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window), `fidelity`.
+
+    Raises:
+        NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.
+        ValueError: A window index or explicit `t0`/`t1` was given wrongly, or `run_until` did
+            not stop exactly at the window boundary it was asked for.
+        IndexError: `window` is outside the bundle's brief.
+        ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
+    """
+    bundle = Path(bundle)
+    out = Path(out)
+    root = Path(root)
+    manifest = read_manifest(bundle)
+    if manifest["source"] != "sim" or manifest.get("config") is None:
+        has_config = manifest.get("config") is not None
+        raise NotZoomable(
+            f"{bundle} is not zoomable: source={manifest['source']!r}, "
+            f"config={'present' if has_config else 'missing'}."
+        )
+    window_t0, window_t1, version = _resolve_window(bundle, window, t0, t1)
+
+    sim = _rebuild(manifest, root)
+    _require_pause_at(sim.run_until(window_t0), window_t0, "window start")
+
+    store = JsonlStore(out / "logs", overwrite=True)
+    sim.attach_telemetry(store, "full")
+
+    if probes:
+        import srl.diagnosis.probes  # noqa: F401  (registers the promoted probes)
+        from srl._discovery import import_plugin_files
+        from srl.telemetry.probe import attach_probes, build_probe
+
+        scratch = root / "workflow" / "analysis" / "experiments"
+        import_plugin_files(scratch / "probes", "analysis_scratch.probes")
+        attach_probes(sim, [build_probe(name) for name in probes])
+
+    _require_pause_at(sim.run_until(window_t1), window_t1, "window end")
+    store.close()
+
+    mine = list(store.iter("train"))
+    theirs = {row["version"]: row for row in JsonlStore(bundle / "logs").iter("train")}
+    _compare_train_rows(mine, theirs)
+
+    write_manifest(
+        out,
+        source="sim",
+        level="full",
+        config=manifest["config"],
+        n_instances=len(sim.instances),
+        span_s=window_t1 - window_t0,
+        gated=None,
+        zoom={"parent": str(bundle), "t0": window_t0, "t1": window_t1},
+    )
+    written_manifest = read_manifest(out)
+    brief = build_brief(store, manifest=written_manifest)
+    write_brief(out, brief)
+    SimPlotter(store, out / "plots").plot_instance_load()
+
+    return {
+        "bundle": str(out),
+        "t0": window_t0,
+        "t1": window_t1,
+        "version": version,
+        "fidelity": "ok",
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else "")
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--window", type=int, default=None)
+    parser.add_argument("--t0", type=float, default=None)
+    parser.add_argument("--t1", type=float, default=None)
+    parser.add_argument("--probe", action="append", default=[], dest="probes")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    result = zoom(
+        args.bundle,
+        args.out,
+        window=args.window,
+        t0=args.t0,
+        t1=args.t1,
+        probes=tuple(args.probes),
+    )
+    print(json.dumps(result, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
