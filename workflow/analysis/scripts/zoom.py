@@ -23,6 +23,7 @@ import json
 import shutil
 import sys
 import tempfile
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any
@@ -258,44 +259,65 @@ def zoom(
     if cache and window_t0 > 0 and not _has_breakpoint_at(bundle, window_t0):
         save_breakpoint(sim, _breakpoint_dir(bundle) / _breakpoint_name(window_t0))
 
-    store = JsonlStore(out / "logs", overwrite=True)
-    sim.attach_telemetry(store, "full")
+    # Written into a fresh sibling temporary directory first, never into `out` directly. `out`
+    # is only replaced, in one all-or-nothing step, after the fidelity compare below passes, so
+    # a reader of `out` never sees a half-written bundle (an old manifest beside new, diverged
+    # logs) and a diverged or otherwise failed attempt leaves `out` exactly as it was before.
+    tmp = out.parent / f"{out.name}.tmp-{uuid.uuid4().hex}"
+    committed = False
+    try:
+        store = JsonlStore(tmp / "logs", overwrite=True)
+        sim.attach_telemetry(store, "full")
 
-    if probes:
-        import srl.diagnosis.probes  # noqa: F401  (registers the promoted probes)
-        from srl._discovery import import_plugin_files
-        from srl.telemetry.probe import attach_probes, build_probe
+        if probes:
+            import srl.diagnosis.probes  # noqa: F401  (registers the promoted probes)
+            from srl._discovery import import_plugin_files
+            from srl.telemetry.probe import attach_probes, build_probe
 
-        scratch = root / "workflow" / "analysis" / "experiments"
-        import_plugin_files(scratch / "probes", "analysis_scratch.probes")
-        attach_probes(sim, [build_probe(name) for name in probes])
+            scratch = root / "workflow" / "analysis" / "experiments"
+            import_plugin_files(scratch / "probes", "analysis_scratch.probes")
+            attach_probes(sim, [build_probe(name) for name in probes])
 
-    _require_pause_at(sim.run_until(window_t1), window_t1, "window end")
-    store.close()
+        _require_pause_at(sim.run_until(window_t1), window_t1, "window end")
+        store.close()
 
-    mine = list(store.iter("train"))
-    theirs = {row["version"]: row for row in JsonlStore(bundle / "logs").iter("train")}
-    _compare_train_rows(mine, theirs)
+        mine = list(store.iter("train"))
+        theirs = {row["version"]: row for row in JsonlStore(bundle / "logs").iter("train")}
+        try:
+            _compare_train_rows(mine, theirs)
+        except ZoomDivergence as err:
+            raise ZoomDivergence(
+                f"{err} from_breakpoint="
+                f"{str(from_breakpoint) if from_breakpoint is not None else None!r}."
+            ) from err
 
-    write_manifest(
-        out,
-        source="sim",
-        level="full",
-        config=manifest["config"],
-        n_instances=len(sim.instances),
-        span_s=window_t1 - window_t0,
-        gated=None,
-        zoom={
-            "parent": str(bundle),
-            "t0": window_t0,
-            "t1": window_t1,
-            "from_breakpoint": str(from_breakpoint) if from_breakpoint is not None else None,
-        },
-    )
-    written_manifest = read_manifest(out)
-    brief = build_brief(store, manifest=written_manifest)
-    write_brief(out, brief)
-    SimPlotter(store, out / "plots").plot_instance_load()
+        write_manifest(
+            tmp,
+            source="sim",
+            level="full",
+            config=manifest["config"],
+            n_instances=len(sim.instances),
+            span_s=window_t1 - window_t0,
+            gated=None,
+            zoom={
+                "parent": str(bundle),
+                "t0": window_t0,
+                "t1": window_t1,
+                "from_breakpoint": str(from_breakpoint) if from_breakpoint is not None else None,
+            },
+        )
+        written_manifest = read_manifest(tmp)
+        brief = build_brief(store, manifest=written_manifest)
+        write_brief(tmp, brief)
+        SimPlotter(store, tmp / "plots").plot_instance_load()
+
+        if out.exists():
+            shutil.rmtree(out)
+        tmp.rename(out)
+        committed = True
+    finally:
+        if not committed:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     return {
         "bundle": str(out),

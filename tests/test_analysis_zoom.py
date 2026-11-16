@@ -229,6 +229,7 @@ def test_a_cache_entry_past_the_window_start_is_never_used(tmp_path):
 
 def test_a_diverged_continuation_from_a_cached_breakpoint_is_still_refused(tmp_path, monkeypatch):
     parent = parent_bundle(tmp_path)
+    brief = json.loads((parent / "brief.json").read_text())
     zoom_mod.zoom(parent, tmp_path / "z1", window=1, root=tmp_path)
     warm_check = zoom_mod.zoom(parent, tmp_path / "zcheck", window=2, root=tmp_path)
     assert warm_check["from_breakpoint"] is not None, (
@@ -241,8 +242,13 @@ def test_a_diverged_continuation_from_a_cached_breakpoint_is_still_refused(tmp_p
         return real([{**mine[0], "end": mine[0]["end"] + 1.0}], theirs)
 
     monkeypatch.setattr(zoom_mod, "_compare_train_rows", _perturbed)
-    with pytest.raises(zoom_mod.ZoomDivergence):
+    expected_from = zoom_mod._newest_breakpoint_at_or_before(parent, brief["windows"][2]["t0"])
+    assert expected_from is not None, "A breakpoint should already be cached for window 2's start."
+    with pytest.raises(zoom_mod.ZoomDivergence) as excinfo:
         zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
+    assert str(expected_from) in str(excinfo.value), (
+        "The divergence message should name the breakpoint this run started from."
+    )
 
 
 @pytest.mark.xfail(
@@ -306,5 +312,65 @@ def test_sibling_directories_sharing_a_name_prefix_are_not_treated_as_overlappin
     out = tmp_path / "run2"
     with pytest.raises(FileNotFoundError):
         zoom_mod.zoom(bundle, out, window=1, root=tmp_path)
+
+
+def test_a_diverged_rezoom_into_a_reused_out_leaves_the_previous_bundle_untouched(tmp_path, monkeypatch):
+    parent = parent_bundle(tmp_path)
+    z = tmp_path / "z"
+    first = zoom_mod.zoom(parent, z, window=1, root=tmp_path)
+    assert first["fidelity"] == "ok"
+    manifest_before = (z / "manifest.json").read_bytes()
+    train_before = (z / "logs" / "train.jsonl").read_bytes()
+
+    real = zoom_mod._compare_train_rows
+
+    def _perturbed(mine, theirs):
+        return real([{**mine[0], "end": mine[0]["end"] + 1.0}], theirs)
+
+    monkeypatch.setattr(zoom_mod, "_compare_train_rows", _perturbed)
+    with pytest.raises(zoom_mod.ZoomDivergence):
+        zoom_mod.zoom(parent, z, window=2, root=tmp_path)
+
+    assert (z / "manifest.json").read_bytes() == manifest_before, (
+        "A diverged re-zoom into a reused out changed the previous successful zoom's manifest."
+    )
+    assert (z / "logs" / "train.jsonl").read_bytes() == train_before, (
+        "A diverged re-zoom into a reused out changed the previous successful zoom's logs."
+    )
+    leftovers = [p for p in tmp_path.iterdir() if p.name.startswith("z.tmp-")]
+    assert leftovers == [], f"A temporary zoom directory was left behind: {leftovers}."
+
+
+def test_a_breakpoint_saved_during_a_diverged_window_is_still_reused_cleanly(tmp_path, monkeypatch):
+    """Minor 4 investigation: a zoom that fails its own fidelity compare still leaves behind a
+    breakpoint of the PREFIX up to the window's start, saved before the window itself ran. Since
+    the monkeypatched divergence here only perturbs the post-hoc comparison of train rows, never
+    the simulator state, that breakpoint is not poisoned: a later zoom of the same window, without
+    the monkeypatch, must reuse it and succeed cleanly. If this test fails, the poisoning claim is
+    real after all."""
+    parent = parent_bundle(tmp_path)
+    real = zoom_mod._compare_train_rows
+
+    def _perturbed(mine, theirs):
+        return real([{**mine[0], "end": mine[0]["end"] + 1.0}], theirs)
+
+    monkeypatch.setattr(zoom_mod, "_compare_train_rows", _perturbed)
+    with pytest.raises(zoom_mod.ZoomDivergence):
+        zoom_mod.zoom(parent, tmp_path / "z1", window=2, root=tmp_path)
+
+    saved = list((parent / "breakpoints").iterdir())
+    assert len(saved) == 1, "The diverged attempt should still have left a breakpoint of its prefix."
+    bp_path = saved[0]
+
+    monkeypatch.undo()
+    second = zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
+    assert second["fidelity"] == "ok"
+    assert second["from_breakpoint"] == str(bp_path), (
+        "The second, unmonkeypatched attempt did not reuse the breakpoint the first, diverged "
+        "attempt left behind."
+    )
+    assert len(list((parent / "breakpoints").iterdir())) == 1, (
+        "No duplicate breakpoint should have been saved for the same window start."
+    )
 
 
