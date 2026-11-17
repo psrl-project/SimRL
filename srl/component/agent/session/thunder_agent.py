@@ -176,9 +176,18 @@ class ThunderAgentScheduler(SessionScheduler):
         cap_by_id: dict[int, InstanceCapacity],
         by_instance: dict[int, list[SessionInfo]],
         hung_now: set[int],
+        extra_candidates: list[SessionInfo] = (),
     ) -> list[tuple[int, int]]:
         """PSRL's `_continue_global_bfd`, a port of ThunderAgent's
-        `_greedy_resume`: largest selected session onto the emptiest instance."""
+        `_greedy_resume`: largest selected session onto the emptiest instance.
+
+        `extra_candidates` is an additional, higher-priority tier for sessions
+        that have no instance yet (never placed). ThunderAgent's `_greedy_resume`
+        admits `new_program_group` before `acting_group`, which is exactly this
+        order: the extra tier first, the hung tier second, tokens ascending
+        within each. A caller with nothing to add leaves it empty and gets the
+        hung-only order unchanged.
+        """
         caps: list[list] = []
         for instance_id, cap in cap_by_id.items():
             remaining = self._remaining_capacity(cap, by_instance.get(instance_id, []), hung_now)
@@ -189,10 +198,12 @@ class ThunderAgentScheduler(SessionScheduler):
             return []
 
         all_sessions = [s for group in by_instance.values() for s in group]
-        candidates = sorted(
+        candidates = [*sorted(extra_candidates, key=lambda s: s.total_tokens)]
+        candidates += sorted(
             (s for s in all_sessions if s.session_id in hung_now),
             key=lambda s: s.total_tokens,
         )
+
         selected: list[SessionInfo] = []
         cumulative = 0.0
         for s in candidates:

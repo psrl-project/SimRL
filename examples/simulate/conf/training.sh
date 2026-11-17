@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # conf/training.sh: training cost model configuration
 # Sourced by simulate.sh. Sets TRAINING_OVERRIDES.
-# Inputs: TRAINING_ARTIFACT, TRAINING_BACKEND, TRAINING_TP, TRAINING_PP, TRAINING_DP,
-#         TRAINING_CP, TRAINING_LATENCY_S, MICRO_BATCH_SIZE, ACTIVATION_RECOMPUTE,
-#         MAX_TOKENS_PER_MICROBATCH, MAX_TOKENS_PER_RANK, BATCHING_MODE,
-#         SHARD_SIZE, REPLICATE_SIZE, EXTRAPOLATE
+# Inputs: TRAINING_ARTIFACT, TRAINING_BACKEND, TRAINING_COST_MODEL, TRAINING_TP,
+#         TRAINING_PP, TRAINING_DP, TRAINING_CP, TRAINING_LATENCY_S,
+#         MICRO_BATCH_SIZE, ACTIVATION_RECOMPUTE, MAX_TOKENS_PER_MICROBATCH,
+#         MAX_TOKENS_PER_RANK, BATCHING_MODE, SHARD_SIZE, REPLICATE_SIZE,
+#         EXTRAPOLATE
 
-TRAINING_OVERRIDES=(
-    training_cost=fixed
-    training_cost.latency_s="${TRAINING_LATENCY_S}"
-)
+# `fixed` prices one measured constant step; `linear` prices
+# time_per_token * total_tokens, so changing the batch changes the step. Both
+# need no artifact; a caller selects one with TRAINING_COST_MODEL and supplies
+# the model's own fields (time_per_token, parallelism) through EXTRA_OVERRIDES.
+TRAINING_COST_MODEL="${TRAINING_COST_MODEL:-fixed}"
+TRAINING_OVERRIDES=( training_cost="${TRAINING_COST_MODEL}" )
+if [[ "${TRAINING_COST_MODEL}" == "fixed" ]]; then
+    TRAINING_OVERRIDES+=( training_cost.latency_s="${TRAINING_LATENCY_S}" )
+fi
 if [[ -z "${TRAINING_ARTIFACT}" ]]; then
-    return 0  # nothing more to do, caller keeps the fixed-latency default
+    return 0  # nothing more to do, caller keeps the selected model's defaults
 fi
 
 if [[ ! -f "${TRAINING_ARTIFACT}" ]]; then

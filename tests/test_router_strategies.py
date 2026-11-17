@@ -81,6 +81,7 @@ class TestRegistry:
             "tier_threshold",
             "slack_lane",
             "length_lane",
+            "thunder_agent_original",
         }
 
     def test_an_unknown_name_lists_the_known_ones(self):
@@ -384,3 +385,80 @@ class TestAdmissionGate:
             gate.reject_reason(busy, is_preempt_loopback=True)
             == "waiting_queue"
         )
+
+
+class TestThunderAgentOriginalStrategy:
+    """The strategy never chooses: it only honours pins the session scheduler
+    wrote, and leaves everything else queued."""
+
+    def test_the_runs_first_placement_needs_no_pin(self):
+        """A run starts with an empty fleet and nothing for the scheduler to
+        honour, so the first request is admitted directly, as in the original."""
+        strategy = build_strategy("thunder_agent_original")
+        assert strategy.pick_queued([_req(rid=1)], [_view(0)]) is not None
+        assert strategy.narrow_candidates(_req(rid=1), [_view(0), _view(1)], None) == [0, 1]
+
+    def test_an_unpinned_request_is_left_queued_after_the_first_placement(self):
+        strategy = build_strategy("thunder_agent_original")
+        strategy.select(_req(rid=9), [_view(0)])
+        assert strategy.narrow_candidates(_req(rid=1), [_view(0), _view(1)], None) == []
+
+    def test_a_pinned_request_is_confined_to_its_target(self):
+        strategy = build_strategy("thunder_agent_original")
+        strategy.set_pin(1, 1)
+        assert strategy.narrow_candidates(_req(rid=1), [_view(0), _view(1)], None) == [1]
+
+    def test_the_pin_lasts_exactly_one_attempt(self):
+        strategy = build_strategy("thunder_agent_original")
+        strategy.select(_req(rid=9), [_view(0)])
+        strategy.set_pin(1, 1)
+        assert strategy.narrow_candidates(_req(rid=1), [_view(1)], None) == [0]
+        assert strategy.narrow_candidates(_req(rid=1), [_view(1)], None) == []
+
+    def test_a_pin_whose_target_is_gone_is_dropped(self):
+        """A slot can stop being a candidate (dynamic parallel) or a placement
+        can fail. Either way the pin must not survive to a later attempt."""
+        strategy = build_strategy("thunder_agent_original")
+        strategy.select(_req(rid=9), [_view(0)])
+        strategy.set_pin(1, 7)
+        assert strategy.narrow_candidates(_req(rid=1), [_view(0)], None) == []
+        assert strategy.narrow_candidates(_req(rid=1), [_view(7)], None) == []
+
+    def test_select_takes_the_only_candidate(self):
+        strategy = build_strategy("thunder_agent_original")
+        assert strategy.select(_req(rid=1), [_view(1)]) == 0
+        assert strategy.select(_req(rid=1), []) is None
+
+    def test_pick_queued_skips_an_unpinned_head(self):
+        """Dispatch only inspects the heap head of a version layer. Without
+        this hook an unpinned head would block every pinned request behind it
+        for the rest of the run."""
+        strategy = build_strategy("thunder_agent_original")
+        strategy.select(_req(rid=9), [_view(0)])
+        head, pinned = _req(rid=1), _req(rid=2)
+        strategy.set_pin(2, 1)
+        assert strategy.pick_queued([head, pinned], [_view(0), _view(1)]) is pinned
+
+    def test_pick_queued_returns_none_when_no_pin_is_live(self):
+        strategy = build_strategy("thunder_agent_original")
+        strategy.select(_req(rid=9), [_view(0)])
+        strategy.set_pin(1, 9)
+        assert strategy.pick_queued([_req(rid=1)], [_view(0)]) is None
+
+    def test_validate_gate_rejects_every_cap(self):
+        strategy = build_strategy("thunder_agent_original")
+        strategy.validate_gate(AdmissionGate())
+        for gate in (
+            AdmissionGate(max_concurrent_seqs_per_instance=4),
+            AdmissionGate(reject_on_waiting=True),
+            AdmissionGate(reject_preempted_on_waiting=True),
+        ):
+            with pytest.raises(ValueError, match="requires every AdmissionGate cap disabled"):
+                strategy.validate_gate(gate)
+
+    def test_a_blocked_version_does_not_stop_the_pass(self):
+        """Versions are bookkeeping, not priority: a head that cannot be placed
+        must not hold back a pinned request in another layer."""
+        strategy = build_strategy("thunder_agent_original")
+        assert strategy.allow_version_bypass(None, None) is True
+        assert strategy.allow_version_bypass(_req(rid=1), None) is True

@@ -169,6 +169,16 @@ L1 is admission, L2 is the runtime cancel at publish, L3 is sampling.
 
 Defaults are those of the dataclasses in `srl/config/policies/`. `B` is `job.batch_size`.
 
+:::{figure} /_static/img/deck/policy-layers.png
+:alt: One row per preset and one column per layer. L1 admission is an inventory slot, a progress quota, a step-clocked credit or a similar cap. L2 cancellation is none for most presets, a version span cap, or a cancel below a floor. L3 filtering is FIFO, an earliest ready buffer, a span drop or wait, a version window, or a sampler.
+:width: 100%
+:align: center
+
+Every preset fills the same three layers: admission at L1, cancellation at publish at L2, and
+sampling at L3. This is a summary of the shapes. The table below gives the exact bound and
+defaults.
+:::
+
 | Preset | Version bound (`horizon`) | Initial ingress groups | Default pause | Honours `rollout.max_inflight` |
 |---|---|---|---|---|
 | `psrl` | `staleness` (2) | `(staleness + 1) * B` | abort | no |
@@ -387,20 +397,22 @@ groups atomic, so the whole group is dropped.
 
 ### `prime_rl`
 
-`max_off_policy_steps: 8`, `max_inflight: 1024`, `min_inflight: 1`, `target_lag: 1`,
-`action: replace`.
+`max_off_policy_steps: 8`, `max_inflight: 1024`, `min_inflight: 1`,
+`initial_inflight: null`, `target_lag: 1`, `action: replace`.
 
 Admission has two independent gates, neither keyed on the staleness window itself: a
 dispatch-lag check, `_ship_index - train_version <= target_lag` (`_ship_index` counts
 batches actually cut and shipped to training, advanced in `take_batch` at the same point
 real prime-rl increments `progress.step` in `finalize_train_batch`; a group completing, or
 being dropped as stale, does not advance it), and a ramping inflight cap. The cap does not
-snap to `max_inflight`
-immediately: it starts at `min_inflight` and grows multiplicatively on every group
-completion, by at most `TURNOVER_GROWTH_MAX = 1.2` per full pool turnover, until it reaches
-the `max_inflight` ceiling -- matching real prime-rl's `ConcurrencyController`, whose
-adaptive cap starts at a pessimistic KV-derived bound rather than jumping straight to the
-configured ceiling. Setting `min_inflight = max_inflight` recovers the old flat-cap
+snap to `max_inflight` immediately. `max_inflight`, `min_inflight` and `initial_inflight`
+are episode counts, matching real prime-rl's `ConcurrencyConfig`. The cap starts at
+`initial_inflight` when configured, otherwise at the first admission it bootstraps from
+`SimState.kv_capacity_tokens / SimState.max_model_len`. The policy floors that episode
+bound to whole groups, since the simulator admits groups atomically. It then grows
+multiplicatively on every group completion, by at most `TURNOVER_GROWTH_MAX = 1.2` per full
+pool turnover, until it reaches the `max_inflight` ceiling -- matching real prime-rl's
+`ConcurrencyController`. Setting `min_inflight = max_inflight` recovers the old flat-cap
 behaviour. The cap (and the ramp) bound concurrent generation, not buffer residency: a slot
 frees the instant a group finishes generating, whatever its eventual staleness verdict, via
 `on_group_complete` (always `KEEP`).

@@ -26,6 +26,14 @@ job:
   # null = no cap.
   max_output_length: null
 
+  # Longest context the engine holds for one request, in tokens. 0 derives it
+  # as max_prompt_length + max_output_length, which is right only when those
+  # caps add up to the engine's own limit. Set it when they do not: a run can
+  # cap the initial prompt at 4096 and a generation at 16384 while the engine
+  # accepts 32768 tokens once tool output has accumulated. This is the budget
+  # an agentic trajectory spends turn by turn.
+  max_model_len: 0
+
   # Whether the dataset's regular per-publish ingress top-up stops once
   # n_versions * batch_size groups have ever been granted. Off by default:
   # no real system surveyed for this project manages a lifetime admission
@@ -97,6 +105,8 @@ rollout:
   #   passthrough    hang nothing (the behaviour before this knob existed)
   #   thunder_agent  hold a session when its instance's KV reservation overflows,
   #                  continue it when room reappears. See component/agent/session/.
+  #   thunder_agent_original  the paper's own algorithm, first placement included;
+  #                  pair it with router.strategy: thunder_agent_original.
   session_scheduler: passthrough
 
   # Per-scheduler keyword arguments, e.g. buffer_per_session for thunder_agent.

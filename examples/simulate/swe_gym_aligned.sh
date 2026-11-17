@@ -65,23 +65,23 @@
 # implied), so the same training throughput now needs less simulated engine
 # occupancy to sustain it, widening the occupancy gap rather than closing it.
 #
-# That widening pointed at the real remaining cause, which is now quantified
-# for the first time: SMG's discarded fork branches are REAL engine compute
-# (both branches are actually generated on real vLLM engines before one is
-# discarded), and this simulator only ever replays the kept, logical
-# trajectory. Measured directly from route_trace.log with fork-aware matching:
-# of all real generation tokens in the 5-step window, 11,033,308 are kept
-# (trained on) and 4,715,803 (29.9%) are discarded fork output -- a ratio that
-# holds at 29.3% across the entire run, not just this window, so it is a
-# stable property of the deployment, not a windowing artifact. This simulator
-# currently has no concept of "real engine work that occupies a slot but is
-# never consumed," which is the single largest unmodeled contributor to the
-# occupancy gap above. Implementing it is scoped as a deliberate follow-up
-# (a genuine new workload-model feature, not a quick patch) rather than
-# attempted in the same session that found it. See
-# `psrl-route-trace-extraction-had-two-bugs-plus-an-unmodeled-fork-discard` in
-# the project memory for the full investigation, the exact fix, and the data
-# this follow-up needs.
+# CORRECTION (2026-11-10): the 29.9% "discarded fork output" reported here for
+# a day was NOT a fork. It was an extraction bug. SWE-gym tool calls in this run
+# often return in under a second, so the next turn's `route` lands in the same
+# second as the previous turn's `pop`; `build_trajectory` sorts ties
+# route-before-pop, so that next route looked like a racing branch and both it
+# and its pop were skipped. The skipped generation then showed up as a larger
+# `tool_tokens` jump and its wall-clock as a longer `tool_latency`. Evidence
+# from route_trace.log: zero rids ever have two routes sharing one
+# `prompt_tokens` (a fork's signature), and 97.2% of the "discarded branches"
+# are immediately followed by a prompt equal to their own total plus a median of
+# 186 tool tokens. Pairing each route with the pop of identical `prompt_tokens`
+# recovers 34.0 turns per trajectory; the shipped trace has 23.2, so a third of
+# this run's real engine work is missing from the simulated workload. Repairing
+# the pairing is the honest fix for the occupancy gap below and is deliberately
+# deferred; modelling ghost requests would have replayed that work at the wrong
+# times on top of a double count. The 7B run is unaffected (its tool latencies
+# are longer, and its trace's 27.2 turns per trajectory match its own log).
 #
 # KERNEL-COMPOSED ROLLOUT (2026-11-08). `ROLLOUT_MODEL=composed` replaces the
 # end-to-end psrl fit with a sum of measured kernel tables, so no rollout refit

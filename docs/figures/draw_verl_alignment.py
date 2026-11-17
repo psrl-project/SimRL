@@ -1,9 +1,10 @@
 """
 Render a real verl run against its SimRL simulation to SVG and PNG.
 
-Reads `outputs/simulate/verl_aligned`, which `examples/simulate/verl_aligned.sh`
-writes, and `outputs/simulate/verl_aligned_drop_real`, the real verl
-`separate_async` run converted by `srl-verl-plot`. The `instance` streams are the
+Reads `outputs/simulate/verl_aligned_drop_t2_v8b_realtrain`, a simulation whose
+per-step training time is pinned to what the real run measured, and
+`outputs/simulate/verl_aligned_drop_t2_v8b_real`, the real verl `separate_async`
+run converted by `srl-verl-plot`. The `instance` streams are the
 only telemetry both runs carry, so each curve sums the two rollout instances and
 each band is one block of that run's `train` stream. The span and the busy-time
 means come from `Series.from_store`, the summary `srl-compare` prints, and are
@@ -40,17 +41,17 @@ from srl.cli.compare import Series
 from srl.telemetry.store import JsonlStore
 
 NAME = "simrl-verl-alignment"
-SIM_RUN = REPO / "outputs" / "simulate" / "verl_aligned"
-REAL_RUN = REPO / "outputs" / "simulate" / "verl_aligned_drop_real"
+SIM_RUN = REPO / "outputs" / "simulate" / "verl_aligned_drop_t2_v8b_realtrain"
+REAL_RUN = REPO / "outputs" / "simulate" / "verl_aligned_drop_t2_v8b_real"
 PRODUCED_BY = {
     SIM_RUN: "bash examples/simulate/verl_aligned.sh",
-    REAL_RUN: "srl-verl-plot <verl telemetry dir> --output-dir outputs/simulate/verl_aligned_drop_real",
+    REAL_RUN: "srl-verl-plot <verl telemetry dir> --output-dir outputs/simulate/verl_aligned_drop_t2_v8b_real",
 }
 VERL_INSTANCES = (0, 1)
 
 # Layout in authored pixels. The figure is 100 dpi, so 100 pixels make one inch.
 W, H = 1280, 1208
-AXES_X, AXES_W, AXES_H = 130, 1110, 290
+AXES_X, AXES_W, AXES_H = 130, 1020, 290
 PANEL_Y = (200, 615)
 FOOTER_Y = 1010
 # Kalam's line box is 1.59 em, so 18 pt footer lines need a 40 px pitch to keep their boxes apart.
@@ -118,11 +119,37 @@ def fleet_series(store, grid):
     per-instance step functions read at shared instants.
     """
     running, waiting = np.zeros(len(grid)), np.zeros(len(grid))
+    ended = np.zeros(len(grid), dtype=bool)
     for instance_id in VERL_INSTANCES:
         ts, run, wait = instance_series(store, instance_id)
         running += at_times(grid, ts, run)
         waiting += at_times(grid, ts, wait)
+        ended |= grid > ts[-1]
+    # Past a run's last row the step function stops rather than holding. Held
+    # flat it would draw a tail out to the shared axis end, which reads as
+    # requests the run never had.
+    running[ended] = np.nan
+    waiting[ended] = np.nan
     return running, waiting
+
+
+def fleet_kv(store, grid):
+    """Return the KV occupancy the rollout side is under, as the max over both instances.
+
+    The two replicas do not saturate at the same instants, and preemption happens
+    on the one that is fullest. A mean would report "neither is full" for a state
+    where one is pegged and the other still has room.
+    """
+    out = np.zeros(len(grid))
+    ended = np.zeros(len(grid), dtype=bool)
+    for instance_id in VERL_INSTANCES:
+        rows = list(store.iter(f"instance/{instance_id}"))
+        ts = np.array([r["t"] for r in rows], dtype=float)
+        kv = np.array([r.get("kv_cache_usage") or 0.0 for r in rows])
+        out = np.maximum(out, at_times(grid, ts, kv))
+        ended |= grid > ts[-1]
+    out[ended] = np.nan
+    return out
 
 
 def train_windows(store):
@@ -182,7 +209,8 @@ def draw(stores, sim, real, footer):
     x_max = max(real.span_s, sim.span_s, *(end for rows in windows.values() for _, _, end in rows))
     grid = np.linspace(0, x_max, FLEET_SAMPLES)
     fleet = {run: fleet_series(store, grid) for run, store in stores.items()}
-    y_max = max((running + waiting).max() for running, waiting in fleet.values())
+    kv = {run: fleet_kv(store, grid) for run, store in stores.items()}
+    y_max = max(np.nanmax(running + waiting) for running, waiting in fleet.values())
 
     fig = Figure(figsize=(W / 100, H / 100), dpi=100, facecolor=BG)
     fig.text(
@@ -196,9 +224,19 @@ def draw(stores, sim, real, footer):
         draw_bands(ax, windows[run])
         running, waiting = fleet[run]
         total = running + waiting
-        ax.fill_between(grid, 0, total, step="post", color=color, alpha=0.16, linewidth=0, zorder=2)
-        ax.step(grid, total, where="post", color=color, linewidth=1.7, zorder=4)
-        ax.step(grid, running, where="post", color=color, linewidth=1.1, linestyle=(0, (4, 2)), alpha=0.95, zorder=3)
+        # KV occupancy is the shaded field: it is a level, not a count, so it
+        # reads as background under the request curve rather than as a second
+        # series competing with it.
+        kvax = ax.twinx()
+        kvax.fill_between(grid, 0, kv[run], step="post", color=MUTED, alpha=0.20,
+                          linewidth=0, zorder=1)
+        kvax.set_ylim(0, 1.0)
+        kvax.set_yticks([0, 0.5, 1.0])
+        kvax.tick_params(length=0, pad=7, labelsize=18)
+        kvax.set_ylabel("KV occupancy", fontsize=19, color=MUTED, labelpad=8)
+        for spine in kvax.spines.values():
+            spine.set_visible(False)
+        ax.step(grid, total, where="post", color=color, linewidth=2.6, zorder=4)
         ax.set_xlim(0, x_max)
         ax.set_ylim(0, y_max * 1.07)
         ax.set_ylabel("rollout-side requests", fontsize=21)
@@ -207,19 +245,19 @@ def draw(stores, sim, real, footer):
 
     # One legend in neutral ink serves both panels, because each title already names its color.
     legend = [
-        (Line2D([], [], color=MUTED, linewidth=1.8), "rollout-side requests"),
-        (Line2D([], [], color=MUTED, linewidth=1.2, linestyle=(0, (4, 2))), "of which generating"),
+        (Line2D([], [], color=MUTED, linewidth=2.6), "rollout-side requests"),
+        (Patch(facecolor=MUTED, alpha=0.20, linewidth=0), "KV occupancy (max of both)"),
         (Patch(facecolor=BAND_FILL, edgecolor=BAND_EDGE, linewidth=0.8, hatch="////"), "log-prob recompute"),
         (Patch(facecolor=BAND_FILL, edgecolor=BAND_EDGE, linewidth=0.8), "gradient step"),
     ]
     fig.legend(
         [handle for handle, _ in legend], [label for _, label in legend],
         loc="upper left", bbox_to_anchor=fig_xy(AXES_X - 10, 72), ncol=len(legend),
-        frameon=False, fontsize=17, columnspacing=1.5, handlelength=2.0,
+        frameon=False, fontsize=16, columnspacing=1.1, handlelength=1.8,
     )
 
     fig.add_artist(Line2D([60 / W, 1 - 60 / W], [1 - FOOTER_Y / H] * 2, color=LINE, linewidth=1.5))
-    notes = [*footer, "Each curve sums both rollout instances. Each band is one training step of that run."]
+    notes = [*footer, "Curve sums both instances; shaded field is the fuller one's KV occupancy; bands are training steps."]
     for i, line in enumerate(notes):
         fig.text(*fig_xy(60, FOOTER_Y + 14 + i * FOOTER_PITCH), line, fontsize=FOOTER_SIZE, color=MUTED, va="top")
     return fig

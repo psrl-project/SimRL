@@ -6,6 +6,15 @@ response turns out to be, and which responses belong to the same prompt. The cod
 ordered, cycling sequence of **groups**, each a prompt length plus the lengths of its
 responses.
 
+:::{figure} /_static/img/deck/workload.png
+:alt: Two sources of response lengths, an assumed distribution and a real rollout trace, feed one prompt. That prompt is sampled n times, and each response runs until it finishes or reaches the length cap.
+:width: 100%
+:align: center
+
+Response lengths come from an assumed distribution or from a recorded rollout. Every prompt is
+sampled `n` times as one group, and a response ends at its own length or at the cap.
+:::
+
 ## Three ways to build a GroupedWorkload, and the choice between them
 
 **Parametric distributions** (`source: distributions`) sample prompt and response lengths from

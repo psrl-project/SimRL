@@ -16,7 +16,7 @@ Models interpolate and never measure.
 
 Simulate: `srl/simulator/` drives one unified event queue (`Simulator._run_engine`) over admit ->
 dispatch -> generate -> complete -> select batch -> recompute + train + sync -> publish, under one
-of twelve typed policy presets, asking the cost models for every step. Three kinds of component
+of thirteen typed policy presets, asking the cost models for every step. Three kinds of component
 share that queue: a `RolloutInstance` per fleet member, the single `TrainingSystem`, and the
 single `AgentProxy` (multi-turn tool-call park/resume). `srl/component/` holds all three plus the
 per-stage cost model wiring, `srl/policy/` the staleness presets, `srl/workload/` the request
@@ -82,7 +82,9 @@ srl/
 │   │       ├── base.py              # SessionScheduler, SESSION_SCHEDULER_REGISTRY, register_session_scheduler,
 │   │       │                        #   build_session_scheduler. Importing the package registers both
 │   │       ├── passthrough.py       # passthrough (default, hangs nothing)
-│   │       └── thunder_agent.py     # thunder_agent, ported from PSRL's own ThunderAgentScheduler
+│   │       ├── thunder_agent.py     # thunder_agent, PSRL's corrected variant of the paper's policy
+│   │       └── thunder_agent_original.py  # thunder_agent_original: the paper's own algorithm,
+│   │                                      #   first placement included; needs the paired strategy
 │   ├── recompute/cost.py    # Fixed, Analytical, TrainingForward recompute models
 │   ├── rollout/
 │   │   ├── backend.py        # RolloutBackend protocol, build_rollout_fleet (one place a fleet is built)
@@ -120,7 +122,7 @@ srl/
 │   │       ├── strategy.py      # RoutingStrategy, RoutingContext, STRATEGY_REGISTRY,
 │   │       │                    #   register_strategy, build_strategy, optional-hook dispatch
 │   │       ├── router.py        # Router (queue + AdmissionGate + dispatch)
-│   │       └── strategies/      # Importing the package registers every strategy (12 total)
+│   │       └── strategies/      # Importing the package registers every strategy (13 total)
 │   │           ├── request_num_balance.py  # default
 │   │           ├── round_robin.py, random_choice.py
 │   │           ├── kv_cache_aware.py, prefix_aware.py, throughput_balance.py
@@ -137,10 +139,10 @@ srl/
 ├── config/
 │   ├── __init__.py          # register_configs() for the Hydra ConfigStore
 │   ├── schema.py            # SimulateConfig and its blocks
-│   ├── policies/            # One typed preset per system: 12 modules, PRESETS, preset_config
+│   ├── policies/            # One typed preset per system: 13 modules, PRESETS, preset_config
 │   └── defaults/
 │       ├── simulate.yaml
-│       ├── policy/          # 12 YAML files, one per preset
+│       ├── policy/          # 13 YAML files, one per preset
 │       ├── rollout_cost/    # roofline, psrl, distserve, composed
 │       ├── training_cost/   # fixed, analytical, linear, hydraulis, fsdp
 │       └── workload/        # uniform, normal, bimodal, lognormal, powerlaw, dapo_trace, agentic_trace
@@ -394,11 +396,12 @@ Renamed from `NativeInstance`. The C++ backend's equivalent is `CppRolloutInstan
 - Strategies are duck-typed beyond `select`: `narrow_candidates`, `allow_version_bypass`,
   `select_context`, `rank_queued`, `pick_queued`, `observe_enqueue`. `RoutingContext` carries the
   blocked versions, the fleet TP bounds and the clock.
-- 12 registered strategies (`grep -rn "@register_strategy" srl/component/rollout/router/strategies/`):
+- 13 registered strategies (`grep -rn "@register_strategy" srl/component/rollout/router/strategies/`):
   `request_num_balance` (default), `round_robin`, `random`, `kv_cache_aware`, `prefix_aware`,
   `cache_aware_v1` (new, ported from PSRL's smg policy of the same name), `throughput_balance`,
-  `length_aware`, `inventory_deadline`, and three lane/tier strategies: `slack_lane`, `length_lane`,
-  `tier_threshold`.
+  `length_aware`, `inventory_deadline`, three lane/tier strategies: `slack_lane`, `length_lane`,
+  `tier_threshold`, and `thunder_agent_original` (an executor: places only the sessions the
+  scheduler of the same name pinned, and refuses to run behind an admission cap).
 
 ### EvictionStrategy (`srl/component/rollout/engine/eviction/strategy.py`)
 4 registered strategies (`grep -rn "@register_eviction" srl/component/rollout/engine/eviction/`):
@@ -411,9 +414,11 @@ the proxy's own containers directly.
 - `decide(instances, sessions) -> (session_ids_to_hang, [(session_id, continue_instance_id), ...])`
 - `check_interval_in_ms`: how often `Simulator` ticks this scheduler. 0, `passthrough`'s value,
   means never.
-- 2 registered schedulers (`grep -rn "@register_session_scheduler" srl/component/agent/session/`):
-  `passthrough` (default, hangs nothing) and `thunder_agent` (ported from PSRL's own
-  `ThunderAgentScheduler`, itself a faithful port of the ThunderAgent paper's hang/continue policy).
+- 3 registered schedulers (`grep -rn "@register_session_scheduler" srl/component/agent/session/`):
+  `passthrough` (default, hangs nothing), `thunder_agent` (PSRL's corrected variant of the
+  paper's hang/continue policy), and `thunder_agent_original` (the paper's own algorithm:
+  first placement, two-tier global BFD resume; must be paired with the strategy of the same
+  name, which places only what the scheduler pinned).
 
 ### StalenessPolicy (`srl/policy/base.py`)
 - `admit_quota(st) -> int` and `peek_batch(st) / take_batch(st)` are abstract

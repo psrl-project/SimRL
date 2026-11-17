@@ -43,6 +43,16 @@ barely change this one instance, but it would coarsen the events the fleet is al
 change how instances interleave. Event granularity is part of the timing model, not only a speed
 trade.
 
+:::{figure} /_static/img/deck/jump-decision.png
+:alt: A conventional simulator runs one real iteration per step and ends each in ITERATION_DONE. SimRL checks whether the waiting list is empty. If not, it runs one real iteration. If so, it advances one decode segment by k steps, ending in REQUEST_COMPLETE or PREEMPT.
+:width: 100%
+:align: center
+
+Waiting work keeps the instance on single iterations, because prefill must share the token budget
+with decode. An empty waiting list lets it jump, and the jump ends at whichever comes first, a
+completion or one step before the pool overflows.
+:::
+
 ## Three events
 
 An iteration or a jump ends in one `EngineEvent` (`srl/component/rollout/engine/event.py`),
@@ -68,6 +78,16 @@ methods of `RolloutCostModel` (`srl/cost/rollout/base.py`). Each takes the numbe
 requests `n_d` and their total context `ctxsum` at the start of the jump. Every request gains a
 token per step, so step `i` sees a context `n_d * i` tokens deeper than the start.
 
+:::{figure} /_static/img/deck/naive-vs-jump.png
+:alt: On the left, a conventional simulator makes one cost call per decode step. On the right, SimRL makes one cost call for a whole stretch of 1,024 steps.
+:width: 100%
+:align: center
+
+One cost call per step is exact but pays a full prediction for every token. A jump prices a
+whole stretch with one call per 1,024 steps, and the steps inside it are still priced, not
+skipped.
+:::
+
 | Method | Answers | Used for |
 |---|---|---|
 | `decode_segment_time(n_d, ctxsum, k)` | How long do `k` steps take? | The jump's `dt`, added to `t_local`. |
@@ -89,6 +109,16 @@ nodes around an interval is that interval's rate, and a jump that ends inside an
 the rate for the steps it covers, so the last interval is linear. The total is therefore
 strictly increasing in `k`, which lets `steps_within` invert it exactly.
 {doc}`/pipeline/cost-models/composed-rollout` covers the stride and where the error is largest.
+
+:::{figure} /_static/img/deck/closed-form.png
+:alt: The per-step cost rises with context, so the integral grows faster than k. The integrator samples the cost at 0, 1,024, 2,048 and 3,072 steps, sums a trapezoid per interval, and treats a last partial interval as linear. Because the total is strictly increasing, bisection recovers the step count that fits a budget.
+:width: 100%
+:align: center
+
+A jump costs the integral of the per-step cost, and that cost rises with context, so the total
+grows faster than `k`. Each interval's rate is the trapezoid average of its two nodes, the last
+partial interval is linear, and the strictly increasing total inverts exactly.
+:::
 
 A jump skips visiting the steps, not the steps themselves. The total of their modelled costs is
 a closed-form sum for a fitted model and a numerical integral for the composed one. Telemetry

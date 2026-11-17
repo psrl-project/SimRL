@@ -24,15 +24,17 @@ class PrimeRLPolicy(StalenessPolicy):
 
     The inflight cap itself ramps rather than snapping to `max_inflight`
     immediately, matching real prime-rl's `ConcurrencyController`: real
-    `max_inflight` (default 1024) is a ceiling on an adaptive cap that starts
-    at `initial_inflight` (a pessimistic KV-derived bound when unset, never
-    the ceiling itself) and grows multiplicatively, at most `TURNOVER_GROWTH_MAX`
-    per full pool turnover. A policy that instead grants the full ceiling at
-    t=0 admits a synchronized wave of same-version groups that has no analog
-    in the real system, which never reaches that scale before its own
-    staleness or dispatch-lag gate would have already throttled it. Set
-    `min_inflight = max_inflight` to recover the old flat-cap behavior, the
-    same escape hatch `ConcurrencyConfig` itself documents.
+    `max_inflight` is a ceiling on an adaptive cap that starts at the
+    KV-derived bound `total KV tokens / max_model_len` (or at
+    `initial_inflight` when the caller states one) and grows multiplicatively,
+    at most `TURNOVER_GROWTH_MAX` per full pool turnover. The cap counts
+    episodes, not groups, so `admit_quota` converts it to whole groups. A
+    policy that instead grants the full ceiling at t=0 admits a synchronized
+    wave of same-version groups that has no analog in the real system, which
+    never reaches that scale before its own staleness or dispatch-lag gate
+    would have already throttled it. Set `min_inflight = max_inflight` to
+    recover the old flat-cap behavior, the same escape hatch
+    `ConcurrencyConfig` itself documents.
 
     `_ship_index` is this policy's own analog of real prime-rl's
     `progress.step - 1`: the count of batches actually shipped to training,
@@ -77,6 +79,7 @@ class PrimeRLPolicy(StalenessPolicy):
         max_off_policy_steps: int = 8,
         max_inflight: int = 1024,
         min_inflight: int = 1,
+        initial_inflight: int | None = None,
         target_lag: int = 1,
         action: str = "replace",
     ):
@@ -84,10 +87,13 @@ class PrimeRLPolicy(StalenessPolicy):
         assert max_inflight > 0, "max_inflight must be > 0."
         assert min_inflight > 0, "min_inflight must be > 0."
         assert min_inflight <= max_inflight, "min_inflight must not exceed max_inflight."
+        if initial_inflight is not None:
+            assert initial_inflight > 0, "initial_inflight must be > 0."
         assert target_lag >= 0, "target_lag must be >= 0."
         self.max_off_policy_steps = max_off_policy_steps
         self.max_inflight = max_inflight
         self.min_inflight = min_inflight
+        self.initial_inflight = initial_inflight
         self.target_lag = target_lag
         try:
             cancel_action = CancelAction[action.upper()]
@@ -100,17 +106,47 @@ class PrimeRLPolicy(StalenessPolicy):
 
         self._ship_index = 0
         self._inflight_groups = 0
-        self._ramp_cap = float(min_inflight)
+        self._ramp_cap_episodes = (
+            self._clamp_cap(float(initial_inflight))
+            if initial_inflight is not None
+            else float(min_inflight)
+        )
+        self._bootstrapped = initial_inflight is not None
         self.gc_dropped = 0
 
+    def _clamp_cap(self, cap: float) -> float:
+        return min(max(cap, float(self.min_inflight)), float(self.max_inflight))
+
+    def _bootstrap_cap(self, st: SimState) -> None:
+        """Seed the adaptive cap the way prime-rl's controller does.
+
+        Real prime-rl starts from `initial_inflight` when configured, else
+        from ``total KV tokens / max_model_len`` on the first engine poll.
+        Both are episode counts. The simulator admits whole groups, so the
+        episode cap is floored to a group cap in `admit_quota`.
+        """
+        if self._bootstrapped:
+            return
+        if st.kv_capacity_tokens <= 0 or st.max_model_len <= 0:
+            return
+        cap = (
+            float(self.initial_inflight)
+            if self.initial_inflight is not None
+            else st.kv_capacity_tokens / st.max_model_len
+        )
+        self._ramp_cap_episodes = self._clamp_cap(cap)
+        self._bootstrapped = True
+
     def admit_quota(self, st: SimState) -> int:
-        cap = int(self._ramp_cap)
-        if self._inflight_groups >= cap:
+        self._bootstrap_cap(st)
+        group_size = max(1, st.group_size)
+        cap_groups = max(1, int(self._ramp_cap_episodes) // group_size)
+        if self._inflight_groups >= cap_groups:
             return 0
         if self._ship_index - st.train_version > self.target_lag:
             return 0
-        room = cap - self._inflight_groups
-        return max(0, room) * st.group_size
+        room = cap_groups - self._inflight_groups
+        return max(0, room) * group_size
 
     def on_admit(self, group: list[Request], st: SimState) -> None:
         self._inflight_groups += 1
@@ -121,14 +157,17 @@ class PrimeRLPolicy(StalenessPolicy):
         # verl_v1's admission bookkeeping. Staleness itself is checked later,
         # live, by `on_batch_attempt`.
         self._inflight_groups -= 1
-        if self._ramp_cap < self.max_inflight:
+        if self._ramp_cap_episodes < self.max_inflight:
             # Real `record_episode`: the dispatcher already released this
             # permit before the hook fires, so add it back -- the binding
             # check (there, `inflight >= 0.9 * cap`; here, the ramp simply
             # keeps climbing until it hits `max_inflight`) needs the
             # completing unit counted.
             fraction = 1 / (self._inflight_groups + 1)
-            self._ramp_cap = min(self.max_inflight, self._ramp_cap * TURNOVER_GROWTH_MAX**fraction)
+            self._ramp_cap_episodes = min(
+                self.max_inflight,
+                self._ramp_cap_episodes * TURNOVER_GROWTH_MAX**fraction,
+            )
         # A completion frees its generation slot but does not ship anything:
         # real prime-rl's `progress.step` advances only when `take_batch`
         # cuts a batch for the trainer, not when an episode lands.

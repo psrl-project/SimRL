@@ -10,10 +10,16 @@ import pytest
 
 import srl.cli.psrl_plot as psrl_plot
 from srl.telemetry.manifest import read_manifest
-from srl.telemetry.psrl_log import PsrlLogLayout, convert_psrl_logs, extract_agentic_workload_trace
+from srl.telemetry.psrl_log import (
+    PsrlLogLayout,
+    convert_psrl_logs,
+    extract_agentic_workload_trace,
+    extract_workload_trace,
+)
 from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
 from srl.workload.agentic import read_agentic_trace
+from srl.workload.trace import read_group_trace
 
 # The fixture writes UTC into the JSON sinks and this offset into the text logs,
 # exactly as PSRL does, so the converter has a real offset to recover.
@@ -320,6 +326,46 @@ def _pop(t: str, rid: int, pid: int, prompt_tokens: int, response_tokens: int, s
         f'prompt_tokens={prompt_tokens} response_tokens={response_tokens} status="{status}" '
         f'finish_reason="stop" iteration_count=1'
     )
+
+
+class TestWorkloadTraceExtraction:
+    def test_prompt_id_grouping_keeps_responses_of_one_prompt_together(self, tmp_path):
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=10, prompt_tokens=50),
+            _route("2026-01-01 00:00:01", rid=2, pid=20, prompt_tokens=60),
+            _pop("2026-01-01 00:00:02", rid=1, pid=10, prompt_tokens=50, response_tokens=100),
+            _pop("2026-01-01 00:00:03", rid=2, pid=20, prompt_tokens=60, response_tokens=200),
+            _pop("2026-01-01 00:00:04", rid=3, pid=10, prompt_tokens=50, response_tokens=101),
+            _pop("2026-01-01 00:00:05", rid=4, pid=20, prompt_tokens=60, response_tokens=201),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = tmp_path / "trace.jsonl"
+        extract_workload_trace(log_dir, out, group_size=2)
+        groups = read_group_trace(out)
+        assert [group.prompt_len for group in groups] == [50, 60]
+        assert [group.output_lens for group in groups] == [(100, 101), (200, 201)]
+
+    def test_a_partial_prompt_is_dropped_not_chunked_into_the_next_prompt(self, tmp_path):
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        lines = [
+            _route("2026-01-01 00:00:00", rid=1, pid=10, prompt_tokens=50),
+            _pop("2026-01-01 00:00:01", rid=1, pid=10, prompt_tokens=50, response_tokens=100),
+            _route("2026-01-01 00:00:02", rid=2, pid=20, prompt_tokens=60),
+            _pop("2026-01-01 00:00:03", rid=2, pid=20, prompt_tokens=60, response_tokens=200),
+            _pop("2026-01-01 00:00:04", rid=3, pid=20, prompt_tokens=60, response_tokens=201),
+        ]
+        (log_dir / "route_trace.log").write_text("\n".join(lines) + "\n")
+
+        out = tmp_path / "trace.jsonl"
+        extract_workload_trace(log_dir, out, group_size=2)
+        groups = read_group_trace(out)
+        assert [group.output_lens for group in groups] == [(200, 201)], (
+            "the one-response prompt 10 must not contribute a response to prompt 20's group"
+        )
 
 
 class TestAgenticWorkloadTraceExtraction:

@@ -54,34 +54,38 @@ trajectories over 10 versions.
 
 | knob | ready_first S / eff | weight_fifo S / eff | windowed S / eff | L3 marginal (wf / rf) | L2 marginal (w / wf) |
 |---|---|---|---|---|---|
-| 1 | 0 / 1403 | 0 / 1403 | 0 / 1403 | 1.000 | 1.000 |
-| 2 | 3 / 1945 | 1 / 1825 | 2 / 1844 | 0.938 | 1.011 |
-| 3 | 4 / 1808 | 2 / 1748 | 3 / 1722 | 0.967 | 0.985 |
-| 4 | 6 / 1812 | 3 / 1760 | 4 / 1719 | 0.971 | 0.977 |
-| 5 | 6 / 1833 | 4 / 1764 | 5 / 1731 | 0.962 | 0.982 |
+| 1 | 0 / 1403 | 0 / 1403 | 0 / 1322 | 1.000 | 0.942 |
+| 2 | 3 / 1945 | 1 / 1825 | 1 / 1547 | 0.938 | 0.847 |
+| 3 | 4 / 1808 | 2 / 1748 | 2 / 1453 | 0.967 | 0.831 |
+| 4 | 6 / 1812 | 3 / 1760 | 3 / 1459 | 0.971 | 0.829 |
+| 5 | 6 / 1833 | 4 / 1764 | 4 / 1462 | 0.962 | 0.829 |
+| 6 | 8 / 1823 | 5 / 1778 | 5 / 1651 | 0.978 | 0.928 |
 
 S is the achieved maximum staleness; eff is effective throughput in tokens/s.
-`windowed` wastes 5.6, 7.7, 6.7 and 5.9 percent at knobs 2 to 5; the other two
-waste 0.0 percent.
+`windowed` wastes 16.4, 24.0, 30.1, 27.6, 23.5 and 13.2 percent at knobs 1 to 6;
+the other two waste 0.0 percent. All three run with `max_buffered_rollouts` at
+`BATCH_SIZE * 6`; for `windowed` that buffer is also the depth it over-samples
+to, so its waste depends on the capacity as much as on the window.
 
 - L3 is cleanly attributable. `weight_fifo` differs from `ready_first` by the
   version filter alone as far as anything fires here. Adding it lowers achieved
-  staleness from 3, 4, 6, 6 to 1, 2, 3, 4 at knobs 2 to 5, two to three
-  versions, for 3 to 6 percent of effective throughput at equal knob.
-- L2 is not isolable by this ladder. `windowed` lands one version staler than
-  `weight_fifo` at every knob and pays 5.6 to 7.7 percent waste, the opposite
-  of what adding a publish-time cancel alone would predict. The two samplers
-  differ in selection discipline (`windowed` backfills across versions,
-  `weight_fifo` selects the single oldest in-window version and waits) and in
-  cancel scope (`windowed` cancels running and ready groups, `weight_fifo` only
-  ready ones), so their difference confounds two layers. The L2 marginal column
-  is that confounded ratio, not an L2 effect. Splitting it needs a hybrid arm
-  that varies one of the two with the other held fixed; the sweep has none.
+  staleness from 3, 4, 6, 6, 8 to 1, 2, 3, 4, 5 at knobs 2 to 6, two to three
+  versions, for 2 to 6 percent of effective throughput at equal knob.
+- L2 does not pay for itself here. At every knob the two reach the same achieved
+  staleness, and on that footing `windowed` wastes 24.0 to 30.1 percent and
+  lands 7 to 17 percent behind `weight_fifo` in effective throughput. That is
+  not an L2 measurement anyway: the two samplers differ in selection discipline
+  (`windowed` backfills across versions, `weight_fifo` selects the single oldest
+  in-window version and waits) and in cancel scope (`windowed` cancels running
+  and ready groups, `weight_fifo` only ready ones), and `windowed` additionally
+  fills its buffer with work it later evicts. The L2 marginal column is that
+  confounded ratio, not an L2 effect. Splitting it needs a hybrid arm that
+  varies one of the two with the other held fixed; the sweep has none.
 - `weight_fifo`'s eviction of ready groups below the floor is modelled but
   inert in this regime: zero `drop` rows at every knob, so its 0.0 percent
   waste is a property of this workload, not of the design. Exceedance counts
-  are unchanged; `weight_fifo` is still 0 of 5 and now sits below its own cap
-  at every knob.
+  are unchanged; `weight_fifo` is still 0 of 5 and now sits exactly at its own
+  cap at every knob.
 
 ## What loosening an L1-only quota does
 

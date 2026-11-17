@@ -287,7 +287,7 @@ cannot distinguish a tool wait from a scheduler hold.
 | `request_timeline.png` | generation duration against admission time for consumed responses, coloured by output length |
 | `throughput.png` | completions per 5 s window of simulated time |
 | `scg_curve.png` | SCG(S) as a step curve over `S = 0 .. max staleness` in tokens per second |
-| `agentic_timeline.png` | trajectories parked on a tool call (count over time) above running requests, with training intervals shaded. Parked time is invisible in occupancy: a parked trajectory holds no engine slot and no KV. Both sides write it from `park`/`resume` request events — a simulated run at `telemetry.level=full`, a converted real run under `--include-agentic-turns` |
+| `agentic_timeline.png` | trajectories parked on a tool call (count over time) above running requests, with training intervals shaded. Parked time is invisible in occupancy: a parked trajectory holds no engine slot and no KV. Both sides write it from `park`/`resume` request events: a simulated run at `telemetry.level=full`, a converted real run under `--include-agentic-turns` |
 
 A plot whose stream is empty is drawn as a titled placeholder rather than skipped.
 
@@ -316,7 +316,7 @@ srl-psrl-plot /path/to/megatron_psrl_log/<experiment> --output-dir outputs/visua
 It reads the PSRL directory read-only, writes `<output_dir>/logs/` and `<output_dir>/manifest.json`
 in the standard bundle layout, and `<output_dir>/plots/instance_load.png`. The remaining plots need
 per-request and per-engine-step streams a PSRL run does not record, so they come out as
-placeholders — with one exception: `--only agentic_timeline --include-agentic-turns` parses
+placeholders, with one exception: `--only agentic_timeline --include-agentic-turns` parses
 `route_trace.log` and writes a `park`/`resume` pair per tool-call wait, which is the same input a
 simulated run at `telemetry.level=full` writes, so both timelines are drawn by the same code. The
 wrappers

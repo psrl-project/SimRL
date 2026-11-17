@@ -321,14 +321,14 @@ class TestMegatronTrainingOpsGdnHeadDivision:
         from srl.cost.training.megatron.ops import MegatronTrainingOps
 
         ops = MegatronTrainingOps(self._hybrid_model(), tensor_parallel=2, context_parallel=1)
-        (query, _mult), = ops.gdn_queries([256])
+        (query, _mult), = ops.forward_gdn_scan_queries([256])
         assert (query.num_key_heads, query.num_value_heads) == (8, 16)
 
     def test_cp_two_further_divides_the_tp_local_head_count(self):
         from srl.cost.training.megatron.ops import MegatronTrainingOps
 
         ops = MegatronTrainingOps(self._hybrid_model(), tensor_parallel=2, context_parallel=2)
-        (query, _mult), = ops.gdn_queries([256])
+        (query, _mult), = ops.forward_gdn_scan_queries([256])
         # 16 key heads / tp=2 / cp=2 = 4, against 8 at cp=1.
         assert (query.num_key_heads, query.num_value_heads) == (4, 8)
 
@@ -338,8 +338,8 @@ class TestMegatronTrainingOpsGdnHeadDivision:
 
         ops_cp1 = MegatronTrainingOps(self._hybrid_model(), tensor_parallel=1, context_parallel=1)
         ops_cp2 = MegatronTrainingOps(self._hybrid_model(), tensor_parallel=1, context_parallel=2)
-        (q1, _), = ops_cp1.gdn_queries([256])
-        (q2, _), = ops_cp2.gdn_queries([256])
+        (q1, _), = ops_cp1.forward_gdn_scan_queries([256])
+        (q2, _), = ops_cp2.forward_gdn_scan_queries([256])
         assert q1.total_tokens == q2.total_tokens == 256
 
     def test_non_divisible_cp_is_refused(self):

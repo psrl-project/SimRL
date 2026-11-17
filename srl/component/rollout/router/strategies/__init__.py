@@ -16,6 +16,7 @@ from . import (  # noqa: F401
     round_robin,
     slack_lane,
     throughput_balance,
+    thunder_agent_original,
     tier_threshold,
 )
 

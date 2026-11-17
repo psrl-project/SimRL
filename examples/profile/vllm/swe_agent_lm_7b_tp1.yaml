@@ -1,11 +1,19 @@
 # SWE-agent-LM-7B rollout profile, at the deployment the matched run used.
 #
-# Transcribed from psrl's
-# examples/mini_swe/sticky_thunder_agent_kv_aware_GRPO-SWE-agent-LM-7B-swe_gym-megatron-staleness_1.log:
+# Transcribed from the run's own hydra config
+# (psrl/examples/mini_swe/outputs/2026-08-03/22-15-28/.hydra/config.yaml):
 # rollout.tensor_model_parallel_size=1, gpu_memory_utilization=0.6,
-# rollout.prompt_length=4096, rollout.response_length=16384 (so max_model_len
-# 20480), max_num_batched_tokens=20480, max_num_seqs=1024,
+# rollout.prompt_length=4096, rollout.response_length=16384,
+# max_num_batched_tokens=20480 with chunked prefill on, max_num_seqs=1024,
 # psrl.deployment.n_rollout_instances=8 with one GPU each.
+#
+# The engine's context limit is 32768, NOT the 20480 sum of the two caps: the run
+# overrides max_position_embeddings to 32768, and its route_trace.log's own
+# prompt+response totals reach exactly 32768, with 18.4% of generations above
+# 20480 tokens of context (p90 24,076). Serving this sweep at max-model-len 20480
+# -- which an earlier revision of this file did -- left every one of those shapes
+# unpriced, so the fit extrapolated over a fifth of the real traffic. The two
+# numbers are separate knobs and the grid below covers the whole context range.
 #
 # The KV budget is the reason this deployment is interesting: 7B weights plus a
 # 0.6 memory fraction leaves far less cache per GPU than the 4B/Qwen3.5 run the
@@ -20,7 +28,7 @@ hardware:
   gpus_per_node: 1
   interconnect: PCIe
 
-output_dir: ../../../outputs/profile/swe_agent_lm_7b/vllm_tp1
+output_dir: ../../../outputs/profile/swe_agent_lm_7b/vllm_tp1_sync
 experiment_name: swe-agent-lm-7b
 num_runs: 1
 server_ready_timeout: 1200
@@ -30,9 +38,15 @@ run:
   max_concurrent_startups: 8
 
 serve:
+  # This deployment ran vLLM 0.22.1, whose `SchedulerConfig.async_scheduling`
+  # defaults to None and selects the *synchronous* AsyncScheduler only when it is
+  # explicitly True; psrl/verl never pass `--async-scheduling`. The repo default
+  # (on) matches the 4B deployment's vLLM 0.26, not this one, and mixes a ~30%
+  # faster engine into the fit.
+  async_scheduling: false
   args:
     dtype: bfloat16
-    max-model-len: 20480
+    max-model-len: 32768
     max-num-batched-tokens: 20480
     gpu-memory-utilization: 0.6
   parameters:
@@ -47,10 +61,10 @@ bench:
     seed: 42
 
 # The grid follows the deployment's own ranges: prompts up to the 4096 cap, and
-# decode contexts that stay inside one sequence's 20480-token budget. A decode
-# point is truncated at its first preemption, so concurrency falls as the
-# per-sequence context rises to keep `concurrency * (input + output)` inside the
-# cache.
+# decode contexts up to the engine's 32768-token limit, including the
+# 20481-32768 band that 18.4% of the run's generations live in. A decode point is
+# truncated at its first preemption, so concurrency falls as the per-sequence
+# context rises to keep `concurrency * (input + output)` inside the cache.
 phases:
   prefill:
     parameters:
@@ -74,6 +88,17 @@ phases:
       - {random-input-len: 4096, random-output-len: 1, max-concurrency: 8,   num-prompts: 8}
       - {random-input-len: 4096, random-output-len: 1, max-concurrency: 32,  num-prompts: 32}
       - {random-input-len: 4096, random-output-len: 1, max-concurrency: 64,  num-prompts: 64}
+      # The range the deployment actually reaches; a request above the 20480 chunk
+      # budget is prefilled in two iterations, exactly as the run did it.
+      - {random-input-len: 8192,  random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 8192,  random-output-len: 1, max-concurrency: 4,   num-prompts: 4}
+      - {random-input-len: 16384, random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      - {random-input-len: 16384, random-output-len: 1, max-concurrency: 4,   num-prompts: 4}
+      - {random-input-len: 24576, random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
+      # 32768 exactly equals max-model-len, and vLLM rejects a prompt that leaves no
+      # room for a generated token (measured: completed 0 / failed 1). 31744 is the
+      # longest prompt this deployment can actually serve.
+      - {random-input-len: 31744, random-output-len: 1, max-concurrency: 1,   num-prompts: 1}
   decode:
     parameters:
       - {random-input-len: 1024, random-output-len: 8192, max-concurrency: 1,  num-prompts: 1}
@@ -88,3 +113,16 @@ phases:
       # the cache, the same convention the 8B sweep uses.
       - {random-input-len: 1024, random-output-len: 4096, max-concurrency: 128, num-prompts: 128}
       - {random-input-len: 1024, random-output-len: 2048, max-concurrency: 256, num-prompts: 256}
+      # Long-context decode, the regime 18.4% of the deployment's generations live
+      # in. Concurrency falls as the per-sequence context rises so the batch stays
+      # inside the 0.6 KV budget instead of being truncated at a preemption.
+      - {random-input-len: 8192,  random-output-len: 8192, max-concurrency: 1,  num-prompts: 1}
+      - {random-input-len: 8192,  random-output-len: 8192, max-concurrency: 8,  num-prompts: 8}
+      - {random-input-len: 8192,  random-output-len: 8192, max-concurrency: 16, num-prompts: 16}
+      - {random-input-len: 16384, random-output-len: 8192, max-concurrency: 1,  num-prompts: 1}
+      - {random-input-len: 16384, random-output-len: 8192, max-concurrency: 4,  num-prompts: 4}
+      - {random-input-len: 16384, random-output-len: 8192, max-concurrency: 8,  num-prompts: 8}
+      - {random-input-len: 24576, random-output-len: 8192, max-concurrency: 1,  num-prompts: 1}
+      - {random-input-len: 24576, random-output-len: 8192, max-concurrency: 4,  num-prompts: 4}
+      - {random-input-len: 30720, random-output-len: 2048, max-concurrency: 1,  num-prompts: 1}
+      - {random-input-len: 30720, random-output-len: 2048, max-concurrency: 4,  num-prompts: 4}

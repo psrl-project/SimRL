@@ -193,6 +193,124 @@ class TestWorkloadTraceExtraction:
         assert len(groups) == 4
         assert len(groups[0].output_lens) == 4
 
+    def test_prompt_tokens_grouping_keeps_length_buckets_together(self, tmp_path):
+        log_dir = tmp_path / "prompt_grouping"
+        log_dir.mkdir()
+        rows = []
+        for i in range(8):
+            rows.append(
+                {"request_id": f"b-{7 - i}", "prompt_tokens": 100, "response_tokens": 1000 + i,
+                 "ts": 100.0 + i}
+            )
+        for i in range(4):
+            rows.append(
+                {"request_id": f"a-{3 - i}", "prompt_tokens": 200, "response_tokens": 2000 + i,
+                 "ts": 200.0 + i}
+            )
+        with (log_dir / "request_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+
+        out = tmp_path / "trace.jsonl"
+        extract_workload_trace(log_dir, out, group_size=4, grouping="prompt_tokens")
+        groups = read_group_trace(out)
+        assert sorted(group.prompt_len for group in groups) == [100, 100, 200]
+        assert sorted(group.output_lens for group in groups) == [
+            (1000, 1001, 1002, 1003),
+            (1004, 1005, 1006, 1007),
+            (2000, 2001, 2002, 2003),
+        ]
+
+    def test_uid_grouping_uses_the_prompt_identity(self, tmp_path):
+        log_dir = tmp_path / "uid_grouping"
+        log_dir.mkdir()
+        rows = [
+            {"request_id": "r1", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 11, "ts": 1.0},
+            {"request_id": "r2", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 12, "ts": 2.0},
+            {"request_id": "r3", "prompt_uid": "p2", "prompt_tokens": 100, "response_tokens": 21, "ts": 3.0},
+            {"request_id": "r4", "prompt_uid": "p2", "prompt_tokens": 100, "response_tokens": 22, "ts": 4.0},
+        ]
+        with (log_dir / "request_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+
+        out = tmp_path / "trace.jsonl"
+        extract_workload_trace(log_dir, out, group_size=2, grouping="uid")
+        groups = read_group_trace(out)
+        assert [group.output_lens for group in groups] == [(11, 12), (21, 22)]
+
+    def test_uid_grouping_without_uid_raises(self, tmp_path):
+        log_dir = _build_log_dir(tmp_path)
+        with pytest.raises(ValueError, match="needs a prompt_uid"):
+            extract_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=4, grouping="uid")
+
+    def test_uid_admission_orders_groups_by_earliest_attempt_begin(self, tmp_path):
+        log_dir = tmp_path / "uid_admission"
+        log_dir.mkdir()
+        # p2 completes first (lower ts) but was admitted second (higher attempt begin ts):
+        # uid_admission must order by admission, uid must order by completion.
+        rows = [
+            {"request_id": "r1", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 11, "ts": 10.0},
+            {"request_id": "r2", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 12, "ts": 11.0},
+            {"request_id": "r3", "prompt_uid": "p2", "prompt_tokens": 100, "response_tokens": 21, "ts": 1.0},
+            {"request_id": "r4", "prompt_uid": "p2", "prompt_tokens": 100, "response_tokens": 22, "ts": 2.0},
+        ]
+        with (log_dir / "request_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        attempts = [
+            {"event": "begin", "request_id": "r1", "prompt_uid": "p1", "attempt": 0, "ts": 0.1},
+            {"event": "begin", "request_id": "r2", "prompt_uid": "p1", "attempt": 0, "ts": 0.2},
+            {"event": "begin", "request_id": "r3", "prompt_uid": "p2", "attempt": 0, "ts": 0.5},
+            {"event": "begin", "request_id": "r4", "prompt_uid": "p2", "attempt": 0, "ts": 0.6},
+        ]
+        with (log_dir / "attempt_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            for row in attempts:
+                f.write(json.dumps(row) + "\n")
+
+        out = tmp_path / "trace.jsonl"
+        extract_workload_trace(log_dir, out, group_size=2, grouping="uid_admission")
+        groups = read_group_trace(out)
+        assert [group.output_lens for group in groups] == [(11, 12), (21, 22)]
+
+        out_completion = tmp_path / "trace_completion.jsonl"
+        extract_workload_trace(log_dir, out_completion, group_size=2, grouping="uid")
+        groups_completion = read_group_trace(out_completion)
+        assert [group.output_lens for group in groups_completion] == [(21, 22), (11, 12)]
+
+    def test_uid_admission_without_attempt_trace_raises(self, tmp_path):
+        log_dir = tmp_path / "uid_admission_missing"
+        log_dir.mkdir()
+        rows = [
+            {"request_id": "r1", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 11, "ts": 1.0},
+            {"request_id": "r2", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 12, "ts": 2.0},
+        ]
+        with (log_dir / "request_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+
+        with pytest.raises(ValueError, match="No attempt trace files"):
+            extract_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=2, grouping="uid_admission")
+
+    def test_uid_admission_with_unmatched_uid_raises(self, tmp_path):
+        log_dir = tmp_path / "uid_admission_unmatched"
+        log_dir.mkdir()
+        rows = [
+            {"request_id": "r1", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 11, "ts": 1.0},
+            {"request_id": "r2", "prompt_uid": "p1", "prompt_tokens": 100, "response_tokens": 12, "ts": 2.0},
+        ]
+        with (log_dir / "request_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        # Attempt trace exists but never mentions p1's requests.
+        with (log_dir / "attempt_trace_pid1.jsonl").open("w", encoding="utf-8") as f:
+            f.write(json.dumps(
+                {"event": "begin", "request_id": "other", "prompt_uid": "p2", "attempt": 0, "ts": 0.1}
+            ) + "\n")
+
+        with pytest.raises(ValueError, match="no attempt-0 begin event"):
+            extract_workload_trace(log_dir, tmp_path / "trace.jsonl", group_size=2, grouping="uid_admission")
+
     def test_a_count_not_divisible_by_group_size_drops_the_trailing_stragglers(self, tmp_path):
         log_dir = _build_log_dir(tmp_path)
         out = tmp_path / "trace.jsonl"

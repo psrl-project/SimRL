@@ -14,6 +14,7 @@ read-only.
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,10 @@ class VerlLogLayout:
         request_trace_glob: Per-process completion trace, one JSON object per
             line. One file per writer process (`telemetry_sink.py` names each
             by its own pid), so every match is read and merged.
+        attempt_trace_glob: Per-process engine-attempt trace, one `begin`/`end`
+            pair per attempt in `FullyAsyncLLMServerClient.generate()`'s resume
+            loop. Optional: predates `write_attempt_trace`, so only
+            `grouping="uid_admission"` needs it.
         stats_glob: Per-replica engine occupancy, one JSON object per line.
             `{r}` in the filename is the replica rank.
         train_metrics_filename: One JSON object per training step, written by
@@ -39,6 +44,7 @@ class VerlLogLayout:
     """
 
     request_trace_glob: str = "request_trace_pid*.jsonl"
+    attempt_trace_glob: str = "attempt_trace_pid*.jsonl"
     stats_glob: str = "stats_r*.jsonl"
     train_metrics_filename: str = "train_metrics.jsonl"
 
@@ -132,14 +138,22 @@ def convert_verl_logs(
     n_instance_rows = 0
     for instance_id, rows in stats_rows.items():
         for row in rows:
-            store.write(
-                f"instance/{instance_id}",
-                t=row["ts"] - origin,
-                instance_id=instance_id,
-                num_running_reqs=row["num_running_reqs"],
-                num_waiting_reqs=row["num_waiting_reqs"],
-                kv_cache_usage=row["kv_cache_usage"],
-            )
+            fields = {
+                "t": row["ts"] - origin,
+                "instance_id": instance_id,
+                "num_running_reqs": row["num_running_reqs"],
+                "num_waiting_reqs": row["num_waiting_reqs"],
+                "kv_cache_usage": row["kv_cache_usage"],
+            }
+            # `num_preemptions` is cumulative since engine start on both sides
+            # (vLLM's own counter here, `RolloutInstance.n_preemptions` in the
+            # simulator), so it is comparable without any delta math. Optional:
+            # predates `telemetry_sink.py`'s `ENGINE_COUNTERS` addition, so an
+            # older real telemetry directory converts without it rather than
+            # failing.
+            if "num_preemptions" in row:
+                fields["num_preemptions"] = row["num_preemptions"]
+            store.write(f"instance/{instance_id}", **fields)
             n_instance_rows += 1
 
     request_paths = sorted(log_dir.glob(layout.request_trace_glob))
@@ -184,12 +198,47 @@ def convert_verl_logs(
     )
 
 
+def _read_admission_times(log_dir: Path, layout: VerlLogLayout) -> dict[str, float]:
+    """Earliest attempt-0 `begin` timestamp per prompt uid, from the attempt trace.
+
+    `write_attempt_trace`'s `begin` event fires right before the first engine
+    call for a request, which is as close to the prompt's true admission
+    order as anything the telemetry records: `FullyAsyncLLMServerClient.
+    generate()` hands a prompt straight to the engine with no prior
+    client-side queueing. A group's `group_size` responses each get their own
+    attempt-0 begin; the earliest of them is the group's admission time.
+
+    Raises:
+        ValueError: If no attempt trace files are found.
+    """
+    paths = sorted(log_dir.glob(layout.attempt_trace_glob))
+    if not paths:
+        raise ValueError(
+            f"No attempt trace files matching {layout.attempt_trace_glob!r} under {log_dir!s}; "
+            "grouping='uid_admission' needs write_attempt_trace's output, which this telemetry "
+            "predates."
+        )
+    earliest: dict[str, float] = {}
+    for path in paths:
+        for row in _read_jsonl(path):
+            if row.get("event") != "begin" or row.get("attempt") != 0:
+                continue
+            uid = row.get("prompt_uid")
+            if uid is None:
+                continue
+            ts = float(row["ts"])
+            if uid not in earliest or ts < earliest[uid]:
+                earliest[uid] = ts
+    return earliest
+
+
 def extract_workload_trace(
     log_dir: str | Path,
     output_path: str | Path,
     group_size: int,
     layout: VerlLogLayout | None = None,
     max_output_tokens: int = 0,
+    grouping: str = "request_id",
 ) -> Path:
     """Write the lengths the engine actually generated as a joint group trace.
 
@@ -200,16 +249,31 @@ def extract_workload_trace(
     has already finished by the time it writes), so there is no "only read
     the last pop" step to do.
 
-    Grouping is not recorded in the trace, so requests are chunked in
-    request_id order into groups of `group_size`, exactly as `psrl_log.py`
-    does. That reproduces the length *distribution* and the group *arity*,
-    not which prompt each response belonged to.
+    `grouping` selects how individual responses are packed into prompts, and
+    which order the resulting groups are emitted in:
+
+    - `request_id` (default): chunk in request_id order, exactly as
+      `psrl_log.py` does. This reproduces the length distribution and group
+      arity, not which prompt each response belonged to.
+    - `uid`: group by the prompt uid the telemetry records. Faithful to which
+      responses belong together, but orders the resulting groups by
+      completion time, not admission time.
+    - `uid_admission`: `uid` grouping, ordered by each group's earliest
+      attempt-0 `begin` event instead of its completion time. This is the
+      only mode whose group order approximates real admission order; it
+      needs `write_attempt_trace`'s output (`attempt_trace_pid*.jsonl`),
+      which older telemetry predates.
+    - `prompt_tokens`: reconstruct prompts by bucketing rows with the same
+      prompt length and chunking each bucket in completion order. It is an
+      approximation for old traces that predate the uid field, but it keeps
+      the within-group response-length correlation the other two modes
+      destroy. Groups are emitted in request_id order, a stable but random
+      proxy for the unknown admission order.
 
     Under `max_off_policy_strategy=drop`, a few requests still in flight
     when training stops never get a surviving sibling to complete alongside
     them, so the total is not always a whole number of groups. Those
-    trailing stragglers (sorted-order, not time-order, so no real group is
-    identifiable anyway) are dropped and logged rather than failing the
+    trailing stragglers are dropped and logged rather than failing the
     whole conversion.
 
     Args:
@@ -219,12 +283,16 @@ def extract_workload_trace(
         layout: Which files to read.
         max_output_tokens: Generation cap the run used, for truncation stats.
             Defaults to the longest observed response.
+        grouping: `request_id`, `uid`, `uid_admission`, or `prompt_tokens`.
 
     Returns:
         The path written.
 
     Raises:
-        ValueError: If no completed requests are found at all.
+        ValueError: If no completed requests are found at all, if `uid` or
+            `uid_admission` grouping is requested on a trace that has no
+            prompt uid, or if `uid_admission` is requested on a trace with no
+            attempt trace.
     """
     log_dir = Path(log_dir)
     layout = layout or VerlLogLayout()
@@ -235,40 +303,119 @@ def extract_workload_trace(
             f"so real generated lengths are unavailable."
         )
 
-    parsed: list[tuple[str, int, int]] = []
+    rows: list[dict] = []
     for path in request_paths:
         for row in _read_jsonl(path):
-            parsed.append((row["request_id"], row["prompt_tokens"], row["response_tokens"]))
+            uid = row.get("prompt_uid") or row.get("uid")
+            rows.append(
+                {
+                    "request_id": row["request_id"],
+                    "prompt": row["prompt_tokens"],
+                    "output": row["response_tokens"],
+                    "ts": float(row.get("ts", 0.0)),
+                    "uid": uid,
+                }
+            )
 
-    if not parsed:
+    if not rows:
         raise ValueError(f"No completed requests in {request_paths!r}, so no generated lengths could be read.")
 
-    parsed.sort(key=lambda row: row[0])
-    straggler_count = len(parsed) % group_size
-    if straggler_count:
-        srl_logger.warning(
-            "Found %d completed requests, not a whole number of groups of %d. Dropping %d trailing "
-            "stragglers (likely left in flight by max_off_policy_strategy=drop when training stopped).",
-            len(parsed),
-            group_size,
-            straggler_count,
+    chunks: list[tuple[float, int, list[dict]]] = []
+    dropped = 0
+    if grouping == "request_id":
+        rows.sort(key=lambda row: row["request_id"])
+        straggler_count = len(rows) % group_size
+        if straggler_count:
+            dropped = straggler_count
+            rows = rows[: len(rows) - straggler_count]
+        for index in range(len(rows) // group_size):
+            chunk = rows[index * group_size : (index + 1) * group_size]
+            chunks.append((max(row["ts"] for row in chunk), chunk[0]["prompt"], chunk))
+    elif grouping in ("uid", "uid_admission"):
+        admission_ts = _read_admission_times(log_dir, layout) if grouping == "uid_admission" else None
+        by_uid: dict[str, list[dict]] = defaultdict(list)
+        for row in rows:
+            if row["uid"] is None:
+                raise ValueError(
+                    f"grouping={grouping!r} needs a prompt_uid (or uid) field on every request "
+                    "trace row; this telemetry predates that field."
+                )
+            by_uid[str(row["uid"])].append(row)
+        for uid, bucket in by_uid.items():
+            if len(bucket) != group_size:
+                dropped += len(bucket)
+                srl_logger.warning(
+                    "Dropping a prompt %s with %d completed responses, not the expected %d.",
+                    uid,
+                    len(bucket),
+                    group_size,
+                )
+                continue
+            bucket.sort(key=lambda row: row["ts"])
+            if admission_ts is None:
+                order_key = max(row["ts"] for row in bucket)
+            elif uid in admission_ts:
+                order_key = admission_ts[uid]
+            else:
+                raise ValueError(
+                    f"grouping='uid_admission' found no attempt-0 begin event for prompt {uid}; "
+                    "the attempt trace and request trace disagree on which prompts ran."
+                )
+            chunks.append((order_key, bucket[0]["prompt"], bucket))
+        chunks.sort(key=lambda item: item[0])
+    elif grouping == "prompt_tokens":
+        buckets: dict[int, list[dict]] = defaultdict(list)
+        for row in rows:
+            buckets[row["prompt"]].append(row)
+        leftovers: list[dict] = []
+        for prompt, bucket in buckets.items():
+            bucket.sort(key=lambda row: row["ts"])
+            full = len(bucket) // group_size
+            for index in range(full):
+                chunk = bucket[index * group_size : (index + 1) * group_size]
+                chunks.append((max(row["ts"] for row in chunk), prompt, chunk))
+            leftovers.extend(bucket[full * group_size :])
+        if leftovers:
+            leftovers.sort(key=lambda row: row["ts"])
+            full = len(leftovers) // group_size
+            for index in range(full):
+                chunk = leftovers[index * group_size : (index + 1) * group_size]
+                chunks.append((max(row["ts"] for row in chunk), chunk[0]["prompt"], chunk))
+            dropped = len(leftovers) - full * group_size
+        # Group order is the unknown admission order. Completion order biases
+        # the first batch toward the earliest finishers; request_id is a random
+        # but stable proxy, independent of length and finish time.
+        chunks.sort(key=lambda item: min(row["request_id"] for row in item[2]))
+    else:
+        raise ValueError(
+            f"Unknown grouping {grouping!r}; expected 'request_id', 'uid', 'uid_admission', or "
+            "'prompt_tokens'."
         )
-        parsed = parsed[: len(parsed) - straggler_count]
+
+    if dropped:
+        srl_logger.warning(
+            "Dropped %d completed requests that did not form a whole group of %d (likely left "
+            "in flight by max_off_policy_strategy=drop when training stopped).",
+            dropped,
+            group_size,
+        )
+
     groups = [
         RequestGroup(
             group_id=index,
-            prompt_len=parsed[index * group_size][1],
-            output_lens=tuple(row[2] for row in parsed[index * group_size : (index + 1) * group_size]),
+            prompt_len=prompt,
+            output_lens=tuple(row["output"] for row in chunk),
         )
-        for index in range(len(parsed) // group_size)
+        for index, (_, prompt, chunk) in enumerate(chunks)
     ]
-    cap = max_output_tokens or max(row[2] for row in parsed)
+    cap = max_output_tokens or max(row["output"] for row in rows)
     srl_logger.info(
-        "Extracted %d trajectories into %d groups of %d from %s.",
-        len(parsed),
+        "Extracted %d trajectories into %d groups of %d from %s (grouping=%s).",
+        len(rows) - dropped,
         len(groups),
         group_size,
         str(log_dir),
+        grouping,
     )
     return write_group_trace(
         groups,
@@ -277,6 +424,7 @@ def extract_workload_trace(
             "source": str(log_dir),
             "max_output_tokens": cap,
             "group_size": group_size,
+            "grouping": grouping,
             "provenance": "verl-separate-async-request-trace",
         },
     )

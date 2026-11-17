@@ -71,6 +71,10 @@ class SimState:
     n_admitted: int = 0
     n_consumed: int = 0
     n_instances: int = 1
+    kv_capacity_tokens: int = 0
+    """Total KV tokens across rollout instances. Zero when the fleet has none."""
+    max_model_len: int = 0
+    """Longest context one episode may hold. Zero when the run does not state it."""
     sync_in_progress: bool = False
     groups: tuple[GroupView, ...] = ()
     """Every live group. Order is ledger insertion, not recency."""

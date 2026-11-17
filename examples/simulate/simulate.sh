@@ -115,25 +115,34 @@ source "${CONF_DIR}/recompute.sh"
 # ── invoke the simulator ───────────────────────────────────────────────────────
 cd "${ROOT_DIR}"
 export PYTHONPATH="${ROOT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
-python -m srl.cli.main \
-    workload="${WORKLOAD}" \
-    policy="${POLICY}" \
-    rollout_cost="${ROLLOUT_MODEL}" \
-    "${COST_OVERRIDES[@]}" \
-    rollout_cost.parallelism.tp="${ROLLOUT_TP}" \
-    rollout_cost.parallelism.pp=1 \
-    rollout_cost.parallelism.dp=1 \
-    rollout_cost.parallelism.cp=1 \
-    "${DIST_OVERRIDES[@]+"${DIST_OVERRIDES[@]}"}" \
-    "${TRAINING_OVERRIDES[@]}" \
-    job.n_versions="${N_VERSIONS}" \
-    job.batch_size="${BATCH_SIZE}" \
-    ${GROUP_SIZE:+job.group_size="${GROUP_SIZE}"} \
-    job.max_prompt_length="${MAX_PROMPT_LENGTH}" \
-    job.max_output_length="${MAX_OUTPUT_LENGTH}" \
-    rollout.n_instances="${N_INSTANCES}" \
-    rollout.token_budget="${TOKEN_BUDGET}" \
-    "${KV_OVERRIDES[@]+"${KV_OVERRIDES[@]}"}" \
-    "${RECOMPUTE_OVERRIDES[@]+"${RECOMPUTE_OVERRIDES[@]}"}" \
-    output_dir="${OUTPUT_DIR}" \
+OVERRIDES=(
+    workload="${WORKLOAD}"
+    policy="${POLICY}"
+    rollout_cost="${ROLLOUT_MODEL}"
+    "${COST_OVERRIDES[@]}"
+    rollout_cost.parallelism.tp="${ROLLOUT_TP}"
+    rollout_cost.parallelism.pp=1
+    rollout_cost.parallelism.dp=1
+    rollout_cost.parallelism.cp=1
+    "${DIST_OVERRIDES[@]+"${DIST_OVERRIDES[@]}"}"
+    "${TRAINING_OVERRIDES[@]}"
+    job.n_versions="${N_VERSIONS}"
+    job.batch_size="${BATCH_SIZE}"
+    ${GROUP_SIZE:+job.group_size="${GROUP_SIZE}"}
+    job.max_prompt_length="${MAX_PROMPT_LENGTH}"
+    job.max_output_length="${MAX_OUTPUT_LENGTH}"
+    rollout.n_instances="${N_INSTANCES}"
+    rollout.token_budget="${TOKEN_BUDGET}"
+    "${KV_OVERRIDES[@]+"${KV_OVERRIDES[@]}"}"
+    "${RECOMPUTE_OVERRIDES[@]+"${RECOMPUTE_OVERRIDES[@]}"}"
+    output_dir="${OUTPUT_DIR}"
     ${EXTRA_OVERRIDES:+${EXTRA_OVERRIDES}}
+)
+
+# PRINT_OVERRIDES=1 prints the resolved Hydra overrides, one per line, and stops. An in-process
+# driver composes the config from them and builds the Simulator itself.
+if [[ -n "${PRINT_OVERRIDES:-}" ]]; then
+    printf '%s\n' "${OVERRIDES[@]}"
+    exit 0
+fi
+python -m srl.cli.main "${OVERRIDES[@]}"

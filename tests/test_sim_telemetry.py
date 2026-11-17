@@ -150,6 +150,7 @@ class TestEnabledWritesRichRecords:
             "num_running_reqs",
             "num_waiting_reqs",
             "kv_cache_usage",
+            "num_preemptions",
         }
         assert row["instance_id"] == 0
         assert row["num_waiting_reqs"] == 1
@@ -185,6 +186,9 @@ class TestEnabledWritesRichRecords:
 
         telemetry.flush_rollout_step(inst)
         assert len(list(store.iter("rollout_step"))) == 1
+        first = next(iter(store.iter("rollout_step")))
+        assert first["n_running_after"] == 1
+        assert first["n_waiting_after"] == 0
 
         telemetry.flush_rollout_step(inst)  # nothing new -> still 1.
         assert len(list(store.iter("rollout_step"))) == 1

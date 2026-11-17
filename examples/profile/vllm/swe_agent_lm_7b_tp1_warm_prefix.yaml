@@ -1,0 +1,95 @@
+# Warm-prefix prefill/mixed profile for SWE-agent-LM-7B at TP1, covering the regime the
+# main swe_agent_lm_7b_tp1.yaml sweep never measures: a small chunk prefilled against an
+# already-cached prefix -- the shape this deployment's resumed agentic turn actually takes
+# (route_trace.log: context p50 13,438 tokens, and every turn after the first re-prefills
+# a context the engine already holds).
+#
+# The main sweep's smallest prefill is a *cold* 256-token prompt, so PSRLFitted's prefill
+# intercept is extrapolated below the profiled range for every real mixed step. The 4B
+# alignment closed the same gap with qwen35_4b_tp2_warm_prefix.yaml; this is its 7B twin.
+#
+# Mechanism and bench settings are the 4B sweep's (read that file's header for the
+# reasoning behind `prefix_repetition`, `ignore-eos` and the `num-warmups` floor). Two
+# numbers differ here because the deployment differs:
+#   * gpu_memory_utilization=0.6, not 0.8. That is the real run's setting and it leaves
+#     far less KV per GPU, so the concurrency tiers stop at 16 where the 4B used 32.
+#   * max-num-batched-tokens=20480, the run's own chunk budget. A prefix longer than that
+#     is prefilled in two iterations, exactly as the deployment does it.
+# Grid bound: prefix_len + suffix_len + output_len <= max_model_len (32768).
+model: ${oc.env:MODEL_PATH,/apdcephfs_zwfy10_303541817/share_303541817/lhy/models/SWE-agent-LM-7B}
+
+hardware:
+  gpu_name: H20
+  gpu_count: 1
+  gpu_memory_mib: 97871
+  node_count: 1
+  gpus_per_node: 1
+  interconnect: PCIe
+
+output_dir: ../../../outputs/profile/swe_agent_lm_7b/vllm_tp1_warm_prefix_sync
+experiment_name: swe-agent-lm-7b-warm-prefix
+num_runs: 1
+server_ready_timeout: 1800
+
+run:
+  max_parallel: 1
+  max_concurrent_startups: 1
+
+serve:
+  # This deployment ran vLLM 0.22.1, whose `SchedulerConfig.async_scheduling`
+  # defaults to None and selects the *synchronous* AsyncScheduler only when it is
+  # explicitly True; psrl/verl never pass `--async-scheduling`. The repo default
+  # (on) matches the 4B deployment's vLLM 0.26, not this one, and mixes a ~30%
+  # faster engine into the fit.
+  async_scheduling: false
+  args:
+    dtype: bfloat16
+    max-model-len: 32768
+    max-num-batched-tokens: 20480
+    gpu-memory-utilization: 0.6
+    # Off by default in this vLLM build. Without it the whole grid silently
+    # measures cold prefills; see the 4B sweep's header for the confirmation.
+    enable-prefix-caching: true
+  parameters:
+    - tensor-parallel-size: 1
+      pipeline-parallel-size: 1
+      max-num-seqs: 1024
+
+bench:
+  args:
+    request-rate: "inf"
+    random-range-ratio: 0.0
+    seed: 42
+    ignore-eos: true
+    # Must reach the largest max-concurrency used below (16): num-warmups' own
+    # concurrency is capped by the point's, and fewer warmups leaves the first
+    # real full-concurrency batch paying vLLM's one-time compile/capture cost.
+    num-warmups: 16
+    dataset-name: prefix_repetition
+    prefix-repetition-num-prefixes: 1
+    prefix-repetition-output-len: 128
+
+phases:
+  prefill:
+    # Not a `grid:`: num-prompts must be 4x each point's own max-concurrency.
+    parameters:
+      - {prefix-repetition-prefix-len: 4096,  prefix-repetition-suffix-len: 128,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 4096,  prefix-repetition-suffix-len: 512,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 4096,  prefix-repetition-suffix-len: 1024, max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 12288, prefix-repetition-suffix-len: 128,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 12288, prefix-repetition-suffix-len: 512,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 12288, prefix-repetition-suffix-len: 1024, max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 20480, prefix-repetition-suffix-len: 128,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 20480, prefix-repetition-suffix-len: 512,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 20480, prefix-repetition-suffix-len: 1024, max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 24576, prefix-repetition-suffix-len: 128,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 24576, prefix-repetition-suffix-len: 512,  max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 24576, prefix-repetition-suffix-len: 1024, max-concurrency: 8,  num-prompts: 32}
+      - {prefix-repetition-prefix-len: 30720, prefix-repetition-suffix-len: 128,  max-concurrency: 4,  num-prompts: 16}
+      - {prefix-repetition-prefix-len: 30720, prefix-repetition-suffix-len: 512,  max-concurrency: 4,  num-prompts: 16}
+      - {prefix-repetition-prefix-len: 4096,  prefix-repetition-suffix-len: 128,  max-concurrency: 16, num-prompts: 64}
+      - {prefix-repetition-prefix-len: 4096,  prefix-repetition-suffix-len: 1024, max-concurrency: 16, num-prompts: 64}
+      - {prefix-repetition-prefix-len: 12288, prefix-repetition-suffix-len: 128,  max-concurrency: 16, num-prompts: 64}
+      - {prefix-repetition-prefix-len: 12288, prefix-repetition-suffix-len: 1024, max-concurrency: 16, num-prompts: 64}
+      - {prefix-repetition-prefix-len: 20480, prefix-repetition-suffix-len: 128,  max-concurrency: 16, num-prompts: 64}
+      - {prefix-repetition-prefix-len: 20480, prefix-repetition-suffix-len: 1024, max-concurrency: 16, num-prompts: 64}

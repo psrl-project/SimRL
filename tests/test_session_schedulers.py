@@ -16,6 +16,7 @@ from srl.component.agent.session import (
     InstanceCapacity,
     PassthroughScheduler,
     SessionInfo,
+    ThunderAgentOriginalScheduler,
     ThunderAgentScheduler,
     build_session_scheduler,
 )
@@ -43,11 +44,19 @@ def _session(
 
 class TestRegistry:
     def test_every_built_in_scheduler_is_registered(self):
-        assert set(SESSION_SCHEDULER_REGISTRY) == {"passthrough", "thunder_agent"}
+        assert set(SESSION_SCHEDULER_REGISTRY) == {
+            "passthrough",
+            "thunder_agent",
+            "thunder_agent_original",
+        }
 
     def test_build_by_name(self):
         assert isinstance(build_session_scheduler("passthrough"), PassthroughScheduler)
         assert isinstance(build_session_scheduler("thunder_agent"), ThunderAgentScheduler)
+        assert isinstance(
+            build_session_scheduler("thunder_agent_original"),
+            ThunderAgentOriginalScheduler,
+        )
 
     def test_unknown_name_raises_listing_available(self):
         with pytest.raises(KeyError, match="passthrough"):
@@ -185,3 +194,61 @@ class TestThunderAgentContinueGlobal:
         ]
         _, to_continue = scheduler.decide(instances, sessions)
         assert to_continue == []
+
+
+class TestThunderAgentOriginal:
+    def test_defaults_to_the_papers_tick_interval(self):
+        assert ThunderAgentOriginalScheduler().check_interval_in_ms == 5000.0
+
+    def test_continue_scope_is_not_a_knob(self):
+        with pytest.raises(TypeError):
+            ThunderAgentOriginalScheduler(continue_scope="bucketed")
+
+    def test_hang_generate_mode_is_not_a_knob(self):
+        with pytest.raises(TypeError):
+            ThunderAgentOriginalScheduler(hang_generate_mode="abort")
+
+    def test_an_unplaced_session_always_wants_a_tick(self):
+        """Nothing is hung and no instance is over its reservation, so the
+        inherited filter says no. An unplaced session would then never be
+        decided, and the hard-pin strategy would never place it."""
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
+        instances = [_cap(0, total=1000, used=0)]
+        sessions = [_session(1, None, total_tokens=100, status=STATUS_GENERATE)]
+        assert scheduler.peek_wants_tick(instances, sessions) is True
+
+    def test_new_trajectories_outrank_hung_ones_for_the_shared_capacity(self):
+        """The original's candidate order is new_program_group before
+        acting_group. One instance with room for only one of them, so the
+        order decides which one is admitted."""
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
+        instances = [_cap(0, total=100, used=0)]
+        sessions = [
+            _session(1, None, total_tokens=80, status=STATUS_GENERATE),
+            _session(2, 0, total_tokens=50, status=STATUS_ENV, hang_state=SESSION_HUNG),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(1, 0)]
+
+    def test_hang_order_is_inherited(self):
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0, env_token_weight=1.0)
+        instances = [_cap(0, total=100, used=80)]
+        sessions = [
+            _session(1, 0, total_tokens=80, status=STATUS_GENERATE),
+            _session(2, 0, total_tokens=10, status=STATUS_ENV),
+            _session(3, 0, total_tokens=50, status=STATUS_ENV),
+        ]
+        to_hang, _ = scheduler.decide(instances, sessions)
+        assert to_hang == [2, 3]
+
+    def test_a_hung_session_still_resumes_on_the_emptiest_instance(self):
+        """Global BFD is inherited, origin ignored."""
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
+        instances = [_cap(0, total=100, used=90), _cap(1, total=100, used=0)]
+        sessions = [
+            _session(10, 0, total_tokens=90, status=STATUS_GENERATE),
+            _session(1, 0, total_tokens=20, status=STATUS_ENV, hang_state=SESSION_HUNG),
+            _session(2, 1, total_tokens=90, status=STATUS_ENV, hang_state=SESSION_HUNG),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(2, 1)]

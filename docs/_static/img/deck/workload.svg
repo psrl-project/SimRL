@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="540" viewBox="0 0 1500 540" role="img"><title>Workload sources and group sampling</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="540" fill="#FFFFFF"/>
+<text x="30.00" y="41.00" font-size="36" font-weight="700" fill="#252B31"><tspan x="30.00" font-family="Kalam">Two sources</tspan></text>
+<rect x="24.0" y="74.0" width="560.0" height="200.0" rx="7.2" fill="#E8F1FC"/>
+<text x="48.00" y="116.00" font-size="32" font-weight="700" fill="#436B9E"><tspan x="48.00" font-family="Kalam">Assumed distribution</tspan></text>
+<text x="48.00" y="161.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="48.00" font-family="Kalam">lognormal, uniform, ...</tspan></text>
+<polyline points="334.0,250.0 339.5,250.0 345.0,249.8 350.5,248.4 356.0,243.8 361.5,235.4 367.0,224.0 372.5,211.6 378.0,200.1 383.5,190.9 389.0,184.5 394.5,181.1 400.0,180.3 405.5,181.6 411.0,184.5 416.5,188.5 422.0,193.1 427.5,198.1 433.0,203.1 438.5,208.0 444.0,212.7 449.5,217.0 455.0,221.0 460.5,224.6 466.0,227.8 471.5,230.6 477.0,233.2 482.5,235.4 488.0,237.3 493.5,239.0 499.0,240.5 504.5,241.8 510.0,242.9 515.5,243.9 521.0,244.7 526.5,245.4 532.0,246.0 537.5,246.6 543.0,247.0 548.5,247.4 554.0,247.8" fill="none" stroke="#436B9E" stroke-width="4"/>
+<line x1="334.0" y1="250.0" x2="554.0" y2="250.0" stroke="#657079" stroke-width="2"/>
+<rect x="24.0" y="310.0" width="560.0" height="200.0" rx="7.2" fill="#FFF1DA"/>
+<text x="48.00" y="352.00" font-size="32" font-weight="700" fill="#A2662D"><tspan x="48.00" font-family="Kalam">Real rollout trace</tspan></text>
+<text x="48.00" y="397.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="48.00" font-family="Kalam">lengths recorded from a run</tspan></text>
+<rect x="64.0" y="460.0" width="30.0" height="30.0" rx="1.8" fill="#A2662D"/>
+<rect x="106.0" y="428.0" width="30.0" height="62.0" rx="1.8" fill="#A2662D"/>
+<rect x="148.0" y="442.0" width="30.0" height="48.0" rx="1.8" fill="#A2662D"/>
+<rect x="190.0" y="420.0" width="30.0" height="70.0" rx="1.8" fill="#A2662D"/>
+<rect x="232.0" y="468.0" width="30.0" height="22.0" rx="1.8" fill="#A2662D"/>
+<rect x="274.0" y="432.0" width="30.0" height="58.0" rx="1.8" fill="#A2662D"/>
+<rect x="316.0" y="450.0" width="30.0" height="40.0" rx="1.8" fill="#A2662D"/>
+<path d="M 592.0 174.0 Q 620.62 202.39 650.0 230.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 650.0 230.0 Q 642.73 228.16 635.5 226.3" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 650.0 230.0 Q 647.91 222.80 645.8 215.6" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 592.0 410.0 Q 621.10 370.07 650.0 330.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 650.0 330.0 Q 649.20 337.46 648.4 344.9" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 650.0 330.0 Q 643.16 333.08 636.3 336.2" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="690.00" y="43.00" font-size="36" font-weight="700" fill="#252B31"><tspan x="690.00" font-family="Kalam">Each prompt is sampled n times</tspan></text>
+<rect x="690.0" y="74.0" width="790.0" height="436.0" rx="7.2" fill="#EAF4EF"/>
+<rect x="716.0" y="232.0" width="150.0" height="76.0" rx="6.3" fill="#FFFFFF"/>
+<text x="740.38" y="272.00" font-size="32" font-weight="700" fill="#387F70"><tspan x="740.38" font-family="Kalam">prompt</tspan></text>
+<path d="M 870.0 270.0 Q 930.98 194.98 992.0 120.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 120.0 Q 990.78 127.40 989.6 134.8" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 120.0 Q 985.00 122.70 978.0 125.4" fill="none" stroke="#657079" stroke-width="2"/>
+<rect x="1000.0" y="100.0" width="150.0" height="40.0" rx="3.6" fill="#387F70"/>
+<path d="M 870.0 270.0 Q 930.98 225.97 992.0 182.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 182.0 Q 988.90 188.83 985.8 195.7" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 182.0 Q 984.54 182.79 977.1 183.6" fill="none" stroke="#657079" stroke-width="2"/>
+<rect x="1000.0" y="162.0" width="260.0" height="40.0" rx="3.6" fill="#387F70"/>
+<path d="M 870.0 270.0 Q 930.96 256.79 992.0 244.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 244.0 Q 986.41 249.00 980.8 254.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 244.0 Q 984.86 241.71 977.7 239.4" fill="none" stroke="#657079" stroke-width="2"/>
+<rect x="1000.0" y="224.0" width="180.0" height="40.0" rx="3.6" fill="#387F70"/>
+<path d="M 870.0 270.0 Q 930.99 288.02 992.0 306.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 306.0 Q 984.70 307.73 977.4 309.5" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 306.0 Q 986.81 300.58 981.6 295.2" fill="none" stroke="#657079" stroke-width="2"/>
+<rect x="1000.0" y="286.0" width="400.0" height="40.0" rx="3.6" fill="#B75348"/>
+<path d="M 870.0 270.0 Q 930.87 319.16 992.0 368.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 368.0 Q 984.59 366.83 977.2 365.7" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 368.0 Q 989.26 361.02 986.5 354.0" fill="none" stroke="#657079" stroke-width="2"/>
+<rect x="1000.0" y="348.0" width="110.0" height="40.0" rx="3.6" fill="#387F70"/>
+<path d="M 870.0 270.0 Q 930.69 350.23 992.0 430.0" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 430.0 Q 985.09 427.08 978.2 424.2" fill="none" stroke="#657079" stroke-width="2"/>
+<path d="M 992.0 430.0 Q 991.02 422.56 990.0 415.1" fill="none" stroke="#657079" stroke-width="2"/>
+<rect x="1000.0" y="410.0" width="400.0" height="40.0" rx="3.6" fill="#B75348"/>
+<line x1="1406.0" y1="86.0" x2="1406.0" y2="98.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="106.0" x2="1406.0" y2="118.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="126.0" x2="1406.0" y2="138.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="146.0" x2="1406.0" y2="158.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="166.0" x2="1406.0" y2="178.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="186.0" x2="1406.0" y2="198.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="206.0" x2="1406.0" y2="218.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="226.0" x2="1406.0" y2="238.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="246.0" x2="1406.0" y2="258.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="266.0" x2="1406.0" y2="278.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="286.0" x2="1406.0" y2="298.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="306.0" x2="1406.0" y2="318.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="326.0" x2="1406.0" y2="338.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="346.0" x2="1406.0" y2="358.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="366.0" x2="1406.0" y2="378.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="386.0" x2="1406.0" y2="398.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="406.0" x2="1406.0" y2="418.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="426.0" x2="1406.0" y2="438.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1406.0" y1="446.0" x2="1406.0" y2="458.0" stroke="#252B31" stroke-width="3"/>
+<text x="1331.93" y="485.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1331.93" font-family="Kalam">length cap</tspan></text>
+<text x="1000.00" y="485.00" font-size="29" font-weight="400" fill="#657079"><tspan x="1000.00" font-family="Kalam">response length</tspan></text>
+</svg>

@@ -6,6 +6,15 @@ then fits, or a tree of parquet kernel tables that a cost model reads directly.
 
 All measurement goes through one console script, `srl-profile`.
 
+:::{figure} /_static/img/deck/profiler.png
+:alt: Three sweeps. The kernel sweep varies the input shapes of one kernel whose own size comes from the model config and records one latency per shape. The rollout sweep varies concurrency and lengths on a live vLLM server and records one row per scheduler iteration. The training sweep varies parallelism and batch composition and records step time and peak GPU memory.
+:width: 100%
+:align: center
+
+Three sweeps, one verb each. A sweep varies the inputs on the real system and records what it
+measured. Nothing is fitted at this stage.
+:::
+
 ## Commands
 
 | Subcommand | Purpose | Page |

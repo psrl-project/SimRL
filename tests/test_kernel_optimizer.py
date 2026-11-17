@@ -186,7 +186,7 @@ def test_a_fully_allocated_state_passes():
 
 def test_the_shard_divides_by_every_parallelism_degree_that_splits_parameters():
     """tp, pp and (under the distributed optimizer) dp each reduce what one rank updates."""
-    from srl.cost.training.megatron.ops import TrainingOps
+    from srl.cost.training.megatron.ops import MegatronTrainingOps
     from srl.profiler.schema import ModelDescriptor
 
     model = ModelDescriptor(
@@ -200,13 +200,13 @@ def test_the_shard_divides_by_every_parallelism_degree_that_splits_parameters():
         extra={"intermediate_size": 12288, "head_dim": 128, "qk_layernorm": True,
                "vocab_size": 151936},
     )
-    ops = TrainingOps(model, tensor_parallel=2, dp=4, distributed_optimizer=True)
+    ops = MegatronTrainingOps(model, tensor_parallel=2, dp=4, distributed_optimizer=True)
     query = ops.optimizer_query(pipeline_parallel=2)
     assert query is not None
     assert query.param_count == 8_192_000_000 // (2 * 2 * 4)
 
     # Without the distributed optimizer every DP rank updates the same parameters.
-    replicated = TrainingOps(model, tensor_parallel=2, dp=4, distributed_optimizer=False)
+    replicated = MegatronTrainingOps(model, tensor_parallel=2, dp=4, distributed_optimizer=False)
     replicated_query = replicated.optimizer_query(pipeline_parallel=2)
     assert replicated_query is not None
     assert replicated_query.param_count == 8_192_000_000 // (2 * 2)
@@ -218,7 +218,7 @@ def test_an_unknown_parameter_count_omits_the_term_rather_than_refusing_to_predi
     Refusing the whole prediction over a term measured at 0.3% would trade a small known
     error for a total one. The decomposition reports the zero.
     """
-    from srl.cost.training.megatron.ops import TrainingOps
+    from srl.cost.training.megatron.ops import MegatronTrainingOps
     from srl.profiler.schema import ModelDescriptor
 
     model = ModelDescriptor(
@@ -230,4 +230,4 @@ def test_an_unknown_parameter_count_omits_the_term_rather_than_refusing_to_predi
         num_query_groups=8,
         extra={"intermediate_size": 12288, "head_dim": 128, "vocab_size": 151936},
     )
-    assert TrainingOps(model, tensor_parallel=2).optimizer_query(pipeline_parallel=1) is None
+    assert MegatronTrainingOps(model, tensor_parallel=2).optimizer_query(pipeline_parallel=1) is None

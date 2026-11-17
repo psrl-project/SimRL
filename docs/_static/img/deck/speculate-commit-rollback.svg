@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="570" viewBox="0 0 1500 570" role="img"><title>Speculate, commit, rollback and align</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="570" fill="#ffffff"/>
+<rect x="10.0" y="14.0" width="460.0" height="440.0" rx="8.1" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<circle cx="46.0" cy="54.0" r="22.0" fill="#A2662D"/>
+<text x="37.50" y="60.00" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="37.50" font-family="SimRL Figure">1</tspan></text>
+<text x="82.00" y="63.00" font-size="36" font-weight="700" fill="#A2662D"><tspan x="82.00" font-family="Kalam">speculate</tspan></text>
+<text x="26.00" y="168.00" font-size="28" font-weight="400" fill="#657079"><tspan x="26.00" font-family="Kalam">instance 0</tspan></text>
+<text x="26.00" y="268.00" font-size="28" font-weight="400" fill="#657079"><tspan x="26.00" font-family="Kalam">instance 1</tspan></text>
+<path d="M 170.0 344.0 Q 312.00 343.81 454.0 344.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 454.0 344.0 Q 447.49 347.73 441.0 351.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 454.0 344.0 Q 447.49 340.27 441.0 336.5" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="392.00" y="374.00" font-size="28" font-weight="400" fill="#657079"><tspan x="392.00" font-family="Kalam">time</tspan></text>
+<text x="136.50" y="421.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="136.50" font-family="Kalam">each runs ahead</tspan></text>
+<rect x="170.0" y="149.0" width="56.0" height="30.0" rx="3.6" fill="#A2662D"/>
+<rect x="226.0" y="149.0" width="84.0" height="30.0" rx="7.2" fill="#FFF1DA"/>
+<line x1="226.0" y1="149.0" x2="236.0" y2="149.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="243.0" y1="149.0" x2="253.0" y2="149.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="260.0" y1="149.0" x2="270.0" y2="149.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="277.0" y1="149.0" x2="287.0" y2="149.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="294.0" y1="149.0" x2="304.0" y2="149.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="310.0" y1="149.0" x2="310.0" y2="159.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="310.0" y1="166.0" x2="310.0" y2="176.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="310.0" y1="179.0" x2="300.0" y2="179.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="293.0" y1="179.0" x2="283.0" y2="179.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="276.0" y1="179.0" x2="266.0" y2="179.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="259.0" y1="179.0" x2="249.0" y2="179.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="242.0" y1="179.0" x2="232.0" y2="179.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="226.0" y1="179.0" x2="226.0" y2="169.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="226.0" y1="162.0" x2="226.0" y2="152.0" stroke="#A2662D" stroke-width="3"/>
+<circle cx="310.0" cy="164.0" r="15.0" fill="#FFFFFF" stroke="#A2662D" stroke-width="4"/>
+<rect x="170.0" y="249.0" width="56.0" height="30.0" rx="3.6" fill="#387F70"/>
+<rect x="226.0" y="249.0" width="190.4" height="30.0" rx="7.2" fill="#EAF4EF"/>
+<line x1="226.0" y1="249.0" x2="236.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="243.0" y1="249.0" x2="253.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="260.0" y1="249.0" x2="270.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="277.0" y1="249.0" x2="287.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="294.0" y1="249.0" x2="304.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="311.0" y1="249.0" x2="321.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="328.0" y1="249.0" x2="338.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="345.0" y1="249.0" x2="355.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="362.0" y1="249.0" x2="372.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="379.0" y1="249.0" x2="389.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="396.0" y1="249.0" x2="406.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="413.0" y1="249.0" x2="416.4" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="416.4" y1="249.0" x2="416.4" y2="259.0" stroke="#387F70" stroke-width="3"/>
+<line x1="416.4" y1="266.0" x2="416.4" y2="276.0" stroke="#387F70" stroke-width="3"/>
+<line x1="416.4" y1="279.0" x2="406.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="399.4" y1="279.0" x2="389.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="382.4" y1="279.0" x2="372.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="365.4" y1="279.0" x2="355.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="348.4" y1="279.0" x2="338.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="331.4" y1="279.0" x2="321.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="314.4" y1="279.0" x2="304.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="297.4" y1="279.0" x2="287.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="280.4" y1="279.0" x2="270.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="263.4" y1="279.0" x2="253.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="246.4" y1="279.0" x2="236.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="229.4" y1="279.0" x2="226.0" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="226.0" y1="279.0" x2="226.0" y2="269.0" stroke="#387F70" stroke-width="3"/>
+<line x1="226.0" y1="262.0" x2="226.0" y2="252.0" stroke="#387F70" stroke-width="3"/>
+<circle cx="416.4" cy="264.0" r="15.0" fill="#FFFFFF" stroke="#387F70" stroke-width="4"/>
+<line x1="226.0" y1="112.0" x2="226.0" y2="122.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="129.0" x2="226.0" y2="139.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="146.0" x2="226.0" y2="156.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="163.0" x2="226.0" y2="173.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="180.0" x2="226.0" y2="190.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="197.0" x2="226.0" y2="207.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="214.0" x2="226.0" y2="224.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="231.0" x2="226.0" y2="241.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="248.0" x2="226.0" y2="258.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="265.0" x2="226.0" y2="275.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="282.0" x2="226.0" y2="292.0" stroke="#252B31" stroke-width="3"/>
+<line x1="226.0" y1="299.0" x2="226.0" y2="309.0" stroke="#252B31" stroke-width="3"/>
+<text x="195.00" y="99.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="195.00" font-family="Kalam">clock</tspan></text>
+<rect x="520.0" y="14.0" width="460.0" height="440.0" rx="8.1" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<circle cx="556.0" cy="54.0" r="22.0" fill="#387F70"/>
+<text x="547.50" y="60.00" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="547.50" font-family="SimRL Figure">2</tspan></text>
+<text x="592.00" y="61.00" font-size="36" font-weight="700" fill="#387F70"><tspan x="592.00" font-family="Kalam">commit</tspan></text>
+<text x="536.00" y="168.00" font-size="28" font-weight="400" fill="#657079"><tspan x="536.00" font-family="Kalam">instance 0</tspan></text>
+<text x="536.00" y="268.00" font-size="28" font-weight="400" fill="#657079"><tspan x="536.00" font-family="Kalam">instance 1</tspan></text>
+<path d="M 680.0 344.0 Q 822.00 344.27 964.0 344.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 964.0 344.0 Q 957.49 347.73 951.0 351.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 964.0 344.0 Q 957.49 340.27 951.0 336.5" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="902.00" y="374.00" font-size="28" font-weight="400" fill="#657079"><tspan x="902.00" font-family="Kalam">time</tspan></text>
+<text x="643.50" y="421.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="643.50" font-family="Kalam">keep the earliest</tspan></text>
+<rect x="680.0" y="149.0" width="140.0" height="30.0" rx="3.6" fill="#A2662D"/>
+<circle cx="820.0" cy="164.0" r="17.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="3"/>
+<rect x="680.0" y="249.0" width="56.0" height="30.0" rx="3.6" fill="#387F70"/>
+<rect x="736.0" y="249.0" width="190.4" height="30.0" rx="7.2" fill="#EAF4EF"/>
+<line x1="736.0" y1="249.0" x2="746.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="753.0" y1="249.0" x2="763.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="770.0" y1="249.0" x2="780.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="787.0" y1="249.0" x2="797.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="804.0" y1="249.0" x2="814.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="821.0" y1="249.0" x2="831.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="838.0" y1="249.0" x2="848.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="855.0" y1="249.0" x2="865.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="872.0" y1="249.0" x2="882.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="889.0" y1="249.0" x2="899.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="906.0" y1="249.0" x2="916.0" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="923.0" y1="249.0" x2="926.4" y2="249.0" stroke="#387F70" stroke-width="3"/>
+<line x1="926.4" y1="249.0" x2="926.4" y2="259.0" stroke="#387F70" stroke-width="3"/>
+<line x1="926.4" y1="266.0" x2="926.4" y2="276.0" stroke="#387F70" stroke-width="3"/>
+<line x1="926.4" y1="279.0" x2="916.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="909.4" y1="279.0" x2="899.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="892.4" y1="279.0" x2="882.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="875.4" y1="279.0" x2="865.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="858.4" y1="279.0" x2="848.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="841.4" y1="279.0" x2="831.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="824.4" y1="279.0" x2="814.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="807.4" y1="279.0" x2="797.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="790.4" y1="279.0" x2="780.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="773.4" y1="279.0" x2="763.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="756.4" y1="279.0" x2="746.4" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="739.4" y1="279.0" x2="736.0" y2="279.0" stroke="#387F70" stroke-width="3"/>
+<line x1="736.0" y1="279.0" x2="736.0" y2="269.0" stroke="#387F70" stroke-width="3"/>
+<line x1="736.0" y1="262.0" x2="736.0" y2="252.0" stroke="#387F70" stroke-width="3"/>
+<circle cx="926.4" cy="264.0" r="15.0" fill="#FFFFFF" stroke="#387F70" stroke-width="4"/>
+<line x1="820.0" y1="112.0" x2="820.0" y2="122.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="129.0" x2="820.0" y2="139.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="146.0" x2="820.0" y2="156.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="163.0" x2="820.0" y2="173.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="180.0" x2="820.0" y2="190.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="197.0" x2="820.0" y2="207.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="214.0" x2="820.0" y2="224.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="231.0" x2="820.0" y2="241.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="248.0" x2="820.0" y2="258.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="265.0" x2="820.0" y2="275.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="282.0" x2="820.0" y2="292.0" stroke="#252B31" stroke-width="3"/>
+<line x1="820.0" y1="299.0" x2="820.0" y2="309.0" stroke="#252B31" stroke-width="3"/>
+<text x="789.00" y="99.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="789.00" font-family="Kalam">clock</tspan></text>
+<rect x="1030.0" y="14.0" width="460.0" height="440.0" rx="8.1" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<circle cx="1066.0" cy="54.0" r="22.0" fill="#B75348"/>
+<text x="1057.50" y="60.00" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="1057.50" font-family="SimRL Figure">3</tspan></text>
+<text x="1102.00" y="63.00" font-size="36" font-weight="700" fill="#B75348"><tspan x="1102.00" font-family="Kalam">rollback and align</tspan></text>
+<text x="1046.00" y="168.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1046.00" font-family="Kalam">instance 0</tspan></text>
+<text x="1046.00" y="268.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1046.00" font-family="Kalam">instance 1</tspan></text>
+<path d="M 1190.0 344.0 Q 1332.00 344.06 1474.0 344.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1474.0 344.0 Q 1467.49 347.73 1461.0 351.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1474.0 344.0 Q 1467.49 340.27 1461.0 336.5" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="1412.00" y="374.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1412.00" font-family="Kalam">time</tspan></text>
+<text x="1109.50" y="421.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1109.50" font-family="Kalam">undo the rest, catch up</tspan></text>
+<rect x="1190.0" y="149.0" width="140.0" height="30.0" rx="3.6" fill="#A2662D"/>
+<circle cx="1330.0" cy="164.0" r="17.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="3"/>
+<line x1="1330.0" y1="264.0" x2="1338.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<line x1="1346.0" y1="264.0" x2="1354.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<line x1="1362.0" y1="264.0" x2="1370.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<line x1="1378.0" y1="264.0" x2="1386.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<line x1="1394.0" y1="264.0" x2="1402.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<line x1="1410.0" y1="264.0" x2="1418.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<line x1="1426.0" y1="264.0" x2="1434.0" y2="264.0" stroke="#657079" stroke-width="3"/>
+<text x="1424.90" y="265.00" font-size="48" font-weight="700" fill="#B75348"><tspan x="1424.90" font-family="Kalam">x</tspan></text>
+<rect x="1190.0" y="249.0" width="140.0" height="30.0" rx="3.6" fill="#387F70"/>
+<path d="M 1246.0 294.0 Q 1288.00 293.91 1330.0 294.0" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 1330.0 294.0 Q 1323.49 297.73 1317.0 301.5" fill="none" stroke="#387F70" stroke-width="4"/>
+<path d="M 1330.0 294.0 Q 1323.49 290.27 1317.0 286.5" fill="none" stroke="#387F70" stroke-width="4"/>
+<line x1="1330.0" y1="112.0" x2="1330.0" y2="122.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="129.0" x2="1330.0" y2="139.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="146.0" x2="1330.0" y2="156.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="163.0" x2="1330.0" y2="173.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="180.0" x2="1330.0" y2="190.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="197.0" x2="1330.0" y2="207.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="214.0" x2="1330.0" y2="224.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="231.0" x2="1330.0" y2="241.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="248.0" x2="1330.0" y2="258.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="265.0" x2="1330.0" y2="275.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="282.0" x2="1330.0" y2="292.0" stroke="#252B31" stroke-width="3"/>
+<line x1="1330.0" y1="299.0" x2="1330.0" y2="309.0" stroke="#252B31" stroke-width="3"/>
+<text x="1299.00" y="99.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1299.00" font-family="Kalam">clock</tspan></text>
+<path d="M 474.0 234.0 Q 495.00 233.84 516.0 234.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 516.0 234.0 Q 509.49 237.73 503.0 241.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 516.0 234.0 Q 509.49 230.27 503.0 226.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 984.0 234.0 Q 1005.00 234.01 1026.0 234.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1026.0 234.0 Q 1019.49 237.73 1013.0 241.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 1026.0 234.0 Q 1019.49 230.27 1013.0 226.5" fill="none" stroke="#657079" stroke-width="4"/>
+<polyline points="1260.0,458.0 1260.0,542.0 240.0,542.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 240.0 542.0 Q 240.56 501.00 240.0 460.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 240.0 460.0 Q 243.73 466.51 247.5 473.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 240.0 460.0 Q 236.27 466.51 232.5 473.0" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="709.50" y="520.00" font-size="32" font-weight="400" fill="#657079"><tspan x="709.50" font-family="Kalam">repeat</tspan></text>
+</svg>

@@ -48,6 +48,22 @@ class TestVllmLru:
         candidates = [_req(i, dispatch_time=5.0) for i in range(4)]
         assert strategy.select(candidates, now=10.0) is candidates[-1]
 
+    def test_a_re_admitted_resident_pays_even_though_it_arrived_first(self):
+        """The back of the queue wins on position, not on arrival time.
+
+        This is the state every preemption leaves behind: the evicted request is
+        pushed to the front of the waiting queue, so it is re-admitted before
+        anyone else and lands at the back of `running`, while its `dispatch_time`
+        is still the oldest. Ordering by arrival time would skip it and evict a
+        resident that has been accumulating context instead, which is a
+        different request with a much larger re-prefill bill.
+        """
+        strategy = build_eviction("vllm_lru")
+        re_admitted = _req(0, dispatch_time=0.0)
+        later_arrivals = [_req(i, dispatch_time=float(i)) for i in (1, 2, 3)]
+        candidates = [*later_arrivals, re_admitted]
+        assert strategy.select(candidates, now=10.0) is re_admitted
+
 
 class TestLongestCtx:
     def test_the_deepest_context_pays(self):

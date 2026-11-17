@@ -88,23 +88,26 @@ def clip_agentic_trajectory(
     trajectory: AgenticTrajectory,
     max_prompt_length: int | None,
     max_output_length: int | None,
+    max_model_len: int = 0,
 ) -> tuple[int, AgenticTrajectory]:
     """
     Cap a multi-turn trajectory the way `clip_total_length` caps a single turn.
 
-    Each turn is its own generate call in the real system, so the same total
-    budget (`max_prompt_length + max_output_length`) applies turn by turn
-    against a context length that also grows by the tool tokens injected
-    between turns. A turn whose available budget falls under one token ends
-    the trajectory there, dropping later turns, rather than generating a
-    degenerate zero-length turn.
+    Each turn is its own generate call in the real system, so the engine's
+    context limit applies turn by turn against a context that also grows by the
+    tool tokens injected between turns. A turn whose available budget falls under
+    one token ends the trajectory there, dropping later turns, rather than
+    generating a degenerate zero-length turn.
 
     Args:
         prompt_len: Sampled prompt length.
         trajectory: The unclipped multi-turn plan.
         max_prompt_length: Prompt cap. None means uncapped.
-        max_output_length: Per-turn output cap, shared with `clip_total_length`.
-            None means uncapped and returns the trajectory unchanged.
+        max_output_length: Per-turn output cap. None means uncapped and returns
+            the trajectory unchanged.
+        max_model_len: Longest context the engine holds. Zero derives it as
+            `max_prompt_length + max_output_length`, the budget this function
+            assumed before the two were told apart.
 
     Returns:
         tuple[int, AgenticTrajectory]: The capped prompt length and the
@@ -114,10 +117,16 @@ def clip_agentic_trajectory(
     if max_output_length is None:
         return prompt, trajectory
 
+    if max_model_len > 0:
+        context_cap = max_model_len
+    else:
+        context_cap = None if max_prompt_length is None else max_prompt_length + max_output_length
+
     def budget(context_len: int) -> int:
-        if max_prompt_length is None:
-            return max_output_length
-        return max_prompt_length + max_output_length - context_len
+        room = max_output_length
+        if context_cap is not None:
+            room = min(room, context_cap - context_len)
+        return room
 
     context_len = prompt
     first_gen_len = max(1, min(trajectory.first_gen_len, budget(context_len)))
@@ -244,8 +253,10 @@ class SimConfig:
     session_scheduler: str = "passthrough"
     """Which sessions the agent proxy hangs and continues between turns.
 
-    passthrough | thunder_agent. The default hangs nothing, so the agent
-    proxy behaves exactly as it did before this knob existed. See
+    passthrough | thunder_agent | thunder_agent_original. The default hangs
+    nothing, so the agent proxy behaves exactly as it did before this knob
+    existed. `thunder_agent_original` also decides first placement and must be
+    paired with `router.strategy: thunder_agent_original`. See
     `component/agent/session/`.
     """
     session_scheduler_args: dict = field(default_factory=dict)
@@ -287,6 +298,15 @@ class SimConfig:
     """
     max_prompt_length: int | None = None
     max_output_length: int | None = None
+    max_model_len: int = 0
+    """Longest context one request may hold, in tokens.
+
+    Zero derives it as `max_prompt_length + max_output_length`, the contract
+    `clip_total_length` and `clip_agentic_trajectory` shipped with. A deployment
+    can set the three independently -- SWE-agent-LM-7B caps the initial prompt at
+    4096 and each generation at 16384 while the engine accepts 32768 tokens --
+    so an agentic run states it. See `JobConfig.max_model_len`.
+    """
     n_instances: int = 1
     dynamic_parallel: DynamicParallelConfig | None = None
     """A fleet of slots at possibly-mixed TP degrees, reshaped mid-round by a planner, in place

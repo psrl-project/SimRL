@@ -11,6 +11,15 @@ kinds exist:
 Rollout and training are independent. A simulation selects one model of each, from separate Hydra
 groups, and a rollout model never has to be fitted for a training model to be used.
 
+:::{figure} /_static/img/deck/cost-models.png
+:alt: Three cost models. The kernel model reads kernel parquet and predicts the latency of one call for GEMM, attention or communication. The rollout model reads kernel parquet or vLLM iteration records and predicts prefill and decode latency. The training model reads Megatron and FSDP runs plus the model config and predicts step latency and peak memory.
+:width: 100%
+:align: center
+
+Each model reads what one measurement pass recorded and predicts one level: a kernel call, an
+engine iteration, or a training step.
+:::
+
 ## Rollout models
 
 | Hydra default (`rollout_cost=`) | Kind | Fitted from | Needs `artifact_path` |
@@ -125,5 +134,6 @@ rollout
 composed-rollout
 training-megatron
 training-fsdp
+training-composed
 prior-art
 ```

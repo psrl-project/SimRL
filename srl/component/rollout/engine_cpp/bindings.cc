@@ -411,7 +411,11 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_readwrite("n_prefill_hit",
                      &srl::engine::StepStat::n_prefill_hit)
       .def_readwrite("n_prefill_computed",
-                     &srl::engine::StepStat::n_prefill_computed);
+                     &srl::engine::StepStat::n_prefill_computed)
+      .def_readwrite("n_running_after",
+                     &srl::engine::StepStat::n_running_after)
+      .def_readwrite("n_waiting_after",
+                     &srl::engine::StepStat::n_waiting_after);
 
   // --- Cost models ---
 

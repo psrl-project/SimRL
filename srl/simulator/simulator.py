@@ -162,6 +162,12 @@ class Simulator:
             cost_model=rollout_cost,
         )
 
+        validate_gate = getattr(self.router.strategy, "validate_gate", None)
+        if callable(validate_gate):
+            # A strategy whose algorithm assumes a gate is disabled refuses to
+            # run behind one, rather than silently measuring a different policy.
+            validate_gate(self.router.gate)
+
         self._dynamic_fleet = None
         self._reshape_planner = None
         if cfg.dynamic_parallel is not None:
@@ -391,6 +397,10 @@ class Simulator:
             n_admitted=self.inv.n_admitted,
             n_consumed=self.inv.n_consumed,
             n_instances=self.cfg.n_instances,
+            kv_capacity_tokens=sum(inst.kv_blocks * inst.block_size for inst in self.instances),
+            max_model_len=self.cfg.max_model_len or (
+                (self.cfg.max_prompt_length or 0) + (self.cfg.max_output_length or 0)
+            ),
             groups=self._ledger.views(),
         )
 
@@ -454,6 +464,7 @@ class Simulator:
             trajectory,
             self.cfg.max_prompt_length,
             self.cfg.max_output_length,
+            self.cfg.max_model_len,
         )
         # Same tuple shape as the non-agentic one, so one staging call can take
         # either. The first turn's length is the request's `target_len`; the rest
@@ -674,6 +685,15 @@ class Simulator:
                 # scheduler can mark it for hang while it is still resident on
                 # an instance (`AgentProxy.register_session`).
                 self.agent_proxy.register_session(req.rid)
+            elif getattr(self.agent_proxy.scheduler, "requires_agentic_workload", False):
+                # Such a scheduler decides first placement through sessions, and
+                # an unregistered request would be invisible to it and then
+                # never pinned or placed. Refuse to start rather than stall.
+                raise ValueError(
+                    f"{self.agent_proxy.scheduler.name} decides first placement through "
+                    "agent-proxy sessions, so every request needs at least one tool "
+                    f"turn; rid {req.rid} has none."
+                )
             self.next_rid += 1
             group.append(req)
 
@@ -962,6 +982,14 @@ class Simulator:
         if self.telemetry.turns:
             self.telemetry.write_request("resume", t_event, resumed)
         self._emit_agent(t_event)
+        # A session the scheduler never hung is still active, and an active
+        # program returns to its own instance immediately -- no tick, no
+        # capacity check, no re-placement. A strategy that places only what it
+        # is told therefore has to be told here, before the dispatch that
+        # follows this resume.
+        set_pin = getattr(self.router.strategy, "set_pin", None)
+        if callable(set_pin) and resumed.instance_id is not None:
+            set_pin(resumed.rid, resumed.instance_id)
         self.router.enqueue([resumed], self.t)
 
     def _generate_status_session_infos(self) -> list[SessionInfo]:
@@ -995,6 +1023,38 @@ class Simulator:
                 )
         return infos
 
+    def _unplaced_session_infos(self) -> list[SessionInfo]:
+        """Registered sessions sitting in the router queue, on no instance yet.
+
+        A trajectory awaiting its first placement is resident on no instance and
+        parked for no tool call, so neither other snapshot source can see it.
+        The same is true of an agentic request an engine-level preemption pushed
+        back into the router: it is in no instance's waiting/running list and in
+        neither proxy container, and its `instance_id` still names the instance
+        it was evicted from, so it must be reported here rather than trusted.
+
+        Reported with `instance_id=None`, which a scheduler that only hangs and
+        continues drops on sight. Reading the queue is safe: `versions`,
+        `depths` and `candidates_version` all inspect without removing.
+        """
+        infos = []
+        for version, depth in self.router.queue.depths().items():
+            for req in self.router.queue.candidates_version(version, depth):
+                state = self.agent_proxy.sessions.get(req.rid)
+                if state is None:
+                    continue
+                state.total_tokens = max(state.total_tokens, req.prompt_len + req.generated)
+                infos.append(
+                    SessionInfo(
+                        session_id=req.rid,
+                        instance_id=None,
+                        status=STATUS_GENERATE,
+                        hang_state=SESSION_RUNNING,
+                        total_tokens=state.total_tokens,
+                    )
+                )
+        return infos
+
     def _session_tick(self, t_event: float) -> None:
         """Ask `agent_proxy.scheduler` which sessions to hang and continue,
         and apply the answer.
@@ -1013,7 +1073,23 @@ class Simulator:
         to_hang, to_continue = self.agent_proxy.scheduler.decide(instances, sessions)
         hang_result = self.agent_proxy.apply_hang(to_hang)
         self._apply_deferred_hang_mode(hang_result.deferred)
-        resumed = self.agent_proxy.apply_continue(to_continue)
+
+        # A continue names one of two things. A session the proxy is holding has
+        # to go back into the router, so its request must be re-enqueued. A
+        # session still waiting for its first placement is already queued and
+        # only needs its target recorded, which is what `set_pin` is for. Only a
+        # scheduler that decides first placement ever produces the second kind.
+        held = [(sid, iid) for sid, iid in to_continue if sid in self.agent_proxy.hung]
+        unplaced = [(sid, iid) for sid, iid in to_continue if sid not in self.agent_proxy.hung]
+        resumed = self.agent_proxy.apply_continue(held)
+        set_pin = getattr(self.router.strategy, "set_pin", None)
+        if callable(set_pin):
+            # Both kinds: a held session's continue target and a queued
+            # session's first placement are both decisions the scheduler has
+            # already made, and the dispatch below is what executes them.
+            for sid, instance_id in to_continue:
+                set_pin(sid, instance_id)
+
         self._session_hangs += len(hang_result.hung) + len(hang_result.deferred)
         self._session_continues += len(resumed)
         if hang_result.hung or hang_result.deferred or resumed:
@@ -1044,7 +1120,11 @@ class Simulator:
             )
             for inst in self.instances
         ]
-        sessions = self.agent_proxy.held_session_infos() + self._generate_status_session_infos()
+        sessions = (
+            self.agent_proxy.held_session_infos()
+            + self._generate_status_session_infos()
+            + self._unplaced_session_infos()
+        )
         return instances, sessions
 
     def _session_tick_would_act(self) -> bool:

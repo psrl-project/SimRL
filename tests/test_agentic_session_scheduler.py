@@ -228,3 +228,92 @@ def test_no_hold_row_is_written_when_no_session_is_withheld(tmp_path):
     _, rows = _starved_run(tmp_path, "passthrough")
     events = {r["event"] for r in rows}
     assert "park" in events and "hold" not in events, f"Unexpected events: {events!r}."
+
+
+def _original_arm(trajectories, **kwargs):
+    return _agentic_sim(
+        trajectories,
+        session_scheduler="thunder_agent_original",
+        routing_strategy="thunder_agent_original",
+        session_scheduler_args={"check_interval_in_ms": 20.0, "buffer_per_session": 0},
+        **kwargs,
+    )
+
+
+def test_the_original_arm_completes_a_two_turn_run():
+    """The paired strategy places nothing the scheduler did not pin, so this is
+    a livelock guard on the pin path as much as an equality check: a workload
+    that never gets placed would return with nothing consumed."""
+    baseline = _agentic_sim([_two_turn_trajectory()]).run()
+    arm = _original_arm([_two_turn_trajectory()]).run()
+    assert len(arm.consumed) == len(baseline.consumed) == 1
+    assert arm.consumed[0].generated == baseline.consumed[0].generated
+
+
+def test_the_original_arm_places_new_work_with_no_hung_session():
+    """Two fresh trajectories, ample capacity, nothing hung and no instance
+    over its reservation: the inherited tick filter says no, so only the
+    unplaced-session condition can trigger the tick that places them."""
+    traj = _two_turn_trajectory()
+    result = _original_arm([traj, traj]).run()
+    assert len(result.consumed) == 2
+    assert all(req.generated > 0 for req in result.consumed)
+
+
+def test_the_original_arm_refuses_an_admission_cap_at_construction():
+    """The original has no router-level admission cap; running behind one would
+    silently measure a different algorithm."""
+    try:
+        _original_arm([_two_turn_trajectory()], max_concurrent_seqs_per_instance=4)
+    except ValueError as exc:
+        assert "requires every AdmissionGate cap disabled" in str(exc)
+    else:  # pragma: no cover - the assertion is the point
+        raise AssertionError("construction should have been refused")
+
+
+def test_the_original_arm_refuses_a_workload_without_tool_turns():
+    """A request that is not a session is invisible to the scheduler and would
+    never be pinned, so the run must refuse rather than stall."""
+    sim = _original_arm([AgenticTrajectory(first_gen_len=8, turns=())])
+    try:
+        sim.run()
+    except ValueError as exc:
+        assert "at least one tool turn" in str(exc)
+    else:  # pragma: no cover - the assertion is the point
+        raise AssertionError("staging should have been refused")
+
+
+def test_a_starved_original_arm_hangs_continues_and_still_completes():
+    """`env_token_weight` large enough to hang every parked trajectory at the
+    first tick. The run must finish, which is a livelock guard on the
+    hang/continue cycle through the new pin path."""
+    traj = _two_turn_trajectory()
+    sim = _agentic_sim(
+        [traj, traj],
+        session_scheduler="thunder_agent_original",
+        routing_strategy="thunder_agent_original",
+        session_scheduler_args={
+            "check_interval_in_ms": 50.0,
+            "env_token_weight": 1000.0,
+            "buffer_per_session": 0,
+        },
+    )
+    result = sim.run()
+    assert sim._session_hangs > 0
+    assert len(result.consumed) == 2
+    assert all(req.generated > 0 for req in result.consumed)
+
+
+def test_the_original_arm_resumes_an_unhung_session_without_a_tick():
+    """In the original, a program that was never paused goes straight back to
+    its own backend when its tool returns -- no tick, no re-placement. A tick
+    that never fires must therefore not stop a two-turn run from finishing.
+    Without the resume-time pin the second turn would wait for a tick forever."""
+    result = _agentic_sim(
+        [_two_turn_trajectory()],
+        session_scheduler="thunder_agent_original",
+        routing_strategy="thunder_agent_original",
+        session_scheduler_args={"check_interval_in_ms": 1e8, "buffer_per_session": 0},
+    ).run()
+    assert len(result.consumed) == 1
+    assert result.consumed[0].generated == 103

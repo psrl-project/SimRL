@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="570" viewBox="0 0 1500 570" role="img"><title>Cost lookup keys and savings</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="570" fill="#FFFFFF"/>
+<text x="20.00" y="36.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="20.00" font-family="Kalam">What a lookup is keyed on</tspan></text>
+<text x="308.32" y="100.00" font-size="32" font-weight="700" fill="#387F70"><tspan x="308.32" font-family="Kalam">Prefill</tspan></text>
+<text x="562.49" y="100.00" font-size="32" font-weight="700" fill="#A2662D"><tspan x="562.49" font-family="Kalam">Decode</tspan></text>
+<rect x="20.0" y="120.0" width="190.0" height="74.0" rx="5.4" fill="#EFF1F3"/>
+<text x="75.09" y="167.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="75.09" font-family="Kalam">GEMM</tspan></text>
+<rect x="220.0" y="120.0" width="255.0" height="74.0" rx="5.4" fill="#EAF4EF"/>
+<text x="309.45" y="168.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="309.45" font-family="Kalam">tokens</tspan></text>
+<rect x="485.0" y="120.0" width="255.0" height="74.0" rx="5.4" fill="#FFF1DA"/>
+<text x="552.07" y="168.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="552.07" font-family="Kalam">batch size</tspan></text>
+<rect x="20.0" y="204.0" width="190.0" height="74.0" rx="5.4" fill="#EFF1F3"/>
+<text x="50.56" y="252.50" font-size="30" font-weight="700" fill="#252B31"><tspan x="50.56" font-family="Kalam">Attention</tspan></text>
+<rect x="220.0" y="204.0" width="255.0" height="74.0" rx="5.4" fill="#EAF4EF"/>
+<text x="273.12" y="246.50" font-size="28" font-weight="400" fill="#252B31"><tspan x="273.12" font-family="Kalam">ctx, requests</tspan></text>
+<rect x="485.0" y="204.0" width="255.0" height="74.0" rx="5.4" fill="#FFF1DA"/>
+<text x="538.12" y="246.50" font-size="28" font-weight="400" fill="#252B31"><tspan x="538.12" font-family="Kalam">requests, ctx</tspan></text>
+<rect x="20.0" y="288.0" width="190.0" height="74.0" rx="5.4" fill="#EFF1F3"/>
+<text x="46.81" y="337.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="46.81" font-family="Kalam">All-reduce</tspan></text>
+<rect x="220.0" y="288.0" width="255.0" height="74.0" rx="5.4" fill="#EAF4EF"/>
+<text x="309.45" y="336.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="309.45" font-family="Kalam">tokens</tspan></text>
+<rect x="485.0" y="288.0" width="255.0" height="74.0" rx="5.4" fill="#FFF1DA"/>
+<text x="552.07" y="336.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="552.07" font-family="Kalam">batch size</tspan></text>
+<rect x="20.0" y="372.0" width="190.0" height="74.0" rx="5.4" fill="#EFF1F3"/>
+<text x="88.55" y="420.50" font-size="30" font-weight="700" fill="#252B31"><tspan x="88.55" font-family="Kalam">MoE</tspan></text>
+<rect x="220.0" y="372.0" width="255.0" height="74.0" rx="5.4" fill="#EAF4EF"/>
+<text x="309.45" y="420.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="309.45" font-family="Kalam">tokens</tspan></text>
+<rect x="485.0" y="372.0" width="255.0" height="74.0" rx="5.4" fill="#FFF1DA"/>
+<text x="552.07" y="420.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="552.07" font-family="Kalam">batch size</tspan></text>
+<rect x="20.0" y="492.0" width="472.0" height="58.0" rx="26.1" fill="#E8F1FC"/>
+<text x="32.00" y="529.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="32.00" font-family="Kalam">ctx = context tokens per request</tspan></text>
+<text x="780.00" y="36.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="780.00" font-family="Kalam">Two savings in the cost model</tspan></text>
+<rect x="780.0" y="62.0" width="710.0" height="176.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="802.00" y="98.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="802.00" font-family="Kalam">Shape cache</tspan></text>
+<rect x="802.0" y="138.0" width="130.0" height="68.0" rx="5.4" fill="#EFF1F3"/>
+<text x="833.98" y="179.50" font-size="28" font-weight="400" fill="#252B31"><tspan x="833.98" font-family="Kalam">shape</tspan></text>
+<path d="M 936.0 172.0 Q 960.00 172.44 984.0 172.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 984.0 172.0 Q 977.49 175.73 971.0 179.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 984.0 172.0 Q 977.49 168.27 971.0 164.5" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="990.0" y="138.0" width="130.0" height="68.0" rx="5.4" fill="#FFF1DA"/>
+<text x="1018.84" y="179.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1018.84" font-family="Kalam">memo</tspan></text>
+<path d="M 1124.0 164.0 Q 1150.93 152.84 1178.0 142.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1178.0 142.0 Q 1173.38 147.91 1168.8 153.8" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1178.0 142.0 Q 1170.57 141.00 1163.1 140.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1124.0 180.0 Q 1151.23 190.44 1178.0 202.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1178.0 202.0 Q 1170.57 203.00 1163.1 204.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1178.0 202.0 Q 1173.38 196.09 1168.8 190.2" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="1184.0" y="110.0" width="296.0" height="56.0" rx="5.4" fill="#EAF4EF"/>
+<text x="1273.24" y="149.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1273.24" font-family="Kalam">hit: reuse</tspan></text>
+<rect x="1184.0" y="178.0" width="296.0" height="56.0" rx="5.4" fill="#FBECE9"/>
+<text x="1227.43" y="214.00" font-size="28" font-weight="700" fill="#B75348"><tspan x="1227.43" font-family="Kalam">miss: interpolate</tspan></text>
+<rect x="780.0" y="252.0" width="710.0" height="308.0" rx="7.2" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="802.00" y="284.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="802.00" font-family="Kalam">Lattice every </tspan></text>
+<text x="1001.78" y="283.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="1001.78" font-family="SimRL Figure">1,024</tspan></text>
+<text x="1089.80" y="282.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="1089.80" font-family="Kalam"> steps</tspan></text>
+<line x1="816.0" y1="496.0" x2="1460.0" y2="496.0" stroke="#657079" stroke-width="2"/>
+<polygon points="830.0,461.0 1024.6,410.0 1024.6,496.0 830.0,496.0" fill="#EAF4EF"/>
+<polygon points="1024.6,410.0 1219.1,378.2 1219.1,496.0 1024.6,496.0" fill="#EAF4EF"/>
+<polygon points="1219.1,378.2 1413.7,351.0 1413.7,496.0 1219.1,496.0" fill="#EAF4EF"/>
+<polyline points="830.0,461.0 839.1,455.0 848.2,451.3 857.4,448.1 866.5,445.2 875.6,442.5 884.7,440.0 893.8,437.6 903.0,435.3 912.1,433.1 921.2,431.0 930.3,428.9 939.4,426.9 948.6,425.0 957.7,423.0 966.8,421.2 975.9,419.3 985.0,417.5 994.2,415.7 1003.3,414.0 1012.4,412.3 1021.5,410.6 1030.6,408.9 1039.8,407.3 1048.9,405.6 1058.0,404.0 1067.1,402.4 1076.2,400.9 1085.4,399.3 1094.5,397.8 1103.6,396.3 1112.7,394.8 1121.8,393.3 1131.0,391.8 1140.1,390.4 1149.2,388.9 1158.3,387.5 1167.4,386.0 1176.6,384.6 1185.7,383.2 1194.8,381.8 1203.9,380.5 1213.0,379.1 1222.2,377.7 1231.3,376.4 1240.4,375.0 1249.5,373.7 1258.6,372.4 1267.8,371.1 1276.9,369.8 1286.0,368.5 1295.1,367.2 1304.2,365.9 1313.4,364.6 1322.5,363.3 1331.6,362.1 1340.7,360.8 1349.8,359.6 1359.0,358.3 1368.1,357.1 1377.2,355.9 1386.3,354.6 1395.4,353.4 1404.6,352.2 1413.7,351.0" fill="none" stroke="#657079" stroke-width="3"/>
+<polyline points="830.0,461.0 1024.6,410.0 1219.1,378.2 1413.7,351.0" fill="none" stroke="#387F70" stroke-width="5"/>
+<line x1="830.0" y1="461.0" x2="830.0" y2="467.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="830.0" y1="473.0" x2="830.0" y2="479.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="830.0" y1="485.0" x2="830.0" y2="491.0" stroke="#657079" stroke-width="1.5"/>
+<circle cx="830.0" cy="461.0" r="11.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="2"/>
+<text x="821.60" y="525.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="821.60" font-family="SimRL Figure">0</tspan></text>
+<line x1="1024.6" y1="410.0" x2="1024.6" y2="416.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="422.0" x2="1024.6" y2="428.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="434.0" x2="1024.6" y2="440.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="446.0" x2="1024.6" y2="452.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="458.0" x2="1024.6" y2="464.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="470.0" x2="1024.6" y2="476.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="482.0" x2="1024.6" y2="488.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1024.6" y1="494.0" x2="1024.6" y2="496.0" stroke="#657079" stroke-width="1.5"/>
+<circle cx="1024.6" cy="410.0" r="11.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="2"/>
+<text x="986.07" y="525.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="986.07" font-family="SimRL Figure">1,024</tspan></text>
+<line x1="1219.1" y1="378.2" x2="1219.1" y2="384.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="390.2" x2="1219.1" y2="396.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="402.2" x2="1219.1" y2="408.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="414.2" x2="1219.1" y2="420.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="426.2" x2="1219.1" y2="432.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="438.2" x2="1219.1" y2="444.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="450.2" x2="1219.1" y2="456.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="462.2" x2="1219.1" y2="468.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="474.2" x2="1219.1" y2="480.2" stroke="#657079" stroke-width="1.5"/>
+<line x1="1219.1" y1="486.2" x2="1219.1" y2="492.2" stroke="#657079" stroke-width="1.5"/>
+<circle cx="1219.1" cy="378.2" r="11.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1180.63" y="525.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1180.63" font-family="SimRL Figure">2,048</tspan></text>
+<line x1="1413.7" y1="351.0" x2="1413.7" y2="357.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="363.0" x2="1413.7" y2="369.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="375.0" x2="1413.7" y2="381.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="387.0" x2="1413.7" y2="393.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="399.0" x2="1413.7" y2="405.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="411.0" x2="1413.7" y2="417.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="423.0" x2="1413.7" y2="429.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="435.0" x2="1413.7" y2="441.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="447.0" x2="1413.7" y2="453.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="459.0" x2="1413.7" y2="465.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="471.0" x2="1413.7" y2="477.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="483.0" x2="1413.7" y2="489.0" stroke="#657079" stroke-width="1.5"/>
+<line x1="1413.7" y1="495.0" x2="1413.7" y2="496.0" stroke="#657079" stroke-width="1.5"/>
+<circle cx="1413.7" cy="351.0" r="11.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1375.19" y="525.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1375.19" font-family="SimRL Figure">3,072</tspan></text>
+<polyline points="842.0,322.0 880.0,322.0" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="892.00" y="326.00" font-size="28" font-weight="400" fill="#657079"><tspan x="892.00" font-family="Kalam">every depth</tspan></text>
+<polyline points="842.0,360.0 880.0,360.0" fill="none" stroke="#387F70" stroke-width="5"/>
+<text x="892.00" y="365.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="892.00" font-family="Kalam">lattice</tspan></text>
+</svg>

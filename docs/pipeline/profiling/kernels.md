@@ -218,6 +218,16 @@ full bracketed holdout set at each candidate and writes the MRE-minimising value
 floor curve is unimodal in practice, so a scan finds the minimum. Ops declaring `fits_floor =
 False` (GEMM) are skipped.
 
+:::{figure} /_static/img/deck/kernel-sol.png
+:alt: On the left, compute time, memory time and a launch floor combine as a maximum to give SOL, and utility is the measured latency against that bound. On the right, utility is nearly flat across shapes while latency spans two orders of magnitude.
+:width: 100%
+:align: center
+
+SOL is the larger of compute and memory time, with a fitted floor inside the max. Utility is
+`SOL / latency`, and it stays near flat where latency grows by orders of magnitude. That is why
+the table interpolates the efficiency and lets the roofline carry the scale.
+:::
+
 The floor is a property of the backend's dispatch path, not of the silicon, so a `floors.json`
 fitted for one backend version is loaded only for that version's directory. Refit it whenever
 the backend, its version or the GPU changes.

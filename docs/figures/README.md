@@ -1,6 +1,8 @@
 # Figures
 
-Every figure in the README and the docs site is drawn by a script here.
+Every figure in the README and the docs site is drawn by a script. Most are drawn here.
+The mechanism diagrams are drawn by the deck's scripts and imported, because the deck and
+the site share one visual family and a second implementation would drift from it.
 
 ```bash
 make -C docs figures
@@ -17,6 +19,24 @@ an embed and its source cannot drift apart.
 | `draw_verl_alignment.py` | a real verl run against its SimRL simulation, read from two run directories under `outputs/` and described below |
 | `replay/render_demo.py` | the keyframe sequences used by the simulator pages, redrawn from the committed traces without running a simulation |
 | `replay/replay_stages.py` | the traces in `replay/traces/`, re-recorded by running a simulation. `make -C docs figures` does not run it |
+| `import_deck.py` | the mechanism diagrams, copied from the deck that lives beside this repository |
+
+## The deck figures are imported, not redrawn
+
+`import_deck.py` holds the one mapping from a deck figure to its docs asset name. Run it with
+the deck's figures directory, which is not in this repository:
+
+```bash
+python docs/figures/import_deck.py --from $DECK_FIGURES
+```
+
+The script copies both the PNG and the SVG into `docs/_static/img/deck/`, and rewrites the SVG
+font URLs to the faces vendored here. It refuses a figure with a character outside ASCII,
+because the vendored CJK face is a subset and would draw a box for anything else.
+
+`make -C docs figures` does not run it, because the deck is not part of a clone. An imported
+figure changes when the deck is redrawn, so copy it again and reread the page's caption, which
+states what the figure shows rather than how it was measured.
 
 ## The verl alignment figure reads two runs
 

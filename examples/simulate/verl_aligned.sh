@@ -95,9 +95,9 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-VERL_LOG_DIR="${VERL_LOG_DIR:-/apdcephfs_zwfy10_303541817/share_303541817/lhy/verl-new/examples/psrl_compare/output/telemetry_drop}"
+VERL_LOG_DIR="${VERL_LOG_DIR:-/apdcephfs_zwfy10_303541817/share_303541817/lhy/verl-new/examples/psrl_compare/output/telemetry_drop_t2_uid_v8b}"
 MODEL_PATH="${MODEL_PATH:-/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B}"
-TRACE="${TRACE:-${ROOT_DIR}/outputs/workload/verl_aligned/joint.jsonl}"
+TRACE="${TRACE:-${ROOT_DIR}/outputs/workload/verl_aligned_drop_t2_v8b/joint.jsonl}"
 # rollout.n: responses per prompt. Both the trace's group arity and the
 # simulator's group_size come from here so they cannot disagree.
 export GROUP_SIZE="${GROUP_SIZE:-8}"
@@ -194,14 +194,55 @@ fi
 
 export KV_MODEL_PATH="${KV_MODEL_PATH:-${MODEL_PATH}}"
 export KV_GPU_MEMORY_UTILIZATION="${KV_GPU_MEMORY_UTILIZATION:-0.9}"
+
+# The real launch script leaves actor_rollout_ref.rollout.max_model_len unset,
+# so vLLM sizes the engine at Qwen3-8B's own max_position_embeddings (40960),
+# not at max_prompt_length + max_output_length (11264 here). _max_model_len()
+# in srl/cli/main.py falls back to that sum when job.max_model_len is 0, which
+# understates the activation peak the KV probe measures against and roughly
+# doubles the reported KV block count (31262 blocks probed at 11264 vs 15561
+# at 39936, this vLLM build). Setting it explicitly makes the probe price the
+# same engine the real run actually started.
+export JOB_MAX_MODEL_LEN="${JOB_MAX_MODEL_LEN:-40960}"
+
+# Weight-sync cost, previously left at the sync_cost default of 0 for both
+# knobs (the "sync/step -100.0%" gap this script's header used to describe).
+# Both are now measured directly off the real run's own telemetry rather than
+# guessed:
+#
+# sync_time (the NCCL weight broadcast, training-side): the real run's
+# train_metrics.jsonl timing_s/update_weights over its 5 steps is
+# 2.706, 2.035, 2.912, 2.564, 2.051 s (mean 2.454 s); a from-scratch rerun's
+# own step 1 independently measured 2.062 s. This is a separate additive term
+# from the hydraulis training-step estimate (component/sync/cost.py, not the
+# Megatron cost model), so setting it here does not touch training-step
+# fitting.
+#
+# weight_load_time (pull_model + reset_prefix_cache, rollout-side, charged
+# *after* sync_time and *after* abort_all, before generation resumes): timed
+# directly from a from-scratch rerun's new attempt_trace_pid*.jsonl stream,
+# which records a `begin`/`end` per engine attempt. Across 141 aborted
+# requests at the step-1 weight update, the gap between attempt 0's abort
+# (`end`) and attempt 1's resubmission (`begin`) is 1.0007-1.0159 s, mean
+# 1.0071 s -- tight enough to look like a fixed delay in verl's resume path
+# rather than noise. Distinct from sync_time: this is specifically the
+# "instances sit idle, then ramp from ~3 running requests back up" pause on
+# the rollout side.
+export SYNC_TIME="${SYNC_TIME:-2.45}"
+export WEIGHT_LOAD_TIME="${WEIGHT_LOAD_TIME:-1.0}"
+
 export RECOMPUTE_MODEL="${RECOMPUTE_MODEL:-training_forward}"
 export ROLLOUT_MODEL="${ROLLOUT_MODEL:-composed}"
 export KERNEL_ROOT="${KERNEL_ROOT:-${ROOT_DIR}/outputs/profile/qwen3_8b/kernel_tp1/kernel}"
 export GPU="${GPU:-h20}"
 export MODEL_PATH
 
-export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/verl_aligned}"
+# The alignment figure published in the README and the staleness post was drawn
+# from a variant of this run whose per-step training time is pinned to what the
+# real run measured; that variant is a diagnostic and is not what this script
+# produces, so it writes elsewhere (outputs/simulate/verl_aligned_drop_t2_v8b_realtrain).
+export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/verl_aligned_drop_t2_v8b}"
 export EXTRAPOLATE="${EXTRAPOLATE:-[tokens,activation_bytes,pipeline_slots,sum_squared_tokens]}"
-export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.num_warmup_batches=${NUM_WARMUP_BATCHES} policy.max_off_policy_threshold=${MAX_OFF_POLICY_THRESHOLD} policy.max_off_policy_strategy=${MAX_OFF_POLICY_STRATEGY} ${EXTRA_OVERRIDES:-}"
+export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.num_warmup_batches=${NUM_WARMUP_BATCHES} policy.max_off_policy_threshold=${MAX_OFF_POLICY_THRESHOLD} policy.max_off_policy_strategy=${MAX_OFF_POLICY_STRATEGY} sync_cost.sync_time=${SYNC_TIME} sync_cost.weight_load_time=${WEIGHT_LOAD_TIME} job.max_model_len=${JOB_MAX_MODEL_LEN} ${EXTRA_OVERRIDES:-}"
 
 bash "${SCRIPT_DIR}/simulate.sh"

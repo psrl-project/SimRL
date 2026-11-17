@@ -96,11 +96,11 @@ the exact knobs and how to point it at a different run.
 
 ![Rollout-side requests of the real verl run and of its SimRL simulation](assets/simrl-verl-alignment.png)
 
-The real run is on top and the SimRL simulation below. Each solid curve counts the requests both
-rollout instances hold, the dashed curve the part of them still generating, and the gold bands mark
-the training steps, with the log-prob recompute hatched. The simulated span is 6548 s against the real
-6389 s (+2.5%), and while an instance is busy the simulation averages 98.5 generating requests against
-101.1 (-2.5%) and a KV occupancy of 0.825 against 0.877 (-5.9%).
+The real run is on top and the SimRL simulation below. The solid curve counts the requests both
+rollout instances hold, the shaded field is the busier instance's KV occupancy, and the gold bands mark
+the training steps, with the log-prob recompute hatched. The simulated span is 3803 s against the real
+3861 s (-1.5%), and while an instance is busy the simulation averages 97.3 in-flight requests against
+95.8 (+1.5%) and a KV occupancy of 0.854 against 0.868 (-1.6%).
 
 Telemetry, the run report and plots land in the run directory under `outputs/`. To simulate a different
 system preset, pick any of the presets below and point `rollout_cost`/`training_cost` at artifacts you

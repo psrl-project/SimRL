@@ -64,10 +64,18 @@ Notes that the comments do not carry:
   slot, and a staged group that has not been admitted holds none. Admission is atomic per prompt
   group, so the cap must be 0 or at least `job.group_size`.
 
+`rollout.session_scheduler`
+: `passthrough` (default), `thunder_agent` or `thunder_agent_original`. Decides which sessions
+  the agent proxy withholds from the router between turns. `session_scheduler_args` passes its
+  keyword arguments, for example `buffer_per_session` for `thunder_agent`.
+  `thunder_agent_original` also decides first placement, so it must be paired with
+  `rollout.router.strategy: thunder_agent_original`. See
+  {doc}`/pipeline/simulation/how-it-works/agent`.
+
 `rollout.router.strategy`
-: One of `request_num_balance`, `round_robin`, `random`, `kv_cache_aware`, `prefix_aware`,
-  `throughput_balance`, `length_aware` or `inventory_deadline`. The commented list in
-  `simulate.yaml` omits `inventory_deadline`, which needs `policy=psrl`.
+: Every name, its rule and its arguments are in {doc}`/pipeline/simulation/routing`. The default
+  is `request_num_balance`. `thunder_agent_original` must be paired with the session scheduler of
+  the same name.
 
 `rollout.router.eviction`
 : One of `vllm_lru`, `longest_ctx` or `latest_deadline`. `latest_deadline` needs the Python engine.
@@ -263,15 +271,19 @@ running policy is:
 | `dressage` | `keep_versions` (0), `max_active_groups` (null), `output_queue_size` (1000), `max_partial_rollout_preempts` (null), `pause_mode` (abort) | `keep_versions`, none when 0 | `cap + 2 * batch_size`, with `cap` as `max_active_groups` or `batch_size` |
 | `nemo_rl` | `sampler` (in_order), `max_staleness_versions` (1), `max_lookahead_versions` (1), `sample_freshest_first` (false), `max_inflight_prompts` (32), `max_buffered_rollouts` (64), `pause_mode` (abort) | `max_staleness_versions` for `windowed` and `weight_fifo`, `max_lookahead_versions` for `in_order`, none for `ready_first` | `max_buffered_rollouts + batch_size` |
 | `trl` | `max_staleness` (4), `max_inflight_tasks` (-1), `pause_mode` (abort) | `max_staleness` | `cap + batch_size`, with `cap` as `max_inflight_tasks` or `max(max_staleness, 1) * batch_size` when negative |
-| `prime_rl` | `max_off_policy_steps` (8), `max_inflight` (1024), `min_inflight` (1), `target_lag` (1), `action` (replace) | `max_off_policy_steps` | `min(max_inflight, max((target_lag + 1) * batch_size, (max_off_policy_steps + 2) * batch_size))` |
+| `prime_rl` | `max_off_policy_steps` (8), `max_inflight` (1024), `min_inflight` (1), `initial_inflight` (null), `target_lag` (1), `action` (replace) | `max_off_policy_steps` | `min(max_inflight // group_size, max((target_lag + 1) * batch_size, (max_off_policy_steps + 2) * batch_size))` |
+| `stacked` | `budget` (8), `l2` (true), `l3` (true), `pause_mode` (abort) | `budget` | `(2 * budget + 1) * batch_size` |
 
 `rollout.max_inflight` is forwarded to the presets whose policy takes a cap on concurrently
 generating groups. `prime_rl` has its own `policy.max_inflight` instead. `pause_mode` is `abort`
 (a weight publish interrupts and re-enqueues every request, losing its KV) or `in_place`
 (requests keep running under the new weights).
 
-`prime_rl`'s admission cap is not flat. It ramps from `min_inflight` toward the `max_inflight`
-ceiling, growing by at most 1.2x per full pool turnover, matching real prime-rl's
+`prime_rl`'s admission cap is not flat. `max_inflight`, `min_inflight` and
+`initial_inflight` are episode counts, matching real prime-rl's `ConcurrencyConfig`. The cap
+starts at `initial_inflight` when set, otherwise at the first admission from
+`total KV tokens / max_model_len`. The policy floors that episode bound to whole groups. It then
+grows by at most 1.2x per full pool turnover up to `max_inflight`, matching real prime-rl's
 `ConcurrencyController`. Set `min_inflight = max_inflight` to recover a flat cap. `action`
 defaults to `replace`, not `drop`: prime-rl's ready-pool sweep already backfills every group it
 expires, so a cancel that only dropped would double-count what the sweep replaces.

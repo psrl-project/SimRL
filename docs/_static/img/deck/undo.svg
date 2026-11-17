@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="560" viewBox="0 0 1500 560" role="img"><title>UndoLog: old values and inverse operations</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="560" fill="#ffffff"/>
+<text x="14.00" y="37.00" font-size="36" font-weight="700" fill="#387F70"><tspan x="14.00" font-family="Kalam">old value</tspan></text>
+<text x="14.00" y="76.00" font-size="28" font-weight="400" fill="#657079"><tspan x="14.00" font-family="Kalam">write it down before the event</tspan></text>
+<rect x="30.0" y="104.0" width="300.0" height="56.0" rx="4.5" fill="#EFF1F3" stroke="#252B31" stroke-width="3"/>
+<text x="44.00" y="136.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="44.00" font-family="Kalam">req.prefilled</tspan></text>
+<text x="303.00" y="135.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="303.00" font-family="Kalam">7</tspan></text>
+<text x="350.00" y="138.00" font-size="28" font-weight="400" fill="#657079"><tspan x="350.00" font-family="Kalam">before</tspan></text>
+<rect x="30.0" y="186.0" width="660.0" height="64.0" rx="4.5" fill="#EAF4EF"/>
+<text x="46.00" y="225.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="46.00" font-family="Kalam">log: (req, prefilled) = 7</tspan></text>
+<path d="M 180.0 262.0 Q 180.51 290.00 180.0 318.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 180.0 318.0 Q 176.27 311.49 172.5 305.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 180.0 318.0 Q 183.73 311.49 187.5 305.0" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="200.00" y="298.00" font-size="28" font-weight="400" fill="#657079"><tspan x="200.00" font-family="Kalam">the event runs, prefilled becomes 14</tspan></text>
+<rect x="30.0" y="322.0" width="300.0" height="56.0" rx="4.5" fill="#EFF1F3" stroke="#252B31" stroke-width="3"/>
+<text x="44.00" y="354.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="44.00" font-family="Kalam">req.prefilled</tspan></text>
+<text x="293.00" y="353.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="293.00" font-family="Kalam">14</tspan></text>
+<text x="350.00" y="356.00" font-size="28" font-weight="400" fill="#657079"><tspan x="350.00" font-family="Kalam">after the event</tspan></text>
+<path d="M 180.0 386.0 Q 179.45 415.00 180.0 444.0" fill="none" stroke="#B75348" stroke-width="3"/>
+<path d="M 180.0 444.0 Q 176.27 437.49 172.5 431.0" fill="none" stroke="#B75348" stroke-width="3"/>
+<path d="M 180.0 444.0 Q 183.73 437.49 187.5 431.0" fill="none" stroke="#B75348" stroke-width="3"/>
+<text x="200.00" y="420.00" font-size="28" font-weight="400" fill="#B75348"><tspan x="200.00" font-family="Kalam">rollback writes the log value back</tspan></text>
+<rect x="30.0" y="448.0" width="300.0" height="56.0" rx="7.2" fill="#EAF4EF"/>
+<line x1="30.0" y1="448.0" x2="40.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="47.0" y1="448.0" x2="57.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="64.0" y1="448.0" x2="74.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="81.0" y1="448.0" x2="91.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="98.0" y1="448.0" x2="108.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="115.0" y1="448.0" x2="125.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="132.0" y1="448.0" x2="142.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="149.0" y1="448.0" x2="159.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="166.0" y1="448.0" x2="176.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="183.0" y1="448.0" x2="193.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="200.0" y1="448.0" x2="210.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="217.0" y1="448.0" x2="227.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="234.0" y1="448.0" x2="244.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="251.0" y1="448.0" x2="261.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="268.0" y1="448.0" x2="278.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="285.0" y1="448.0" x2="295.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="302.0" y1="448.0" x2="312.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="319.0" y1="448.0" x2="329.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<line x1="330.0" y1="448.0" x2="330.0" y2="458.0" stroke="#387F70" stroke-width="3"/>
+<line x1="330.0" y1="465.0" x2="330.0" y2="475.0" stroke="#387F70" stroke-width="3"/>
+<line x1="330.0" y1="482.0" x2="330.0" y2="492.0" stroke="#387F70" stroke-width="3"/>
+<line x1="330.0" y1="499.0" x2="330.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="330.0" y1="504.0" x2="320.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="313.0" y1="504.0" x2="303.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="296.0" y1="504.0" x2="286.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="279.0" y1="504.0" x2="269.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="262.0" y1="504.0" x2="252.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="245.0" y1="504.0" x2="235.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="228.0" y1="504.0" x2="218.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="211.0" y1="504.0" x2="201.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="194.0" y1="504.0" x2="184.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="177.0" y1="504.0" x2="167.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="160.0" y1="504.0" x2="150.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="143.0" y1="504.0" x2="133.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="126.0" y1="504.0" x2="116.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="109.0" y1="504.0" x2="99.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="92.0" y1="504.0" x2="82.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="75.0" y1="504.0" x2="65.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="58.0" y1="504.0" x2="48.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="41.0" y1="504.0" x2="31.0" y2="504.0" stroke="#387F70" stroke-width="3"/>
+<line x1="30.0" y1="504.0" x2="30.0" y2="494.0" stroke="#387F70" stroke-width="3"/>
+<line x1="30.0" y1="487.0" x2="30.0" y2="477.0" stroke="#387F70" stroke-width="3"/>
+<line x1="30.0" y1="470.0" x2="30.0" y2="460.0" stroke="#387F70" stroke-width="3"/>
+<line x1="30.0" y1="453.0" x2="30.0" y2="448.0" stroke="#387F70" stroke-width="3"/>
+<text x="44.00" y="480.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="44.00" font-family="Kalam">req.prefilled</tspan></text>
+<text x="303.00" y="479.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="303.00" font-family="Kalam">7</tspan></text>
+<text x="350.00" y="482.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="350.00" font-family="Kalam">after rollback</tspan></text>
+<line x1="750.0" y1="12.0" x2="750.0" y2="12.0" stroke="520" stroke-width="1.5"/>
+<text x="770.00" y="35.00" font-size="36" font-weight="700" fill="#A2662D"><tspan x="770.00" font-family="Kalam">inverse operation</tspan></text>
+<text x="770.00" y="76.00" font-size="28" font-weight="400" fill="#657079"><tspan x="770.00" font-family="Kalam">record what undoes it, then call that</tspan></text>
+<text x="790.00" y="126.00" font-size="28" font-weight="400" fill="#657079"><tspan x="790.00" font-family="Kalam">free list</tspan></text>
+<rect x="790.0" y="140.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="818.00" y="173.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="818.00" font-family="Kalam">b1</tspan></text>
+<rect x="886.0" y="140.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="910.00" y="173.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="910.00" font-family="Kalam">b2</tspan></text>
+<rect x="982.0" y="140.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="1006.50" y="173.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1006.50" font-family="Kalam">b3</tspan></text>
+<rect x="1078.0" y="140.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="1102.50" y="173.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1102.50" font-family="Kalam">b4</tspan></text>
+<rect x="1174.0" y="140.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="1199.00" y="173.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1199.00" font-family="Kalam">b5</tspan></text>
+<line x1="886.0" y1="200.0" x2="898.0" y2="200.0" stroke="#657079" stroke-width="2"/>
+<line x1="908.0" y1="200.0" x2="920.0" y2="200.0" stroke="#657079" stroke-width="2"/>
+<line x1="930.0" y1="200.0" x2="942.0" y2="200.0" stroke="#657079" stroke-width="2"/>
+<line x1="952.0" y1="200.0" x2="964.0" y2="200.0" stroke="#657079" stroke-width="2"/>
+<text x="892.00" y="230.00" font-size="28" font-weight="400" fill="#B75348"><tspan x="892.00" font-family="Kalam">b2 taken</tspan></text>
+<rect x="770.0" y="256.0" width="700.0" height="60.0" rx="4.5" fill="#FFF1DA"/>
+<text x="786.00" y="292.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="786.00" font-family="Kalam">log: unlink b2 from the free list</tspan></text>
+<text x="790.00" y="354.00" font-size="28" font-weight="400" fill="#657079"><tspan x="790.00" font-family="Kalam">after rollback</tspan></text>
+<rect x="790.0" y="366.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="818.00" y="399.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="818.00" font-family="Kalam">b1</tspan></text>
+<rect x="886.0" y="366.0" width="80.0" height="56.0" rx="7.2" fill="#EAF4EF"/>
+<line x1="886.0" y1="366.0" x2="896.0" y2="366.0" stroke="#387F70" stroke-width="3"/>
+<line x1="903.0" y1="366.0" x2="913.0" y2="366.0" stroke="#387F70" stroke-width="3"/>
+<line x1="920.0" y1="366.0" x2="930.0" y2="366.0" stroke="#387F70" stroke-width="3"/>
+<line x1="937.0" y1="366.0" x2="947.0" y2="366.0" stroke="#387F70" stroke-width="3"/>
+<line x1="954.0" y1="366.0" x2="964.0" y2="366.0" stroke="#387F70" stroke-width="3"/>
+<line x1="966.0" y1="366.0" x2="966.0" y2="376.0" stroke="#387F70" stroke-width="3"/>
+<line x1="966.0" y1="383.0" x2="966.0" y2="393.0" stroke="#387F70" stroke-width="3"/>
+<line x1="966.0" y1="400.0" x2="966.0" y2="410.0" stroke="#387F70" stroke-width="3"/>
+<line x1="966.0" y1="417.0" x2="966.0" y2="422.0" stroke="#387F70" stroke-width="3"/>
+<line x1="966.0" y1="422.0" x2="956.0" y2="422.0" stroke="#387F70" stroke-width="3"/>
+<line x1="949.0" y1="422.0" x2="939.0" y2="422.0" stroke="#387F70" stroke-width="3"/>
+<line x1="932.0" y1="422.0" x2="922.0" y2="422.0" stroke="#387F70" stroke-width="3"/>
+<line x1="915.0" y1="422.0" x2="905.0" y2="422.0" stroke="#387F70" stroke-width="3"/>
+<line x1="898.0" y1="422.0" x2="888.0" y2="422.0" stroke="#387F70" stroke-width="3"/>
+<line x1="886.0" y1="422.0" x2="886.0" y2="412.0" stroke="#387F70" stroke-width="3"/>
+<line x1="886.0" y1="405.0" x2="886.0" y2="395.0" stroke="#387F70" stroke-width="3"/>
+<line x1="886.0" y1="388.0" x2="886.0" y2="378.0" stroke="#387F70" stroke-width="3"/>
+<line x1="886.0" y1="371.0" x2="886.0" y2="366.0" stroke="#387F70" stroke-width="3"/>
+<text x="910.00" y="399.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="910.00" font-family="Kalam">b2</tspan></text>
+<rect x="982.0" y="366.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="1006.50" y="399.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1006.50" font-family="Kalam">b3</tspan></text>
+<rect x="1078.0" y="366.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="1102.50" y="399.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1102.50" font-family="Kalam">b4</tspan></text>
+<rect x="1174.0" y="366.0" width="80.0" height="56.0" rx="3.6" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="1199.00" y="399.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1199.00" font-family="Kalam">b5</tspan></text>
+<text x="1272.00" y="396.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="1272.00" font-family="Kalam">same position</tspan></text>
+<text x="770.00" y="478.00" font-size="28" font-weight="400" fill="#657079"><tspan x="770.00" font-family="Kalam">relink in place, so the LRU order is exactly as before</tspan></text>
+<rect x="30.0" y="520.0" width="680.0" height="3.0" rx="7.2" fill="#FFFFFF"/>
+</svg>

@@ -594,6 +594,7 @@ def extract_workload_trace(
     group_size: int,
     layout: PsrlLogLayout | None = None,
     max_output_tokens: int = 0,
+    grouping: str = "prompt_id",
 ) -> Path:
     """Write the lengths the engine actually generated as a joint group trace.
 
@@ -612,10 +613,12 @@ def extract_workload_trace(
     `response_tokens` is cumulative across iterations, so the final pop already
     carries the whole generation. Only `status="completed"` pops are read.
 
-    Grouping is not recorded in the trace, so requests are chunked in id order
-    into groups of `group_size`. That reproduces the length *distribution* and
-    the group *arity* exactly, which is what the simulator consumes. It does not
-    reproduce which prompt each response belonged to.
+    Unlike verl's request trace, PSRL's `route_trace.log` records `prompt_id`
+    on every route and pop. `grouping="prompt_id"` uses it to keep the
+    responses of one GRPO group together and orders groups by their first
+    route timestamp, which is the admission order. `grouping="request_id"`
+    retains the old request_id chunking for traces that lack a prompt id; it
+    reproduces the length distribution and group arity but mixes prompts.
 
     Args:
         log_dir: A PSRL run's log directory. Opened read-only.
@@ -624,13 +627,13 @@ def extract_workload_trace(
         layout: Which files to read.
         max_output_tokens: Generation cap the run used, for truncation stats.
             Defaults to the longest observed response.
+        grouping: `prompt_id` (faithful) or `request_id` (fallback).
 
     Returns:
         The path written.
 
     Raises:
-        ValueError: If no completed pop events are found, or if the count is
-            not a whole number of groups.
+        ValueError: If no completed pop events are found.
     """
     log_dir = Path(log_dir)
     layout = layout or PsrlLogLayout()
@@ -638,45 +641,98 @@ def extract_workload_trace(
     if not route_trace.is_file():
         raise ValueError(f"No route trace at {route_trace!s}, so real generated lengths are unavailable.")
 
-    fields = re.compile(r'(\w+)=("[^"]*"|\S+)')
+    route_times: dict[int, float] = {}
+    pops_by_prompt: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
     parsed: list[tuple[int, int, int]] = []
     for line in route_trace.read_text(encoding="utf-8", errors="replace").splitlines():
-        if 'event="pop"' not in line or 'status="completed"' not in line:
-            continue
-        row = dict(fields.findall(line))
-        try:
-            request_id = int(row["request_id"])
-        except (KeyError, ValueError):
-            continue
-        parsed.append((request_id, int(row["prompt_tokens"]), int(row["response_tokens"])))
+        stamp = _ROUTE_TRACE_TIMESTAMP.match(line)
+        row = dict(_ROUTE_TRACE_FIELDS.findall(line))
+        if 'event="route"' in line:
+            pid, stamp = row.get("prompt_id"), stamp
+            if pid is None or stamp is None:
+                continue
+            try:
+                prompt_id = int(pid)
+                when = datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+            except ValueError:
+                continue
+            if prompt_id not in route_times or when < route_times[prompt_id]:
+                route_times[prompt_id] = when
+        elif 'event="pop"' in line and 'status="completed"' in line:
+            pid = row.get("prompt_id")
+            try:
+                request_id = int(row["request_id"])
+                prompt_tokens = int(row["prompt_tokens"])
+                response_tokens = int(row["response_tokens"])
+                prompt_id = int(pid) if pid is not None else -1
+            except (KeyError, ValueError):
+                continue
+            parsed.append((request_id, prompt_tokens, response_tokens))
+            if prompt_id >= 0:
+                pops_by_prompt[prompt_id].append((request_id, prompt_tokens, response_tokens))
 
     if not parsed:
         raise ValueError(
             f"No completed 'pop' events in {route_trace!s}, so no generated lengths could be read. "
             f"Check that the gateway's route_trace target was enabled for this run."
         )
-    if len(parsed) % group_size != 0:
-        raise ValueError(
-            f"Found {len(parsed)} completed requests, which is not a whole number of groups of "
-            f"{group_size}. Pass the group_size this run was launched with."
-        )
 
-    parsed.sort()
-    groups = [
-        RequestGroup(
-            group_id=index,
-            prompt_len=parsed[index * group_size][1],
-            output_lens=tuple(row[2] for row in parsed[index * group_size : (index + 1) * group_size]),
-        )
-        for index in range(len(parsed) // group_size)
-    ]
+    if grouping == "prompt_id":
+        chunks: list[tuple[float, int, list[tuple[int, int, int]]]] = []
+        dropped = 0
+        for prompt_id, rows in pops_by_prompt.items():
+            if len(rows) != group_size:
+                dropped += len(rows)
+                srl_logger.warning(
+                    "Dropping prompt %s with %d completed responses, not the expected %d.",
+                    prompt_id,
+                    len(rows),
+                    group_size,
+                )
+                continue
+            rows.sort(key=lambda row: row[0])
+            chunks.append((route_times.get(prompt_id, float("inf")), prompt_id, rows))
+        chunks.sort(key=lambda item: (item[0], item[1]))
+        groups = [
+            RequestGroup(
+                group_id=index,
+                prompt_len=chunk[0][1],
+                output_lens=tuple(row[2] for row in chunk),
+            )
+            for index, (_, _, chunk) in enumerate(chunks)
+        ]
+        if dropped:
+            srl_logger.warning(
+                "Dropped %d completed responses that did not form a whole prompt group of %d.",
+                dropped,
+                group_size,
+            )
+    elif grouping == "request_id":
+        if len(parsed) % group_size != 0:
+            raise ValueError(
+                f"Found {len(parsed)} completed requests, which is not a whole number of groups of "
+                f"{group_size}. Pass the group_size this run was launched with."
+            )
+        parsed.sort()
+        groups = [
+            RequestGroup(
+                group_id=index,
+                prompt_len=parsed[index * group_size][1],
+                output_lens=tuple(row[2] for row in parsed[index * group_size : (index + 1) * group_size]),
+            )
+            for index in range(len(parsed) // group_size)
+        ]
+    else:
+        raise ValueError(f"Unknown grouping {grouping!r}; expected 'prompt_id' or 'request_id'.")
+
     cap = max_output_tokens or max(row[2] for row in parsed)
     srl_logger.info(
-        "Extracted %d trajectories into %d groups of %d from %s.",
+        "Extracted %d trajectories into %d groups of %d from %s (grouping=%s).",
         len(parsed),
         len(groups),
         group_size,
         str(log_dir),
+        grouping,
     )
     return write_group_trace(
         groups,
@@ -685,6 +741,7 @@ def extract_workload_trace(
             "source": str(log_dir),
             "max_output_tokens": cap,
             "group_size": group_size,
+            "grouping": grouping,
             "provenance": "psrl-trajectory-dump",
         },
     )

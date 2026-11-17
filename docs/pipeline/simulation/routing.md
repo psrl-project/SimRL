@@ -73,6 +73,7 @@ srl rollout.n_instances=4 rollout.router.strategy=length_aware \
 | `round_robin` | cycle through the eligible instances | none |
 | `random` | uniform with an owned generator | `seed` (0) |
 | `kv_cache_aware` | largest `free_blocks - committed_blocks`. Queued requests have allocated nothing yet, so raw free blocks cannot tell a full instance from an empty one | none |
+| `cache_aware_v1` | the candidate with the most matched KV blocks, unless a KV-usage or load spread trips the imbalance override, in which case the least loaded. An admission gate rejects a candidate whose remaining prefill would pass its own KV-capacity threshold. Ported from PSRL's smg policy | `balance_abs_threshold` (16), `balance_rel_threshold` (1.5), `balance_token_usage_threshold` (0.75), `overload_token_usage_threshold` (1.0), `kv_capacity_threshold` (1.0), `gpu_overlap_weight` (1.0), `enable_kv_admission_control` (true), `reject_on_waiting` (true), `record_decision_trace` (false) |
 | `prefix_aware` | the instance with the largest prefix hit for this request, unless the hit covers at most `cache_threshold` of its context or the fleet is imbalanced, in which case fewest requests | `cache_threshold` (0.3), `balance_abs_threshold` (64), `balance_rel_threshold` (1.5) |
 | `throughput_balance` | smallest predicted step-time increase from `InstanceView.step_time_delta`, which calls the rollout cost model | none |
 | `length_aware` | orders whole groups by their longest predicted member and places by predicted load | `order` (default `lpt`, one of `fifo`, `lpt`, `spt`), `balance` (default `load`, one of `count`, `load`), `window_groups` (0), `kv_watermark` (0.0), `length_model` (`oracle`), `length_model_args` |
@@ -80,6 +81,11 @@ srl rollout.n_instances=4 rollout.router.strategy=length_aware \
 | `inventory_deadline` | forecasts the training pipeline, see below | see below |
 | `slack_lane` | plans the whole fleet's placement at every dispatch burst, see below | see below |
 | `length_lane` | `slack_lane`'s static ablation: a fixed fast instance set behind one length threshold, see below | see below |
+| `thunder_agent_original` | places only the request the paired session scheduler pinned, plus the run's first placement. Chooses nothing on its own. Python engine only | none |
+
+`thunder_agent_original` must be paired with
+`rollout.session_scheduler: thunder_agent_original`, which decides first placement as well as
+hang and continue ({doc}`/pipeline/simulation/how-it-works/agent`).
 
 `imbalanced` in `prefix_aware` means the load gap exceeds both the absolute and the relative
 threshold.
@@ -147,6 +153,20 @@ duck-typed, so a strategy implements what it needs.
 | `observe_train_cycle(version, t)` | at publish | none built in |
 | `bind_runtime(runtime)` | once, when the simulator builds the router | `inventory_deadline` |
 | `begin_dispatch(t)` | at the start of each `dispatch()` call | `inventory_deadline` |
+
+Two further hooks exist for a strategy whose job is to execute another
+component's placement decisions rather than to make its own, so that a session
+scheduler can decide first placement as well as hang and continue
+({doc}`/pipeline/simulation/how-it-works/agent`). A strategy paired with a
+session scheduler uses both. No other built-in strategy does.
+
+- `set_pin(rid, instance_id)` is called once per session tick for a request
+  still queued for its first placement. The strategy stores the target and, from
+  then on, confines that request to it. A request the scheduler never pinned
+  stays queued.
+- `validate_gate(gate)` is called once, after the router and its gate are built.
+  It exists so a strategy whose algorithm assumes an admission limb is disabled
+  can raise instead of silently running behind a different policy.
 
 `RoutingContext` carries `blocked_versions`, the smallest and largest TP degree in the
 fleet, and `now`. `InstanceView` is what a strategy may read about an instance: load,

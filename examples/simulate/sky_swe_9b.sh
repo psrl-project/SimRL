@@ -4,8 +4,8 @@
 # Transcribed from the deployment this repo's docs call the 9B SWE run:
 #   * rollout: 4 vLLM replicas, TP2 each, one 8-GPU host
 #     (--max-model-len 262144, --max-num-batched-tokens 16384,
-#     --max-num-seqs 256, --gpu-memory-utilization 0.8, chunked prefill,
-#     prefix caching, fcfs, FULL_AND_PIECEWISE cudagraphs)
+#     --gpu-memory-utilization 0.8, chunked prefill, prefix caching, fcfs,
+#     FULL_AND_PIECEWISE cudagraphs)
 #   * training: Megatron TP2 PP1 CP2 -> DP4 over 2 nodes x 8 GPUs
 #   * agent loop: 2 workers x 32 slots = 64 concurrent episodes
 #   * per step: 32 prompt groups x n=16 = 512 trajectories
@@ -106,8 +106,14 @@ export MAX_OFF_POLICY_STRATEGY="${MAX_OFF_POLICY_STRATEGY:-drop}"
 
 export JOB_MAX_MODEL_LEN="${JOB_MAX_MODEL_LEN:-262144}"
 export ROLLOUT_BLOCK_SIZE="${ROLLOUT_BLOCK_SIZE:-16}"
-export ROLLOUT_MAX_CONCURRENCY="${ROLLOUT_MAX_CONCURRENCY:-256}"
-export MAX_ACTIVE_TRAJECTORIES="${MAX_ACTIVE_TRAJECTORIES:-64}"
+# No engine-side sequence cap: the deployment passes --max-num-seqs 256, but this
+# study varies the placement policy, and an artifact cap would decide how many
+# requests an instance may hold before the policy is consulted. The KV pool is
+# the only limit, as it is physically.
+export ROLLOUT_MAX_CONCURRENCY="${ROLLOUT_MAX_CONCURRENCY:-null}"
+# No container-pool limb either: every admitted trajectory holds a slot, so a cap
+# here would gate admission independently of both KV and the router. Zero disables.
+export MAX_ACTIVE_TRAJECTORIES="${MAX_ACTIVE_TRAJECTORIES:-0}"
 
 # Context tokens covered by one usage block on this model. Measured on a clean
 # 8-GPU host with the deployment's engine args: blocks(C) = C/526 + 6 across

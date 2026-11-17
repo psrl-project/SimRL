@@ -317,7 +317,7 @@ def _fmt(value: float | None) -> str:
 # --- medium scale: the headroom-study regime (composed model, KV ~500k tokens/instance) ---
 
 MEDIUM_KERNEL_ROOT = ROOT / "outputs" / "profile" / "qwen3_8b" / "kernel_tp1" / "kernel"
-MEDIUM_MODEL_PATH = "/apdcephfs_zwfy/share_303760348/lhy/models/Qwen3-8B"
+MEDIUM_MODEL_PATH = "/apdcephfs_zwfy10/share_303541817/lhy/models/Qwen3-8B"
 MEDIUM_KV_TOKENS_PER_INSTANCE = 500_192
 MEDIUM_BLOCK_SIZE = 16
 MEDIUM_TOKEN_BUDGET = 12_800

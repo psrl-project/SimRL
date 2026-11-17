@@ -17,8 +17,14 @@
 # Measured facts this script reproduces:
 #   * 8 rollout instances, one GPU each (deployment.n_rollout_instances=8,
 #     rollout.tensor_model_parallel_size=1).
-#   * rollout.prompt_length=4096, response_length=16384, so max_model_len 20480;
-#     max_num_batched_tokens=20480, max_num_seqs=1024.
+#   * rollout.prompt_length=4096, response_length=16384, max_num_batched_tokens=
+#     20480 with chunked prefill on. The engine's own context limit is 32768, not
+#     the 20480 sum of the two caps: the run overrides max_position_embeddings to
+#     32768 (hydra config 2026-08-03/22-15-28), and route_trace.log's own
+#     prompt+response totals reach exactly 32768, with 18.4% of generations above
+#     20480 tokens of context. MAX_MODEL_LEN carries that fact into the sim as the
+#     agentic turn budget (the vLLM profile grid needed it too; the KV probe
+#     measured the same 46,641 blocks at either value).
 #   * rollout.n=8, data.train_batch_size=32 -> 256 responses per step.
 #   * psrl.staleness=1, staleness_buffer_entries=32.
 #   * Peak concurrent episodes 512, measured from route_trace.log's own
@@ -37,14 +43,77 @@
 #   KERNEL_ROOT=outputs/profile/swe_agent_lm_7b/kernel_tp1/kernel GPU=h20 \
 #     ROLLOUT_MODEL=composed bash examples/simulate/swe_gym_7b.sh
 # Tables come from `examples/profile/kernel/profile_swe_agent_lm_7b.sh` (TP=1, the
-# deployment's degree). Validated against this run's own vLLM profile (71,779
-# iterations): decode MRE 5.3%, mixed 1.7%, prefill 2.8%, every median ratio within
-# 1.1% of 1 -- the end-to-end fit scores 6.4/1.3/2.2% on the same buckets, so the two
-# are on par in-domain. End to end on this trace they agree too: composed span 903 s
-# vs 894 s, busy 64.0% vs 63.2%, mean running 7.44 vs 7.19, mean KV 0.098 vs 0.093,
-# peak KV 0.723 vs 0.738, same peak running (64, the container-pool cap).
+# deployment's degree); no rollout refit is needed for a new model or GPU.
 # Everything below about Megatron training is unchanged: no fitted per-TP Megatron
 # artifact for this model exists, so the training step is still a measured constant.
+#
+# ROLLOUT COST MODEL, REFIT 2026-11-10. The fit now describes this deployment:
+#   * Scheduler mode. The run used psrl's vendored vLLM 0.22.1, where
+#     `SchedulerConfig.async_scheduling` defaults to None and only an explicit
+#     True selects AsyncScheduler; psrl and verl never pass --async-scheduling.
+#     The deployment therefore ran the synchronous scheduler, and both sweeps are
+#     configured that way (the repo default, on, matches the 4B run's vLLM 0.26).
+#   * Context range. `max-model-len` is 32768 (the run overrides
+#     max_position_embeddings); the sweep had been serving 20480, the sum of the
+#     prompt and response caps, so no row priced a 20k-32k context. New prefill
+#     points at 8192/16384/24576/31744 and decode points to a 32768-token context.
+#     A prompt of exactly 32768 is rejected by vLLM (no room for a generated
+#     token), hence 31744.
+#   * Warm prefix. `swe_agent_lm_7b_tp1_warm_prefix.yaml` measures a small chunk
+#     against an already-cached 4k-30k prefix, the resumed-turn shape.
+#   141,861 observations. In-domain MRE: decode 8.0%, mixed 9.9% (451 rows),
+#   prefill 4.1% (132 rows).
+#
+# ALIGNMENT (2 versions, 64 training groups = the run's 512 training
+# trajectories; KV base fixed at the deployment's own 40,360 blocks rather than
+# the 0.6 probe's 46,641 -- see `swe-gym-7b-kv-base-is-40360-not-46641`).
+# `examples/analysis/agentic_alignment_table.py` reproduces this table:
+#
+#   metric                  real (training window)   psrl refit   composed
+#   rollout span            525 s of the 733 s window  592 s        598 s
+#                           (one 208 s training step    (+13%)       (+14%)
+#                           is inside the window)
+#   busy fraction           78.6%                     83.8%        83.0%
+#   mean running (tw)       17.9                      10.5         10.1
+#   mean running (busy)     22.8                      15.7         15.4
+#   mean KV (tw)            0.333                     0.205        0.201
+#   mean KV (busy)          0.424                     0.311        0.307
+#   peak KV                 0.965                     0.936        0.942
+#   per-turn service, p50   5.0 s                     2.62 s       2.54 s
+#   per-turn service, p90   17.0 s                    12.0 s       11.8 s
+#
+# Busy fraction and peak KV match; the engine holds about two thirds of the
+# deployment's concurrent requests, and that is the one gap left. It is a step
+# cost, not a knob: priced at the depth a decode step actually sees (16.6k
+# tokens, token-weighted; the median turn ends at 12.8k) the fitted model lands
+# at 0.72-0.83 of the deployment's own `avg_itl` across one to 64 concurrent
+# requests per instance. The composed (kernel-sum) model, which has no scheduler
+# term at all, agrees with the fit end to end to within 3%, so the residual is
+# not something to tune in the fit -- two models 35% apart in step time cannot
+# both be 2x wrong.
+#
+# WHAT WAS RULED OUT (2026-11-11, probes under outputs/profile/swe_agent_lm_7b/_probe022):
+#   * vLLM version. Profiled with psrl's own vendored 0.22.1, the deployment's
+#     engine version: 5.98 ms per token at one request and a 12.3k context
+#     (median ITL 13.28 ms at 16), against this repo's 0.26 sync profile's 5.85
+#     and 13.53. The versions agree.
+#   * LMCache. The run enabled vLLM KV offloading (`kv_offloading_backend=lmcache`,
+#     100 GB, chunk 256) and 94.1% of its routed requests found blocks in that
+#     tier. Serving the same probe with `--kv-offloading-backend lmcache
+#     --kv-offloading-size 100` changes nothing: 5.98 ms and a 13.28 ms median.
+#   * Async scheduling. Already fixed (this file's sweeps are synchronous), and it
+#     accounts for the 4.5 -> 5.9 ms part of the low-batch gap.
+# What is left is a ~20% step-cost residual with no identified cause yet, plus the
+# operating-point feedback it drives. `examples/analysis/rollout_fit_vs_real_itl.py`
+# prints the binned table.
+#
+# MEASUREMENT NOTE (2026-11-10). The `park`/`resume` request rows are now stamped
+# at the turn's own completion and the tool's own fire time. Stamping them at the
+# event loop's global clock used to report a 1.77 s median wait for a plan whose
+# median is 1.00 s: the loop aligns the fleet to whichever instance ran furthest
+# ahead, and that alignment delay was being folded into the replayed tool wait.
+# The delay is real queueing, and it now shows where it happens, in the next
+# turn's `dispatch_time`.
 #
 set -euo pipefail
 
@@ -57,6 +126,17 @@ PSRL_LOG_DIR="${PSRL_LOG_DIR:-/apdcephfs_zwfy10_303541817/share_303541817/lhy/ps
 export MODEL_PATH="${MODEL_PATH:-/apdcephfs_zwfy10/share_303541817/lhy/models/SWE-agent-LM-7B}"
 TRACE="${TRACE:-${ROOT_DIR}/outputs/workload/swe_gym_7b/agentic.jsonl}"
 export GROUP_SIZE="${GROUP_SIZE:-8}"
+# The log directory mixes two traffic kinds that look identical in route_trace.log
+# (both sample rollout_n=8 responses per prompt): the training rollout, whose
+# request/prompt ids are small sequential integers, and the colocated validation
+# batch, whose ids are snowflake-shaped. Measured from the log: training ran
+# 14:33:59-14:46:12 UTC over prompt ids 0-63 (512 trajectories = two steps of
+# 32 x 8), validation ran 14:50:04-14:56:43 UTC over 78 snowflake prompt ids.
+# The extractor cannot separate them by sibling count the way the 4B run's
+# 16-vs-8 split does, so the trace is ordered by first event and only the
+# training groups are read. 64 is not a tuning knob: it is the number of prompt
+# groups the two training steps consumed.
+export TRAIN_GROUPS="${TRAIN_GROUPS:-64}"
 
 if [[ ! -f "${TRACE}" ]]; then
     if [[ ! -d "${PSRL_LOG_DIR}" ]]; then
@@ -88,6 +168,11 @@ export N_INSTANCES="${N_INSTANCES:-8}"
 export ROLLOUT_TP="${ROLLOUT_TP:-1}"
 export MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-4096}"
 export MAX_OUTPUT_LENGTH="${MAX_OUTPUT_LENGTH:-16384}"
+# The engine's context limit, from the run's max_position_embeddings override.
+# It is deliberately not MAX_PROMPT_LENGTH + MAX_OUTPUT_LENGTH: the real
+# deployment accepts a 32768-token context built from tool output even though
+# neither per-dimension cap allows it on its own.
+export MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}"
 export TOKEN_BUDGET="${TOKEN_BUDGET:-20480}"
 export MAX_CONCURRENCY="${MAX_CONCURRENCY:-1024}"
 # routing_strategy.max_concurrent_seqs_per_instance, which the run leaves at 1024.
@@ -121,6 +206,6 @@ export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/swe_gym_7b}"
 
 # Appended, not assigned: a caller studying one knob passes it in
 # EXTRA_OVERRIDES, and overwriting here would discard it silently.
-export EXTRA_OVERRIDES="workload.trace.path=${TRACE} policy.staleness=${POLICY_STALENESS} telemetry.level=full rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} ${EXTRA_OVERRIDES:-}"
+export EXTRA_OVERRIDES="workload.trace.path=${TRACE} workload.trace.n_groups=${TRAIN_GROUPS} policy.staleness=${POLICY_STALENESS} telemetry.level=full job.max_model_len=${MAX_MODEL_LEN} rollout.max_concurrency=${MAX_CONCURRENCY} rollout.router.max_concurrent_seqs_per_instance=${ACTIVE_CAP} rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} ${EXTRA_OVERRIDES:-}"
 
 bash "${SCRIPT_DIR}/simulate.sh"

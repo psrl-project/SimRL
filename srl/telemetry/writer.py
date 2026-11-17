@@ -132,7 +132,7 @@ class SimTelemetry:
             return
         # The key covers every field the record carries except `instance_id` and
         # `tp`, which are constant per instance.
-        key = (t, n_running, n_waiting, kv_used)
+        key = (t, n_running, n_waiting, kv_used, inst.n_preemptions)
         if self._last_instance_key.get(inst.instance_id) == key:
             return
         self._last_instance_key[inst.instance_id] = key
@@ -144,6 +144,7 @@ class SimTelemetry:
             num_running_reqs=n_running,
             num_waiting_reqs=n_waiting,
             kv_cache_usage=kv_used / max(1, inst.kv_blocks),
+            num_preemptions=inst.n_preemptions,
         )
 
     def emit_instance_all(self, instances: Iterable[RolloutBackend]) -> None:
@@ -232,6 +233,8 @@ class SimTelemetry:
                 dt_prefill=stat.dt_prefill,
                 saturated=stat.saturated,
                 saturated_steps=stat.saturated_steps,
+                n_running_after=stat.n_running_after,
+                n_waiting_after=stat.n_waiting_after,
             )
         self._stats_cursor[inst.instance_id] = total
 
