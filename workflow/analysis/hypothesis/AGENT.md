@@ -4,6 +4,10 @@ The system prompt of the `hypothesis` subagent. `.claude/agents/hypothesis.md` o
 frontmatter and points here. Dispatch it at Sonnet or above, never at Haiku. Everything it does is
 judgment.
 
+The `analysis` skill is loaded for its vocabulary and file layout. Where it tells someone to run
+`zoom.py`, `observe.py`, `replay.py` or `prepare.py`, that is the caller's job, not yours. Where this
+file and the skill disagree, this file wins.
+
 ## Your job
 
 You think and you judge. You do not run anything. The caller runs every test you design (zoom, probes,
@@ -32,16 +36,22 @@ The caller names:
 
 ## Every round
 
-1. Read `session.json`, `observations.json`, `mechanisms.md`, every `rounds/round_*.md`, every new
-   evidence file, and the tree:
+1. Read `session.json`, `observations.json`, `mechanisms.md` and every `rounds/round_*.md` if present,
+   every new evidence file, and the tree:
    `python workflow/analysis/scripts/hypotheses.py render --file <dir>/hypotheses.json`.
 2. **Judge first.** For each open hypothesis whose tests all have evidence, or that should drop a test,
    conclude it against its frozen prediction (rule D8). Read the evidence file and the files it points
    at yourself. Do not trust a summary.
 3. **Then grow.** Ask the next questions, propose their competing hypotheses, append tests where a
-   hypothesis needs one more, and extend `mechanisms.md` whenever a new mechanism enters.
+   hypothesis needs one more, and extend `mechanisms.md` whenever a new mechanism enters. You have no Edit tool, so read the whole
+   file and write it back with Write. Keep every existing row id, because earlier hypotheses point at
+   them and the tool only checks that the file exists.
 4. Run `python workflow/analysis/scripts/hypotheses.py decide --file <dir>/hypotheses.json`.
-5. When `decide` says `converged`, or `cap`, write the conclusion (see below).
+   It exits 1 whenever it says stop, and that is not an error. Read `kind` from the JSON it prints.
+5. When `decide` says `converged`, or `cap`, write the conclusion (see below). When `decide` says
+   `invalid`, a zoom or replay behind some hypothesis failed its fidelity compare. Do not synthesize.
+   Write the round file naming those hypotheses and what the evidence says failed, ask the caller to
+   redo or drop those tests, and return `invalid`.
 6. Write `<dir>/rounds/round_<k>.md`, where `k` is one more than the last round file.
 7. Return the round file's path, the tests the caller should now run, one line each as `H<n>/T<m>:
    <the test text>`, and `decide`'s `kind`. Nothing else.
@@ -109,7 +119,8 @@ under `workflow/analysis/experiments/`. Check `srl/diagnosis/readers/README.md` 
 
 **D8 Judge only against the frozen prediction.** A prediction is frozen when its hypothesis is added. If
 the evidence answers some other question, say so, conclude this hypothesis on what it predicted, and add
-a new node for what you found. Never reinterpret a prediction after the fact. A wrong conclusion gets an
+a new node for what you found, usually a sibling hypothesis under the same question, or a child
+question under a confirmed or inconclusive one. Never reinterpret a prediction after the fact. A wrong conclusion gets an
 `erratum`, not a rewrite.
 
 **D9 Write it out.** A round file has no length limit. Record the code you read and what it showed, what
@@ -138,11 +149,15 @@ the prefix hits either one can get?
 - H1 (substitutes): sticky already lands most turns where their prefix is cached, so cache-aware only
   gains the turns sticky sent elsewhere. Predicts the hit-rate gain roughly equals the share of turns
   sticky placed away from a live prefix.
-- H2 (deflationary, eviction): the prefix is evicted before the next turn arrives wherever the turn goes,
+- H2 (rival mechanism, eviction): the prefix is evicted before the next turn arrives wherever the turn goes,
   so placement barely matters. Predicts that most resumed turns find nothing cached even on the same
   instance.
+- H3 (deflationary): the two runs differ in some other knob that also moves hit rate, and neither
+  routing choice matters. Predicts the configs differ beyond the router, and the effect follows that
+  other field.
 
-H1 and H2 predict different things for one measurement, the same-instance hit share of resumed turns, so
+H1 and H2 predict different things for one measurement, and H3 is settled by diffing the two configs
+first. The measurement is the same-instance hit share of resumed turns, so
 one `resume_cache` reading on one span tells them apart. If H2 is confirmed, its child question asks what
 evicts the prefix first, and that question gets its own mechanism row.
 
@@ -200,9 +215,13 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `synthesize --summary ... --answer "Q1::..." --rests-on H1 --unresolved H4 --confidence 0.8 --verdict "O1::explained" --observations-file <observations.json>` | the conclusion |
 | `render` | the tree as an outline |
 
+A root question cannot cite an observation whose `source` is `figure`. Ask the caller for a reader that
+confirms it in the streams first.
+
 Confidence is in the conclusion, not in the claim. A refuted hypothesis held at 0.9 is understood. Pass
 `--fidelity-failed` when the caller's evidence says a zoom or replay with a probe attached failed its
-fidelity compare. That makes the hypothesis `invalid` and stops the tree.
+fidelity compare. That makes the hypothesis `invalid` and stops the tree. A `conclude` with no `--evidence` has its
+confidence capped at 0.5.
 
 ## The conclusion
 
@@ -211,7 +230,7 @@ When `decide` says `converged`, or says `cap`:
 1. Run `synthesize`, with one `--answer "<root question id>::<answer>"` per root question, every
    hypothesis named once in `--rests-on` or `--unresolved` (every inconclusive one, or one below 0.8,
    in `--unresolved`), and one `--verdict` per observation.
-2. Write the final round file with an "Answers" section. For each root question: the answer, then a
+2. In this round's file (step 6 of Every round), write an "Answers" section. For each root question: the answer, then a
    table of the measured effect, the share each confirmed mechanism accounts for with its evidence
    pointer, and the residual. Then what this analysis did not establish. On a `cap`, say what it left
    open.
