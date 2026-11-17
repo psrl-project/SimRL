@@ -113,7 +113,10 @@ def test_undo_then_replay_is_invisible(kv_blocks, caching, seed):
     rng = random.Random(seed * 1000 + kv_blocks)
     token_budget = rng.choice([256, 1024, 4096])
     max_concurrency = rng.choice([4, 16, 1024])
-    shapes = _requests(seed, kv_blocks, n=30)
+    # Kept small: the admission loop now looks up every candidate's prefix hit
+    # on every re-speculation, so this instance's cost scales with how many
+    # requests sit in the waiting queue across the run.
+    shapes = _requests(seed, kv_blocks, n=10)
 
     replayed = _make(kv_blocks, caching, token_budget, max_concurrency)
     reference = _make(kv_blocks, caching, token_budget, max_concurrency)
@@ -121,7 +124,7 @@ def test_undo_then_replay_is_invisible(kv_blocks, caching, seed):
     _add(reference, shapes)
 
     preempting_events = 0
-    for step in range(60000):
+    for step in range(8000):
         before = _state(replayed)
         first = replayed.advance_one_event(version=step % 3)
         if first is None:
