@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib.util
 import json
 import shutil
@@ -208,25 +209,65 @@ def _start_from_cache(bundle: Path, t0: float) -> tuple[Simulator | None, Path |
 def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: Path) -> dict:
     """Run `readers` on the zoom's own streams while `sim` is still in memory, and write `diagnosis.json`.
 
-    A span that starts mid-run holds requests whose timelines began before it, so a reader that needs the
+    Each reader runs alone, in order, so one reader's exception never stops the others or discards the
+    zoom. A failure is recorded under the reader's name as `ExceptionType: message`, never raised. A
+    span that starts mid-run holds requests whose timelines began before it, so a reader that needs the
     phase reconstruction can fail its cross-source checks there. That failure is recorded, never hidden.
+    When the reconstruction itself cannot be built, every requested reader is recorded as failed with it.
+
+    `diagnosis.json` holds the sections the readers produced, `requested`, `readers_ran`, `readers_skipped`
+    and `readers_failed`. When every requested reader failed its cross-source check, `readers_failed` is
+    the message text instead of a mapping, and the returned `failed` is that same text.
     """
     from srl.diagnosis.readers.base import CrossSourceCheckError
 
     diagnose = _load("zoom_diagnose", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+    sections: dict = {}
+    checks: list = []
+    ran: list[str] = []
+    skipped: dict[str, str] = {}
+    failed: dict[str, str] = {}
+    cross_source: set[str] = set()
+
+    def _record(name: str, error: Exception) -> None:
+        failed[name] = f"{type(error).__name__}: {error}"
+        if isinstance(error, CrossSourceCheckError):
+            cross_source.add(name)
+
     try:
-        diagnosis = diagnose.assemble(
-            diagnose.context(sim, bundle / "logs"),
-            list(readers),
-            plugin_dir=root / "workflow" / "analysis" / "experiments",
-        )
-        outcome = {"ran": diagnosis["readers"]["ran"], "skipped": diagnosis["readers"]["skipped"], "failed": None}
-    except CrossSourceCheckError as error:
-        diagnosis = {"readers_failed": str(error)}
-        outcome = {"ran": [], "skipped": {}, "failed": str(error)}
-    payload = {**diagnosis, "requested": list(readers)}
+        diagnose.load_scratch(root / "workflow" / "analysis" / "experiments")
+        ctx = diagnose.context(sim, bundle / "logs")
+    except Exception as error:
+        for name in readers:
+            _record(name, error)
+    else:
+        if ctx.reconstructed:
+            checks.extend(dataclasses.asdict(check) for check in ctx.checks)
+        for name in readers:
+            try:
+                run = diagnose.run_readers(ctx, [name])
+            except Exception as error:
+                _record(name, error)
+                continue
+            sections.update(run.sections)
+            checks.extend(dataclasses.asdict(check) for check in run.checks)
+            ran.extend(run.ran)
+            skipped.update(run.skipped)
+
+    if failed and cross_source == set(readers):
+        reported: dict | str = "\n".join(failed.values()) if len(failed) > 1 else next(iter(failed.values()))
+    else:
+        reported = failed
+    payload = {
+        "checks": checks,
+        **sections,
+        "requested": list(readers),
+        "readers_ran": ran,
+        "readers_skipped": skipped,
+        "readers_failed": reported,
+    }
     (bundle / "diagnosis.json").write_text(json.dumps(payload, indent=1, default=str))
-    return outcome
+    return {"ran": ran, "skipped": skipped, "failed": reported or None}
 
 
 def zoom(
@@ -267,6 +308,10 @@ def zoom(
             `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
             or `None` when it rebuilt the prefix from the manifest instead), `level`, and
             `readers` (`None` when none was asked for, else `ran`, `skipped` and `failed`).
+            `failed` is `None` when every reader ran or was skipped, else a dict of reader name to
+            `ExceptionType: message` for each reader that raised. A reader failing never fails the
+            zoom. When every requested reader failed its cross-source check, `failed` is that
+            message text instead of a dict.
 
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.

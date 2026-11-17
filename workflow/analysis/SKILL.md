@@ -88,6 +88,8 @@ call, written in each test it designs. Run each test as written.
 4. On a span that starts mid-run, a reader that needs the phase reconstruction may fail its
    cross-source checks. `diagnosis.json` then holds `readers_failed`. Report that in the evidence file
    as it is. Never widen a tolerance to make it pass.
+   Any other reader that raises is recorded the same way under its name in `readers_failed`, and the
+   readers after it still run, so read `readers_ran`, `readers_skipped` and `readers_failed` together.
 
 ## Deepening
 

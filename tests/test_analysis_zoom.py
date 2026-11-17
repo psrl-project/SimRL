@@ -472,6 +472,42 @@ def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatc
     assert "disagrees" in diagnosis["readers_failed"] and diagnosis["requested"] == ["attribution"]
 
 
+BROKEN_READER = '''
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("zoom_test_broken")
+class Broken(Reader):
+    keys = ("zoom_test_broken",)
+    requires = ("rollout_step",)
+
+    def read(self, ctx):
+        raise KeyError("session_tick")
+'''
+
+
+def test_a_reader_that_raises_leaves_the_zoom_ok_and_the_other_readers_running(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_broken.py").write_text(BROKEN_READER)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    names = ("zoom_test_broken", "zoom_test_step_count")
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path)
+    assert out["fidelity"] == "ok"
+    message = "KeyError: 'session_tick'"
+    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": {"zoom_test_broken": message}}
+    bundle = Path(out["bundle"])
+    diagnosis = json.loads((bundle / "diagnosis.json").read_text())
+    rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
+    assert diagnosis["readers_failed"] == {"zoom_test_broken": message}
+    assert diagnosis["readers_ran"] == ["zoom_test_step_count"]
+    assert diagnosis["readers_skipped"] == {}
+    assert diagnosis["zoom_test_step_count"] == len(rows)
+    assert diagnosis["requested"] == list(names)
+    assert (bundle / "brief.json").is_file()
+
+
 def _inner_span(parent: Path) -> tuple[float, float]:
     """The middle of window 1, so neither bound is a training-step boundary."""
     window = json.loads((parent / "brief.json").read_text())["windows"][1]
