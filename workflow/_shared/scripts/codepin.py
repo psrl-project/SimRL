@@ -18,9 +18,12 @@ Usage:
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
+import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -35,6 +38,8 @@ OVERLAY = (
 )
 """Gitignored drivers and scratch plugins that a pinned tree must still hold."""
 MAX_UNTRACKED_BYTES = 20_000_000
+ENV_COMMIT = "SIMRL_CODE_COMMIT"
+ENV_ROOT = "SIMRL_CODE_ROOT"
 _AUTHOR = "simrl-codepin"
 _AUTHOR_EMAIL = "codepin@simrl.invalid"
 
@@ -171,3 +176,139 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
         commit = _git(root, ["commit-tree", "--no-gpg-sign", "-p", head, "-m", "codepin snapshot", tree], env).strip()
     _git(root, ["update-ref", f"{REF_PREFIX}{commit}", commit])
     return commit
+
+
+def trees_root() -> Path:
+    """Return the local directory pinned trees are built in, which is not the shared filesystem."""
+    return Path(tempfile.gettempdir()) / "simrl-code"
+
+
+def resolve_commit(root: Path, ref: str) -> str:
+    """Return the full sha of `ref`, which must name a commit."""
+    return _git(Path(root), ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
+
+
+@contextlib.contextmanager
+def _locked(path: Path):
+    """Hold an exclusive advisory lock on `path` for the duration of the block."""
+    with open(path, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _is_clean_at(tree: Path, commit: str) -> bool:
+    """Return whether `tree` is a checkout of `commit` with nothing changed or added."""
+    if not tree.is_dir():
+        return False
+    try:
+        return _git(tree, ["rev-parse", "HEAD"]).strip() == commit and _git(tree, ["status", "--porcelain"]) == ""
+    except CodePinError:
+        return False
+
+
+def _link_shared(root: Path, tree: Path) -> None:
+    """Link the untracked directories every tree shares with `root`: run outputs and third-party checkouts."""
+    pairs = [(root / "outputs", tree / "outputs")]
+    third_party = root / "third_party"
+    if third_party.is_dir():
+        pairs += [(child, tree / "third_party" / child.name) for child in third_party.iterdir()]
+    for source, link in pairs:
+        if source.exists() and not link.exists() and not link.is_symlink():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(source.resolve())
+
+
+def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Path:
+    """
+    Return a clean detached worktree of `commit`, building it when it is missing or was dirtied.
+
+    Args:
+        commit (str): A commit of the repository at `root`.
+        root (Path): Repository root.
+        trees (Path | None): Directory the trees are built in. None means `trees_root()`.
+
+    Returns:
+        Path: The tree, `<trees>/<first 12 of the sha>`, with `outputs/` and third-party checkouts linked in.
+
+    Raises:
+        CodePinError: When `commit` is unknown, or the tree cannot be made clean.
+    """
+    root = Path(root)
+    trees = Path(trees) if trees is not None else trees_root()
+    commit = resolve_commit(root, commit)
+    trees.mkdir(parents=True, exist_ok=True)
+    tree = trees / commit[:12]
+    with _locked(trees / f".lock-{commit[:12]}"):
+        if not _is_clean_at(tree, commit):
+            if tree.exists():
+                shutil.rmtree(tree)
+            _git(root, ["worktree", "prune"])
+            _git(root, ["worktree", "add", "--detach", "-q", str(tree), commit])
+        _link_shared(root, tree)
+        if not _is_clean_at(tree, commit):
+            raise CodePinError(f"The tree {tree} is not a clean checkout of {commit} after it was built.")
+    return tree
+
+
+def launch(
+    commit: str,
+    argv: Sequence[str],
+    *,
+    root: Path = ROOT,
+    trees: Path | None = None,
+    **run_kwargs,
+) -> subprocess.CompletedProcess:
+    """
+    Run `argv` with the tree of `commit` as its working directory and first on `PYTHONPATH`.
+
+    Args:
+        commit (str): A commit of the repository at `root`.
+        argv (Sequence[str]): The command.
+        root (Path): Repository root.
+        trees (Path | None): Directory the trees are built in. None means `trees_root()`.
+        **run_kwargs: Passed to `subprocess.run`. An `env` mapping is merged over the parent's environment.
+
+    Returns:
+        subprocess.CompletedProcess: The finished process. `check` is never set.
+    """
+    root = Path(root)
+    trees = Path(trees) if trees is not None else trees_root()
+    commit = resolve_commit(root, commit)
+    tree = materialize(commit, root, trees)
+    (trees / f".used-{commit[:12]}").touch()
+    env = {**os.environ, **(run_kwargs.pop("env", None) or {})}
+    env["PYTHONPATH"] = os.pathsep.join([str(tree), *filter(None, [env.get("PYTHONPATH")])])
+    env[ENV_COMMIT] = commit
+    env[ENV_ROOT] = str(tree)
+    return subprocess.run(list(argv), cwd=tree, env=env, check=False, **run_kwargs)
+
+
+def _last_use(trees: Path, tree: Path) -> float:
+    """Return when a tree was last launched, or when it was built if it never was."""
+    marker = trees / f".used-{tree.name}"
+    return (marker if marker.exists() else tree).stat().st_mtime
+
+
+def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> list[Path]:
+    """
+    Delete trees not launched for `older_than_days`. The commits stay reachable through their refs.
+
+    Returns:
+        list[Path]: The trees removed.
+    """
+    trees = Path(trees) if trees is not None else trees_root()
+    if not trees.is_dir():
+        return []
+    cutoff = time.time() - older_than_days * 86400
+    removed = []
+    for tree in sorted(trees.iterdir()):
+        if tree.name.startswith(".") or not tree.is_dir() or _last_use(trees, tree) >= cutoff:
+            continue
+        shutil.rmtree(tree)
+        (trees / f".used-{tree.name}").unlink(missing_ok=True)
+        removed.append(tree)
+    _git(Path(root), ["worktree", "prune"])
+    return removed
