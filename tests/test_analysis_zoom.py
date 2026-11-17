@@ -453,7 +453,8 @@ def test_a_reader_runs_on_the_zoom_and_writes_its_diagnosis(tmp_path):
     rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
     assert diagnosis["zoom_test_step_count"] == len(rows)
     assert diagnosis["requested"] == ["zoom_test_step_count"]
-    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": None}
+    assert diagnosis["readers_failed"] == {}
+    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": {}}
 
 
 def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatch):
@@ -467,9 +468,35 @@ def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatc
     parent = parent_bundle(tmp_path)
     out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("attribution",), root=tmp_path)
     assert out["fidelity"] == "ok"
-    assert "disagrees" in out["readers"]["failed"]
+    assert "disagrees" in out["readers"]["failed"]["attribution"]
     diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
-    assert "disagrees" in diagnosis["readers_failed"] and diagnosis["requested"] == ["attribution"]
+    assert "disagrees" in diagnosis["readers_failed"]["attribution"] and diagnosis["requested"] == ["attribution"]
+
+
+TIMELINE_READER = '''
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("zoom_test_timelines")
+class Timelines(Reader):
+    keys = ("zoom_test_timelines",)
+    requires = ("rollout_step",)
+
+    def read(self, ctx):
+        return {"zoom_test_timelines": len(ctx.timelines)}
+'''
+
+
+def test_a_reader_that_builds_the_reconstruction_leaves_its_checks_in_the_diagnosis(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_timelines.py").write_text(TIMELINE_READER)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=0, readers=("zoom_test_timelines",), root=tmp_path)
+    assert out["readers"]["failed"] == {}
+    diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
+    assert diagnosis["readers_ran"] == ["zoom_test_timelines"]
+    assert diagnosis["checks"]
 
 
 BROKEN_READER = '''

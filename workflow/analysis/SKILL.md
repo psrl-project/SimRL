@@ -86,10 +86,13 @@ call, written in each test it designs. Run each test as written.
 3. A bundle `session.json` reports `bundle_replayable: false` cannot be zoomed. Its tests run readers
    on its streams only.
 4. On a span that starts mid-run, a reader that needs the phase reconstruction may fail its
-   cross-source checks. `diagnosis.json` then holds `readers_failed`. Report that in the evidence file
-   as it is. Never widen a tolerance to make it pass.
-   Any other reader that raises is recorded the same way under its name in `readers_failed`, and the
-   readers after it still run, so read `readers_ran`, `readers_skipped` and `readers_failed` together.
+   cross-source checks. `diagnosis.json` then holds that reader's message in `readers_failed`. Report it
+   in the evidence file as it is. Never widen a tolerance to make it pass.
+   `readers_failed` is always present, a mapping of reader name to message that is empty when nothing
+   failed. Any other reader that raises is recorded under its name, and the readers after it still run,
+   so read `readers_ran`, `readers_skipped` and `readers_failed` together.
+   A scratch plugin file under `experiments/readers/` that fails to import fails every reader in that
+   zoom, built-in ones included. Check a reader a hypothesis depends on with a small head zoom first.
 
 ## Deepening
 

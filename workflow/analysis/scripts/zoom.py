@@ -215,24 +215,20 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
     phase reconstruction can fail its cross-source checks there. That failure is recorded, never hidden.
     When the reconstruction itself cannot be built, every requested reader is recorded as failed with it.
 
-    `diagnosis.json` holds the sections the readers produced, `requested`, `readers_ran`, `readers_skipped`
-    and `readers_failed`. When every requested reader failed its cross-source check, `readers_failed` is
-    the message text instead of a mapping, and the returned `failed` is that same text.
+    `diagnosis.json` holds the sections the readers produced, `checks`, `requested`, `readers_ran`,
+    `readers_skipped` and `readers_failed`. `readers_failed` is always a mapping of reader name to message,
+    empty when nothing failed. The reconstruction's own cross-source checks are listed once the readers
+    have run, because the reconstruction is built on first read.
     """
-    from srl.diagnosis.readers.base import CrossSourceCheckError
-
     diagnose = _load("zoom_diagnose", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
     sections: dict = {}
     checks: list = []
     ran: list[str] = []
     skipped: dict[str, str] = {}
     failed: dict[str, str] = {}
-    cross_source: set[str] = set()
 
     def _record(name: str, error: Exception) -> None:
         failed[name] = f"{type(error).__name__}: {error}"
-        if isinstance(error, CrossSourceCheckError):
-            cross_source.add(name)
 
     try:
         diagnose.load_scratch(root / "workflow" / "analysis" / "experiments")
@@ -241,8 +237,6 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
         for name in readers:
             _record(name, error)
     else:
-        if ctx.reconstructed:
-            checks.extend(dataclasses.asdict(check) for check in ctx.checks)
         for name in readers:
             try:
                 run = diagnose.run_readers(ctx, [name])
@@ -253,21 +247,19 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
             checks.extend(dataclasses.asdict(check) for check in run.checks)
             ran.extend(run.ran)
             skipped.update(run.skipped)
+        if ctx.reconstructed:
+            checks[:0] = (dataclasses.asdict(check) for check in ctx.checks)
 
-    if failed and cross_source == set(readers):
-        reported: dict | str = "\n".join(failed.values()) if len(failed) > 1 else next(iter(failed.values()))
-    else:
-        reported = failed
     payload = {
         "checks": checks,
         **sections,
         "requested": list(readers),
         "readers_ran": ran,
         "readers_skipped": skipped,
-        "readers_failed": reported,
+        "readers_failed": failed,
     }
     (bundle / "diagnosis.json").write_text(json.dumps(payload, indent=1, default=str))
-    return {"ran": ran, "skipped": skipped, "failed": reported or None}
+    return {"ran": ran, "skipped": skipped, "failed": failed}
 
 
 def zoom(
@@ -308,10 +300,8 @@ def zoom(
             `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
             or `None` when it rebuilt the prefix from the manifest instead), `level`, and
             `readers` (`None` when none was asked for, else `ran`, `skipped` and `failed`).
-            `failed` is `None` when every reader ran or was skipped, else a dict of reader name to
-            `ExceptionType: message` for each reader that raised. A reader failing never fails the
-            zoom. When every requested reader failed its cross-source check, `failed` is that
-            message text instead of a dict.
+            `failed` is always a dict of reader name to `ExceptionType: message` for each reader
+            that raised, empty when none did. A reader failing never fails the zoom.
 
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.

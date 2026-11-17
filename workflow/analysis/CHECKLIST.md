@@ -24,7 +24,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] `session.json` reports the bundle `bundle_replayable: true` before `zoom.py` runs against it
 - [ ] The zoom used the span, level, probes and readers the test named
 - [ ] The zoom's fidelity is `ok`, or the evidence file says exactly how it failed
-- [ ] `diagnosis.json`'s `readers_failed`, when present, is reported as it is and no tolerance was widened
+- [ ] `diagnosis.json`'s `readers_failed`, when non-empty, is reported as it is and no tolerance was widened
 - [ ] The evidence file records the command, `from_breakpoint` and the zoom's `streams` line counts
 
 ## Per row
