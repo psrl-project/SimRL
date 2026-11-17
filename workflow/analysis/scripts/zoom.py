@@ -1,10 +1,11 @@
-"""Rerun one window of a coarse bundle alone, at full telemetry, with probes attached.
+"""Rerun one window of a coarse bundle alone, at a chosen telemetry level, with probes attached.
 
 An analysis agent picks one training window out of a coarse simulated bundle's brief. This
 script rebuilds the run the bundle came from, fast-forwards it silently to the window's start,
-switches on full telemetry there, and runs it to the window's end. The result is a small bundle
-whose `train` rows for that window must equal the parent's, which the existing brief/diff/
-hypothesis tooling reads exactly like any other bundle.
+switches on telemetry at the chosen level there (full by default), and runs it to the window's end.
+The result is a small bundle whose `train` rows for that window must equal the parent's, which the
+existing brief/diff/hypothesis tooling reads exactly like any other bundle. Readers named with `--reader` run on the
+span's own streams and write `diagnosis.json` beside its brief.
 
 Two kinds of parent config are rebuilt: a `{script, spec}` row (as `prepare.py --row` writes),
 rebuilt through the driver the row names, and a resolved Hydra config (as a CLI run writes),
@@ -33,6 +34,7 @@ from srl.simulator import Simulator
 from srl.simulator.breakpoint import Pause, code_fingerprint, load_breakpoint, save_breakpoint
 from srl.telemetry.brief.brief import build_brief, write_brief
 from srl.telemetry.brief.brief import read_brief as _read_brief
+from srl.telemetry.levels import check_level
 from srl.telemetry.manifest import read_manifest, write_manifest
 from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
@@ -195,6 +197,30 @@ def _start_from_cache(bundle: Path, window_t0: float) -> tuple[Simulator | None,
         return None, None
 
 
+def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: Path) -> dict:
+    """Run `readers` on the zoom's own streams while `sim` is still in memory, and write `diagnosis.json`.
+
+    A span that starts mid-run holds requests whose timelines began before it, so a reader that needs the
+    phase reconstruction can fail its cross-source checks there. That failure is recorded, never hidden.
+    """
+    from srl.diagnosis.readers.base import CrossSourceCheckError
+
+    diagnose = _load("zoom_diagnose", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+    try:
+        diagnosis = diagnose.assemble(
+            diagnose.context(sim, bundle / "logs"),
+            list(readers),
+            plugin_dir=root / "workflow" / "analysis" / "experiments",
+        )
+        outcome = {"ran": diagnosis["readers"]["ran"], "skipped": diagnosis["readers"]["skipped"], "failed": None}
+    except CrossSourceCheckError as error:
+        diagnosis = {"readers_failed": str(error)}
+        outcome = {"ran": [], "skipped": {}, "failed": str(error)}
+    payload = {**diagnosis, "requested": list(readers)}
+    (bundle / "diagnosis.json").write_text(json.dumps(payload, indent=1, default=str))
+    return outcome
+
+
 def zoom(
     bundle: Path,
     out: Path,
@@ -203,11 +229,13 @@ def zoom(
     t0: float | None = None,
     t1: float | None = None,
     probes: tuple[str, ...] = (),
+    level: str = "full",
+    readers: tuple[str, ...] = (),
     root: Path = ROOT,
     cache: bool = True,
 ) -> dict:
     """
-    Rerun one window of `bundle` alone, at full telemetry, into `out`.
+    Rerun one window of `bundle` alone, at telemetry `level`, into `out`.
 
     Args:
         bundle: A simulated bundle (manifest `source` is `sim`) to zoom into.
@@ -216,6 +244,8 @@ def zoom(
         t0: Explicit window start, instead of `window`.
         t1: Explicit window end, instead of `window`.
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
+        level: Telemetry level for the span, `standard` or `full`.
+        readers: Registered reader names to run on the span, whose result goes to `diagnosis.json`.
         root: Repository root a `{script, spec}` config's `script` is relative to.
         cache: When true, start from a saved breakpoint of this bundle's prefix at or
             before the window start when one exists for the current code, and leave a
@@ -224,15 +254,19 @@ def zoom(
     Returns:
         dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window),
             `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
-            or `None` when it rebuilt the prefix from the manifest instead).
+            or `None` when it rebuilt the prefix from the manifest instead), `level`, and
+            `readers` (`None` when none was asked for, else `ran`, `skipped` and `failed`).
 
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.
-        ValueError: A window index or explicit `t0`/`t1` was given wrongly, or `run_until` did
-            not stop exactly at the window boundary it was asked for.
+        ValueError: A window index or explicit `t0`/`t1` was given wrongly, `level` is `off` or
+            unknown, or `run_until` did not stop exactly at the window boundary it was asked for.
         IndexError: `window` is outside the bundle's brief.
         ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
     """
+    check_level(level)
+    if level == "off":
+        raise ValueError("A zoom at level off writes nothing to read. Use standard or full.")
     bundle = Path(bundle)
     out = Path(out)
     root = Path(root)
@@ -272,7 +306,7 @@ def zoom(
     committed = False
     try:
         store = JsonlStore(tmp / "logs", overwrite=True)
-        sim.attach_telemetry(store, "full")
+        sim.attach_telemetry(store, level)
 
         if probes:
             import srl.diagnosis.probes  # noqa: F401  (registers the promoted probes)
@@ -295,11 +329,12 @@ def zoom(
                 f"{err} from_breakpoint="
                 f"{str(from_breakpoint) if from_breakpoint is not None else None!r}."
             ) from err
+        reader_outcome = _run_readers(sim, tmp, readers, root) if readers else None
 
         write_manifest(
             tmp,
             source="sim",
-            level="full",
+            level=level,
             config=manifest["config"],
             n_instances=len(sim.instances),
             span_s=window_t1 - window_t0,
@@ -330,6 +365,8 @@ def zoom(
         "t1": window_t1,
         "version": version,
         "fidelity": "ok",
+        "level": level,
+        "readers": reader_outcome,
         "from_breakpoint": str(from_breakpoint) if from_breakpoint is not None else None,
     }
 
@@ -342,6 +379,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--t0", type=float, default=None)
     parser.add_argument("--t1", type=float, default=None)
     parser.add_argument("--probe", action="append", default=[], dest="probes")
+    parser.add_argument("--level", choices=("standard", "full"), default="full")
+    parser.add_argument("--reader", action="append", default=[], dest="readers")
     return parser
 
 
@@ -354,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
         t0=args.t0,
         t1=args.t1,
         probes=tuple(args.probes),
+        level=args.level,
+        readers=tuple(args.readers),
     )
     print(json.dumps(result, indent=1))
     return 0

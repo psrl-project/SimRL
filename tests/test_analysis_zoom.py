@@ -410,3 +410,63 @@ def test_resolve_window_accepts_a_window_index(tmp_path):
     assert (t0, t1, version) == (float(window["t0"]), float(window["t1"]), int(window["version"]))
 
 
+def test_a_standard_level_zoom_writes_no_instance_detail_and_still_matches(tmp_path):
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, level="standard", root=tmp_path)
+    assert out["fidelity"] == "ok" and out["level"] == "standard" and out["readers"] is None
+    bundle = Path(out["bundle"])
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    assert manifest["telemetry_level"] == "standard"
+    assert not any(name.startswith("instance_detail") for name in manifest["streams"])
+    assert (bundle / "brief.json").is_file()
+    assert not (bundle / "diagnosis.json").exists()
+
+
+def test_a_zoom_at_level_off_is_refused(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="off"):
+        zoom_mod.zoom(parent, tmp_path / "z", window=1, level="off", root=tmp_path)
+
+
+STEP_COUNTER = '''
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("zoom_test_step_count")
+class StepCount(Reader):
+    keys = ("zoom_test_step_count",)
+    requires = ("rollout_step",)
+
+    def read(self, ctx):
+        return {"zoom_test_step_count": sum(1 for _ in ctx.store.iter("rollout_step"))}
+'''
+
+
+def test_a_reader_runs_on_the_zoom_and_writes_its_diagnosis(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("zoom_test_step_count",), root=tmp_path)
+    bundle = Path(out["bundle"])
+    diagnosis = json.loads((bundle / "diagnosis.json").read_text())
+    rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
+    assert diagnosis["zoom_test_step_count"] == len(rows)
+    assert diagnosis["requested"] == ["zoom_test_step_count"]
+    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": None}
+
+
+def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatch):
+    import srl.diagnosis.readers as readers_pkg
+    from srl.diagnosis.readers.base import CrossSourceCheckError
+
+    def _fails(ctx, names):
+        raise CrossSourceCheckError("the reconstruction disagrees with the streams")
+
+    monkeypatch.setattr(readers_pkg, "run_readers", _fails)
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("attribution",), root=tmp_path)
+    assert out["fidelity"] == "ok"
+    assert "disagrees" in out["readers"]["failed"]
+    diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
+    assert "disagrees" in diagnosis["readers_failed"] and diagnosis["requested"] == ["attribution"]
