@@ -174,8 +174,9 @@ def test_a_tree_at_the_wrong_commit_is_rebuilt(repo, trees):
 
 
 def _killed_add(repo: Path, trees: Path, commit: str) -> Path:
-    """Leave the state a killed `git worktree add` leaves: registered, locked, HEAD set, nothing checked out."""
+    """Leave what a killed `materialize` leaves: its lock file and a locked tree that has nothing checked out."""
     trees.mkdir(parents=True, exist_ok=True)
+    (trees / f".lock-{commit[:12]}").touch()
     tree = trees / commit[:12]
     git(repo, "worktree", "add", "--no-checkout", "--lock", "--detach", "-q", str(tree), commit)
     return tree
@@ -288,6 +289,36 @@ def test_gc_checks_the_age_again_once_it_holds_the_lock(repo, trees, monkeypatch
     monkeypatch.setattr(codepin, "_last_use", lambda trees_dir, tree_dir: next(ages))
     assert codepin.gc(1.0, repo, trees) == []
     assert tree.is_dir(), "gc removed a tree that was launched while it waited for the lock."
+
+
+def test_gc_only_touches_the_trees_codepin_built(repo, trees, tmp_path):
+    commit = codepin.snap(repo)
+    own = codepin.materialize(commit, repo, trees)
+    foreign = trees / "someone-else"
+    git(repo, "worktree", "add", "--detach", "-q", str(foreign))
+    git(repo, "worktree", "lock", str(foreign))
+    (trees / ".lock-someone-else").touch()
+    results = trees / "results"
+    write(results, "table.csv", "keep\n")
+    elsewhere = tmp_path / "elsewhere"
+    write(elsewhere, "data.txt", "keep\n")
+    link = trees / "0123456789ab"
+    link.symlink_to(elsewhere)
+    (trees / f".lock-{link.name}").touch()
+    unowned = trees / "ba9876543210"
+    write(unowned, "data.txt", "keep\n")
+    old = time.time() - 10 * 86400
+    for path in (own, foreign, results, elsewhere, unowned):
+        os.utime(path, (old, old))
+    os.utime(trees / f".used-{commit[:12]}", (old, old))
+
+    assert codepin.gc(0.0, repo, trees) == [own]
+
+    assert not own.exists()
+    assert foreign.is_dir() and str(foreign) in _registered(repo), "gc removed a worktree codepin did not build."
+    assert (results / "table.csv").read_text() == "keep\n", "gc deleted a plain directory."
+    assert link.is_symlink() and (elsewhere / "data.txt").read_text() == "keep\n", "gc followed a symlink."
+    assert (unowned / "data.txt").read_text() == "keep\n", "gc deleted a directory with no codepin lock."
 
 
 def test_gc_also_removes_the_registration(repo, trees):

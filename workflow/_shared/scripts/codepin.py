@@ -23,6 +23,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -249,6 +250,21 @@ def _is_locked(root: Path, tree: Path) -> bool:
     return False
 
 
+def _is_own_tree(trees: Path, entry: Path) -> bool:
+    """
+    Return whether `entry` of the trees directory is a tree `materialize` built.
+
+    Such a tree is a real directory named by 12 hex digits, with the lock file `materialize` leaves beside it.
+    Anything else in the directory is not codepin's to remove.
+    """
+    return (
+        re.fullmatch(r"[0-9a-f]{12}", entry.name) is not None
+        and not entry.is_symlink()
+        and entry.is_dir()
+        and (trees / f".lock-{entry.name}").exists()
+    )
+
+
 def _holds_changes(root: Path, tree: Path) -> bool:
     """
     Return whether git sees a change in `tree`.
@@ -384,15 +400,17 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     """
     Delete trees not launched for `older_than_days`. The commits stay reachable through their refs.
 
-    A tree is skipped when another process holds its lock, when it was launched again before gc held the lock, or
-    when git sees changes in it, so a result a run wrote there is kept. Output that git ignores is not protected.
-    No registration but the removed trees' own is touched.
+    Only entries `materialize` built are considered, see `_is_own_tree`. Every other entry of the directory is
+    skipped without a word, whatever it holds. A tree is skipped when another process holds its lock, when it was
+    launched again before gc held the lock, or when git sees changes in it, so a result a run wrote there is
+    kept. Output that git ignores is not protected. No registration but the removed trees' own is touched.
 
     Returns:
         list[Path]: The trees removed.
 
     Raises:
-        CodePinError: When a tree that qualified for removal could not be removed.
+        CodePinError: When a tree that qualified for removal could not be removed. It names that tree, and the trees
+            after it in sorted order are not visited.
     """
     trees = _trees_dir(root, trees)
     if not trees.is_dir():
@@ -400,7 +418,7 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     cutoff = time.time() - older_than_days * 86400
     removed = []
     for tree in sorted(trees.iterdir()):
-        if tree.name.startswith(".") or not tree.is_dir() or _last_use(trees, tree) >= cutoff:
+        if not _is_own_tree(trees, tree) or _last_use(trees, tree) >= cutoff:
             continue
         with _locked(trees / f".lock-{tree.name}", blocking=False) as held:
             if not held or _last_use(trees, tree) >= cutoff or _holds_changes(Path(root), tree):
