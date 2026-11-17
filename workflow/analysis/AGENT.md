@@ -63,11 +63,10 @@ elapsed time and what completed. Never shrink the workload to make it finish: a 
 a different question. A bundle whose manifest names a source other than `sim`, or a `sim`-sourced
 bundle whose manifest carries no config, cannot be rebuilt into a simulator: `prepare.py`'s
 `session.json` reports it as `bundle_replayable: false`. Tests about one run readers only, and the
-hypothesis agent concludes them with `--not-replayable`. A bundle `bundle_replayable:
-true` reports can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's
-config and reruns any span with probes, readers and the chosen telemetry
-level. A zoom this way also caches
-a breakpoint of the rebuilt prefix in `breakpoints/` inside that bundle's own directory, not under
+hypothesis agent concludes them with `--not-replayable`. A bundle `bundle_replayable: true` reports
+can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's config and reruns
+any span with probes, readers and the chosen telemetry level. A zoom this way also caches a
+breakpoint of the rebuilt prefix in `breakpoints/` inside that bundle's own directory, not under
 `outputs/analysis/`, for a later zoom into a later window to start from instead of rebuilding
 from scratch.
 

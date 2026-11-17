@@ -21,11 +21,12 @@ zoom this way also caches a breakpoint of the rebuilt prefix in `breakpoints/` i
 bundle's own directory, not under `outputs/analysis/`, for a later zoom to start from.
 `bundle_replayable: false` means the manifest's source is something other than `sim` (a real
 `verl`/`psrl` bundle), or its source is `sim` but the manifest carries no config: there is nothing
-to rebuild, so evidence about it stays reader-only and passes `--not-replayable` to
-`hypotheses.py conclude`.
+to rebuild, so tests about it use readers only, and the hypothesis agent concludes them with
+`--not-replayable`.
 
-An observation's `windows` field names brief window indices. Each one is the integer a later zoom passes as `--window` to
-`workflow/analysis/scripts/zoom.py` when the bundle is replayable. A zoom may also name any `--t0`/`--t1` span.
+An observation's `windows` field names brief window indices. Each one is the integer a later zoom
+passes as `--window` to `workflow/analysis/scripts/zoom.py` when the bundle is replayable. A zoom
+may also name any `--t0`/`--t1` span.
 
 Read `<bundle>/brief.json`, `<bundle>/plots/instance_load.png`, and when they are not null,
 `<ref_bundle>/brief.json`, `<ref_bundle>/plots/instance_load.png`, `diff.json`, and `expect.txt`.
@@ -57,8 +58,8 @@ Compare what the figure(s) show against what the brief, the diff, or the expecta
   resolves.
 - **Never say why.** A statement may not contain a causal word (`because`, `due to`, `caused`,
   `因为`, `由于`, `导致`). Observing and explaining are different steps. Explaining is the
-  `hypothesis` subagent's job (`workflow/analysis/hypothesis/AGENT.md`), not
-  yours. If you notice a likely cause, leave it unsaid: the next step's job is to turn it into a falsifiable claim.
+  `hypothesis` subagent's job (`workflow/analysis/hypothesis/AGENT.md`), not yours. If you notice a
+  likely cause, leave it unsaid: the next step's job is to turn it into a falsifiable claim.
 
 ## Before you return
 

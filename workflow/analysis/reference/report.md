@@ -38,7 +38,7 @@ the section that explains a win or a loss.
 ## 8. Stops and failures
 
 Replays that failed fidelity, checks that failed, timeouts with exact elapsed time. The kind the
-hypothesis tree stopped on (`converged`, `cap` or `invalid`), and for a `cap` the nodes it left open or
+hypothesis tree stopped on (`converged`, `cap` or `invalid`), and for a `cap` the hypotheses and questions it left open or
 below 0.8. Empty is a valid answer.
 
 ## 9. Question tree and conclusion
@@ -59,5 +59,5 @@ fidelity result, and the zoom manifest's total line count. Empty when no test ne
 
 ## 10. Not established
 
-What this diagnosis does not show. The nodes the conclusion lists as unresolved. Single seed, single workload,
+What this diagnosis does not show. The hypotheses and questions the conclusion lists as unresolved. Single seed, single workload,
 assumptions of each bound.

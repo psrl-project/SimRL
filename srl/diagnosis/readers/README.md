@@ -10,7 +10,7 @@ A reader whose streams were not written is skipped with the reason, and `diagnos
 
 Before writing a new reader, check the table. If one of these already computes what you need, use it.
 A reader's confirmation is also what promotes a `source: figure` entry in `observations.json` into a
-citable hypothesis root. See `workflow/analysis/observer/AGENT.md` and
+citable root question. See `workflow/analysis/observer/AGENT.md` and
 `workflow/analysis/scripts/hypotheses.py`.
 
 ## Built in, run by default

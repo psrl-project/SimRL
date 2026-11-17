@@ -1,5 +1,5 @@
 """Stage 3 end to end: two bundles, a diff, hand-written observations that pass the checker,
-a hypothesis root citing one of them, and a conclusion that gives every observation a verdict.
+a root question citing one of them, and a conclusion that gives every observation a verdict.
 
 This is the one test that exercises prepare.py, observations.py and hypotheses.py together,
 in the order the observer subagent and the caller's own model would use them.

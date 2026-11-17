@@ -17,7 +17,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] The observer ran at Sonnet or above, never at a delegated model
 - [ ] `observations.py check` printed nothing against every bundle `session.json` names
 - [ ] At most 10 observations, every id unique, no statement contains a causal word
-- [ ] A `source: figure` observation has no pointers yet and is not cited by any hypothesis root
+- [ ] A `source: figure` observation has no pointers yet and is not cited by any root question
 
 ## Zooming (each one runs a test the hypothesis agent designed)
 
@@ -39,7 +39,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Every bound carries its assumptions
 - [ ] Idle breakdown shares sum to within 1% of 1.0, or the residual is named
 - [ ] Answers ranked by the share of the measured effect they account for
-- [ ] Each hypothesis names the `validate` experiment that would falsify it
+- [ ] Each answer names the `validate` experiment that would falsify each mechanism it rests on
 - [ ] No speedup claimed anywhere
 - [ ] Unexplained waits reported with their count and total seconds
 

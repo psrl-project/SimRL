@@ -24,7 +24,7 @@
 
 1. **没有派出过真正的 analysis 子代理。** 我跑的是 `examples/diagnosis/run_example.py`，它调用的就是子代理会调用的那组函数，但"子代理自己读 SKILL.md、自己决定写什么 reader"这一环没有实际跑过。
 2. **往 `simulator.py` 里插一行（tier 1）的"无扰动证明"脚本没写。** `tier_check.py` 只会标出"这个改动需要证明"，证明本身要人手做。
-3. **置信度是 agent 自报的。** 机械检查只保证有证据指针、预测先于结论，保证不了置信度本身准确，所以 `converged` 只有调用者模型能宣布。
+3. **置信度是 agent 自报的。** 机械检查只保证有证据指针、预测先于结论，保证不了置信度本身准确，所以 `converged` 只有 hypothesis subagent 能宣布。
 
 ---
 
@@ -143,7 +143,7 @@ zoom 结果的 `brief.json`，挂了 probe 的话再读 `<目录>/logs` 下的 `
 
 什么时候不要用它：`session.json` 里这个 bundle 的 `bundle_replayable` 是 `false`，就说明它的
 manifest 的 source 不是 `sim`（真实的 verl/psrl bundle），或者 source 是 `sim` 但没记 config，
-没有东西可以重建，只能用 reader，`hypotheses.py conclude` 要传 `--not-replayable`。
+没有东西可以重建，关于它的测试只能用 reader，由 hypothesis subagent 用 `--not-replayable` 下结论。
 
 ---
 

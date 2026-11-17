@@ -28,7 +28,7 @@ CAUSAL_WORDS = ("because", "due to", "caused", "因为", "由于", "导致")
 @dataclass(frozen=True)
 class Observation:
     """One thing the observer saw. `source="figure"` may have no `numbers` yet: nothing in the
-    streams has confirmed it, so it cannot become a hypothesis root until a reader does."""
+    streams has confirmed it, so it cannot become a root question until a reader does."""
 
     id: str
     component: str

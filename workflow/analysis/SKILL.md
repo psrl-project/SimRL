@@ -51,7 +51,7 @@ confidence, declare `converged`, or append to any `lessons.md`.
 ## Observing
 
 Every run, comparison or sweep row alike, starts before any hypothesis, with `scripts/prepare.py`:
-a single sweep row needs this step too, with no reference, so that its one hypothesis root has an
+a single sweep row needs this step too, with no reference, so that its one root question has an
 observation to cite.
 
 1. Build the bundle(s): `--row`/`--script`/`--bundle` for the run under study, optionally
@@ -66,7 +66,7 @@ observation to cite.
 3. Run `scripts/observations.py check` against it. A non-empty result means the observer's file
    is wrong, not that the run is: send it back to the observer, do not patch its output yourself.
 
-Every hypothesis root in the next section cites one of these observations by id. A `source:
+Every root question in the next section cites one of these observations by id. A `source:
 figure` observation is not citable until a reader confirms it in the streams and the observation
 is rewritten with real pointers.
 
@@ -146,11 +146,13 @@ says what you may and may not touch, and when a plugin is worth promoting. Pass 
 attach one.
 
 A probe is only usable if the replay with it attached still passes `fidelity` against the original
-row. If it does not, the probe changed the run: `conclude` the node with `--fidelity-failed`, which
-marks it `invalid`, drop the probe and say so.
+row. If it does not, the probe changed the run: when a replay or zoom with a probe attached fails its
+fidelity compare, you record the failed compare in that test's evidence file, drop the probe and say
+so. The hypothesis agent then concludes that hypothesis with `--fidelity-failed`, which marks it
+`invalid`.
 
-Cite evidence from `outputs/analysis/`, not from a `/tmp` trace, which the
-next replay into the same directory overwrites.
+Cite evidence from `outputs/analysis/`, not from a `/tmp` trace, which the next replay into the same
+directory overwrites.
 
 Every replay uses the same `replay.spec`. Changing a config field or a workload is a different run,
 which is `validate`'s job, and you never claim a speedup.
