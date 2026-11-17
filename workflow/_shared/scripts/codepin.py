@@ -408,15 +408,15 @@ def import_report() -> dict[str, str | None]:
 
 
 def check_import_root(root: Path, imported: Mapping[str, str | None] | None = None) -> str | None:
-    """Return why `srl` was not imported from `root`, or None when it was."""
+    """Return why `srl` was not imported from the `srl` directory of `root`, or None when it was."""
     found = imported or import_report()
-    resolved = Path(root).resolve()
-    if Path(str(found["srl_file"])).is_relative_to(resolved):
+    expected = Path(root).resolve() / "srl"
+    if Path(str(found["srl_file"])).resolve().parent == expected:
         return None
     target = found["editable_target"]
     via = f" The environment's editable install maps srl to {target}." if target else ""
     return (
-        f"srl was imported from {found['srl_file']}, which is outside {resolved}.{via} "
+        f"srl was imported from {found['srl_file']}, which is outside this tree's srl {expected}.{via} "
         "Start the command with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
     )
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,8 @@ def _load(unit: str):
     spec = importlib.util.spec_from_file_location(f"{unit}_preflight_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if hasattr(module, "SCRATCH_ROOT"):
+        module.SCRATCH_ROOT = module.Path(tempfile.mkdtemp(prefix="preflight-scratch-"))
     return module
 
 
@@ -38,6 +41,7 @@ def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypa
     assert module.main() == 1
     report = json.loads(capsys.readouterr().out)
     assert any("outside" in message for message in report["blocking"]), report["blocking"]
+    assert any("codepin.py run --snap" in message for message in report["blocking"]), report["blocking"]
     assert report["srl_file"] == ELSEWHERE["srl_file"] and report["editable_target"] == ELSEWHERE["editable_target"]
 
 

@@ -285,6 +285,18 @@ def test_check_import_root_is_silent_inside_the_tree_and_names_the_fix_outside(t
     assert message is not None and str(tmp_path) in message and "codepin.py run --snap" in message
 
 
+@pytest.mark.parametrize("nested", ["workflow/_shared/trees/abc123", ".claude/worktrees/other"])
+def test_check_import_root_refuses_an_srl_from_a_tree_nested_under_the_root(tmp_path, nested):
+    imported = {"srl_file": str(tmp_path / nested / "srl" / "__init__.py"), "editable_target": None}
+    message = codepin.check_import_root(tmp_path, imported)
+    assert message is not None and str(tmp_path / "srl") in message, f"A nested tree was accepted: {message!r}."
+
+
+def test_check_import_root_accepts_exactly_the_srl_of_the_root(tmp_path):
+    imported = {"srl_file": str(tmp_path / "srl" / "__init__.py"), "editable_target": None}
+    assert codepin.check_import_root(tmp_path, imported) is None
+
+
 def test_import_report_names_the_editable_finders_target(monkeypatch):
     fake = types.ModuleType("fake_editable_finder")
     fake.MAPPING = {"srl": "/somewhere/srl"}
