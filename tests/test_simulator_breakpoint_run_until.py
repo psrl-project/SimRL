@@ -30,8 +30,8 @@ def test_an_early_target_pauses_rather_than_finishing():
     sim = _sim(None, level="off", n_instances=2, kv_blocks=120)
     paused = sim.run_until(0.5)
     assert isinstance(paused, Pause)
-    assert paused.t >= 0.5
-    assert paused.t == sim.t
+    assert paused.t == 0.5
+    assert sim.t <= paused.t
     assert paused.train_version == sim.train_version
     assert sim.train_version < sim.cfg.n_versions, "The run finished, so nothing was paused."
 
@@ -91,7 +91,7 @@ def test_a_finished_run_answers_every_target_with_its_result():
 def test_a_run_paused_on_its_final_step_answers_a_target_behind_it_with_the_result():
     sim = _sim(None, level="off", n_instances=2, kv_blocks=120)
     end = _sim(None, level="off", n_instances=2, kv_blocks=120).run().sim_time
-    paused = sim.run_until(end - 1e-6)
+    paused = sim.run_until(end)
     assert isinstance(paused, Pause)
     assert paused.train_version == sim.cfg.n_versions, "The pause was not on the final step."
     for target in (0.0, paused.t - 1.0, paused.t):

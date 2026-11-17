@@ -3,9 +3,9 @@
 This is one of several comparisons that show a paused-and-continued run matches
 an uninterrupted one, not a complete state equality check. The others compare
 the written telemetry streams and the gated values. What the digest does cover
-is the clock, the version and ingress counters, the inventory containers, the
-state of every request reachable from them, each trajectory's content, each
-instance's queues and counters, the router's dwell queue in priority order, and
+is the clock, the record of a pause inside the engine loop, the version and
+ingress counters, the inventory containers, the state of every request
+reachable from them, each trajectory's content, each instance's queues and counters, the router's dwell queue in priority order, and
 the in-progress training step. It also looks inside each instance's KV pool
 (the free list's order read forward and backward, held blocks, cached counts,
 the hash map, every block's reference count and hash, the counters) and at the
@@ -227,6 +227,12 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
         "ingress_group_credits": sim._ingress_group_credits,
         "ingress_granted": sim._ingress_granted,
         "idle_rounds": sim._idle_rounds,
+        "resume": (
+            None
+            if sim._resume is None
+            else {"had_batch": sim._resume.had_batch, "before": list(sim._resume.before)}
+        ),
+        "paused_at": sim._paused_at,
         "requests": {req.rid: _request_state(req) for req in _all_requests(sim)},
         "staged": _grouped(inv.staged),
         "admitted_group_ids": sorted(inv.admitted_group_ids),
