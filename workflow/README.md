@@ -29,7 +29,9 @@ command of one comparison on that commit:
 `snap` commits the working tree (tracked files, untracked files that are not ignored, and the gitignored experiment
 drivers) under `refs/simrl/code/<sha>` and prints the commit. `run --commit` builds a clean worktree for it under
 `workflow/_shared/trees/<sha12>` (gitignored) and starts the command there with that tree first on `PYTHONPATH`.
-Snap again only when you mean to change the code. Two commands of one comparison that each snapshot get two commits
+Snap after the change in `srl/` and the experiment script are written, since the commit holds neither before that,
+and snap again only when you mean to change the code: an edit to either after the snap needs a new snap and a
+rerun of every arm. Two commands of one comparison that each snapshot get two commits
 as soon as anything in the checkout changed between them, such as a draft, a lessons file or another session's work,
 and gate G5 then fails after the compute is spent. `run --snap` snapshots and runs in one step, for a single one-off
 command. The conda environment's editable install maps `srl` to one fixed directory, which wins unless `PYTHONPATH`,
@@ -39,7 +41,10 @@ overrides it.
 The command's working directory is the pinned tree. Results go under `outputs/` (linked to the shared one) or to an
 absolute path outside the tree, because a relative `--out` writes into the tree and the next launch of that commit
 reports the files and refuses to run. Use paths relative to the tree for scripts and for `simulate.sh`, never an
-absolute path into your own checkout: such a script runs the checkout's code, and writing a manifest then refuses it.
+absolute path into your own checkout. A process that calls `launched_identity()` (every `validate` driver does, through
+`replayspec.attach`) refuses when `srl`, `codepin` or the main script come from your checkout and not from the pinned
+tree, and a process that writes a manifest refuses when `srl` does. A plain script that does neither is not stopped,
+so always use paths relative to the tree.
 
 A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
 zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
@@ -50,7 +55,10 @@ in, not from the pinned tree, and are not part of the snapshot. The `code` of a 
 
 Trees are about 60 MB each and are not removed automatically. Run
 `python workflow/_shared/scripts/codepin.py gc --older-than-days N` now and then. It removes trees not launched
-recently, skips a tree another process is building, and never removes a commit's ref.
+recently, skips a tree another process is building or that holds changes, and never removes a commit's ref. A tree
+that holds nothing you need is removed with `git worktree remove --force <tree>`, never with `git worktree prune`,
+which deregisters every worktree whose directory is missing on the machine running it, including those of other
+machines.
 
 ## Handoffs
 

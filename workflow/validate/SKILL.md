@@ -57,11 +57,11 @@ worker count is deliberately conservative, not `os.cpu_count()` -- see the modul
 the same way a serial loop writes it after every point.
 
 **Model split, to control cost.** Writing the experiment script (step 2) and reading the gated
-result to write the report (step 6) are the steps that need judgment -- which arms, which workload
+result to write the report (step 7) are the steps that need judgment: which arms, which workload
 shape, which failure is a real gate miss versus an unwired flag, what the report's "Not
 established" section should say. Do those at the caller's own model (Sonnet or above). The
-mechanical middle -- smoke it, run the sweep, check `gates.py`, write `results.json` and plots
-(steps 3-5) -- is comparatively rote once the script exists, and is the part worth delegating to
+mechanical middle (pin the code, smoke it, run the sweep, check `gates.py`, write `results.json` and plots, steps
+3-6) is comparatively rote once the script exists, and is the part worth delegating to
 the `validate` subagent with an explicit `model: "haiku"` override on that `Agent` call. Do not
 delegate script-authoring or report-writing to a Haiku-backed call: that is where a wrong workload
 shape, a silently-dropped failing point, or an overclaimed "Not established" section would slip
@@ -69,29 +69,31 @@ through uncaught.
 
 ## Workflow
 
-0. **Pin the code once, then preflight.** Run `python workflow/_shared/scripts/codepin.py snap`, which prints
-   the commit of the working tree. Run every command of this workflow that imports `srl` as
-   `python workflow/_shared/scripts/codepin.py run --commit <that commit> -- <command>`, so all of them execute
-   on the same clean tree. Snap again only when you mean to change the code. `run --snap` is for a single
-   one-off command: two commands of one comparison that each snapshot get two commits as soon as anything in the
-   checkout changed between them, and gate G5 then fails after the compute is spent. `tier_check.py snapshot`
-   and `check` stay bare, because they must see the real working tree. Start with
-   `... -- python workflow/validate/scripts/preflight.py`. It needs
-   `SIMRL_WORKSPACE` and prints where `srl` was imported from, the binary hashes, the git head, and
-   uncommitted `srl/` files. It blocks when `srl` was imported from outside the tree the script belongs to,
-   and it does not check that a pin exists. A non-zero exit means stop. Quote its warnings in the report.
+0. **Preflight.** Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/validate/scripts/preflight.py`
+   as a one-off command. It needs `SIMRL_WORKSPACE` and prints where `srl` was imported from, the binary hashes,
+   the git head, and uncommitted `srl/` files. It blocks when `srl` was imported from outside the tree the script
+   belongs to, and it does not check that a pin exists. A non-zero exit means stop. Quote its warnings in the
+   report. `tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 1. **Stack the change.** Put the mechanism behind a flag with a default that reproduces the
    baseline exactly.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare
    the controls, the treatments, the workload points, and the gates. A matrix is a script, not a
    fixed table in the framework.
-3. **Smoke it.** Run one point first. Confirm the control arm reproduces the baseline and the
-   treatment arm differs. Read `reference/gates.md` before trusting anything.
-4. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
+3. **Pin the code once.** Only now do the change and the driver exist. Run
+   `python workflow/_shared/scripts/codepin.py snap`, which prints the commit of the working tree, and run the
+   smoke, the sweep and every arm as `python workflow/_shared/scripts/codepin.py run --commit <that commit> -- <command>`,
+   so all of them execute on the same clean tree. Any edit to `srl/` or to the driver after the snap needs a new
+   snap and a rerun of every arm, because the earlier commit holds the old files and gate G5 would still pass on
+   rows that ran them. `run --snap` is for a single one-off command: two commands of one comparison that each
+   snapshot get two commits as soon as anything in the checkout changed between them, and gate G5 then fails
+   after the compute is spent.
+4. **Smoke it.** Run one point first, on the commit of step 3. Confirm the control arm reproduces the baseline
+   and the treatment arm differs. Read `reference/gates.md` before trusting anything.
+5. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
    `codepin.py run --commit <commit> -- python workflow/validate/experiments/<name>.py`, and pass
    `codepin.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
-5. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
-6. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
+6. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
+7. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
    across points, the concurrency the treatment chose for itself, and every gate that failed.
 
 ## Red flags

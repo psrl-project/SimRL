@@ -18,7 +18,9 @@ Tick each item in order. An unticked item means the result is not reportable yet
       Its warnings are carried into the report.
 - [ ] `source "$SIMRL_WORKSPACE/env/simrl.sh"` ran.
 - [ ] `SIMRL_KV_CACHE=$HOME/.cache/srl/kv_capacity.json` is set when any run re-sizes KV.
-- [ ] The sweep ran under `codepin.py run`, and `gate_same_code` passes over all of its rows.
+- [ ] The code was pinned once with `codepin.py snap` after the change and the experiment script were written,
+      the smoke and every arm ran under `codepin.py run --commit <that commit>`, and `gate_same_code` passes over
+      all of the rows. An edit to `srl/` or to the script after the snap meant a new snap and a rerun of every arm.
 
 ## After each run
 
