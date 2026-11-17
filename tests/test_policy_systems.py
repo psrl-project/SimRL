@@ -1176,16 +1176,58 @@ class TestPrimeRLAdmission:
 class TestPrimeRLConcurrencyRamp:
     """`max_inflight` is a ceiling on an adaptive cap, not a size granted at
     t=0 -- real prime-rl's `ConcurrencyConfig` defaults `min_inflight=1` and
-    `max_inflight=1024`, so a fresh orchestrator starts near the floor and
-    grows the cap by at most `TURNOVER_GROWTH_MAX` per pool turnover, never
-    admitting anywhere near the ceiling immediately."""
+    `max_inflight=1024` episodes, and the first engine poll seeds the cap
+    from `total KV tokens / max_model_len`. The simulator now carries both
+    facts in `SimState`, so the cap bootstraps the same way, then grows by at
+    most `TURNOVER_GROWTH_MAX` per pool turnover."""
 
     def test_default_min_inflight_starts_the_ramp_at_the_real_floor(self) -> None:
         policy = PrimeRLPolicy(max_inflight=1024)
         st = SimState(batch_size=1, group_size=1, train_version=0)
         assert policy.admit_quota(st) == 1, (
-            "min_inflight defaults to 1, matching ConcurrencyConfig's own default -- "
-            "the ceiling (1024) must not be granted in full at t=0."
+            "with no KV facts in SimState the cap cannot bootstrap and stays at "
+            "min_inflight, matching ConcurrencyConfig's own floor."
+        )
+
+    def test_kv_capacity_seeds_the_cap_on_the_first_admission(self) -> None:
+        policy = PrimeRLPolicy(max_inflight=1024, min_inflight=1)
+        st = SimState(
+            batch_size=16,
+            group_size=8,
+            train_version=0,
+            kv_capacity_tokens=1_000_384,  # 2 x 31262 blocks x 16 tokens
+            max_model_len=40_960,
+        )
+        # 1_000_384 / 40_960 = 24.42 episodes, floored to 3 whole groups.
+        assert policy.admit_quota(st) == 24, (
+            "the cap must start at the KV-derived episode bound, converted to "
+            "whole groups, not at one group."
+        )
+
+    def test_initial_inflight_overrides_the_kv_bootstrap(self) -> None:
+        policy = PrimeRLPolicy(max_inflight=1024, initial_inflight=40)
+        st = SimState(
+            batch_size=16,
+            group_size=8,
+            train_version=0,
+            kv_capacity_tokens=1_000_384,
+            max_model_len=40_960,
+        )
+        assert policy.admit_quota(st) == 40, (
+            "an explicit initial_inflight must win over the KV-derived bound."
+        )
+
+    def test_episode_cap_floors_to_whole_groups(self) -> None:
+        policy = PrimeRLPolicy(max_inflight=1024, initial_inflight=25)
+        st = SimState(
+            batch_size=16,
+            group_size=8,
+            train_version=0,
+            kv_capacity_tokens=1_000_384,
+            max_model_len=40_960,
+        )
+        assert policy.admit_quota(st) == 24, (
+            "25 episodes cannot fill a fourth group, so only 3 whole groups are admitted."
         )
 
     def test_the_cap_grows_after_completions_but_stays_below_the_ceiling_early_on(self) -> None:
@@ -1195,7 +1237,7 @@ class TestPrimeRLConcurrencyRamp:
             group = _req_group(group_id)
             policy.on_admit(group, st)
             policy.on_group_complete(group, st)
-        assert 1 < policy._ramp_cap < 1024, (
+        assert 1 < policy._ramp_cap_episodes < 1024, (
             "twenty clean completions should have grown the cap off the floor, "
             "but nowhere close to the 1024 ceiling."
         )
@@ -1342,6 +1384,14 @@ class TestPrimeRLIngressWindow:
 
         cfg = PrimeRLPolicyConfig(max_off_policy_steps=8, max_inflight=50, target_lag=100)
         assert cfg.ingress_window_groups(batch_size=8) == 50
+
+    def test_converts_the_episode_ceiling_to_groups(self) -> None:
+        from srl.config.policies.prime_rl import PrimeRLPolicyConfig
+
+        cfg = PrimeRLPolicyConfig(max_off_policy_steps=8, max_inflight=64, target_lag=100)
+        assert cfg.ingress_window_groups(batch_size=8, group_size=8) == 8, (
+            "64 episodes is 8 groups, not 64 groups."
+        )
 
 
 class TestPrimeRLPublish:

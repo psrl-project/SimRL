@@ -45,14 +45,19 @@ search_space:
   tensor_parallel_sizes: [2]
   pipeline_parallel_sizes: [3]
   data_parallel_sizes: [1]
-  # Three levels, because each distinct `nmb` contributes exactly one value to the
-  # slot column. Two levels leave the per-slot and per-token costs indistinguishable
+  # Four levels, because each distinct `nmb` contributes exactly one value to the
+  # slot column; two levels leave the per-slot and per-token costs indistinguishable
   # along the long arm, which inflates `microbatch_overhead` by an order of magnitude.
-  # 1 anchors the intercept, 4 is a cheap middle, and 64 is the structural ceiling:
-  # a step trains 64 trajectories, so the balanced split yields at most 64
-  # microbatches. Profiling the ceiling keeps every batch in domain by construction,
-  # which matters because `check_feature_range` rejects rather than extrapolates.
-  num_microbatches: [1, 4, 64]
+  # 1 anchors the intercept and 4 is a cheap middle. 64 used to be documented as a
+  # structural ceiling ("a step trains 64 trajectories"), which only holds when
+  # `use_dynamic_bsz` is off or every trajectory is short enough to be its own
+  # microbatch. Under `use_dynamic_bsz=True` the scheduler packs by token budget
+  # (`ppo_max_token_len_per_gpu`), not by trajectory count: a step whose sequences
+  # average close to that budget yields close to one microbatch per sequence, and a
+  # 256-sequence step with ~8k-token average responses against a 12800-token budget
+  # measured `nmb` of 133-166, well past 64. 192 covers that with margin, which
+  # matters because `check_feature_range` rejects rather than extrapolates.
+  num_microbatches: [1, 4, 64, 192]
   recompute: full
 
   # Each entry is ONE PACKED MICROBATCH: the sequence lengths sharing it.

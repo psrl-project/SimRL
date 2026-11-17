@@ -10,6 +10,7 @@ from omegaconf import OmegaConf
 
 import srl.config
 from srl.cli.main import (
+    _max_model_len,
     build_distribution,
     build_policy,
     build_recompute_cost,
@@ -53,6 +54,7 @@ class TestStructuredConfigs:
         assert cfg.job.n_versions == 20
         assert cfg.job.max_prompt_length is None
         assert cfg.job.max_output_length is None
+        assert cfg.job.max_model_len == 0
         assert cfg.rollout.n_instances == 1
         assert cfg.rollout.max_active_trajectories == 0
         assert cfg.rollout.admission_control.reject_if_kv_full is False
@@ -600,6 +602,22 @@ class TestWorkloadConfigGroups:
         with initialize_config_dir(config_dir=config_dir, version_base=None):
             cfg = compose(config_name="simulate", overrides=["workload=agentic_fitted_trace"])
         assert cfg.workload.source == "agentic_fit"
+
+
+class TestMaxModelLen:
+    """The engine's context limit is a deployment fact, not a derived sum."""
+
+    def test_stated_value_wins_over_the_cap_sum(self):
+        job = OmegaConf.create({"max_prompt_length": 4096, "max_output_length": 16384, "max_model_len": 32768})
+        assert _max_model_len(job) == 32768
+
+    def test_zero_falls_back_to_the_cap_sum(self):
+        job = OmegaConf.create({"max_prompt_length": 4096, "max_output_length": 16384, "max_model_len": 0})
+        assert _max_model_len(job) == 20480
+
+    def test_open_caps_fall_back_to_vllms_default(self):
+        job = OmegaConf.create({"max_prompt_length": None, "max_output_length": None, "max_model_len": 0})
+        assert _max_model_len(job) == 32768
 
 
 def test_the_telemetry_level_defaults_to_standard_and_refuses_an_unknown_one():

@@ -51,7 +51,8 @@ srl/
 ├── buffer/queue.py              CompletionBuffer, RecomputeQueue
 ├── component/                   One subpackage per stage of the RL loop
 │   ├── agent/                   Trajectory, PendingToolCall (trajectory.py), AgentProxy, AgentEvent
-│   │                            (proxy.py): multi-turn tool-call park/resume, documented in
+│   │                            (proxy.py): multi-turn tool-call park/resume, and the optional
+│   │                            session schedulers in session/, documented in
 │   │                            pipeline/simulation/how-it-works/agent.md
 │   ├── recompute/cost.py        Log-prob recomputation cost models
 │   ├── rollout/
@@ -66,7 +67,7 @@ srl/
 │   │   │   ├── kv/              BlockPool, KVCacheManager, free list, provenance lineage
 │   │   │   └── undo/            Reversible mutations and the per-event undo log
 │   │   ├── engine_cpp/          C++ engine (pybind11), built to srl/_engine_cpp*.so
-│   │   └── router/              RouterQueue, Router, AdmissionGate, eleven strategies
+│   │   └── router/              RouterQueue, Router, AdmissionGate, thirteen strategies
 │   ├── sync/cost.py             Weight sync cost models
 │   └── training/system.py       TrainingSystem, TrainEvent: the training-deadline queue entry
 ├── config/                      Hydra: schema.py, defaults/, policies/ presets
@@ -81,7 +82,7 @@ srl/
 ├── diagnosis/                   Post-hoc diagnosis of a finished run from telemetry alone: phases,
 │                                critical path, idle windows, staleness breakdown, solo-price bounds
 ├── forecast/                    Per-instance drain and training-pipeline forecasts
-├── policy/                      StalenessPolicy ABC, twelve presets, shared rule primitives
+├── policy/                      StalenessPolicy ABC, thirteen presets, shared rule primitives
 ├── profiler/
 │   ├── schema.py, io.py, hf.py  ProfileRecord and its validated I/O
 │   ├── adapters/                per-framework profilers (vllm, megatron, fsdp) and the shared base

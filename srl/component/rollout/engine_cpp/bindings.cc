@@ -638,6 +638,10 @@ PYBIND11_MODULE(_engine_cpp, m) {
                      &srl::engine::StepStat::n_prefill_hit)
       .def_readwrite("n_prefill_computed",
                      &srl::engine::StepStat::n_prefill_computed)
+      .def_readwrite("n_running_after",
+                     &srl::engine::StepStat::n_running_after)
+      .def_readwrite("n_waiting_after",
+                     &srl::engine::StepStat::n_waiting_after)
       // Lists every field of `srl::engine::StepStat`. The pickle test enumerates the
       // properties of this class, so a field added here must be added to getstate,
       // setstate and the size check as well.
@@ -646,10 +650,11 @@ PYBIND11_MODULE(_engine_cpp, m) {
             return py::make_tuple(s.n_tokens, s.n_decode, s.n_prefill,
                                   s.saturated, s.steps, s.saturated_steps, s.dt,
                                   s.dt_prefill, s.phase, s.t, s.n_prefill_hit,
-                                  s.n_prefill_computed);
+                                  s.n_prefill_computed, s.n_running_after,
+                                  s.n_waiting_after);
           },
           [](py::tuple t) {
-            if (t.size() != 12) throw std::runtime_error("Invalid CppStepStat state.");
+            if (t.size() != 14) throw std::runtime_error("Invalid CppStepStat state.");
             srl::engine::StepStat s;
             s.n_tokens = t[0].cast<int>();
             s.n_decode = t[1].cast<int>();
@@ -663,6 +668,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
             s.t = t[9].cast<double>();
             s.n_prefill_hit = t[10].cast<int>();
             s.n_prefill_computed = t[11].cast<int>();
+            s.n_running_after = t[12].cast<int>();
+            s.n_waiting_after = t[13].cast<int>();
             return s;
           }));
 

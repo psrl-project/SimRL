@@ -74,4 +74,6 @@ not be merged.
 
 ## Memory
 
-After a task, append to `memory/lessons.md` following the rules at its top.
+After a task, append to `memory/lessons.md` following the rules at its top. If the finding is not
+about a path this unit owns and a third unit would hit it too, it belongs in
+`workflow/_shared/lessons.md` instead -- that file's own header has the exact three-part test.

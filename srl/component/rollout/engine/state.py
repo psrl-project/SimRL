@@ -54,6 +54,17 @@ class StepStat:
     which has no prefill to attribute. `dt - dt_prefill` is the decode side.
     """
 
+    n_running_after: int = 0
+    """Requests in the running queue once this entry's work is applied.
+
+    Read after `_engine_step`'s `finished_prefill` promotion, not before it:
+    the point of the field is to show how many requests entered the batch in
+    this entry, and a value stamped before the promotion reports zero for every
+    admission step.
+    """
+    n_waiting_after: int = 0
+    """Requests still queued once this entry's work is applied."""
+
     def __post_init__(self) -> None:
         if self.saturated and self.saturated_steps == 0:
             self.saturated_steps = self.steps

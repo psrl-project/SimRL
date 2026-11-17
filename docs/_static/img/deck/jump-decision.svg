@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="620" viewBox="0 0 1500 620" role="img"><title>When the instance can jump</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="620" fill="#FFFFFF"/>
+<text x="40.00" y="40.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="40.00" font-family="Kalam">Conventional simulator</tspan></text>
+<text x="40.00" y="76.00" font-size="28" font-weight="400" fill="#657079"><tspan x="40.00" font-family="Kalam">one iteration at a time</tspan></text>
+<rect x="90.0" y="112.0" width="390.0" height="62.0" rx="14.0" fill="#E8F1FC"/>
+<text x="167.00" y="153.50" font-size="30" font-weight="700" fill="#436B9E"><tspan x="167.00" font-family="Kalam">ITERATION_DONE</tspan></text>
+<path d="M 285.0 178.0 Q 285.00 196.00 285.0 214.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 285.0 214.0 Q 281.27 207.49 277.5 201.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 285.0 214.0 Q 288.73 207.49 292.5 201.0" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="90.0" y="218.0" width="390.0" height="168.0" rx="7.2" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="188.50" y="256.00" font-size="32" font-weight="700" fill="#A2662D"><tspan x="188.50" font-family="Kalam">Real iteration</tspan></text>
+<text x="215.00" y="306.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="215.00" font-family="Kalam">decode first</tspan></text>
+<text x="166.00" y="340.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="166.00" font-family="Kalam">then chunked prefill</tspan></text>
+<text x="126.50" y="374.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="126.50" font-family="Kalam">with the remaining budget</tspan></text>
+<path d="M 285.0 390.0 Q 285.00 407.00 285.0 424.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 285.0 424.0 Q 281.27 417.49 277.5 411.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 285.0 424.0 Q 288.73 417.49 292.5 411.0" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="90.0" y="428.0" width="390.0" height="62.0" rx="14.0" fill="#E8F1FC"/>
+<text x="167.00" y="469.50" font-size="30" font-weight="700" fill="#436B9E"><tspan x="167.00" font-family="Kalam">ITERATION_DONE</tspan></text>
+<text x="550.00" y="38.00" font-size="32" font-weight="700" fill="#387F70"><tspan x="550.00" font-family="Kalam">SimRL</tspan></text>
+<text x="550.00" y="78.00" font-size="28" font-weight="400" fill="#657079"><tspan x="550.00" font-family="Kalam">jump to the next event</tspan></text>
+<rect x="550.0" y="108.0" width="900.0" height="120.0" rx="7.2" fill="#EFF1F3" stroke="#657079" stroke-width="2"/>
+<text x="568.00" y="139.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="568.00" font-family="Kalam">any of the three events</tspan></text>
+<rect x="568.0" y="160.0" width="236.0" height="48.0" rx="10.8" fill="#E8F1FC"/>
+<text x="576.50" y="193.50" font-size="28" font-weight="700" fill="#436B9E"><tspan x="576.50" font-family="Kalam">ITERATION_DONE</tspan></text>
+<rect x="814.0" y="160.0" width="282.0" height="48.0" rx="10.8" fill="#EAF4EF"/>
+<text x="825.50" y="192.50" font-size="28" font-weight="700" fill="#387F70"><tspan x="825.50" font-family="Kalam">REQUEST_COMPLETE</tspan></text>
+<rect x="1106.0" y="160.0" width="144.0" height="48.0" rx="10.8" fill="#FBECE9"/>
+<text x="1121.50" y="195.00" font-size="28" font-weight="700" fill="#B75348"><tspan x="1121.50" font-family="Kalam">PREEMPT</tspan></text>
+<line x1="510.0" y1="20.0" x2="510.0" y2="30.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="38.0" x2="510.0" y2="48.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="56.0" x2="510.0" y2="66.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="74.0" x2="510.0" y2="84.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="92.0" x2="510.0" y2="102.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="110.0" x2="510.0" y2="120.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="128.0" x2="510.0" y2="138.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="146.0" x2="510.0" y2="156.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="164.0" x2="510.0" y2="174.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="182.0" x2="510.0" y2="192.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="200.0" x2="510.0" y2="210.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="218.0" x2="510.0" y2="228.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="236.0" x2="510.0" y2="246.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="254.0" x2="510.0" y2="264.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="272.0" x2="510.0" y2="282.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="290.0" x2="510.0" y2="300.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="308.0" x2="510.0" y2="318.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="326.0" x2="510.0" y2="336.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="344.0" x2="510.0" y2="354.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="362.0" x2="510.0" y2="372.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="380.0" x2="510.0" y2="390.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="398.0" x2="510.0" y2="408.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="416.0" x2="510.0" y2="426.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="434.0" x2="510.0" y2="444.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="452.0" x2="510.0" y2="462.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="470.0" x2="510.0" y2="480.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="488.0" x2="510.0" y2="498.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="506.0" x2="510.0" y2="516.0" stroke="#657079" stroke-width="2"/>
+<line x1="510.0" y1="524.0" x2="510.0" y2="534.0" stroke="#657079" stroke-width="2"/>
+<path d="M 1010.0 232.0 Q 1010.00 250.00 1010.0 268.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1010.0 268.0 Q 1006.27 261.49 1002.5 255.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1010.0 268.0 Q 1013.73 261.49 1017.5 255.0" fill="none" stroke="#657079" stroke-width="3"/>
+<polygon points="1010.0,272.0 1140.0,330.0 1010.0,388.0 880.0,330.0" fill="#FFF1DA" stroke="#A2662D" stroke-width="3"/>
+<text x="911.00" y="338.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="911.00" font-family="Kalam">waiting empty?</tspan></text>
+<path d="M 878.0 330.0 Q 850.00 329.93 822.0 330.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 822.0 330.0 Q 828.51 326.27 835.0 322.5" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 822.0 330.0 Q 828.51 333.73 835.0 337.5" fill="none" stroke="#A2662D" stroke-width="3"/>
+<text x="834.00" y="301.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="834.00" font-family="Kalam">no</tspan></text>
+<rect x="540.0" y="292.0" width="280.0" height="76.0" rx="7.2" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="571.50" y="341.50" font-size="28" font-weight="700" fill="#A2662D"><tspan x="571.50" font-family="Kalam">one real iteration</tspan></text>
+<path d="M 680.0 372.0 Q 679.63 398.00 680.0 424.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 680.0 424.0 Q 676.27 417.49 672.5 411.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 680.0 424.0 Q 683.73 417.49 687.5 411.0" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="540.0" y="428.0" width="280.0" height="62.0" rx="14.0" fill="#E8F1FC"/>
+<text x="562.00" y="469.50" font-size="30" font-weight="700" fill="#436B9E"><tspan x="562.00" font-family="Kalam">ITERATION_DONE</tspan></text>
+<path d="M 1142.0 330.0 Q 1167.50 329.74 1193.0 330.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1193.0 330.0 Q 1186.49 333.73 1180.0 337.5" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1193.0 330.0 Q 1186.49 326.27 1180.0 322.5" fill="none" stroke="#387F70" stroke-width="3"/>
+<text x="1148.00" y="299.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1148.00" font-family="Kalam">yes</tspan></text>
+<rect x="1193.0" y="290.0" width="275.0" height="84.0" rx="7.2" fill="#FFFFFF" stroke="#387F70" stroke-width="3"/>
+<text x="1218.50" y="318.00" font-size="26" font-weight="400" fill="#387F70"><tspan x="1218.50" font-family="Kalam">one decode segment</tspan></text>
+<text x="1238.00" y="356.00" font-size="26" font-weight="400" fill="#252B31"><tspan x="1238.00" font-family="Kalam">advances k steps</tspan></text>
+<text x="1201.00" y="412.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1201.00" font-family="Kalam">whichever comes first</tspan></text>
+<rect x="1185.0" y="422.0" width="290.0" height="46.0" rx="10.3" fill="#EAF4EF"/>
+<text x="1200.50" y="453.50" font-size="28" font-weight="700" fill="#387F70"><tspan x="1200.50" font-family="Kalam">REQUEST_COMPLETE</tspan></text>
+<rect x="1185.0" y="476.0" width="290.0" height="46.0" rx="10.3" fill="#FBECE9"/>
+<text x="1273.50" y="510.00" font-size="28" font-weight="700" fill="#B75348"><tspan x="1273.50" font-family="Kalam">PREEMPT</tspan></text>
+<line x1="40.0" y1="566.0" x2="1460.0" y2="566.0" stroke="#657079" stroke-width="1.5"/>
+<text x="40.00" y="598.00" font-size="28" font-weight="400" fill="#657079"><tspan x="40.00" font-family="Kalam">LLMServingSim, Frontier and Vidur all step iteration by iteration, as the left half does.</tspan></text>
+</svg>

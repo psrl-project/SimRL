@@ -152,3 +152,43 @@ bullet when it stops being true.
   and could not move, and it would mean something different in every scenario. Deepening is now a tree of at
   most 10 hypotheses in `hypotheses.json`, each with a prediction frozen before its evidence, a conclusion, and
   a confidence that must cite files. See `scripts/hypotheses.py`.
+- 2026-11-13: A verl `request_trace` row carries no prompt/group id (`request_id` is a fresh `uuid4().hex` per
+  turn), so the true GRPO group cannot be recovered from it, and `extract_workload_trace` chunks requests in
+  `request_id` order. Two consequences for any group-level diagnosis of a verl-aligned run. First, the run's own
+  log records the replay buffer's `pending/running/finished/failure` group counts every poll (60 s here); that is
+  an exact finished-group curve and is what to validate a reconstruction against, not a spread guessed from
+  telemetry. Second, a `prompt_tokens` bucket is a usable stand-in for a group: every prompt contributes `n`
+  responses of identical length, so bucket sizes are multiples of `n`, and chunking a bucket in completion order
+  reproduced every poll sample in the run this was tested on. Treat within-group spread from that proxy as an
+  estimate (it is biased down by the completion-order chunking), but the all-`n`-at-cap test is robust: random
+  grouping cannot produce many groups whose every response hit the cap.
+- 2026-11-16: `srl/telemetry/brief/sections/rollout.py`'s `_events` (a boundary-merge loop whose `prior = [e for e
+  in events if ...]` rescans the growing list, plus a final `_phase_at` linear scan of `intervals` per event) and
+  `_numbers_fn`'s `_attributed_steps` (re-reads and re-parses the *entire* `rollout_step.jsonl` from disk on every
+  call, once per final segment plus once per `fixed_bins` bin) make `build_brief` -- and so `prepare.py`'s
+  `_ensure_brief`, and the whole brief/diff/observer pipeline `scripts/prepare.py` and the SKILL's "Observing" step
+  depend on -- impractically slow on any full-telemetry run whose `rollout_step` stream reaches the hundreds of
+  thousands of rows (an 8-instance agentic run spanning a few thousand seconds got there easily). Not a hang: it
+  is real, eventually-terminating O(n·m)-ish work, just not in session time (confirmed still running after 80+
+  minutes via `py-spy dump`, on a single bundle, before the second bundle's own replay had even started). Outside
+  this unit's permission to fix (`srl/telemetry/brief/*` is not `insert_only`). When it bites, skip `prepare.py`
+  entirely and call `diagnose.context()` + `diagnose.assemble()` (see next bullet) directly instead -- that code
+  path is a separate implementation (`srl/diagnosis/timeline.py`'s `_engine_phases` is a single `pairwise` pass,
+  `srl/diagnosis/fleet.py` is linear/sorted) and does not share this bug.
+- 2026-11-16: `diagnose.write()` always builds `ctx.timelines`/`ctx.steps_` for `DiagnosisPlotter`'s figures
+  regardless of which `readers=[...]` were named -- it only catches `MissingTelemetry`, not
+  `CrossSourceCheckError` -- so naming only readers that never touch the reconstruction (e.g. `instance_load`,
+  `residency`, `resume_cache`, which read `read_trajectories`/`FleetTrace` straight from the raw streams) still
+  raises if `request_phases` fails its cross-source check. Call `diagnose.context(sim, trace_dir)` then
+  `diagnose.assemble(ctx, readers)` directly and skip the figure step to actually get a diagnosis from readers
+  that do not depend on the broken reconstruction.
+- 2026-11-16: Adds a root cause to the two 2026-10-27/2026-10-28 bullets about `reprefill_present` cross-source
+  check failures (neither found one, and both saw it only on a `request_num_balance`-capped control). One
+  concrete instance, reproduced under `thunder_agent_original` (no `request_num_balance` involved): a request
+  aborted while **parked** (between a `park` row and the next `resume`, so no `instance_detail` activity exists
+  for that stretch at all) and rerouted to a different instance recomputes its entire prior context there. The
+  `request` stream's `reprefill_tokens` counter (global: any cache-discard-forced recompute) correctly counts
+  this. `srl/diagnosis/timeline.py`'s `_engine_phases` calls it the new turn's first "prefill" instead, never
+  "reprefill", because its `prefill_done`/`in_reprefill` bookkeeping is keyed per `(rid, turn)` and this is that
+  turn's first computation. A genuine semantic gap between a global counter and a per-turn classification, not a
+  simulator defect, and not specific to `request_num_balance`.

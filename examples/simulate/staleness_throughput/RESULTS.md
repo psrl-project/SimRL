@@ -7,7 +7,11 @@ livelocked. The two `prime_rl` presets were re-run from `bb1cd77` plus the
 `openrlhf` grids were re-swept on 2026-11-11 from the working tree at
 `e1558ad`, after those three presets' pause defaults were corrected to match
 the real frameworks' cache reset. Every other point is from the original
-`bb1cd77` sweep.
+`bb1cd77` sweep. The `nemo_rl` (windowed) points were re-swept on 2026-11-14
+from `33ed0fb` with `max_buffered_rollouts` raised from the upstream default 64
+to `BATCH_SIZE * 6`, the capacity the widest swept window needs (64 fails the
+real system's capacity validator past a window of 3); the `length_bias` and
+`matched_throughput` figures that read these points were redrawn then.
 Design: `/apdcephfs_zwfy/share_303760348/lhy/SimRL/docs/superpowers/specs/2026-10-23-staleness-throughput-sweep-design.md`.
 
 Every batch-dependent grid pin is expressed as a formula of `BATCH_SIZE`,
@@ -294,30 +298,34 @@ waste. Knob 2 through 5 are byte-identical (span 6557s, `maxS=3`, 0.0% waste),
 a plateau past `keep_versions=2`. The cap marker fires at knob 1 (achieved 3
 against a cap of 1) and knob 2 (achieved 3 against 2); knob 3-5 stay inside it.
 
-**nemo_rl (windowed).** `max_staleness_versions` 1 is the synchronous floor
-(9595s, `maxS=0`). From knob 2 on `maxS` equals the knob exactly (2, 3, 4, 5)
-with no cap-marker fire, and the bound costs 5.6-7.7% waste. Span is 6848s at
-knob 2 and 7280-7358s for 3-5.
+**nemo_rl (windowed).** `max_staleness_versions` 0 is the synchronous floor
+(10199s, `maxS=0`), and it already pays 16.4% waste: the rollout pump has no
+version gate, so even a zero window leaves the 96-slot buffer over-sampling.
+The five nonzero knobs give `maxS` 1, 2, 3, 4, 5, equal to the knob with no
+cap-marker fire. Waste runs 24.0%, 30.1%, 27.6%, 23.5%, 13.2%: it peaks at
+knob 3 and falls as the window approaches the buffer's depth of six batches.
+Span is 8132s at knob 2 and 7370-8174s for 3-6.
 
-**nemo_rl_in_order.** `max_lookahead_versions` 1-5 give `maxS` 0, 1, 2, 3, 4
-(the knob minus one, since dispatch reserves a step ahead), 0.0% waste, no
-overshoot. Span is 9595s at knob 1 and 7562-7738s for 2-5.
+**nemo_rl_in_order.** `max_lookahead_versions` 1-5 give `maxS` 1, 2, 3, 4, 5,
+equal to the knob, 0.0% waste, no overshoot. Span is 7738s at knob 1 and
+7562-7720s for 2-5.
 
 **nemo_rl_ready_first.** `max_staleness_versions` never filters by version, so
 the knob is checked against the achieved staleness. Knob 1 is the synchronous
-floor (9595s); knob 2-5 give `maxS` 3, 4, 6, 6, exceeding the knob at four of
-them (cap marker 4/5), with 0.0% waste. Span is 6741s at knob 2 and 7083-7164s for 3-5.
+floor (9595s); knobs 2-6 give `maxS` 3, 4, 6, 6, 8, exceeding the knob at every
+one of them (cap marker 5/5), with 0.0% waste. Span is 6741s at knob 2 and
+7083-7164s for 3-6.
 
 **nemo_rl_weight_fifo.** The sampler selects a single generation version
 (`target_version = min(in_window)`, counting groups that are still running) and
 waits until that version fills a batch. It never backfills from a newer version.
 Ready groups that fall below the window floor are evicted, but running groups
-are never cancelled. `max_staleness_versions` 1 is the synchronous floor
-(9595s). Knob 2-5 give `maxS` 1, 2, 3, 4, one below the knob at every point and
-inside it with no cap-marker fire. Waste is 0.0% at every point because the
-eviction path never fires in this regime: there are zero `drop` rows at every
-knob, so the zero is a property of this workload, not of the design. Span is
-7378s at knob 2 and 7634-7701s for 3-5.
+are never cancelled. `max_staleness_versions` 0 is the synchronous floor
+(9595s). Knobs 2-6 give `maxS` 1, 2, 3, 4, 5, equal to the knob and inside it
+with no cap-marker fire. Waste is 0.0% at every point because the eviction path
+never fires in this regime: there are zero `drop` rows at every knob, so the
+zero is a property of this workload, not of the design. Span is 7378s at knob 2
+and 7572-7701s for 3-6.
 
 ## The NeMo-RL sampler ladder
 
@@ -330,24 +338,28 @@ brackets is the `windowed` figure (the other two are 0.0% at every knob).
 
 | knob | `ready_first` S / eff | `weight_fifo` S / eff | `windowed` S / eff | L3 (wf / rf) | L2 (w / wf) |
 |---|---|---|---|---|---|
-| 1 | 0 / 1403 | 0 / 1403 | 0 / 1403 | 1.000 | 1.000 |
-| 2 | 3 / 1945 | 1 / 1825 | 2 / 1844 (5.6%) | 0.938 | 1.011 |
-| 3 | 4 / 1808 | 2 / 1748 | 3 / 1722 (7.7%) | 0.967 | 0.985 |
-| 4 | 6 / 1812 | 3 / 1760 | 4 / 1719 (6.7%) | 0.971 | 0.977 |
-| 5 | 6 / 1833 | 4 / 1764 | 5 / 1731 (5.9%) | 0.962 | 0.982 |
+| 1 | 0 / 1403 | 0 / 1403 | 0 / 1322 (16.4%) | 1.000 | 0.942 |
+| 2 | 3 / 1945 | 1 / 1825 | 1 / 1547 (24.0%) | 0.938 | 0.847 |
+| 3 | 4 / 1808 | 2 / 1748 | 2 / 1453 (30.1%) | 0.967 | 0.831 |
+| 4 | 6 / 1812 | 3 / 1760 | 3 / 1459 (27.6%) | 0.971 | 0.829 |
+| 5 | 6 / 1833 | 4 / 1764 | 4 / 1462 (23.5%) | 0.962 | 0.829 |
+| 6 | 8 / 1823 | 5 / 1778 | 5 / 1651 (13.2%) | 0.978 | 0.928 |
 
 - **L3 is cleanly attributable.** `weight_fifo` differs from `ready_first` by
   the version filter and nothing else that fires here. Adding it moves achieved
-  staleness from 3, 4, 6, 6 down to 1, 2, 3, 4 at knobs 2 to 5, two to three
-  versions, for 3 to 6 percent of effective throughput.
-- **L2 is not isolable by this ladder.** `windowed` lands one version staler
-  than `weight_fifo` at every knob and pays 5.6 to 7.7 percent waste, the
-  opposite of what adding a publish-time cancel alone would predict. The two
-  samplers differ in selection discipline (backfill across versions versus wait
-  for one) and in cancel scope (running plus ready groups versus ready only), so
-  `windowed` / `weight_fifo` confounds two layers. The L2 column is that
-  confounded ratio, not an L2 effect. Separating them needs a hybrid arm (one
-  selection discipline under each cancel scope), which this sweep does not run.
+  staleness from 3, 4, 6, 6, 8 down to 1, 2, 3, 4, 5, two to three versions,
+  for 2 to 6 percent of effective throughput.
+- **L2 does not pay for itself here.** At every knob the two reach the same
+  achieved staleness, and on that equal footing `windowed` wastes 24.0 to 30.1
+  percent of its generated tokens and lands 7 to 17 percent behind
+  `weight_fifo` in effective throughput (1825 / 1547 at S=1, 1748 / 1453 at S=2,
+  1760 / 1459 at S=3, 1764 / 1462 at S=4, 1778 / 1651 at S=5). That is not an
+  L2 measurement anyway: the two samplers differ in selection discipline
+  (backfill across versions versus wait for one) and in cancel scope (running
+  plus ready groups versus ready only), and `windowed` additionally fills its
+  buffer with work it later evicts. The L2 column is that confounded ratio, not
+  an L2 effect. Separating them needs a hybrid arm (one selection discipline
+  under each cancel scope), which this sweep does not run.
 - `weight_fifo`'s eviction is modelled but inert here: zero `drop` rows at every
   knob. Its 0.0% waste therefore says nothing about whether the design discards.
 - Exceedance counts are unchanged. `weight_fifo` is still 0 of 5 and now sits

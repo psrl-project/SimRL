@@ -5,6 +5,16 @@ that share it. What one run does from start to finish is described in
 {doc}`/pipeline/simulation/index`. This section covers the machinery underneath that
 description.
 
+:::{figure} /_static/img/deck/participant-stages.png
+:alt: Four stages. Stage 1 has one rollout instance. Stage 2 adds more rollout instances and a router. Stage 3 adds a training system. Stage 4 adds an agent proxy for tool calls.
+:width: 100%
+:align: center
+
+The simulator is built one participant at a time. One instance is a single-engine replay, a
+router joins several instances, a training system adds the deadline, and an agent proxy adds
+tool calls.
+:::
+
 ## One clock, one queue
 
 The simulator does not step through time in fixed ticks. Each part of the system that has
@@ -57,6 +67,15 @@ happened first made it wrong. The question is `has_speculation`, which asks whet
 the participant handed out is still undecided. It does not ask whether the participant has
 opened an undo log, the record of what an event changed so that it can be reversed. The agent
 proxy keeps no undo log at all and still answers yes while its tool call is undecided.
+
+:::{figure} /_static/img/deck/speculate-commit-rollback.png
+:alt: Three panels. In the first every instance runs ahead and reports its next event. In the second the earliest proposal is committed. In the third the other proposals are undone and those instances catch up to the committed time.
+:width: 100%
+:align: center
+
+Each participant proposes its next event by executing it tentatively. The earliest proposal is
+committed, and every proposal that commit makes wrong is undone and realigned.
+:::
 
 The verb is `speculate` and not `peek` because a rollout instance cannot say when its next
 event happens without producing it. Whether the next thing to happen is a request finishing,

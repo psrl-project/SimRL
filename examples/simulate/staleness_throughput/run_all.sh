@@ -29,6 +29,7 @@ PRESETS=(
     prime_rl
     prime_rl_lag
     stacked_l1
+    stacked_l1_l2
     stacked_l1_l3
     stacked_l1_l2_l3
 )

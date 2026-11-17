@@ -116,10 +116,12 @@ class TestInstanceStream:
                     "num_running_reqs",
                     "num_waiting_reqs",
                     "kv_cache_usage",
+                    "num_preemptions",
                 }
                 assert r["num_running_reqs"] >= 0
                 assert r["num_waiting_reqs"] >= 0
                 assert 0.0 <= r["kv_cache_usage"] <= 1.0 + 1e-9
+                assert r["num_preemptions"] >= 0
 
     def test_no_exact_duplicate_consecutive_samples(self, tmp_path):
         store, _, cfg = _run_with_store(tmp_path)
@@ -154,6 +156,10 @@ class TestRolloutStepStream:
             assert r["dt"] > 0
             assert r["steps"] >= 1
             assert r["n_tokens"] == r["n_prefill"] + r["n_decode"]
+            assert "n_running_after" in r
+            assert "n_waiting_after" in r
+            assert r["n_running_after"] >= 0
+            assert r["n_waiting_after"] >= 0
             seen_instances.add(r["instance_id"])
         assert seen_instances == set(range(cfg.n_instances))
 

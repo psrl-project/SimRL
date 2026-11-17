@@ -10,6 +10,16 @@ The code is `srl/component/rollout/engine/kv/` (`block.py`, `free_list.py`, `poo
 `manager.py`, `lineage.py`), with a line-for-line C++ port in
 `srl/component/rollout/engine_cpp/` (see {doc}`/pipeline/simulation/backends`).
 
+:::{figure} /_static/img/deck/block-identity.png
+:alt: The pool is one fixed array of blocks with a free list ordered least recently freed first. A request holds blocks and carries a prefill count and a cache key per block. allocate claims the needed blocks in one call, and preempt returns one running request's blocks with their hashes kept.
+:width: 100%
+:align: center
+
+One fixed array of blocks, a free list whose head is the next victim, and a hash per block. A
+prompt block is keyed by its workload group and index, so siblings share it, and a generated
+block is keyed by its request.
+:::
+
 ## How a block is identified
 
 vLLM hashes a block as `hash(parent_block_hash, block_token_ids)`, so a block hash means
@@ -109,8 +119,10 @@ replaces it with the capacity a real vLLM engine would allocate (`resolve_kv_blo
 | `false` | arithmetic over `config.json` and the checkpoint's weight size (`kv_blocks_from_memory`). Honest only for a dense model, because vLLM's peak activation and non-torch memory are measured at startup and a hybrid model's page alignment cannot be reconstructed | no |
 
 The engine parameters are read from the run rather than configured twice:
-`max_model_len = job.max_prompt_length + job.max_output_length` (32768 when either is
-unset), `rollout.block_size`, `rollout.token_budget` as `max_num_batched_tokens`,
+`max_model_len = job.max_model_len` when that is positive, otherwise
+`job.max_prompt_length + job.max_output_length` (32768 when either is unset) -- the sum is
+only right when the two caps were chosen to add up to the engine's limit,
+`rollout.block_size`, `rollout.token_budget` as `max_num_batched_tokens`,
 `rollout.max_concurrency` as `max_num_seqs`, and `rollout_cost.dtype` (bfloat16 by
 default). Sizing keys are `gpu_memory_mib`, `gpu_memory_utilization`, `tp_size`, `gpu_name`
 (part of the cache key), `parameter_count` and `non_kv_overhead_bytes` (both only for

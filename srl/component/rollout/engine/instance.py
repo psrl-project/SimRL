@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from ....cost.rollout import RolloutCostModel, advance
 from .event import ComponentKind, EngineEvent, EventKind
-from .kv import KvCacheManager
+from .kv import KvBlock, KvCacheManager
 from .request import ReqStatus, Request
 from .snapshot import record_request
 from .state import InstanceLoad, StepStat
@@ -156,7 +156,38 @@ class PythonRolloutInstance:
         """Tokens a prefix cache hit would cover, without recording a query."""
         return self.kv.peek_hit_tokens(req)
 
-    def _apply_prefix_hit(self, req: Request) -> int:
+    def _prefix_hit_lookup(self, req: Request) -> tuple[list[KvBlock], int]:
+        """The cached prefix `req` could reuse right now, or nothing.
+
+        The same lookup `_apply_prefix_hit` performs, exposed so the admission
+        gate can charge the sequence net of the blocks the cache will hand back.
+        vLLM does this with one call: `get_computed_blocks` runs in the waiting
+        loop and its `new_computed_blocks` is passed into `allocate_slots`, so
+        the same answer both gates and allocates.
+
+        The `can_allocate` guard is the condition `_apply_prefix_hit` itself
+        refuses on. Crediting a hit the allocation would then decline admits a
+        request that cannot fund its next token, and the instance stalls.
+
+        Args:
+            req: A request about to be admitted, with `prefilled == 0`.
+
+        Returns:
+            The hit blocks and the tokens they cover; `([], 0)` when nothing is
+            reusable.
+        """
+        if not self.enable_prefix_caching or req.prefilled > 0:
+            return [], 0
+        hit_blocks, hit_tokens = self.kv.computed_blocks(req, recorder=self._recorder)
+        if hit_tokens <= 0:
+            return [], 0
+        if not self.kv.can_allocate(req, n_tokens=1, hit_blocks=hit_blocks):
+            return [], 0
+        return hit_blocks, hit_tokens
+
+    def _apply_prefix_hit(
+        self, req: Request, lookup: tuple[list[KvBlock], int] | None = None
+    ) -> int:
         """Advance `req.prefilled` over whatever the cache already holds.
 
         A hit is expressed by moving `prefilled` rather than by a separate
@@ -173,7 +204,10 @@ class PythonRolloutInstance:
         """
         if not self.enable_prefix_caching or req.prefilled > 0:
             return 0
-        hit_blocks, hit_tokens = self.kv.computed_blocks(req, recorder=self._recorder)
+        if lookup is not None:
+            hit_blocks, hit_tokens = lookup
+        else:
+            hit_blocks, hit_tokens = self.kv.computed_blocks(req, recorder=self._recorder)
         if hit_tokens <= 0:
             return 0
         if not self.kv.can_allocate(req, n_tokens=1, hit_blocks=hit_blocks):
@@ -458,13 +492,22 @@ class PythonRolloutInstance:
                 # that does not fit never gets a partial foothold. Earlier admissions
                 # in this step hold no blocks yet, so they are charged via
                 # `admitted_blocks`.
+                #
+                # The sequence charged is net of what the prefix cache will
+                # serve, which is vLLM's own accounting: its waiting loop calls
+                # `get_computed_blocks` once and passes the answer into
+                # `allocate_slots` as `new_computed_blocks`, so only the
+                # remainder is charged against free blocks.
+                lookup = self._prefix_hit_lookup(req)
                 if self.running or admitted_blocks:
                     want = req.prompt_len + req.generated
-                    if blocks_for(want, self.block_size) > self.free_blocks() - admitted_blocks:
+                    served = blocks_for(lookup[1], self.block_size)
+                    need_blocks = blocks_for(want, self.block_size) - served
+                    if need_blocks > self.free_blocks() - admitted_blocks:
                         break
-                    admitted_blocks += blocks_for(want, self.block_size)
+                    admitted_blocks += need_blocks
                 n_in_batch += 1
-                prefill_hit += self._apply_prefix_hit(req)
+                prefill_hit += self._apply_prefix_hit(req, lookup)
                 free = self.free_blocks()
             need = req.prompt_len + req.generated - req.prefilled
             if need <= 0:
@@ -513,6 +556,16 @@ class PythonRolloutInstance:
         if n_prefill_reqs > 0:
             dt_decode_only = self.cost.step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0)
             dt_prefill = max(0.0, dt - dt_decode_only)
+
+        for req in finished_prefill:
+            if not self._can_run_more():
+                break
+            self.waiting.remove(req)
+            req.status = ReqStatus.RUNNING
+            self.running.append(req)
+        # Stamped below the promotion loop: the two occupancy fields exist to show
+        # how many requests entered the batch in this step, and a value taken before
+        # the promotions always reports the pre-step queues.
         self.step_stats.append(
             StepStat(
                 n_tokens,
@@ -527,15 +580,10 @@ class PythonRolloutInstance:
                 phase="mixed",
                 # self.t_local is not yet incremented by the caller at this point.
                 t=self.t_local + dt,
+                n_running_after=len(self.running),
+                n_waiting_after=len(self.waiting),
             )
         )
-
-        for req in finished_prefill:
-            if not self._can_run_more():
-                break
-            self.waiting.remove(req)
-            req.status = ReqStatus.RUNNING
-            self.running.append(req)
         self._last_decode_blocked = decode_blocked
         return dt, newly_done
 
@@ -667,6 +715,11 @@ class PythonRolloutInstance:
                     break
                 if self.max_concurrency is not None and n_in_batch >= self.max_concurrency:
                     break
+                # The peek sits above the gate: the real step charges the
+                # sequence net of what the cache serves, so pricing it at full
+                # length would refuse a step the real one takes.
+                eff = self.kv.peek_hit_tokens(req)
+                effective[id(req)] = eff
                 if self.running or admitted_blocks:
                     want = req.prompt_len + req.generated
                     # `free` rather than `self.free_blocks()`: the real step
@@ -675,20 +728,19 @@ class PythonRolloutInstance:
                     # the blocks earlier requests in this same loop consumed.
                     # The twin then admitted one request more than the step
                     # does, pricing 12800 tokens against a real 5452.
-                    if blocks_for(want, self.block_size) > free - admitted_blocks:
+                    served = blocks_for(eff, self.block_size)
+                    need_blocks = blocks_for(want, self.block_size) - served
+                    if need_blocks > free - admitted_blocks:
                         break
-                    admitted_blocks += blocks_for(want, self.block_size)
+                    admitted_blocks += need_blocks
                 n_in_batch += 1
-            eff = effective.get(id(req), req.prefilled)
-            if eff == 0:
-                eff = self.kv.peek_hit_tokens(req)
-                effective[id(req)] = eff
                 # A hit costs blocks in the real step, where `_apply_prefix_hit`
                 # allocates them. Peeking alone leaves the tally believing that
                 # room is still free, and the twin then prices a chunk the step
                 # cannot take: 12800 tokens against a real 1024 on a 5296-token
                 # hit, which is 362% of the step.
                 free -= blocks_for(eff, self.block_size)
+            eff = effective.get(id(req), req.prefilled)
             need = req.prompt_len + req.generated - eff
             if need <= 0:
                 continue
@@ -804,6 +856,8 @@ class PythonRolloutInstance:
                     dt=dt,
                     phase="decode",
                     t=self.t_local,
+                    n_running_after=len(self.running),
+                    n_waiting_after=len(self.waiting),
                 )
             )
 
@@ -1026,6 +1080,8 @@ class PythonRolloutInstance:
                         dt=dt,
                         phase="decode",
                         t=self.t_local,
+                        n_running_after=len(self.running),
+                        n_waiting_after=len(self.waiting),
                     )
                 )
 

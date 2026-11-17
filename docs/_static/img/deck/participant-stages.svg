@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="480" viewBox="0 0 1500 480" role="img"><title>Four stages</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="480" fill="#FFFFFF"/>
+<rect x="10.0" y="257.0" width="298.0" height="208.0" rx="6.3" fill="#EAF4EF"/>
+<text x="32.00" y="293.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="32.00" font-family="SimRL Figure">Stage 1</tspan></text>
+<text x="32.00" y="342.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="32.00" font-family="Kalam">One instance</tspan></text>
+<rect x="28.0" y="379.0" width="262.0" height="64.0" rx="5.4" fill="#387F70"/>
+<text x="58.00" y="422.50" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="58.00" font-family="Kalam">Rollout instance</tspan></text>
+<path d="M 336.8 331.0 Q 356.00 331.00 375.2 331.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 375.2 331.0 Q 368.69 334.73 362.2 338.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 375.2 331.0 Q 368.69 327.27 362.2 323.5" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="404.0" y="177.0" width="298.0" height="288.0" rx="6.3" fill="#FFF1DA"/>
+<text x="426.00" y="213.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="426.00" font-family="SimRL Figure">Stage 2</tspan></text>
+<text x="426.00" y="262.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="426.00" font-family="Kalam">Many instances</tspan></text>
+<rect x="422.0" y="299.0" width="262.0" height="64.0" rx="5.4" fill="#FFFFFF" stroke="#A2662D" stroke-width="2"/>
+<text x="452.50" y="342.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="452.50" font-family="Kalam">Rollout instances</tspan></text>
+<rect x="422.0" y="379.0" width="262.0" height="64.0" rx="5.4" fill="#A2662D"/>
+<text x="512.50" y="421.50" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="512.50" font-family="Kalam">Router</tspan></text>
+<path d="M 730.8 251.0 Q 750.00 251.00 769.2 251.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 769.2 251.0 Q 762.69 254.73 756.2 258.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 769.2 251.0 Q 762.69 247.27 756.2 243.5" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="798.0" y="97.0" width="298.0" height="368.0" rx="6.3" fill="#E8F1FC"/>
+<text x="820.00" y="133.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="820.00" font-family="SimRL Figure">Stage 3</tspan></text>
+<text x="820.00" y="185.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="820.00" font-family="Kalam">Add training</tspan></text>
+<rect x="816.0" y="219.0" width="262.0" height="64.0" rx="5.4" fill="#FFFFFF" stroke="#436B9E" stroke-width="2"/>
+<text x="846.50" y="262.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="846.50" font-family="Kalam">Rollout instances</tspan></text>
+<rect x="816.0" y="299.0" width="262.0" height="64.0" rx="5.4" fill="#FFFFFF" stroke="#436B9E" stroke-width="2"/>
+<text x="909.50" y="341.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="909.50" font-family="Kalam">Router</tspan></text>
+<rect x="816.0" y="379.0" width="262.0" height="64.0" rx="5.4" fill="#436B9E"/>
+<text x="847.00" y="418.00" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="847.00" font-family="Kalam">Training system</tspan></text>
+<path d="M 1124.8 171.0 Q 1144.00 171.00 1163.2 171.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1163.2 171.0 Q 1156.69 174.73 1150.2 178.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1163.2 171.0 Q 1156.69 167.27 1150.2 163.5" fill="none" stroke="#657079" stroke-width="3"/>
+<rect x="1192.0" y="17.0" width="298.0" height="448.0" rx="6.3" fill="#FBECE9"/>
+<text x="1214.00" y="53.00" font-size="28" font-weight="700" fill="#B75348"><tspan x="1214.00" font-family="SimRL Figure">Stage 4</tspan></text>
+<text x="1214.00" y="105.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="1214.00" font-family="Kalam">Add agent calls</tspan></text>
+<rect x="1210.0" y="139.0" width="262.0" height="64.0" rx="5.4" fill="#FFFFFF" stroke="#B75348" stroke-width="2"/>
+<text x="1240.50" y="182.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1240.50" font-family="Kalam">Rollout instances</tspan></text>
+<rect x="1210.0" y="219.0" width="262.0" height="64.0" rx="5.4" fill="#FFFFFF" stroke="#B75348" stroke-width="2"/>
+<text x="1303.50" y="261.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1303.50" font-family="Kalam">Router</tspan></text>
+<rect x="1210.0" y="299.0" width="262.0" height="64.0" rx="5.4" fill="#FFFFFF" stroke="#B75348" stroke-width="2"/>
+<text x="1247.00" y="337.50" font-size="28" font-weight="400" fill="#252B31"><tspan x="1247.00" font-family="Kalam">Training system</tspan></text>
+<rect x="1210.0" y="379.0" width="262.0" height="64.0" rx="5.4" fill="#B75348"/>
+<text x="1265.50" y="418.00" font-size="28" font-weight="700" fill="#FFFFFF"><tspan x="1265.50" font-family="Kalam">Agent proxy</tspan></text>
+</svg>

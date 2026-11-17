@@ -3,6 +3,19 @@
 A strategy selects among instances that passed the admission gate. It may also
 narrow candidates for one version queue and decide whether dispatch may bypass
 that queue when its head cannot be placed.
+
+Everything beyond `select` is an optional, duck-typed hook: `narrow_candidates`,
+`select_context`, `rank_queued`, `pick_queued`, `observe_enqueue`,
+`allow_version_bypass`, `begin_dispatch`, `bind_runtime`, `last_decision`,
+`set_pin` and `validate_gate`. A strategy implements only what it needs, and the
+dispatch helpers below no-op when a hook is absent.
+
+Two of them exist for a strategy that executes another component's decisions
+rather than making its own. `set_pin(rid, instance_id)` is called by
+`Simulator._session_tick` to hand over the target a session scheduler chose for
+a request still waiting for its first placement. `validate_gate(gate)` is called
+once at construction; a strategy whose algorithm assumes an admission limb is
+disabled raises from it instead of silently running behind a different policy.
 """
 
 from __future__ import annotations

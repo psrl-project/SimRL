@@ -222,6 +222,10 @@ class TrainingCostConfig:
     # HydraulisTrainingCost.from_artifact's own docstring for why this is memory-only
     # (latency already crosses any pp unconditionally) and why it is an opt-in.
     allow_pp_extrapolation: bool = False
+    # Permit a Hydraulis query at cp > 1 against an artifact fitted at cp == 1.
+    # The prediction is an analytical projection, not a measured cell; required
+    # for deployments whose training mesh uses context parallelism.
+    allow_context_parallel: bool = False
     gpu_memory_mib: int | None = None
     model_params: int = 0
     peak_flops: float = 312e12
@@ -300,6 +304,18 @@ class JobConfig:
     # Per-request caps applied after sampling. None means no truncation.
     max_prompt_length: int | None = None
     max_output_length: int | None = None
+    max_model_len: int = 0
+    """Longest context the engine will hold for one request, in tokens.
+
+    A deployment fact, not a derived sum: a run can cap the initial prompt at
+    4096 and each generation at 16384 while the engine still accepts a 32768-token
+    context once tool output has accumulated. Zero derives it as
+    `max_prompt_length + max_output_length`, which is only correct when the two
+    caps were chosen to add up to the engine's limit.
+
+    This is the budget `clip_agentic_trajectory` spends turn by turn, and the
+    value the KV probe sizes the engine's activation peak against.
+    """
     ingress_lifetime_cap: bool = False
     """Whether the dataset's regular per-publish ingress top-up stops once
     `n_versions * batch_size` groups have ever been granted (see
@@ -485,11 +501,13 @@ class RolloutConfig:
     because admission is atomic per prompt group.
     """
     session_scheduler: str = "passthrough"
-    """passthrough | thunder_agent.
+    """passthrough | thunder_agent | thunder_agent_original.
 
     Which sessions the agent proxy hangs and continues between turns. The
     default hangs nothing, so the agent proxy behaves exactly as it did
-    before this knob existed. See `component/agent/session/`.
+    before this knob existed. `thunder_agent_original` also decides first
+    placement and must be paired with `router.strategy:
+    thunder_agent_original`. See `component/agent/session/`.
     """
     session_scheduler_args: dict = field(default_factory=dict)
     """Per-scheduler keyword arguments, e.g. `buffer_per_session` for `thunder_agent`."""

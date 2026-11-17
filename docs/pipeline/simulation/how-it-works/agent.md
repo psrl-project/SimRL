@@ -76,7 +76,81 @@ The trajectory says whether the end is a handoff (`has_next_turn`), starts the c
 bookkeeping, so it stays in flight. Its group is not whole and cannot join a batch until its last
 turn finishes, and it keeps its slot under `rollout.max_active_trajectories`
 ({doc}`/pipeline/simulation/routing`). At `telemetry.level=full` a park and its resume each write a
-request event, which {doc}`/pipeline/simulation/outputs` draws as the agentic timeline.
+request event, which {doc}`/pipeline/simulation/outputs` draws as the agentic timeline. A session
+scheduler that withholds a session after its tool has returned writes a `hold` event at that
+return, so the wait splits into the tool's own time (park to hold) and the scheduler's (hold to
+resume).
+
+## The session scheduler
+
+The proxy also carries an optional policy, `rollout.session_scheduler`, that
+decides which sessions are withheld from the router between turns. It is off by
+default (`passthrough`), and when it is on the proxy gains a third container and
+a second kind of event.
+
+`pending` holds a trajectory whose call has not fired yet. `hung` holds one
+whose call has returned but which the scheduler is holding back: the request is
+finished resuming in every other sense, and simply is not handed to the router.
+`sessions` holds one `SessionState` per registered response: `hang_state`
+(running or hung), `marked_for_hang`, and `total_tokens`, a high-water mark of
+`prompt_len + generated`. A trajectory is registered in `Simulator._stage_group`
+the moment it is staged, before it has ever been placed, and forgotten when it
+really completes (`end_session`) or is written off (`discard`). Registering
+early is what lets a scheduler mark a response for hanging while its turn is
+still generating: nothing can abort a turn in flight, so the mark converts to a
+`hung` state when that turn ends and parks (`accept`).
+
+A tick is the second kind of event the proxy contributes. With
+`check_interval_in_ms` above zero, `speculate()` returns the earlier of the
+earliest call and the next tick, so a tick is an ordinary queue entry. When one
+pops, `_run_engine` rolls back and aligns the fleet exactly as it does for a
+return, then calls `Simulator._session_tick`: the scheduler decides, the proxy
+applies the answer, and dispatch follows in the same instant. Alignment is not
+free, because it truncates whatever batching each instance had run ahead, so a tick
+first asks the scheduler's cheap `peek_wants_tick`, and when that says no the
+tick is skipped without touching the fleet.
+
+A `SessionScheduler` (`srl/component/agent/session/base.py`) is a pure function
+of two snapshots and touches no engine, router or proxy container. The first is
+one `InstanceCapacity` per instance: its total KV tokens and its used tokens.
+The second is one `SessionInfo` per session: its instance (or `None`), whether
+it is generating or parked for a tool call (`STATUS_GENERATE` / `STATUS_ENV`),
+whether it is hung, and its token footprint. That second list is assembled from
+three sources, which are disjoint by construction. They are the proxy's own
+containers, the fleet for a session whose turn is still resident on an instance,
+and the router queue for a registered session waiting for a first placement. The last
+source is what lets a scheduler decide first placement at all, and it also
+catches a session that an engine-level preemption pushed back into the router,
+whose `instance_id` still names the instance it was evicted from.
+
+`decide(instances, sessions)` returns two lists. The first names sessions to
+hang. The second names sessions to continue, each with the instance to continue
+on, and that instance is the scheduler's choice: for a held session the resume
+overwrites `instance_id`, which is how a global policy migrates a trajectory.
+For a queued one the paired routing strategy records it as a pin.
+
+`thunder_agent` is the built-in policy. It prices one instance's KV as the sum
+of its generating sessions' tokens plus `env_token_weight` times its parked
+sessions' tokens. A session counts at full weight while generating and at a
+reduced weight while parked, which assumes its KV may be evicted. It subtracts
+a shared-prefix credit, the part of the generating token sum that the engine's
+own used-token count says is not really held, and adds `buffer_per_session` for
+every active session as headroom. When that exceeds the instance's capacity it
+hangs sessions, parked ones before generating ones and smallest first in each
+group. When capacity returns it continues them, either on their own instance
+(`continue_scope: bucketed`) or by a global best-fit-decreasing pack that puts
+the largest selected session on the emptiest instance and ignores origin
+(`continue_scope: global`). `hang_generate_mode` decides what a hang does to a
+turn in flight: `deferred`, the default, marks it and waits for the turn to
+park. `abort` preempts it immediately through the engine, which costs a
+re-prefill when it later continues.
+
+`thunder_agent_original` is the paper's algorithm. Its scheduler also decides
+first placement, so it reports a registered session that is still in the router
+queue and pins it before dispatch. That pin is executed by the paired
+`thunder_agent_original` router strategy, which places nothing the scheduler did
+not name ({doc}`/pipeline/simulation/routing`). The pairing is required because
+each half is meaningless alone.
 
 ## What a pause does to the KV cache
 
@@ -122,7 +196,9 @@ instance's run-ahead and aligns them to the return time, then `_resume_from_tool
 call and enqueues the resumed request. The router decides where it goes, and it cannot decide until
 it has read every instance at one instant, so every instance's run-ahead is in doubt, as for any
 placement. The loop then dispatches and reseeds. It does not stage, because a return hands back work
-admitted long ago and is not a reason to pull new groups off the dataset.
+admitted long ago and is not a reason to pull new groups off the dataset. A return whose session is
+hung is the exception: `commit` moves it to `hung` and returns nothing, so the request is not
+enqueued at all and waits for a tick to continue it.
 
 A **publish** takes back the fleet as well, but the proxy needs no refresh. It changes no call's
 return time, because every `fire_time` is absolute, so the training branch of `_run_engine` only
@@ -181,3 +257,4 @@ changes to the simulator.
 ## Common misconceptions
 
 - Parking a trajectory does not roll back the fleet. The tool call has not returned yet, so the park gives the router nothing new to place.
+- Hanging a session is not aborting its turn. A hung session keeps its `instance_id`, but its turn has already ended and its KV is already back in the pool with its hashes kept, so hanging only withholds the next request.

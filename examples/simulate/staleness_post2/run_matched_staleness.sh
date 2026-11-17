@@ -34,6 +34,10 @@ MATCHED_PARALLEL="${MATCHED_PARALLEL:-12}"
 # true skips a point whose request stream exists. Only valid within one pinned
 # commit: a reused point from another commit would mix code versions.
 MATCHED_REUSE="${MATCHED_REUSE:-false}"
+# Optional space-separated policy names to run. Empty runs every framework.
+# A restricted run writes a restricted manifest; run once more with
+# MATCHED_REUSE=true and an empty value to rebuild the full one.
+MATCHED_ONLY="${MATCHED_ONLY:-}"
 
 case "${MATCHED_CAP}" in
     38912) MATCHED_TRACE_DEFAULT="${ROOT_DIR}/outputs/workload/qwen3_8b_dapo_38912_tp1/joint.jsonl" ;;
@@ -80,8 +84,10 @@ FRAMEWORKS=(
     "ROLL|roll|policy.async_generation_ratio|"
     "prime-rl|prime_rl|policy.max_off_policy_steps|"
     "Dressage|dressage|policy.keep_versions|"
-    "NeMo-RL (windowed)|nemo_rl|policy.max_staleness_versions|policy.sampler=windowed policy.max_inflight_prompts=$((BATCH_SIZE * 6)) policy.max_buffered_rollouts=64"
+    "NeMo-RL (windowed)|nemo_rl|policy.max_staleness_versions|policy.sampler=windowed ${POOL_PIN}"
     "NeMo-RL (in_order)|nemo_rl|policy.max_lookahead_versions|policy.sampler=in_order ${POOL_PIN}"
+    "NeMo-RL (ready_first)|nemo_rl|policy.max_staleness_versions|policy.sampler=ready_first ${POOL_PIN}"
+    "NeMo-RL (weight_fifo)|nemo_rl|policy.max_staleness_versions|policy.sampler=weight_fifo ${POOL_PIN}"
 )
 
 mkdir -p "${RUNS}"
@@ -104,6 +110,9 @@ run_point () {  # $1=run_dir $2=policy $3=overrides
 
 for entry in "${FRAMEWORKS[@]}"; do
     IFS='|' read -r label policy knob pins <<< "${entry}"
+    if [[ -n "${MATCHED_ONLY}" && " ${MATCHED_ONLY} " != *" ${policy} "* ]]; then
+        continue
+    fi
     for candidate in ${MATCHED_CANDIDATES}; do
         run_dir="$(run_dir_of "${label}" "${policy}" "${candidate}")"
         if [[ "${MATCHED_REUSE}" == "true" && -f "${run_dir}/logs/request.jsonl" ]]; then
@@ -120,6 +129,9 @@ MANIFEST="${RUNS}/matched.tsv"
 : > "${MANIFEST}"
 for entry in "${FRAMEWORKS[@]}"; do
     IFS='|' read -r label policy knob pins <<< "${entry}"
+    if [[ -n "${MATCHED_ONLY}" && " ${MATCHED_ONLY} " != *" ${policy} "* ]]; then
+        continue
+    fi
     for candidate in ${MATCHED_CANDIDATES}; do
         run_dir="$(run_dir_of "${label}" "${policy}" "${candidate}")"
         read -r achieved versions < <(python - "${run_dir}" <<'PY'

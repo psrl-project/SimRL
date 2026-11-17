@@ -175,7 +175,7 @@ class ElementwiseRunner(KernelRunner):
             #
             # One representative rather than five measurements, because the cost is 85% launch
             # floor at these sizes: what separates the members is how many fire, not their
-            # bandwidth curve. `TrainingOps` carries the count.
+            # bandwidth curve. `MegatronTrainingOps` carries the count.
             source = torch.randn(tokens, dims.hidden_size, dtype=dtype, device="cuda")
             target = torch.empty_like(source)
             return self.time(lambda o=target, i=source: o.copy_(i))

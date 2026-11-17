@@ -798,6 +798,37 @@ class TestLengthCaps:
         assert out.first_gen_len == 40
         assert out.turns == (ToolTurn(tool_tokens=5, tool_latency=2.0, next_gen_len=5),)
 
+    def test_clip_agentic_trajectory_spends_the_engine_context_not_the_cap_sum(self):
+        """A 7B run caps prompt 4096 / turn 16384 but holds 32768 tokens.
+
+        The turn below pushes the context past the 20480 cap sum and must survive:
+        the deployment accepted exactly this shape, and clipping it was dropping
+        18.4% of the run's real generations.
+        """
+        traj = AgenticTrajectory(
+            first_gen_len=10,
+            turns=(
+                ToolTurn(tool_tokens=12_000, tool_latency=1.0, next_gen_len=10),
+                ToolTurn(tool_tokens=8_000, tool_latency=1.0, next_gen_len=10),
+            ),
+        )
+        prompt, out = clip_agentic_trajectory(100, traj, 4096, 16_384, max_model_len=32_768)
+        assert (prompt, out) == (100, traj)
+
+    def test_clip_agentic_trajectory_still_caps_a_single_turn_at_max_output(self):
+        """The context limit does not replace the per-turn generation cap."""
+        traj = AgenticTrajectory(first_gen_len=30_000)
+        _, out = clip_agentic_trajectory(100, traj, 4096, 16_384, max_model_len=32_768)
+        assert out.first_gen_len == 16_384
+
+    def test_clip_agentic_trajectory_drops_turns_past_the_engine_context(self):
+        traj = AgenticTrajectory(
+            first_gen_len=10,
+            turns=(ToolTurn(tool_tokens=32_700, tool_latency=1.0, next_gen_len=10),),
+        )
+        _, out = clip_agentic_trajectory(100, traj, 4096, 16_384, max_model_len=32_768)
+        assert out.turns == ()
+
     def test_clip_agentic_trajectory_always_leaves_one_token_for_the_first_turn(self):
         """A prompt filling the whole budget must still generate something."""
         prompt, out = clip_agentic_trajectory(100, AgenticTrajectory(first_gen_len=5_000), 100, 1)

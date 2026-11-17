@@ -189,12 +189,37 @@ void RolloutInstance::promote_ready() {
   }
 }
 
-int RolloutInstance::apply_prefix_hit(const RequestPtr& req) {
-  if (!enable_prefix_caching_ || req->prefilled > 0) return 0;
+std::pair<std::vector<KvBlock*>, int> RolloutInstance::prefix_hit_lookup(
+    const RequestPtr& req) {
+  if (!enable_prefix_caching_ || req->prefilled > 0) return {{}, 0};
 
   auto [hit_blocks, hit_tokens] =
       log_ ? kv_.computed_blocks(*req, *log_)
            : kv_.computed_blocks(*req, kNullRecorder);
+  if (hit_tokens <= 0) return {{}, 0};
+  // The same condition `apply_prefix_hit` refuses on. Crediting a hit the
+  // allocation would then decline admits a request that cannot fund its next
+  // token, and the instance stalls with nothing able to make progress.
+  if (!kv_.can_allocate(*req, 1, hit_blocks)) return {{}, 0};
+  return {std::move(hit_blocks), hit_tokens};
+}
+
+int RolloutInstance::apply_prefix_hit(
+    const RequestPtr& req,
+    const std::pair<std::vector<KvBlock*>, int>* lookup) {
+  if (!enable_prefix_caching_ || req->prefilled > 0) return 0;
+
+  std::vector<KvBlock*> hit_blocks;
+  int hit_tokens = 0;
+  if (lookup != nullptr) {
+    hit_blocks = lookup->first;
+    hit_tokens = lookup->second;
+  } else {
+    auto found = log_ ? kv_.computed_blocks(*req, *log_)
+                      : kv_.computed_blocks(*req, kNullRecorder);
+    hit_blocks = std::move(found.first);
+    hit_tokens = found.second;
+  }
   if (hit_tokens <= 0) return 0;
   if (!kv_.can_allocate(*req, 1, hit_blocks)) return 0;
 
@@ -300,15 +325,23 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
       if (decode_blocked) break;
       if (max_concurrency_ >= 0 && batch_count >= max_concurrency_) break;
 
+      // One lookup, used by both the gate and the allocation, which is what
+      // vLLM does with `get_computed_blocks` -> `allocate_slots`. The sequence
+      // charged is net of what the prefix cache will serve; charging the whole
+      // of it strands a re-admitted request behind blocks the cache is still
+      // holding for it.
+      auto lookup = prefix_hit_lookup(req);
       if (!running_.empty() || admitted_blocks > 0) {
         int want = req->prompt_len + req->generated;
-        if (blocks_for(want, block_size_) > free_blocks() - admitted_blocks) {
+        int need_blocks =
+            blocks_for(want, block_size_) - blocks_for(lookup.second, block_size_);
+        if (need_blocks > free_blocks() - admitted_blocks) {
           break;
         }
-        admitted_blocks += blocks_for(want, block_size_);
+        admitted_blocks += need_blocks;
       }
       batch_count += 1;
-      prefill_hit += apply_prefix_hit(req);
+      prefill_hit += apply_prefix_hit(req, &lookup);
       free = free_blocks();
     }
 
@@ -378,6 +411,10 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
       running_.push_back(req);
     }
   }
+  // Stamped below the promotion loop, mirroring the Python engine: a value taken
+  // before the promotions reports the pre-step queues on every admission step.
+  step_stats_.back().n_running_after = static_cast<int>(running_.size());
+  step_stats_.back().n_waiting_after = static_cast<int>(waiting_.size());
   last_decode_blocked_ = decode_blocked;
   return {dt, std::move(newly_done)};
 }
@@ -456,14 +493,27 @@ double RolloutInstance::step_time_estimate() const {
       if (decode_blocked) break;
       if (max_concurrency_ >= 0 && batch_count >= max_concurrency_) break;
 
+      // The peek sits above the gate: the real step charges the sequence net of
+      // what the cache serves, so pricing it at full length would refuse a step
+      // the real one takes. `peek_hit_tokens` is used rather than the real
+      // lookup because this path must not move the prefix cache's counters.
+      const int served_tokens = kv_.peek_hit_tokens(*req);
+      effective[reinterpret_cast<uintptr_t>(req.get())] = served_tokens;
+
       if (!running_.empty() || admitted_blocks > 0) {
         int want = req->prompt_len + req->generated;
-        if (blocks_for(want, block_size_) > free - admitted_blocks) {
+        int need_blocks =
+            blocks_for(want, block_size_) - blocks_for(served_tokens, block_size_);
+        if (need_blocks > free - admitted_blocks) {
           break;
         }
-        admitted_blocks += blocks_for(want, block_size_);
+        admitted_blocks += need_blocks;
       }
       batch_count += 1;
+      // A hit costs blocks in the real step, where `apply_prefix_hit` allocates
+      // them; leaving them out of the tally would price a chunk the step cannot
+      // take.
+      free -= blocks_for(served_tokens, block_size_);
     }
 
     uintptr_t key = reinterpret_cast<uintptr_t>(req.get());
@@ -555,6 +605,8 @@ EngineEvent RolloutInstance::decode_segment_event(int version) {
         n_d * k, n_d * k, 0,
         saturated_steps > 0,
         k, saturated_steps, dt, "decode", t_local_);
+    step_stats_.back().n_running_after = static_cast<int>(running_.size());
+    step_stats_.back().n_waiting_after = static_cast<int>(waiting_.size());
   }
 
   if (kv_bound) {
@@ -716,6 +768,8 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
           n_d * k, n_d * k, 0,
           saturated_steps > 0,
           k, saturated_steps, dt, "decode", t_local_);
+      step_stats_.back().n_running_after = static_cast<int>(running_.size());
+      step_stats_.back().n_waiting_after = static_cast<int>(waiting_.size());
     }
 
     if (blocks_used() > kv_blocks_) {

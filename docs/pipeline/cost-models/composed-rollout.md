@@ -153,6 +153,16 @@ A decode segment is a run of `k` steps at a fixed batch with no prefill mixed in
 entering or leaving. Fitted models integrate it in closed form ({doc}`/pipeline/cost-models/rollout`). A kernel sum is
 not `max(F, alpha + beta * k)`, so `ComposedRollout` integrates numerically.
 
+:::{figure} /_static/img/deck/shape-cache-lattice.png
+:alt: On the left, a lookup is keyed on a few integers per phase, such as tokens for prefill GEMM and batch size for decode GEMM, or context and request count for attention. On the right, a shape cache reuses a repeated shape and the lattice samples the cost curve every 1,024 steps instead of at every depth.
+:width: 100%
+:align: center
+
+Two savings make a kernel sum affordable. A lookup reads a few integers, a shape cache reuses a
+repeated shape, and a decode segment is priced at lattice nodes 1,024 steps apart rather than
+once per step.
+:::
+
 The obvious integrator, one query per step, is exact but costly. Sampling at a stride and
 trapezoid-summing per query is **not monotone** in `k`: on a spiked cost curve it can produce `k`
 where `total(k) < total(k - 1)`. A non-monotone total has no unique inverse, and the simulator

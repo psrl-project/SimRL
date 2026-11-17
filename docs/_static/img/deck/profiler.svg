@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="536" viewBox="0 0 1500 536" role="img"><title>What each profiler sweeps and records</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="536" fill="#FFFFFF"/>
+<rect x="24.0" y="20.0" width="433.3" height="496.0" rx="7.2" fill="#E8F1FC"/>
+<text x="50.00" y="69.00" font-size="38" font-weight="700" fill="#436B9E"><tspan x="50.00" font-family="Kalam">Kernel</tspan></text>
+<rect x="40.0" y="104.0" width="401.3" height="196.0" rx="7.2" fill="#FFFFFF"/>
+<text x="50.00" y="139.00" font-size="30" font-weight="700" fill="#436B9E"><tspan x="50.00" font-family="Kalam">Sweep</tspan></text>
+<text x="50.00" y="183.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="50.00" font-family="Kalam">input shapes of one kernel,</tspan></text>
+<text x="50.00" y="223.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="50.00" font-family="Kalam">whose own size comes from</tspan></text>
+<text x="50.00" y="263.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="50.00" font-family="Kalam">the model config</tspan></text>
+<path d="M 240.7 306.0 Q 240.67 326.00 240.7 346.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<path d="M 240.7 346.0 Q 236.94 339.49 233.2 333.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<path d="M 240.7 346.0 Q 244.39 339.49 248.1 333.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<rect x="40.0" y="352.0" width="401.3" height="140.0" rx="7.2" fill="#FFFFFF"/>
+<text x="50.00" y="388.00" font-size="30" font-weight="700" fill="#436B9E"><tspan x="50.00" font-family="Kalam">Record</tspan></text>
+<text x="50.00" y="431.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="50.00" font-family="Kalam">latency of each shape</tspan></text>
+<rect x="533.3" y="20.0" width="433.3" height="496.0" rx="7.2" fill="#FFF1DA"/>
+<text x="559.33" y="69.00" font-size="38" font-weight="700" fill="#A2662D"><tspan x="559.33" font-family="Kalam">Rollout</tspan></text>
+<rect x="549.3" y="104.0" width="401.3" height="196.0" rx="7.2" fill="#FFFFFF"/>
+<text x="559.33" y="139.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="559.33" font-family="Kalam">Sweep</tspan></text>
+<text x="559.33" y="183.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="559.33" font-family="Kalam">concurrency and lengths on a</tspan></text>
+<text x="559.33" y="223.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="559.33" font-family="Kalam">live vLLM server</tspan></text>
+<path d="M 750.0 306.0 Q 750.00 326.00 750.0 346.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 750.0 346.0 Q 746.27 339.49 742.5 333.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 750.0 346.0 Q 753.73 339.49 757.5 333.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<rect x="549.3" y="352.0" width="401.3" height="140.0" rx="7.2" fill="#FFFFFF"/>
+<text x="559.33" y="388.00" font-size="30" font-weight="700" fill="#A2662D"><tspan x="559.33" font-family="Kalam">Record</tspan></text>
+<text x="559.33" y="431.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="559.33" font-family="Kalam">one row per scheduler</tspan></text>
+<text x="559.33" y="469.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="559.33" font-family="Kalam">iteration</tspan></text>
+<rect x="1042.7" y="20.0" width="433.3" height="496.0" rx="7.2" fill="#EAF4EF"/>
+<text x="1068.67" y="66.00" font-size="38" font-weight="700" fill="#387F70"><tspan x="1068.67" font-family="Kalam">Training</tspan></text>
+<rect x="1058.7" y="104.0" width="401.3" height="196.0" rx="7.2" fill="#FFFFFF"/>
+<text x="1068.67" y="139.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="1068.67" font-family="Kalam">Sweep</tspan></text>
+<text x="1068.67" y="183.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1068.67" font-family="Kalam">parallelism and batch</tspan></text>
+<text x="1068.67" y="221.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1068.67" font-family="Kalam">composition</tspan></text>
+<path d="M 1259.3 306.0 Q 1259.33 326.00 1259.3 346.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1259.3 346.0 Q 1255.61 339.49 1251.9 333.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1259.3 346.0 Q 1263.06 339.49 1266.8 333.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<rect x="1058.7" y="352.0" width="401.3" height="140.0" rx="7.2" fill="#FFFFFF"/>
+<text x="1068.67" y="388.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="1068.67" font-family="Kalam">Record</tspan></text>
+<text x="1068.67" y="431.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1068.67" font-family="Kalam">step time and peak GPU</tspan></text>
+<text x="1068.67" y="463.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1068.67" font-family="Kalam">memory</tspan></text>
+</svg>

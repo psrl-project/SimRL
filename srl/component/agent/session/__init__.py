@@ -5,7 +5,7 @@ Importing this package registers every scheduler in
 decision rule stays independent of the others.
 """
 
-from . import passthrough, thunder_agent  # noqa: F401
+from . import passthrough, thunder_agent, thunder_agent_original  # noqa: F401
 from .base import (
     SESSION_HUNG,
     SESSION_RUNNING,
@@ -20,6 +20,7 @@ from .base import (
 )
 from .passthrough import PassthroughScheduler
 from .thunder_agent import ThunderAgentScheduler
+from .thunder_agent_original import ThunderAgentOriginalScheduler
 
 __all__ = [
     "SESSION_HUNG",
@@ -32,6 +33,7 @@ __all__ = [
     "SessionInfo",
     "SessionScheduler",
     "ThunderAgentScheduler",
+    "ThunderAgentOriginalScheduler",
     "build_session_scheduler",
     "register_session_scheduler",
 ]

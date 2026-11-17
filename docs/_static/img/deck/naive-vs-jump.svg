@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="500" viewBox="0 0 1500 500" role="img"><title>Decode: one token per step versus a whole stretch at once</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="500" fill="#FFFFFF"/>
+<text x="70.00" y="35.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="70.00" font-family="Kalam">One step at a time</tspan></text>
+<text x="70.00" y="88.00" font-size="32" font-weight="700" fill="#A2662D"><tspan x="70.00" font-family="Kalam">one cost call per step</tspan></text>
+<rect x="70.0" y="185.0" width="150.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="223.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="263.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="303.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="343.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="383.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="423.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="463.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="503.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="543.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="583.0" y="185.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="125.0" y="243.0" width="95.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="223.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="263.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="303.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="343.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="383.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="423.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="463.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="503.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="543.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="583.0" y="243.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="95.0" y="301.0" width="125.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="223.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="263.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="303.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="343.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="383.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="423.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="463.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="503.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="543.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="583.0" y="301.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="150.0" y="359.0" width="70.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="223.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="263.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="303.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="343.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="383.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="423.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="463.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="503.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="543.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<rect x="583.0" y="359.0" width="35.0" height="44.0" rx="2.2" fill="#92b9b0"/>
+<line x1="240.5" y1="150.0" x2="240.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="240.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="280.5" y1="150.0" x2="280.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="280.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="320.5" y1="150.0" x2="320.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="320.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="360.5" y1="150.0" x2="360.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="360.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="400.5" y1="150.0" x2="400.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="400.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="440.5" y1="150.0" x2="440.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="440.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="480.5" y1="150.0" x2="480.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="480.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="520.5" y1="150.0" x2="520.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="520.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="560.5" y1="150.0" x2="560.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="560.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<line x1="600.5" y1="150.0" x2="600.5" y2="179.0" stroke="#d5baa0" stroke-width="2"/>
+<circle cx="600.5" cy="136.0" r="12.0" fill="#A2662D"/>
+<path d="M 110.0 421.0 Q 365.00 421.42 620.0 421.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 620.0 421.0 Q 613.49 424.73 607.0 428.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 620.0 421.0 Q 613.49 417.27 607.0 413.5" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="289.50" y="459.00" font-size="28" font-weight="400" fill="#657079"><tspan x="289.50" font-family="Kalam">decode steps</tspan></text>
+<line x1="750.0" y1="20.0" x2="750.0" y2="480.0" stroke="#D1D8DD" stroke-width="2"/>
+<text x="800.00" y="38.00" font-size="34" font-weight="700" fill="#252B31"><tspan x="800.00" font-family="Kalam">A whole stretch at once</tspan></text>
+<text x="800.00" y="88.00" font-size="32" font-weight="700" fill="#A2662D"><tspan x="800.00" font-family="Kalam">one call per 1,024 steps</tspan></text>
+<rect x="800.0" y="185.0" width="150.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="953.0" y="185.0" width="395.0" height="44.0" rx="2.7" fill="#92b9b0"/>
+<rect x="855.0" y="243.0" width="95.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="953.0" y="243.0" width="395.0" height="44.0" rx="2.7" fill="#92b9b0"/>
+<rect x="825.0" y="301.0" width="125.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="953.0" y="301.0" width="395.0" height="44.0" rx="2.7" fill="#92b9b0"/>
+<rect x="880.0" y="359.0" width="70.0" height="44.0" rx="2.7" fill="#EFF1F3"/>
+<rect x="953.0" y="359.0" width="395.0" height="44.0" rx="2.7" fill="#92b9b0"/>
+<line x1="953.0" y1="150.0" x2="1348.0" y2="150.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="953.0" y1="150.0" x2="953.0" y2="162.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="1348.0" y1="150.0" x2="1348.0" y2="162.0" stroke="#A2662D" stroke-width="3"/>
+<line x1="1150.5" y1="118.0" x2="1150.5" y2="150.0" stroke="#A2662D" stroke-width="3"/>
+<circle cx="1150.5" cy="118.0" r="17.0" fill="#A2662D"/>
+<path d="M 840.0 421.0 Q 1095.00 421.61 1350.0 421.0" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1350.0 421.0 Q 1343.49 424.73 1337.0 428.5" fill="none" stroke="#657079" stroke-width="3"/>
+<path d="M 1350.0 421.0 Q 1343.49 417.27 1337.0 413.5" fill="none" stroke="#657079" stroke-width="3"/>
+<text x="1019.50" y="459.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1019.50" font-family="Kalam">decode steps</tspan></text>
+</svg>

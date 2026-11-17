@@ -39,6 +39,7 @@ tensorflow/my_graph/*
 # re-included after the broad file-type rules above.
 !docs/_static/img/*.png
 !docs/_static/img/replay/*.png
+!docs/_static/img/deck/*.png
 !assets/*.png
 !examples/simulate/staleness_throughput/*/figures/*.png
 !examples/visualize/instance_load_verl_separate_async.png

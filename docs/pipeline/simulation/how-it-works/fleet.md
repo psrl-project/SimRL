@@ -49,6 +49,16 @@ ready while no training step is running and at the training deadline
 ({doc}`/pipeline/simulation/how-it-works/training`). Every point where dispatch
 runs is listed in {doc}`/pipeline/simulation/routing`.
 
+:::{figure} /_static/img/deck/rollback-scope.png
+:alt: Four commits and what each takes back. A completion with nothing to place takes back nobody. A trajectory parking for a tool call takes back only the agent proxy. A completion that frees capacity, or a tool call returning, takes back every rollout instance. The training deadline takes back all instances and the agent proxy, then publishes.
+:width: 100%
+:align: center
+
+A commit takes back only what it can invalidate. A completion with nothing to place removes no
+bet, a park pauses only the agent proxy, and a completion that frees capacity invalidates every
+instance's run-ahead.
+:::
+
 What is taken back is the whole rollout fleet and not only the instances the event touched. The
 router chooses among all of them, and a loop that is leaving needs every one of them committed.
 Three helpers in `srl/simulator/simulator.py` do it.
@@ -68,6 +78,15 @@ one event at a time, and a commit that gives the router nothing to place takes n
 fleet pays for agreement only at the commits listed above. The price is the run-ahead a take-back
 throws away, which the instances then simulate again.
 
+:::{figure} /_static/img/deck/lock-step-vs-queue.png
+:alt: On the left, a lock-step round advances every instance to the minimum event time and touches each instance twice. On the right, one global queue commits the earliest event, and usually only the popped instance speculates again. When that commit changes shared state, every untouched proposal is undone and all instances are realigned.
+:width: 100%
+:align: center
+
+A lock-step simulator aligns every instance in every round. One global queue commits the earliest
+event and pays for agreement only when that commit can change shared state.
+:::
+
 ## What rollback undoes
 
 Rollback undoes an action that already happened. Producing an event executes it against the
@@ -76,6 +95,16 @@ and `running`, and `t_local` advances. In the Python engine the instance opens a
 (`srl/component/rollout/engine/undo/`) when an event starts, and each mutation registers the old
 value it is about to overwrite instead of copying the instance. The C++ engine keeps an equivalent
 journal ({doc}`/pipeline/simulation/backends`).
+
+:::{figure} /_static/img/deck/undo.png
+:alt: On the left, a field records its old value before the event changes it, and rollback writes that value back. On the right, the pool records that a block was taken from the free list, and rollback relinks it in the same position.
+:width: 100%
+:align: center
+
+A field writes down the value it is about to overwrite. The pool records the inverse operation
+instead, so a rolled-back block returns to the same place in the free list and the eviction order
+is exactly what it was.
+:::
 
 `RolloutComponent.rollback` calls `undo_last_event`, which writes the captured values back from
 newest to oldest. Where two captures name the same field, the oldest holds the value from before

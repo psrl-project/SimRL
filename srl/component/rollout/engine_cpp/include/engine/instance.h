@@ -60,6 +60,11 @@ struct StepStat {
   double t = 0.0;
   int n_prefill_hit = 0;
   int n_prefill_computed = 0;
+  // Queue lengths once this entry's work is applied. Stamped by each
+  // `step_stats_.emplace_back` site from its own `running_` / `waiting_`, so a
+  // construction site cannot forget them and the two backends stay in step.
+  int n_running_after = 0;
+  int n_waiting_after = 0;
 
   StepStat() = default;
   StepStat(int n_tokens, int n_decode, int n_prefill, bool saturated,
@@ -242,7 +247,15 @@ class RolloutInstance {
   std::pair<std::vector<RequestPtr>, bool> decode_running_once(int version);
   int prefill_chunk(const Request& req, int prefilled, int budget,
                     int free) const;
-  int apply_prefix_hit(const RequestPtr& req);
+  // The cached prefix `req` could reuse right now, or nothing. Non-mutating in
+  // the request: the admission gate needs the answer before it decides, and
+  // vLLM reaches it the same way with one `get_computed_blocks` call whose
+  // result is then handed to `allocate_slots`.
+  std::pair<std::vector<KvBlock*>, int> prefix_hit_lookup(const RequestPtr& req);
+  // `lookup` lets the caller pass an already-computed answer so the prefix
+  // cache's query/hit counters advance once per admission, not twice.
+  int apply_prefix_hit(const RequestPtr& req,
+                       const std::pair<std::vector<KvBlock*>, int>* lookup = nullptr);
   std::pair<double, std::vector<RequestPtr>> engine_step(int version);
   std::pair<int, double> decode_batch() const;
   std::optional<int> kv_exhaustion_steps() const;
