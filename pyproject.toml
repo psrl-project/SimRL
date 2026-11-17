@@ -55,3 +55,4 @@ known-first-party = ["srl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
