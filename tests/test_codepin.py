@@ -337,10 +337,13 @@ def test_snap_and_materialize_print_what_they_made(repo, trees, capsys):
 @pytest.fixture
 def real_clone(tmp_path):
     """
-    A throwaway clone of this repository at its HEAD, so a test pins the real srl without touching the shared .git.
+    A throwaway clone of this repository at its HEAD, so a test pins the real srl without writing to the shared .git.
+
+    The clone reads the source object store through alternates and checks nothing out, so a pinned tree built from it
+    registers its worktree only in the clone's own .git.
     """
     clone = tmp_path / "clone"
-    git(ROOT, "clone", "-q", "--no-hardlinks", str(ROOT), str(clone))
+    git(ROOT, "clone", "-q", "--shared", "--no-checkout", str(ROOT), str(clone))
     return clone
 
 
