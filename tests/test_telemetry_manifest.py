@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from srl.telemetry.manifest import SCHEMA, read_manifest, write_manifest
+from srl.simulator.breakpoint import code_fingerprint
+from srl.telemetry.manifest import CODE_COMMIT_ENV, SCHEMA, read_manifest, write_manifest
 from srl.telemetry.store import JsonlStore
 
 
@@ -48,3 +49,18 @@ def test_an_unknown_source_is_refused(tmp_path):
 def test_reading_a_directory_without_a_manifest_names_it(tmp_path):
     with pytest.raises(FileNotFoundError, match=str(tmp_path)):
         read_manifest(tmp_path)
+
+
+def test_the_manifest_records_the_code_it_was_written_under(tmp_path, monkeypatch):
+    monkeypatch.setenv(CODE_COMMIT_ENV, "abc123")
+    bundle = _bundle(tmp_path)
+    write_manifest(bundle, source="sim", level="full", config=None, n_instances=1, span_s=1.0, gated=None)
+    code = read_manifest(bundle)["code"]
+    assert code == {"commit": "abc123", "srl_sha256": code_fingerprint()}
+
+
+def test_a_manifest_outside_a_pinned_run_has_no_commit(tmp_path, monkeypatch):
+    monkeypatch.delenv(CODE_COMMIT_ENV, raising=False)
+    bundle = _bundle(tmp_path)
+    write_manifest(bundle, source="sim", level="full", config=None, n_instances=1, span_s=1.0, gated=None)
+    assert read_manifest(bundle)["code"]["commit"] is None

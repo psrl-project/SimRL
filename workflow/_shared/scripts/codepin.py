@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
@@ -312,3 +314,91 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
         removed.append(tree)
     _git(Path(root), ["worktree", "prune"])
     return removed
+
+
+def _engine_file() -> str | None:
+    """Return the compiled engine extension `srl` would import, or None when there is none."""
+    spec = importlib.util.find_spec("srl._engine_cpp")
+    return str(Path(spec.origin).resolve()) if spec is not None and spec.origin else None
+
+
+def identity() -> dict[str, str | None]:
+    """Return the identity of the `srl` this process imported: its commit label, source hash and file."""
+    import srl
+    from srl.telemetry.manifest import code_state
+
+    return {**code_state(), "srl_file": str(Path(srl.__file__).resolve())}
+
+
+def launched_identity() -> dict[str, str | None]:
+    """
+    Return `identity()` after checking that `codepin` started this process and `srl` came from its tree.
+
+    Raises:
+        CodePinError: When the process was not started by `launch`, or `srl` or its engine was imported
+            from outside the pinned tree.
+    """
+    root, commit = os.environ.get(ENV_ROOT), os.environ.get(ENV_COMMIT)
+    if not root or not commit:
+        raise CodePinError(
+            "This process was not started by codepin, so its code is not pinned. "
+            "Start it with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
+        )
+    found = identity()
+    tree = Path(root).resolve()
+    outside = [path for path in (found["srl_file"], _engine_file()) if path and not Path(path).is_relative_to(tree)]
+    if outside:
+        raise CodePinError(f"srl was imported from {outside}, outside the pinned tree {tree}.")
+    return found
+
+
+def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
+    """
+    Raise unless this process imported the same `srl` sources that `recorded` was produced under.
+
+    Args:
+        recorded (Mapping | None): The `code` field of a row or manifest.
+        what (str): What is being checked, for the message, such as `Row p/arm`.
+
+    Raises:
+        CodeMismatch: When `recorded` has no fingerprint, or its fingerprint differs from this process's.
+    """
+    if not recorded or not recorded.get("srl_sha256"):
+        raise CodeMismatch(
+            f"{what} carries no code identity, so it cannot be checked against the code that produced it. "
+            "Rerun it to record one."
+        )
+    now = identity()
+    if now["srl_sha256"] == recorded["srl_sha256"]:
+        return
+    raise CodeMismatch(
+        f"{what} was recorded under srl {str(recorded['srl_sha256'])[:12]} but this process imported srl "
+        f"{str(now['srl_sha256'])[:12]} from {now['srl_file']}. Run it with "
+        f"python workflow/_shared/scripts/codepin.py run --commit {recorded.get('commit')} -- <command>."
+    )
+
+
+def import_report() -> dict[str, str | None]:
+    """Return where `srl` was imported from, and the directory the environment's editable install maps it to."""
+    import srl
+
+    target = None
+    for finder in sys.meta_path:
+        mapping = getattr(sys.modules.get(getattr(finder, "__module__", "")), "MAPPING", None)
+        if isinstance(mapping, dict) and "srl" in mapping:
+            target = mapping["srl"]
+    return {"srl_file": str(Path(srl.__file__).resolve()), "editable_target": target}
+
+
+def check_import_root(root: Path, imported: Mapping[str, str | None] | None = None) -> str | None:
+    """Return why `srl` was not imported from `root`, or None when it was."""
+    found = imported or import_report()
+    resolved = Path(root).resolve()
+    if Path(str(found["srl_file"])).is_relative_to(resolved):
+        return None
+    target = found["editable_target"]
+    via = f" The environment's editable install maps srl to {target}." if target else ""
+    return (
+        f"srl was imported from {found['srl_file']}, which is outside {resolved}.{via} "
+        "Start the command with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
+    )

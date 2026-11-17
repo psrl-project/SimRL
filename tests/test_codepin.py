@@ -6,11 +6,15 @@ import os
 import shutil
 import sys
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
+
+import srl
+from srl.simulator.breakpoint import code_fingerprint
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -171,3 +175,74 @@ def test_gc_keeps_a_recently_used_tree(repo, trees):
     codepin.launch(commit, ["true"], root=repo, trees=trees)
     assert codepin.gc(1.0, repo, trees) == []
     assert (trees / commit[:12]).is_dir()
+
+
+def test_the_commit_variable_name_matches_the_one_the_manifest_reads():
+    from srl.telemetry.manifest import CODE_COMMIT_ENV
+
+    assert codepin.ENV_COMMIT == CODE_COMMIT_ENV, "launch sets a variable the manifest does not read."
+
+
+def test_identity_reports_the_fingerprint_of_the_imported_srl(monkeypatch):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    found = codepin.identity()
+    assert found == {
+        "commit": "abc123",
+        "srl_sha256": code_fingerprint(),
+        "srl_file": str(Path(srl.__file__).resolve()),
+    }
+
+
+def test_launched_identity_requires_a_codepin_launch(monkeypatch):
+    monkeypatch.delenv(codepin.ENV_COMMIT, raising=False)
+    monkeypatch.delenv(codepin.ENV_ROOT, raising=False)
+    with pytest.raises(codepin.CodePinError, match="not started by codepin"):
+        codepin.launched_identity()
+
+
+def test_launched_identity_accepts_srl_imported_from_the_pinned_root(monkeypatch):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    monkeypatch.setenv(codepin.ENV_ROOT, str(ROOT))
+    assert codepin.launched_identity()["commit"] == "abc123"
+
+
+def test_launched_identity_refuses_srl_imported_from_elsewhere(monkeypatch, tmp_path):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    monkeypatch.setenv(codepin.ENV_ROOT, str(tmp_path))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.launched_identity()
+
+
+def test_the_same_srl_matches_whatever_the_commit_label():
+    codepin.require_same_code({"commit": "other", "srl_sha256": codepin.identity()["srl_sha256"]}, "Row r1")
+
+
+def test_a_different_srl_is_refused_even_under_the_same_commit_label(monkeypatch):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    with pytest.raises(codepin.CodeMismatch, match="--commit abc123"):
+        codepin.require_same_code({"commit": "abc123", "srl_sha256": "0" * 64}, "Row r1")
+
+
+@pytest.mark.parametrize("recorded", [None, {}, {"commit": "abc"}])
+def test_a_record_without_a_fingerprint_is_refused(recorded):
+    with pytest.raises(codepin.CodeMismatch, match="no code identity"):
+        codepin.require_same_code(recorded, "Row r1")
+
+
+def test_check_import_root_is_silent_inside_the_tree_and_names_the_fix_outside(tmp_path):
+    assert codepin.check_import_root(ROOT) is None
+    message = codepin.check_import_root(tmp_path)
+    assert message is not None and str(tmp_path) in message and "codepin.py run --snap" in message
+
+
+def test_import_report_names_the_editable_finders_target(monkeypatch):
+    fake = types.ModuleType("fake_editable_finder")
+    fake.MAPPING = {"srl": "/somewhere/srl"}
+
+    class Finder:
+        pass
+
+    Finder.__module__ = "fake_editable_finder"
+    monkeypatch.setitem(sys.modules, "fake_editable_finder", fake)
+    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, Finder])
+    assert codepin.import_report()["editable_target"] == "/somewhere/srl"
