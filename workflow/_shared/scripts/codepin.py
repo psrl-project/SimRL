@@ -17,9 +17,11 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import fcntl
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -183,7 +185,9 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
 def main_checkout(root: Path = ROOT) -> Path:
     """Return the main working tree of the repository `root` belongs to, which owns the trees and outputs."""
     listing = _git(Path(root), ["worktree", "list", "--porcelain"])
-    first = next(line for line in listing.splitlines() if line.startswith("worktree "))
+    first = next((line for line in listing.splitlines() if line.startswith("worktree ")), None)
+    if first is None:
+        raise CodePinError(f"git lists no working tree for {root}, so there is no main checkout.")
     return Path(first.removeprefix("worktree "))
 
 
@@ -410,3 +414,53 @@ def check_import_root(root: Path, imported: Mapping[str, str | None] | None = No
         f"srl was imported from {found['srl_file']}, which is outside {resolved}.{via} "
         "Start the command with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
     )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one subcommand and return the process exit code."""
+    # The command after -- is cut off before parsing, so argparse never sees its options.
+    raw = list(sys.argv[1:] if argv is None else argv)
+    command: list[str] = []
+    if "--" in raw:
+        cut = raw.index("--")
+        raw, command = raw[:cut], raw[cut + 1 :]
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=ROOT, help="Repository to snapshot and build trees from.")
+    parser.add_argument("--trees", type=Path, default=None, help="Directory the pinned trees are built in.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("snap", help="Snapshot the working tree and print the commit.")
+    run = sub.add_parser("run", help="Run the command after -- on a pinned tree.")
+    which = run.add_mutually_exclusive_group(required=True)
+    which.add_argument("--snap", action="store_true", help="Pin the current working tree.")
+    which.add_argument("--commit", help="Pin an existing commit.")
+    mat = sub.add_parser("materialize", help="Build the tree of a commit and print its path.")
+    mat.add_argument("commit")
+    sub.add_parser("identity", help="Print the identity of this process's srl. Only valid under run.")
+    collect = sub.add_parser("gc", help="Delete trees not launched recently.")
+    collect.add_argument("--older-than-days", type=float, required=True)
+    args = parser.parse_args(raw)
+
+    try:
+        if args.command == "snap":
+            print(snap(args.root))
+        elif args.command == "materialize":
+            print(materialize(args.commit, args.root, args.trees))
+        elif args.command == "identity":
+            print(json.dumps(launched_identity(), indent=1))
+        elif args.command == "gc":
+            for path in gc(args.older_than_days, args.root, args.trees):
+                print(path)
+        else:
+            if not command:
+                parser.error("run needs a command after --.")
+            commit = snap(args.root) if args.snap else resolve_commit(args.root, args.commit)
+            print(f"codepin: running on {commit}", file=sys.stderr)
+            return launch(commit, command, root=args.root, trees=args.trees).returncode
+    except CodePinError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

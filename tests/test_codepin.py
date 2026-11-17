@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -295,3 +296,72 @@ def test_import_report_names_the_editable_finders_target(monkeypatch):
     monkeypatch.setitem(sys.modules, "fake_editable_finder", fake)
     monkeypatch.setattr(sys, "meta_path", [Finder, *sys.meta_path])
     assert codepin.import_report()["editable_target"] == "/somewhere/srl"
+
+
+def test_a_listing_with_no_working_tree_is_a_codepin_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(codepin, "_git", lambda root, args, env=None, stdin=None: "")
+    with pytest.raises(codepin.CodePinError, match="no working tree"):
+        codepin.main_checkout(tmp_path)
+
+
+def _cli(repo, trees, *args):
+    return codepin.main(["--root", str(repo), "--trees", str(trees), *args])
+
+
+def test_run_snap_runs_the_command_on_the_snapshot_and_returns_its_exit_code(repo, trees, capfd):
+    write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
+    script = "import sys; print(open('srl/__init__.py').read().strip()); sys.exit(3)"
+    code = _cli(repo, trees, "run", "--snap", "--", sys.executable, "-c", script)
+    assert code == 3 and 'WHO = "dirty"' in capfd.readouterr().out
+
+
+def test_run_commit_refuses_an_unknown_commit(repo, trees, capsys):
+    assert _cli(repo, trees, "run", "--commit", "deadbeef", "--", "true") == 1
+    assert "deadbeef" in capsys.readouterr().err
+
+
+def test_run_needs_a_command(repo, trees, capsys):
+    with pytest.raises(SystemExit) as stop:
+        _cli(repo, trees, "run", "--snap")
+    assert stop.value.code == 2 and "needs a command" in capsys.readouterr().err, "The exit is not from the check."
+
+
+def test_snap_and_materialize_print_what_they_made(repo, trees, capsys):
+    write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
+    assert _cli(repo, trees, "snap") == 0
+    commit = capsys.readouterr().out.strip()
+    assert _cli(repo, trees, "materialize", commit) == 0
+    assert capsys.readouterr().out.strip() == str(trees / commit[:12])
+
+
+def test_a_pinned_process_reports_the_identity_of_the_tree_it_imported(trees):
+    head = git(ROOT, "rev-parse", "HEAD").strip()
+    done = codepin.launch(
+        head,
+        [sys.executable, str(SCRIPTS / "codepin.py"), "identity"],
+        root=ROOT,
+        trees=trees,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout)
+    tree = codepin.materialize(head, ROOT, trees)
+    assert found["commit"] == head and Path(found["srl_file"]).is_relative_to(tree.resolve()), found
+
+
+def test_identity_refuses_a_process_whose_srl_is_not_from_the_pinned_root(tmp_path):
+    env = {
+        **os.environ,
+        codepin.ENV_COMMIT: "abc",
+        codepin.ENV_ROOT: str(tmp_path / "elsewhere"),
+        "PYTHONPATH": str(ROOT),
+    }
+    done = subprocess.run(
+        [sys.executable, str(SCRIPTS / "codepin.py"), "identity"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1 and "outside" in done.stderr, done.stderr
