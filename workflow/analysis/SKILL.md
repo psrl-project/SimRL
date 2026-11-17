@@ -80,7 +80,7 @@ call, written in each test it designs. Run each test as written.
    [--probe <name> ...] [--reader <name> ...] [--level standard|full] --out <dir>`. A zoom resumes from
    the newest breakpoint at or before its start under `breakpoints/` inside the PARENT bundle's own
    directory, and leaves one at its own start, so later zooms nearby are cheap. Nothing that cleans up
-   `outputs/analysis/` removes them.
+   `outputs/analysis/` removes them. It lands at or a little after the requested bounds, and the result and the zoom manifest record both. The evidence file gives the actual ones.
 2. The same span may be zoomed in both arms of a pair, at several levels, or again with other probes.
    Each zoom answers a test, and the test says why that span was chosen.
 3. A bundle `session.json` reports `bundle_replayable: false` cannot be zoomed. Its tests run readers

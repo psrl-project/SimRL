@@ -470,3 +470,41 @@ def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatc
     assert "disagrees" in out["readers"]["failed"]
     diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
     assert "disagrees" in diagnosis["readers_failed"] and diagnosis["requested"] == ["attribution"]
+
+
+def _inner_span(parent: Path) -> tuple[float, float]:
+    """A span inside window 1 whose bounds are not commit points, so both ends land later than asked."""
+    window = json.loads((parent / "brief.json").read_text())["windows"][1]
+    width = window["t1"] - window["t0"]
+    return window["t0"] + 0.1 * width, window["t0"] + 0.9 * width
+
+
+def test_an_explicit_span_lands_at_or_after_its_bounds_and_says_where(tmp_path):
+    parent = parent_bundle(tmp_path)
+    t0, t1 = _inner_span(parent)
+    out = zoom_mod.zoom(parent, tmp_path / "z", t0=t0, t1=t1, root=tmp_path)
+    assert out["fidelity"] == "ok"
+    assert out["requested_t0"] == t0 and out["requested_t1"] == t1
+    assert out["t0"] >= t0 and out["t1"] >= t1 and out["t1"] > out["t0"]
+    manifest = json.loads((Path(out["bundle"]) / "manifest.json").read_text())
+    assert manifest["zoom"]["t0"] == out["t0"] and manifest["zoom"]["t1"] == out["t1"]
+    assert manifest["zoom"]["requested_t0"] == t0 and manifest["zoom"]["requested_t1"] == t1
+    assert manifest["span_s"] == pytest.approx(out["t1"] - out["t0"])
+
+
+def test_a_repeat_of_the_same_span_starts_from_its_breakpoint_and_lands_the_same(tmp_path):
+    parent = parent_bundle(tmp_path)
+    t0, t1 = _inner_span(parent)
+    first = zoom_mod.zoom(parent, tmp_path / "z1", t0=t0, t1=t1, root=tmp_path)
+    second = zoom_mod.zoom(parent, tmp_path / "z2", t0=t0, t1=t1, root=tmp_path)
+    assert first["from_breakpoint"] is None
+    assert second["from_breakpoint"] is not None
+    assert (second["t0"], second["t1"]) == (first["t0"], first["t1"])
+
+
+def test_a_window_zoom_still_lands_exactly_on_its_window(tmp_path):
+    parent = parent_bundle(tmp_path)
+    window = json.loads((parent / "brief.json").read_text())["windows"][1]
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    assert (out["t0"], out["t1"]) == (window["t0"], window["t1"])
+    assert (out["requested_t0"], out["requested_t1"]) == (window["t0"], window["t1"])

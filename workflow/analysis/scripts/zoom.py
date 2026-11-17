@@ -128,9 +128,12 @@ def _compare_train_rows(mine: list[dict], theirs: dict[int, dict]) -> None:
                 )
 
 
-def _require_pause_at(result: Any, t: float, when: str) -> None:
-    if not isinstance(result, Pause) or result.t != t:
-        raise ValueError(f"run_until({t!r}) did not stop exactly at the {when}: got {result!r}.")
+def _landed(result: Any, t: float, when: str) -> float:
+    """Where `run_until(t)` stopped. The engine only stops where it was already going to commit,
+    so that is at or after `t`, never before. A run that ended first is refused."""
+    if not isinstance(result, Pause) or result.t < t:
+        raise ValueError(f"run_until({t!r}) did not pause at or after the {when}: got {result!r}.")
+    return result.t
 
 
 def _breakpoint_dir(bundle: Path) -> Path:
@@ -138,7 +141,7 @@ def _breakpoint_dir(bundle: Path) -> Path:
 
 
 def _breakpoint_name(t: float) -> str:
-    """A directory name for window start `t` that round trips through `float` and is shell safe."""
+    """A directory name for a requested span start `t` that round trips through `float` and is shell safe."""
     return f"t_{t!r}"
 
 
@@ -149,8 +152,10 @@ def _has_breakpoint_at(bundle: Path, t: float) -> bool:
 def _newest_breakpoint_at_or_before(bundle: Path, t0: float) -> Path | None:
     """The breakpoint directory with the largest recorded `t` at or before `t0`, if any.
 
-    An entry whose `breakpoint.json` cannot be read or parsed is skipped rather than
-    raised on, since this is only picking a candidate to try, not using one yet.
+    One saved by an earlier zoom of the same requested start also qualifies. Its recorded `t` is
+    where that zoom landed, which can be a little after `t0`, and a pause at `t0` lands there again.
+    An entry whose `breakpoint.json` cannot be read or parsed is skipped rather than raised on,
+    since this is only picking a candidate to try, not using one yet.
     """
     root = _breakpoint_dir(bundle)
     if not root.is_dir():
@@ -162,39 +167,40 @@ def _newest_breakpoint_at_or_before(bundle: Path, t0: float) -> Path | None:
             t = float(json.loads((entry / "breakpoint.json").read_text())["t"])
         except Exception:
             continue
-        if t <= t0 and (best_t is None or t > best_t):
+        same_request = entry.name == _breakpoint_name(t0)
+        if (t <= t0 or same_request) and (best_t is None or t > best_t):
             best_t, best_path = t, entry
     return best_path
 
 
-def _start_from_cache(bundle: Path, window_t0: float) -> tuple[Simulator | None, Path | None]:
-    """A simulator paused exactly at `window_t0`, continued from the newest usable breakpoint.
+def _start_from_cache(bundle: Path, t0: float) -> tuple[Simulator | None, Path | None, float | None]:
+    """A simulator paused at or just after `t0`, continued from the newest usable breakpoint, with
+    where it landed.
 
-    Returns `(None, None)` on anything from no breakpoint directory to a stale fingerprint
+    Returns `(None, None, None)` on anything from no breakpoint directory to a stale fingerprint
     to a corrupt or drifted save, each ignored rather than raised, since a cache problem here
     must only cost the time this function spent, never correctness. The fidelity gate the
     caller runs afterward is what makes a cache-started zoom safe, not this function.
     """
-    path = _newest_breakpoint_at_or_before(bundle, window_t0)
+    path = _newest_breakpoint_at_or_before(bundle, t0)
     if path is None:
-        return None, None
+        return None, None, None
     try:
         meta = json.loads((path / "breakpoint.json").read_text())
         if meta.get("code_sha256") != code_fingerprint():
-            return None, None
+            return None, None, None
         if not (isinstance(meta.get("n_versions"), int) and meta["n_versions"] > 0):
-            return None, None
+            return None, None, None
         if meta.get("backend") not in _RESOLVED_BACKENDS:
-            return None, None
+            return None, None, None
         saved_t = float(meta["t"])
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             sim = load_breakpoint(path, level="off")
-        if saved_t < window_t0:
-            _require_pause_at(sim.run_until(window_t0), window_t0, "window start")
-        return sim, path
+        landed = _landed(sim.run_until(t0), t0, "span start") if saved_t < t0 else saved_t
+        return sim, path, landed
     except Exception:
-        return None, None
+        return None, None, None
 
 
 def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: Path) -> dict:
@@ -252,7 +258,9 @@ def zoom(
             breakpoint at the window start behind for a later zoom to start from.
 
     Returns:
-        dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window),
+        dict: `bundle`, `t0` and `t1` (where the span actually started and ended, at or after what
+            was asked), `requested_t0` and `requested_t1` (what was asked), `version` (None for an
+            explicit `t0`/`t1` window),
             `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
             or `None` when it rebuilt the prefix from the manifest instead), `level`, and
             `readers` (`None` when none was asked for, else `ran`, `skipped` and `failed`).
@@ -260,7 +268,8 @@ def zoom(
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.
         ValueError: A window index or explicit `t0`/`t1` was given wrongly, `level` is `off` or
-            unknown, or `run_until` did not stop exactly at the window boundary it was asked for.
+            unknown, or `run_until` ended the run before a requested bound, or the start landed at or past the
+            requested end.
         IndexError: `window` is outside the bundle's brief.
         ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
     """
@@ -285,18 +294,24 @@ def zoom(
             f"{bundle} is not zoomable: source={manifest['source']!r}, "
             f"config={'present' if has_config else 'missing'}."
         )
-    window_t0, window_t1, version = _resolve_window(bundle, window, t0, t1)
+    requested_t0, requested_t1, version = _resolve_window(bundle, window, t0, t1)
 
     from_breakpoint = None
     sim = None
+    span_t0 = None
     if cache:
-        sim, from_breakpoint = _start_from_cache(bundle, window_t0)
+        sim, from_breakpoint, span_t0 = _start_from_cache(bundle, requested_t0)
     if sim is None:
         sim = _rebuild(manifest, root)
-        _require_pause_at(sim.run_until(window_t0), window_t0, "window start")
+        span_t0 = _landed(sim.run_until(requested_t0), requested_t0, "span start")
+    if span_t0 >= requested_t1:
+        raise ValueError(
+            f"The span start landed at {span_t0!r}, at or past the requested end {requested_t1!r}. "
+            "Ask for a longer span."
+        )
 
-    if cache and window_t0 > 0 and not _has_breakpoint_at(bundle, window_t0):
-        save_breakpoint(sim, _breakpoint_dir(bundle) / _breakpoint_name(window_t0))
+    if cache and span_t0 > 0 and not _has_breakpoint_at(bundle, requested_t0):
+        save_breakpoint(sim, _breakpoint_dir(bundle) / _breakpoint_name(requested_t0))
 
     # Written into a fresh sibling temporary directory first, never into `out` directly. `out`
     # is only replaced, in one all-or-nothing step, after the fidelity compare below passes, so
@@ -317,7 +332,7 @@ def zoom(
             import_plugin_files(scratch / "probes", "analysis_scratch.probes")
             attach_probes(sim, [build_probe(name) for name in probes])
 
-        _require_pause_at(sim.run_until(window_t1), window_t1, "window end")
+        span_t1 = _landed(sim.run_until(requested_t1), requested_t1, "span end")
         store.close()
 
         mine = list(store.iter("train"))
@@ -337,12 +352,14 @@ def zoom(
             level=level,
             config=manifest["config"],
             n_instances=len(sim.instances),
-            span_s=window_t1 - window_t0,
+            span_s=span_t1 - span_t0,
             gated=None,
             zoom={
                 "parent": str(bundle),
-                "t0": window_t0,
-                "t1": window_t1,
+                "t0": span_t0,
+                "t1": span_t1,
+                "requested_t0": requested_t0,
+                "requested_t1": requested_t1,
                 "from_breakpoint": str(from_breakpoint) if from_breakpoint is not None else None,
             },
         )
@@ -361,8 +378,10 @@ def zoom(
 
     return {
         "bundle": str(out),
-        "t0": window_t0,
-        "t1": window_t1,
+        "t0": span_t0,
+        "t1": span_t1,
+        "requested_t0": requested_t0,
+        "requested_t1": requested_t1,
         "version": version,
         "fidelity": "ok",
         "level": level,

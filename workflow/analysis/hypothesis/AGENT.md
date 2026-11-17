@@ -182,6 +182,8 @@ A zoom resumes from the newest breakpoint at or before its `t0` saved under `<bu
 and leaves one at its own `t0`. A first zoom into a late span pays for the whole prefix. Later zooms
 near it are cheap.
 
+A zoom stops where the engine was already going to commit, so it lands at or a little after the `t0` and `t1` you asked for. Its result and manifest give both the requested and the actual bounds. Read numbers against the actual ones.
+
 **How far to look is your call, and it matters.** The longer the span, the more lines the caller reads
 through and the less likely anything can be read out of them. A whole-run zoom at full telemetry is far
 more than anyone can read row by row, and it buries the few rows that answer the question. So:
