@@ -58,8 +58,8 @@ def test_concurrency_is_positive_and_peak_covers_the_mean(finished):
 @pytest.mark.parametrize(
     ("full_logging", "expected"),
     [
-        (False, {"enabled": False, "instance_detail": False, "suppressed": True}),
-        (True, {"enabled": True, "instance_detail": True, "suppressed": False}),
+        (False, {"enabled": False, "instance_detail": False, "suppressed": True, "engine": "native"}),
+        (True, {"enabled": True, "instance_detail": True, "suppressed": False, "engine": "native"}),
     ],
 )
 def test_the_row_records_how_the_run_logged(tmp_path, full_logging, expected):

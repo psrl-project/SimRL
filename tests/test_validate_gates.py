@@ -1,0 +1,44 @@
+"""Gate G5: every row of a comparison ran on the same srl sources."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load():
+    path = ROOT / "workflow" / "validate" / "scripts" / "gates.py"
+    spec = importlib.util.spec_from_file_location("gates", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gates"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+gates = _load()
+
+
+def _row(row_id, commit):
+    return {"row_id": row_id, "code": {"commit": commit}}
+
+
+def test_rows_on_the_same_commit_pass():
+    gate = gates.gate_same_code([_row("p/a", "a" * 40), _row("p/b", "a" * 40)])
+    assert gate.ok and gate.name == "same_code", gate
+
+
+def test_rows_on_different_commits_fail_and_name_the_rows():
+    gate = gates.gate_same_code([_row("p/a", "a" * 40), _row("p/b", "b" * 40)])
+    assert not gate.ok and "p/a" in gate.detail and "p/b" in gate.detail, gate
+
+
+def test_a_row_without_a_code_identity_fails():
+    gate = gates.gate_same_code([_row("p/a", "a" * 40), {"row_id": "p/b"}])
+    assert not gate.ok and "p/b" in gate.detail, gate
+
+
+def test_no_rows_fails():
+    assert not gates.gate_same_code([]).ok

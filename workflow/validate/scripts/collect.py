@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from srl.simulator.measure import gated_values
 
 
-def logging_state(sim) -> dict[str, bool]:
+def logging_state(sim) -> dict[str, bool | str]:
     """
     Return how a finished run logged, in the terms that decide which engine path it took.
 
@@ -19,14 +19,16 @@ def logging_state(sim) -> dict[str, bool]:
         sim: A finished `Simulator`.
 
     Returns:
-        dict[str, bool]: Whether telemetry was on, whether per-resident detail was written, and
-            whether the rollout engine batched iterations because no per-event stream was written.
+        dict[str, bool | str]: Whether telemetry was on, whether per-resident detail was written, whether the
+            rollout engine batched iterations because no per-event stream was written, and which rollout
+            engine actually ran, since `auto` falls back to the native one without saying so.
     """
     telemetry = sim.telemetry
     return {
         "enabled": telemetry.enabled,
         "instance_detail": telemetry.instance_detail,
         "suppressed": any(telemetry.instance_stream_suppressed(inst.instance_id) for inst in sim.instances),
+        "engine": sim._backend,
     }
 
 

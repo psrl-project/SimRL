@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+CODE = {"commit": "abc", "srl_file": "/tree/srl/__init__.py"}
 
 
 def _load():
@@ -45,12 +46,14 @@ def test_attach_adds_row_id_and_replay_to_every_row():
         ROOT / "workflow" / "validate" / "experiments" / "smoke.py",
         {"p1/control": {"cap": 0}, "p1/treatment": {"cap": 32}},
         ROOT,
+        CODE,
     )
     assert [row["row_id"] for row in out] == ["p1/control", "p1/treatment"], f"Unexpected row ids: {out!r}."
     assert out[1]["replay"]["spec"] == {"cap": 32}, f"Unexpected replay spec: {out[1]!r}."
     assert all(row["replay"]["script"].startswith("workflow/validate/") for row in out), (
         f"A replay script path escaped workflow/validate/: {out!r}."
     )
+    assert all(row["code"] == CODE for row in out), f"A row lost its code identity: {out!r}."
 
 
 def test_attach_refuses_a_row_with_no_spec():
@@ -61,4 +64,12 @@ def test_attach_refuses_a_row_with_no_spec():
             ROOT / "workflow" / "validate" / "experiments" / "smoke.py",
             {},
             ROOT,
+            CODE,
         )
+
+
+def test_attach_refuses_an_identity_that_is_not_from_codepin():
+    module = _load()
+    smoke = ROOT / "workflow" / "validate" / "experiments" / "smoke.py"
+    with pytest.raises(ValueError, match="codepin"):
+        module.attach([{"point": "p1", "arm": "a"}], smoke, {"p1/a": {}}, ROOT, {})
