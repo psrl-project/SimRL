@@ -47,18 +47,27 @@ def _bundle(tmp_path: Path, mutate) -> Path:
     return bundle
 
 
+def _sentinel_driver(root: Path) -> Path:
+    """Write a driver that leaves a sentinel file when it is imported, and return the sentinel's path."""
+    sentinel = root / "driver_was_imported"
+    (root / "driver.py").write_text(f"from pathlib import Path\n\nPath({str(sentinel)!r}).write_text('imported')\n")
+    return sentinel
+
+
 def test_a_replay_refuses_a_row_with_no_code_identity(tmp_path):
-    (tmp_path / "driver.py").write_text("")
+    sentinel = _sentinel_driver(tmp_path)
     with pytest.raises(codepin.CodeMismatch, match="no code identity"):
         replay.run(ROW, tmp_path, tmp_path / "trace")
+    assert not sentinel.exists(), "A refused replay imported the driver."
     assert not (tmp_path / "trace").exists(), "A refused replay left a trace directory behind."
 
 
 def test_a_replay_refuses_a_row_recorded_on_another_commit(tmp_path):
-    (tmp_path / "driver.py").write_text("")
+    sentinel = _sentinel_driver(tmp_path)
     row = {**ROW, "code": {"commit": "0" * 40}}
     with pytest.raises(codepin.CodeMismatch, match="recorded on commit 000000000000"):
         replay.run(row, tmp_path, tmp_path / "trace")
+    assert not sentinel.exists(), "A refused replay imported the driver."
     assert not (tmp_path / "trace").exists(), "A refused replay left a trace directory behind."
 
 

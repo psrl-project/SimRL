@@ -38,8 +38,9 @@ declare `converged`, or append to any `lessons.md`.
 
 1. Export `SIMRL_WORKSPACE`. Run every script of this unit that imports `srl` as
    `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/<script>.py ...`,
-   which pins the drivers under `experiments/`, not the scratch plugins. A replay or a zoom uses `--commit`
-   instead, see step 3. Start with `preflight.py`. Stop on a non-zero exit.
+   which pins the drivers under `experiments/`, not the scratch plugins. A zoom and the scripts that replay a row
+   (`prepare.py --row` and `observe.py run`) use `--commit` instead, see step 3. Start with `preflight.py`.
+   Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
@@ -47,8 +48,9 @@ declare `converged`, or append to any `lessons.md`.
    differs from the commit it is pinned to, and the error names the `codepin.py run --commit <sha>` that pins the
    right one.
 
-   Replaying or zooming something that was already recorded always uses `--commit` with the commit it
-   recorded. `--snap` is for a new run: a new snapshot is a different commit and a replay on it is refused.
+   Replaying or zooming something that was already recorded, which includes `prepare.py --row`, always uses
+   `--commit` with the commit it recorded. `--snap` is for a new run: a snapshot of a changed tree is a different
+   commit and a replay on it is refused.
    Scratch probes, readers and figures are read from the checkout `codepin` was started in (the tool root,
    `SIMRL_TOOL_ROOT`), not from the pinned tree, so one written after the row was recorded still attaches.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
@@ -66,7 +68,10 @@ observation to cite.
    `--ref-row`/`--ref-script`/`--ref-bundle`/`--expect` for what it is compared against (a sweep
    row with nothing to compare against passes none of these). This writes `session.json` naming
    each bundle's directory, from which its `brief.json` and `plots/instance_load.png` are found by
-   convention, and `diff.json` when there are two bundles.
+   convention, and `diff.json` when there are two bundles. `--row` and `--ref-row` replay the row through
+   `replay.run`, so run `prepare.py` under `python workflow/_shared/scripts/codepin.py run --commit <commit> --`,
+   with the commit the row recorded in its `code`. A row and its reference row must have been recorded on that
+   same commit.
 2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
    Sonnet or above. It writes `observations.json`: at most 10 observations, each backed by
    pointers into a brief or the diff, or marked `source: figure` when only the PNG shows it so
@@ -94,12 +99,12 @@ different probe set, a cache gone stale). `zoom.py` caches a breakpoint of the p
 up to each window's start in `breakpoints/` inside the PARENT bundle's own directory, not under
 `outputs/analysis/`, so nothing that cleans up analysis outputs removes it.
 
-1. `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
-   --bundle <session bundle> --window <index> --probe <name> --out <dir>`, where `<commit>` is the commit in
-   the bundle's `manifest.json` under `code`, naming the window index the observation gave in its `windows`
-   field and the probe (repeatable, omit it for readers only) the hypothesis needs. Pass `--t0 <seconds>
-   --t1 <seconds>` instead of `--window` to name an explicit span, when the window of interest is
-   not one of the brief's own windows.
+1. Run `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
+   --bundle <session bundle> --window <index> --probe <name> --out <dir>`. `<commit>` is the commit in the
+   bundle's `manifest.json` under `code`. `<index>` is the window index the observation gave in its `windows`
+   field, and `<name>` is the probe the hypothesis needs (repeatable, omit it for readers only). Pass
+   `--t0 <seconds> --t1 <seconds>` instead of `--window` to name an explicit span, when the window of interest
+   is not one of the brief's own windows.
 2. Read the zoom bundle's `brief.json` and, when a probe was attached, its `probe/<name>` records
    under `<dir>/logs`.
 3. Cite these pointers from the hypothesis node, the same way a reader's output is cited. Record

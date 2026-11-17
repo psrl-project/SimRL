@@ -26,7 +26,8 @@ One of four things:
 - A `validate` `summary.json`, and optionally the row ids to diagnose: today's sweep-coverage use.
   `select.pick` chooses up to 6 rows when none are named.
 - `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--bundle <dir>` to
-  `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep.
+  `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep. `--row`
+  replays the row, so run it under `codepin.py run --commit <the commit the row recorded>`.
 - The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-bundle`)
   or `--expect <text or a file holding it>`, when the question is a comparison: how far a
   simulation is from a real run, or whether a new feature behaves as intended.
@@ -39,8 +40,8 @@ If you were given none of these, return the question instead of guessing.
 
 Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/preflight.py`
 with `SIMRL_WORKSPACE` exported. Run every later script that imports `srl` the same way, except that a replay
-or zoom of something already recorded uses `--commit <the commit it recorded>` instead of `--snap`. If it exits
-non-zero, stop and report the blocking message.
+or zoom of something already recorded, including `prepare.py --row`, uses `--commit <the commit it recorded>`
+instead of `--snap`. If it exits non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.

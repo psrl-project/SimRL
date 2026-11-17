@@ -1,4 +1,4 @@
-"""Gate G5: every row of a comparison ran on the same srl sources."""
+"""Gate G5: every row of a comparison ran on the same commit."""
 
 from __future__ import annotations
 

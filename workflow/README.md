@@ -28,8 +28,8 @@ Every command that imports `srl` runs through `workflow/_shared/scripts/codepin.
 gitignored experiment drivers) under `refs/simrl/code/<sha>`, builds a clean
 worktree for it under `workflow/_shared/trees/<sha12>` (gitignored) and starts the command there with that tree first
 on `PYTHONPATH`. `--commit <sha>` reuses an existing commit. The conda environment's editable install
-maps `srl` to one fixed directory, which wins unless `PYTHONPATH`, or `python -m` or `python -c` from the
-repository root, overrides it.
+maps `srl` to one fixed directory, which wins unless `PYTHONPATH`, `python -m` or `python -c` from the
+repository root, or `pytest` under this repository's `pythonpath` setting, overrides it.
 
 A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
 zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
