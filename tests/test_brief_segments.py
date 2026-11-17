@@ -1,5 +1,7 @@
 """The generic engine every brief section's bands and numbers go through."""
 
+import sys
+
 import pytest
 
 import srl.telemetry.brief.segments as segments_mod
@@ -12,12 +14,28 @@ def _events(*pairs):
 
 
 class TestSortedWithTimesCache:
-    def test_repeated_calls_on_the_same_events_list_sort_only_once(self, monkeypatch):
-        """`integrate`, `peak` and `delta` are each called once per segment and once per bin,
-        many times per window, always with the same `events` list. Re-sorting it from scratch on
-        every call is what made a brief with a few hundred thousand events cost that sort's
-        length again for each call."""
-        events = _events((0.0, 1.0), (5.0, 2.0), (9.0, 3.0))
+    def test_a_new_list_never_inherits_a_freed_lists_sort(self):
+        """CPython reuses a freed object's id, so a cache keyed by id hands a new list the sorted
+        copy of a dead one and every number computed from it belongs to the wrong events."""
+        for _ in range(200):
+            first = _events((0.0, 1.0), (5.0, 1.0), (10.0, 1.0))
+            integrate(first, 0.0, 10.0, lambda e: e["v"])
+            peak(first, 0.0, 10.0, lambda e: e["v"])
+            delta(first, 0.0, 10.0, lambda e: e["v"])
+            old = id(first)
+            fresh = _events((0.0, 5.0), (5.0, 7.0), (10.0, 9.0))
+            del first
+            reused = [dict(e) for e in fresh]
+            if id(reused) == old:
+                break
+        else:
+            pytest.fail("Could not set up the id reuse: no new list landed on a freed list's id in 200 trials.")
+        assert integrate(reused, 0.0, 10.0, lambda e: e["v"]) == 6.0
+        assert peak(reused, 0.0, 10.0, lambda e: e["v"]) == 7.0
+        assert delta(reused, 0.0, 10.0, lambda e: e["v"]) == 2.0
+
+    def test_an_event_list_sorts_once_across_repeated_calls(self, monkeypatch):
+        events = segments_mod.EventList(_events((9.0, 3.0), (0.0, 1.0), (5.0, 2.0)))
         calls = []
         real_sorted = sorted
 
@@ -30,7 +48,16 @@ class TestSortedWithTimesCache:
             integrate(events, 0.0, 10.0, lambda e: e["v"])
             peak(events, 0.0, 10.0, lambda e: e["v"])
             delta(events, 0.0, 10.0, lambda e: e["v"])
-        assert len(calls) == 1, f"sorted() ran {len(calls)} times, not once, for the same events list."
+        assert len(calls) == 1, f"sorted() ran {len(calls)} times, not once, for one EventList."
+
+    def test_a_plain_list_is_never_cached_anywhere(self):
+        events = _events((0.0, 1.0), (5.0, 2.0))
+        before = sys.getrefcount(events)
+        integrate(events, 0.0, 10.0, lambda e: e["v"])
+        assert sys.getrefcount(events) == before
+        assert not hasattr(events, "_sorted")
+        containers = [v for v in vars(segments_mod).values() if isinstance(v, (dict, list, set))]
+        assert not [c for c in containers if id(events) in c or events in [x for x in c if isinstance(x, list)]]
 
     def test_two_different_events_lists_do_not_share_a_cached_sort(self):
         a = _events((0.0, 1.0), (5.0, 2.0))

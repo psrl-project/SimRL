@@ -129,8 +129,9 @@ def _compare_train_rows(mine: list[dict], theirs: dict[int, dict]) -> None:
 
 
 def _landed(result: Any, t: float, when: str) -> float:
-    """Where `run_until(t)` stopped. The engine only stops where it was already going to commit,
-    so that is at or after `t`, never before. A run that ended first is refused."""
+    """Where `run_until(t)` stopped. It pauses exactly at `t`, with two exceptions that report a
+    later time: a `t` exactly on a training publish, and an instance clock already past `t`.
+    Never earlier than `t`. A run that ended first is refused."""
     if not isinstance(result, Pause) or result.t < t:
         raise ValueError(f"run_until({t!r}) did not pause at or after the {when}: got {result!r}.")
     return result.t
@@ -153,7 +154,8 @@ def _newest_breakpoint_at_or_before(bundle: Path, t0: float) -> Path | None:
     """The breakpoint directory with the largest recorded `t` at or before `t0`, if any.
 
     One saved by an earlier zoom of the same requested start also qualifies. Its recorded `t` is
-    where that zoom landed, which can be a little after `t0`, and a pause at `t0` lands there again.
+    where that zoom landed, which is `t0` itself except when `t0` fell exactly on a training
+    publish or an instance clock was already past it, and a pause at `t0` lands there again.
     An entry whose `breakpoint.json` cannot be read or parsed is skipped rather than raised on,
     since this is only picking a candidate to try, not using one yet.
     """
@@ -258,8 +260,9 @@ def zoom(
             breakpoint at the window start behind for a later zoom to start from.
 
     Returns:
-        dict: `bundle`, `t0` and `t1` (where the span actually started and ended, at or after what
-            was asked), `requested_t0` and `requested_t1` (what was asked), `version` (None for an
+        dict: `bundle`, `t0` and `t1` (where the span actually started and ended, which is
+            what was asked except at a training publish or an instance clock already past it),
+            `requested_t0` and `requested_t1` (what was asked), `version` (None for an
             explicit `t0`/`t1` window),
             `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
             or `None` when it rebuilt the prefix from the manifest instead), `level`, and

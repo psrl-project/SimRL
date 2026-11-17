@@ -14,7 +14,7 @@ import bisect
 from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
-from ..base import BriefSection, cached_events, register_brief_section, segment_to_dict
+from ..base import BriefSection, cached_events, cached_per_store, register_brief_section, segment_to_dict
 from ..segments import cut_segments, delta, fixed_bins, integrate, peak
 
 if TYPE_CHECKING:
@@ -138,7 +138,7 @@ def _band_fn(kv_low: float, kv_high: float):
 
 
 def _rollout_rows(store: JsonlStore, instance_id: int) -> tuple[list[dict], list[int], list[float]]:
-    return cached_events(store, ("rollout_rows", instance_id), lambda: _build_rollout_rows(store, instance_id))
+    return cached_per_store(store, ("rollout_rows", instance_id), lambda: _build_rollout_rows(store, instance_id))
 
 
 def _build_rollout_rows(store: JsonlStore, instance_id: int) -> tuple[list[dict], list[int], list[float]]:

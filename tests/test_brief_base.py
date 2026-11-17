@@ -10,7 +10,7 @@ from srl.telemetry.brief.base import (
     run_brief_sections,
     segment_to_dict,
 )
-from srl.telemetry.brief.segments import Segment
+from srl.telemetry.brief.segments import EventList, Segment
 from srl.telemetry.brief.windows import TrainWindow
 from srl.telemetry.store import JsonlStore
 
@@ -99,6 +99,12 @@ def test_cached_events_builds_once_per_store_and_key(tmp_path):
     second = cached_events(store, ("x",), build)
     assert first is second, "A second call with the same store and key should return the same list object."
     assert len(calls) == 1, f"build() ran {len(calls)} times, not once, for the same store and key."
+
+
+def test_cached_events_holds_an_event_list(tmp_path):
+    """Only an `EventList` carries its own sorted copy, so a section's cached events must be one."""
+    store = _store(tmp_path, "logs")
+    assert isinstance(cached_events(store, ("x",), lambda: [{"t": 0.0}]), EventList)
 
 
 def test_cached_events_keys_are_independent_per_section_and_per_store(tmp_path):
