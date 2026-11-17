@@ -334,20 +334,60 @@ def test_snap_and_materialize_print_what_they_made(repo, trees, capsys):
     assert capsys.readouterr().out.strip() == str(trees / commit[:12])
 
 
-def test_a_pinned_process_reports_the_identity_of_the_tree_it_imported(trees):
-    head = git(ROOT, "rev-parse", "HEAD").strip()
+@pytest.fixture
+def real_clone(tmp_path):
+    """
+    A throwaway clone of this repository at its HEAD, so a test pins the real srl without touching the shared .git.
+    """
+    clone = tmp_path / "clone"
+    git(ROOT, "clone", "-q", "--no-hardlinks", str(ROOT), str(clone))
+    return clone
+
+
+def test_a_pinned_process_reports_the_identity_of_the_tree_it_imported(real_clone, trees):
+    head = git(real_clone, "rev-parse", "HEAD").strip()
     done = codepin.launch(
         head,
         [sys.executable, str(SCRIPTS / "codepin.py"), "identity"],
-        root=ROOT,
+        root=real_clone,
         trees=trees,
         capture_output=True,
         text=True,
     )
     assert done.returncode == 0, done.stderr
     found = json.loads(done.stdout)
-    tree = codepin.materialize(head, ROOT, trees)
+    tree = codepin.materialize(head, real_clone, trees)
     assert found["commit"] == head and Path(found["srl_file"]).is_relative_to(tree.resolve()), found
+
+
+def test_a_relative_trees_directory_is_resolved_against_the_current_directory(repo, tmp_path, monkeypatch, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    assert codepin.main(["--root", str(repo), "--trees", "reltrees", "materialize", commit]) == 0
+    printed = Path(capsys.readouterr().out.strip())
+    assert printed == (elsewhere / "reltrees" / commit[:12]).resolve(), f"Built in the wrong place: {printed}."
+    assert (printed / "srl" / "__init__.py").is_file()
+    assert not (repo / "reltrees").exists(), "git built the tree relative to the repository."
+
+
+def test_launch_pins_an_absolute_tree_path_even_for_a_relative_trees_directory(repo, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    show = [sys.executable, "-c", "import os; print(os.environ['SIMRL_CODE_ROOT'])"]
+    done = codepin.launch(commit, show, root=repo, trees=Path("rel2"), capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()).is_absolute(), f"The pinned root is relative: {done.stdout!r}."
+
+
+def test_a_command_killed_by_a_signal_exits_with_the_shell_convention(repo, trees):
+    assert _cli(repo, trees, "run", "--snap", "--", "sh", "-c", "kill -9 $$") == 137
+
+
+def test_a_command_that_cannot_be_started_exits_127_with_a_message(repo, trees, capsys):
+    assert _cli(repo, trees, "run", "--snap", "--", "definitely-not-a-command") == 127
+    assert "Cannot start the command" in capsys.readouterr().err
 
 
 def test_identity_refuses_a_process_whose_srl_is_not_from_the_pinned_root(tmp_path):

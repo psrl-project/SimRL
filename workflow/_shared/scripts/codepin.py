@@ -234,6 +234,11 @@ def _link_shared(root: Path, tree: Path) -> None:
             link.symlink_to(source.resolve())
 
 
+def _trees_dir(root: Path, trees: Path | None) -> Path:
+    """Return the absolute directory trees are built in, `trees` when given and the main checkout's otherwise."""
+    return Path(trees).resolve() if trees is not None else trees_root(root)
+
+
 def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Path:
     """
     Return a clean detached worktree of `commit`, building it when it is missing or was dirtied.
@@ -250,7 +255,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
         CodePinError: When `commit` is unknown, or the tree cannot be made clean.
     """
     root = Path(root)
-    trees = Path(trees) if trees is not None else trees_root(root)
+    trees = _trees_dir(root, trees)
     commit = resolve_commit(root, commit)
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
@@ -288,7 +293,7 @@ def launch(
         subprocess.CompletedProcess: The finished process. `check` is never set.
     """
     root = Path(root)
-    trees = Path(trees) if trees is not None else trees_root(root)
+    trees = _trees_dir(root, trees)
     commit = resolve_commit(root, commit)
     tree = materialize(commit, root, trees)
     (trees / f".used-{commit[:12]}").touch()
@@ -312,7 +317,7 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     Returns:
         list[Path]: The trees removed.
     """
-    trees = Path(trees) if trees is not None else trees_root(root)
+    trees = _trees_dir(root, trees)
     if not trees.is_dir():
         return []
     cutoff = time.time() - older_than_days * 86400
@@ -455,7 +460,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 parser.error("run needs a command after --.")
             commit = snap(args.root) if args.snap else resolve_commit(args.root, args.commit)
             print(f"codepin: running on {commit}", file=sys.stderr)
-            return launch(commit, command, root=args.root, trees=args.trees).returncode
+            try:
+                code = launch(commit, command, root=args.root, trees=args.trees).returncode
+            except FileNotFoundError as error:
+                print(f"Cannot start the command: {error}.", file=sys.stderr)
+                return 127
+            return 128 - code if code < 0 else code
     except CodePinError as error:
         print(str(error), file=sys.stderr)
         return 1
