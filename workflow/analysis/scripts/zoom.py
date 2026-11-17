@@ -17,25 +17,30 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
-import importlib.util
-import json
-import shutil
 import sys
-import tempfile
-import uuid
-import warnings
 from pathlib import Path
-from typing import Any
 
-from srl.component.rollout.backend import BACKENDS
-from srl.simulator import Simulator
-from srl.simulator.breakpoint import Pause, code_fingerprint, load_breakpoint, save_breakpoint
-from srl.telemetry.brief.brief import build_brief, write_brief
-from srl.telemetry.brief.brief import read_brief as _read_brief
-from srl.telemetry.manifest import read_manifest, write_manifest
-from srl.telemetry.store import JsonlStore
-from srl.visualizer.plots import SimPlotter
+# Running this file directly puts its own directory at sys.path[0], which would shadow the standard library
+# `select` module with the sibling select.py and break the imports below.
+sys.path = [entry for entry in sys.path if entry not in ("", str(Path(__file__).resolve().parent))]
+
+import argparse  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import uuid  # noqa: E402
+import warnings  # noqa: E402
+from typing import Any  # noqa: E402
+
+from srl.component.rollout.backend import BACKENDS  # noqa: E402
+from srl.simulator import Simulator  # noqa: E402
+from srl.simulator.breakpoint import Pause, code_fingerprint, load_breakpoint, save_breakpoint  # noqa: E402
+from srl.telemetry.brief.brief import build_brief, write_brief  # noqa: E402
+from srl.telemetry.brief.brief import read_brief as _read_brief  # noqa: E402
+from srl.telemetry.manifest import read_manifest, write_manifest  # noqa: E402
+from srl.telemetry.store import JsonlStore  # noqa: E402
+from srl.visualizer.plots import SimPlotter  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")

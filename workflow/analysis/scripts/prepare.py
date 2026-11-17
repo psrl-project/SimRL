@@ -19,14 +19,19 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
-import importlib.util
-import json
-import os
-import subprocess
 import sys
-from collections.abc import Sequence
 from pathlib import Path
+
+# Running this file directly puts its own directory at sys.path[0], which would shadow the standard library
+# `select` module with the sibling select.py and break the imports below.
+sys.path = [entry for entry in sys.path if entry not in ("", str(Path(__file__).resolve().parent))]
+
+import argparse  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import subprocess  # noqa: E402
+from collections.abc import Sequence  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "workflow" / "analysis" / "scripts"
