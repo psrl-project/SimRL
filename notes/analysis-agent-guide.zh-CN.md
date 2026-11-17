@@ -90,7 +90,7 @@ observations.json，再进入下一步的假设树；单独一个 sweep 行也�
 
 ```
 summary.json
-   │ ① select.pick       挑最多 6 行来诊断（每个点的最好对照，加最差、最好、最典型的处理）
+   │ ① pick_rows.pick    挑最多 6 行来诊断（每个点的最好对照，加最差、最好、最典型的处理）
    ▼
 一行
    │ ② replay.run        用这一行里记的脚本和参数重新跑，写全部日志，可选地挂上 probe

@@ -40,7 +40,7 @@ confidence, declare `converged`, or append to any `lessons.md`.
 1. Export `SIMRL_WORKSPACE` and run `python workflow/analysis/scripts/preflight.py`. Stop on a
    non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
-   `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
+   `scripts/pick_rows.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
    `fidelity` against the row. Any False means stop.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
@@ -166,7 +166,7 @@ which is `validate`'s job, and you never claim a speedup.
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
-| `scripts/` | Deterministic work: preflight, select, replay, diagnose, observe, prepare, observations, hypotheses, zoom |
+| `scripts/` | Deterministic work: preflight, pick_rows, replay, diagnose, observe, prepare, observations, hypotheses, zoom |
 | `srl/diagnosis/readers/README.md`, `srl/diagnosis/probes/README.md` | The readers and probes that already exist, and what each answers |
 | `observer/AGENT.md` | The observer subagent's system prompt, dispatched via `.claude/agents/observer.md` |
 | `hypothesis/AGENT.md` | The hypothesis subagent's system prompt, dispatched via `.claude/agents/hypothesis.md` |

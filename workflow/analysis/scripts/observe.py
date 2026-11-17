@@ -25,17 +25,13 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-# Running this file directly puts its own directory at sys.path[0], which would shadow the standard library
-# `select` module with the sibling select.py and break the imports below.
-sys.path = [entry for entry in sys.path if entry not in ("", str(Path(__file__).resolve().parent))]
-
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "workflow" / "analysis" / "scripts"
 TRACE_ROOT = Path("/tmp/simrl_analysis")
 
 
 def _load(name: str, path: Path):
-    """Load a script by path. The workflow scripts are not a package, and `select.py` would shadow the stdlib."""
+    """Load a script by path. The workflow scripts are not a package."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module

@@ -14,12 +14,6 @@ import os
 import sys
 from pathlib import Path
 
-# Running this file directly puts its own directory at sys.path[0], which would shadow the
-# standard library `select` module with the sibling script/select.py and break subprocess
-# and matplotlib imports below.
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-sys.path = [entry for entry in sys.path if entry not in ("", _SCRIPT_DIR)]
-
 SCRATCH_ROOT = Path("/tmp/simrl_analysis")
 
 

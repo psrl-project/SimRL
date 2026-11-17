@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load():
-    path = ROOT / "workflow" / "analysis" / "scripts" / "select.py"
-    spec = importlib.util.spec_from_file_location("select", path)
+    path = ROOT / "workflow" / "analysis" / "scripts" / "pick_rows.py"
+    spec = importlib.util.spec_from_file_location("pick_rows", path)
     module = importlib.util.module_from_spec(spec)
-    sys.modules["select_rows"] = module
+    sys.modules["pick_rows"] = module
     spec.loader.exec_module(module)
     return module
 
@@ -66,3 +68,19 @@ def test_a_row_without_a_replay_field_is_refused():
     del summary["rows"][0]["replay"]
     with pytest.raises(ValueError, match="no replay field"):
         _load().pick(summary, control_arm="control", limit=6)
+
+
+@pytest.mark.parametrize("script", ["zoom.py", "prepare.py", "observe.py", "preflight.py", "hypotheses.py"])
+def test_a_workflow_script_runs_directly(script):
+    """Running a script by path puts its directory first on sys.path, so no sibling may shadow a stdlib module."""
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "workflow" / "analysis" / "scripts" / script), "--help"],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+    )
+    assert "has no attribute 'select'" not in result.stderr, (
+        f"{script} imported a sibling script in place of a standard library module: {result.stderr[-400:]}"
+    )
+    assert result.returncode == 0, f"{script} --help exited {result.returncode}: {result.stderr[-400:]}"

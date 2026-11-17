@@ -27,7 +27,7 @@ directories above.
 One of four things:
 
 - A `validate` `summary.json`, and optionally the row ids to diagnose: today's sweep-coverage use.
-  `select.pick` chooses up to 6 rows when none are named.
+  `pick_rows.pick` chooses up to 6 rows when none are named.
 - `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--bundle <dir>` to
   `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep.
 - The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-bundle`)
