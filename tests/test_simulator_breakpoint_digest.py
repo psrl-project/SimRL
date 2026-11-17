@@ -299,6 +299,23 @@ def test_mutating_the_state_behind_a_key_moves_that_key(key):
     assert before[key] != after[key], f"Mutating the state behind {key!r} did not move it."
 
 
+_RESUME_FIELDS = {
+    "dropped": lambda sim: setattr(sim, "_resume", None),
+    "had_batch": lambda sim: setattr(sim, "_resume", _Resume(not sim._resume.had_batch, sim._resume.before)),
+    "before": lambda sim: setattr(
+        sim, "_resume", _Resume(sim._resume.had_batch, (sim._resume.before[0] + 1.0, *sim._resume.before[1:]))
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_RESUME_FIELDS))
+def test_every_field_of_the_resume_record_moves_the_digest(name):
+    sim = _rich_sim()
+    before = state_digest(sim)["resume"]
+    _RESUME_FIELDS[name](sim)
+    assert state_digest(sim)["resume"] != before, f"Mutating {name!r} of the resume record did not move it."
+
+
 @pytest.mark.parametrize("key", ["staged", "pending", "ready", "ready_groups", "inflight", "dropped"])
 def test_the_fixture_gives_every_inventory_container_something_to_digest(key):
     assert state_digest(_rich_sim())[key], f"{key!r} is empty in the fixture."

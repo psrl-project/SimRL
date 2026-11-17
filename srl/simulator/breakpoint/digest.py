@@ -5,8 +5,9 @@ an uninterrupted one, not a complete state equality check. The others compare
 the written telemetry streams and the gated values. What the digest does cover
 is the clock, the record of a pause inside the engine loop, the version and
 ingress counters, the inventory containers, the state of every request
-reachable from them, each trajectory's content, each instance's queues and counters, the router's dwell queue in priority order, and
-the in-progress training step. It also looks inside each instance's KV pool
+reachable from them, each trajectory's content, each instance's queues and
+counters, the router's dwell queue in priority order, and the in-progress
+training step. It also looks inside each instance's KV pool
 (the free list's order read forward and backward, held blocks, cached counts,
 the hash map, every block's reference count and hash, the counters) and at the
 content of each step row rather than only their count.

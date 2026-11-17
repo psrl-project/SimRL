@@ -62,10 +62,10 @@ from .config import (
 from .inventory import Inventory
 from .runtime import SchedulingRuntime
 
-
-_PAUSE_ENTRY_ID = 2**31 - 1
+_PAUSE_ENTRY_ID = 0
 """The id slot of the bound a pause target imposes on a run of iterations. Paired with
-`ComponentKind.AGENT_PROXY`, the highest kind, so the bound admits every event at the target itself."""
+`ComponentKind.AGENT_PROXY`, the highest kind, so the bound admits every event at the target itself.
+The id slot is never reached, because the kind alone orders the bound against every rollout instance."""
 
 
 @dataclass(frozen=True)
@@ -818,8 +818,8 @@ class Simulator:
         if self.train_version >= self.cfg.n_versions:
             self._settled = True
             return self._result()
-        # Only a livelock leaves the counter above its limit, since a round that
-        # advanced the clock zeroes it and a round that did not cannot pause.
+        # Both livelock checks return before the engine runs, so the counter
+        # never exceeds its limit at a pause.
         if self._idle_rounds > self.cfg.livelock_rounds:
             self._settled = True
             return self._result(livelocked=True)
@@ -1522,9 +1522,10 @@ class Simulator:
 
         This method does **not** reseed. It leaves the fleet committed and
         aligned, with an empty queue, and the caller chooses what happens next:
-        `_seed_events` to continue, or leave the loop (training `return` /
-        batch-ready `break`). Neither singleton is rolled back here -- see
-        `_refresh_agent_proxy_entry` for the one that can also go stale, and
+        `_seed_events` to continue, or leave the loop (training `return`,
+        batch-ready `break`, or the pause, which rolls the fleet back without
+        calling this method and aligns nothing). Neither singleton is rolled back here.
+        See `_refresh_agent_proxy_entry` for the one that can also go stale, and
         `TrainingSystem.has_speculation` for why the other never does.
 
         Alignment belongs to this scope for the same reason the rollback does:
@@ -1546,8 +1547,9 @@ class Simulator:
 
         Idempotent for a participant whose state was not touched -- `speculate`
         returns its outstanding event rather than producing another -- so a
-        reseed after `_rollback_rollout_fleet_and_align` cleared the queue puts
-        the survivors back unchanged.
+        reseed after `_rollback_rollout_fleet_and_align` cleared the queue, or
+        the reseed that opens a resumed loop after a pause, puts the survivors
+        back unchanged.
         """
         assert not queue, "The queue must be empty before seeding."
         for comp in self.components.values():
@@ -1594,6 +1596,9 @@ class Simulator:
         - `training_system`'s event firing: every instance is rolled back and
           realigned, `agent_proxy`'s pointer is dropped, and the step publishes
           and reports itself (`_finish_training`) before the loop returns.
+        - A pause at `_pause_target`: every outstanding speculation is rolled
+          back and nothing is aligned, so the resumed loop reseeds from the
+          committed state.
 
         No parameters. It used to take two, and both were already determined by
         state:

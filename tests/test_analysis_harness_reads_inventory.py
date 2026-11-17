@@ -61,11 +61,11 @@ def test_total_preemptions_matches_the_containers_at_every_engine_step():
     run_engine = sim._run_engine
     unfinished_seen: list[int] = []
 
-    def sampled() -> None:
+    def sampled(resume: bool = False) -> bool:
         done, unfinished = _preemptions_by_container(sim)
         assert forecast._total_preemptions(sim) == done + unfinished, "The total missed a container mid-run."
         unfinished_seen.append(unfinished)
-        run_engine()
+        return run_engine(resume)
 
     sim._run_engine = sampled
     sim.run()
