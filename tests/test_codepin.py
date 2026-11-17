@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 import time
 import types
@@ -14,7 +15,6 @@ import pytest
 from git_fixtures import git, init_repo, write
 
 import srl
-from srl.simulator.breakpoint import code_fingerprint
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -27,6 +27,7 @@ outputs
 **/outputs
 third_party/*
 !third_party/pins.json
+workflow/_shared/trees/
 workflow/validate/experiments/*.py
 !workflow/validate/experiments/smoke.py
 vault.txt
@@ -183,14 +184,9 @@ def test_the_commit_variable_name_matches_the_one_the_manifest_reads():
     assert codepin.ENV_COMMIT == CODE_COMMIT_ENV, "launch sets a variable the manifest does not read."
 
 
-def test_identity_reports_the_fingerprint_of_the_imported_srl(monkeypatch):
+def test_identity_reports_the_commit_and_file_of_the_imported_srl(monkeypatch):
     monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
-    found = codepin.identity()
-    assert found == {
-        "commit": "abc123",
-        "srl_sha256": code_fingerprint(),
-        "srl_file": str(Path(srl.__file__).resolve()),
-    }
+    assert codepin.identity() == {"commit": "abc123", "srl_file": str(Path(srl.__file__).resolve())}
 
 
 def test_launched_identity_requires_a_codepin_launch(monkeypatch):
@@ -213,20 +209,48 @@ def test_launched_identity_refuses_srl_imported_from_elsewhere(monkeypatch, tmp_
         codepin.launched_identity()
 
 
-def test_the_same_srl_matches_whatever_the_commit_label():
-    codepin.require_same_code({"commit": "other", "srl_sha256": codepin.identity()["srl_sha256"]}, "Row r1")
-
-
-def test_a_different_srl_is_refused_even_under_the_same_commit_label(monkeypatch):
+def test_a_recorded_commit_must_equal_the_one_this_process_is_pinned_to(monkeypatch):
     monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
-    with pytest.raises(codepin.CodeMismatch, match="--commit abc123"):
-        codepin.require_same_code({"commit": "abc123", "srl_sha256": "0" * 64}, "Row r1")
+    codepin.require_same_code({"commit": "abc123"}, "Row r1")
+    with pytest.raises(codepin.CodeMismatch, match="--commit def4567890"):
+        codepin.require_same_code({"commit": "def4567890"}, "Row r1")
 
 
-@pytest.mark.parametrize("recorded", [None, {}, {"commit": "abc"}])
-def test_a_record_without_a_fingerprint_is_refused(recorded):
+def test_an_unpinned_process_cannot_be_checked_against_a_recorded_commit(monkeypatch):
+    monkeypatch.delenv(codepin.ENV_COMMIT, raising=False)
+    with pytest.raises(codepin.CodeMismatch, match="not pinned"):
+        codepin.require_same_code({"commit": "abc123"}, "Row r1")
+
+
+@pytest.mark.parametrize("recorded", [None, {}, {"commit": None}, {"srl_file": "/x"}])
+def test_a_record_without_a_commit_is_refused(recorded, monkeypatch):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
     with pytest.raises(codepin.CodeMismatch, match="no code identity"):
         codepin.require_same_code(recorded, "Row r1")
+
+
+def test_the_trees_directory_is_inside_the_main_checkout_from_any_of_its_worktrees(repo, tmp_path):
+    expected = (repo / "workflow" / "_shared" / "trees").resolve()
+    assert codepin.trees_root(repo).resolve() == expected
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "--detach", "-q", str(linked))
+    assert codepin.trees_root(linked).resolve() == expected, "A linked worktree would nest its trees inside itself."
+
+
+def test_the_real_repository_ignores_the_trees_directory():
+    done = subprocess.run(
+        ["git", "check-ignore", "-q", "workflow/_shared/trees/abc123/srl/__init__.py"], cwd=ROOT, check=False
+    )
+    assert done.returncode == 0, "The trees directory is not gitignored, so a snapshot would swallow every tree."
+
+
+def test_a_snapshot_does_not_swallow_the_trees_it_builds(repo):
+    tree = codepin.materialize(codepin.snap(repo), repo)
+    assert tree.resolve().is_relative_to(repo.resolve()), f"The tree was built outside the repository: {tree}."
+    write(repo, "srl/new.py", "x = 1\n")
+    files = _files(repo, codepin.snap(repo))
+    swallowed = [name for name in files if name.startswith("workflow/_shared/trees")]
+    assert not swallowed, f"The snapshot contains pinned trees: {swallowed!r}."
 
 
 def test_check_import_root_is_silent_inside_the_tree_and_names_the_fix_outside(tmp_path):

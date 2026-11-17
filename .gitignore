@@ -287,6 +287,9 @@ workflow/analysis/experiments/readers/*.py
 workflow/analysis/experiments/probes/*.py
 workflow/analysis/experiments/figures/*.py
 
+# Pinned code trees built by workflow/_shared/scripts/codepin.py
+workflow/_shared/trees/
+
 # Re-recording traces exports a pinned checkout of srl/ here.
 docs/figures/.pinned/
 

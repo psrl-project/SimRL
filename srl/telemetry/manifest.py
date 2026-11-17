@@ -6,7 +6,6 @@ both write one, so every tool downstream reads one kind of directory.
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import subprocess
@@ -37,16 +36,9 @@ def git_state() -> dict | None:
     return {"head": head, "dirty": bool(dirty)}
 
 
-@functools.cache
-def _srl_sha256() -> str:
-    from srl.simulator.breakpoint import code_fingerprint
-
-    return code_fingerprint()
-
-
 def code_state() -> dict:
-    """The code this process imported: the commit `codepin` pinned it to, if any, and a hash of every `srl` source."""
-    return {"commit": os.environ.get(CODE_COMMIT_ENV), "srl_sha256": _srl_sha256()}
+    """The commit `codepin` pinned this process to, or None when it was not started by `codepin`."""
+    return {"commit": os.environ.get(CODE_COMMIT_ENV)}
 
 
 def _line_counts(logs: Path) -> dict[str, int]:

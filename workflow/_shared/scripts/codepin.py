@@ -51,7 +51,7 @@ class CodePinError(RuntimeError):
 
 
 class CodeMismatch(CodePinError):
-    """A recorded run and the process reading it imported different `srl` sources."""
+    """A recorded run and the process reading it are pinned to different commits."""
 
 
 def _git(root: Path, args: Sequence[str], env: Mapping[str, str] | None = None, stdin: str | None = None) -> str:
@@ -180,9 +180,10 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
     return commit
 
 
-def trees_root() -> Path:
-    """Return the local directory pinned trees are built in, which is not the shared filesystem."""
-    return Path(tempfile.gettempdir()) / "simrl-code"
+def trees_root(root: Path = ROOT) -> Path:
+    """Return the gitignored directory of the main checkout that pinned trees are built in."""
+    common = _git(Path(root), ["rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
+    return Path(common).parent / "workflow" / "_shared" / "trees"
 
 
 def resolve_commit(root: Path, ref: str) -> str:
@@ -230,7 +231,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
     Args:
         commit (str): A commit of the repository at `root`.
         root (Path): Repository root.
-        trees (Path | None): Directory the trees are built in. None means `trees_root()`.
+        trees (Path | None): Directory the trees are built in. None means `trees_root(root)`.
 
     Returns:
         Path: The tree, `<trees>/<first 12 of the sha>`, with `outputs/` and third-party checkouts linked in.
@@ -239,7 +240,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
         CodePinError: When `commit` is unknown, or the tree cannot be made clean.
     """
     root = Path(root)
-    trees = Path(trees) if trees is not None else trees_root()
+    trees = Path(trees) if trees is not None else trees_root(root)
     commit = resolve_commit(root, commit)
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
@@ -270,14 +271,14 @@ def launch(
         commit (str): A commit of the repository at `root`.
         argv (Sequence[str]): The command.
         root (Path): Repository root.
-        trees (Path | None): Directory the trees are built in. None means `trees_root()`.
+        trees (Path | None): Directory the trees are built in. None means `trees_root(root)`.
         **run_kwargs: Passed to `subprocess.run`. An `env` mapping is merged over the parent's environment.
 
     Returns:
         subprocess.CompletedProcess: The finished process. `check` is never set.
     """
     root = Path(root)
-    trees = Path(trees) if trees is not None else trees_root()
+    trees = Path(trees) if trees is not None else trees_root(root)
     commit = resolve_commit(root, commit)
     tree = materialize(commit, root, trees)
     (trees / f".used-{commit[:12]}").touch()
@@ -301,7 +302,7 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     Returns:
         list[Path]: The trees removed.
     """
-    trees = Path(trees) if trees is not None else trees_root()
+    trees = Path(trees) if trees is not None else trees_root(root)
     if not trees.is_dir():
         return []
     cutoff = time.time() - older_than_days * 86400
@@ -323,7 +324,7 @@ def _engine_file() -> str | None:
 
 
 def identity() -> dict[str, str | None]:
-    """Return the identity of the `srl` this process imported: its commit label, source hash and file."""
+    """Return the commit this process is pinned to, if any, and the `srl` file it imported."""
     import srl
     from srl.telemetry.manifest import code_state
 
@@ -354,27 +355,27 @@ def launched_identity() -> dict[str, str | None]:
 
 def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
     """
-    Raise unless this process imported the same `srl` sources that `recorded` was produced under.
+    Raise unless this process is pinned to the commit that `recorded` was produced on.
 
     Args:
         recorded (Mapping | None): The `code` field of a row or manifest.
         what (str): What is being checked, for the message, such as `Row p/arm`.
 
     Raises:
-        CodeMismatch: When `recorded` has no fingerprint, or its fingerprint differs from this process's.
+        CodeMismatch: When `recorded` has no commit, or this process is pinned to a different one or to none.
     """
-    if not recorded or not recorded.get("srl_sha256"):
+    if not recorded or not recorded.get("commit"):
         raise CodeMismatch(
             f"{what} carries no code identity, so it cannot be checked against the code that produced it. "
             "Rerun it to record one."
         )
-    now = identity()
-    if now["srl_sha256"] == recorded["srl_sha256"]:
+    pinned = os.environ.get(ENV_COMMIT)
+    if pinned == recorded["commit"]:
         return
+    now = f"pinned to {pinned[:12]}" if pinned else "not pinned to a commit"
     raise CodeMismatch(
-        f"{what} was recorded under srl {str(recorded['srl_sha256'])[:12]} but this process imported srl "
-        f"{str(now['srl_sha256'])[:12]} from {now['srl_file']}. Run it with "
-        f"python workflow/_shared/scripts/codepin.py run --commit {recorded.get('commit')} -- <command>."
+        f"{what} was recorded on commit {str(recorded['commit'])[:12]} but this process is {now}. Run it with "
+        f"python workflow/_shared/scripts/codepin.py run --commit {recorded['commit']} -- <command>."
     )
 
 
