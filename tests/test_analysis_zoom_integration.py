@@ -87,41 +87,58 @@ def test_the_real_path_prepare_observe_zoom_and_hypothesize_converges(tmp_path):
     assert probe_path.is_file() and probe_path.read_text().strip(), "The probe wrote nothing inside the zoom."
 
     with pytest.raises(ValueError, match="figure"):
-        hyp.add(
-            [], claim="x", prediction="y", refutes_if="z", phenomenon="p",
-            observation="O1", observations=[{"id": "O1", "source": "figure"}],
+        hyp.add_question(
+            [], text="t", motivation="m", observation="O1", observations=[{"id": "O1", "source": "figure"}],
         )
 
-    nodes = hyp.add(
-        [],
-        claim="window 1 replays deterministically off its parent's prefix",
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "mechanisms.md").write_text("## breakpoint\n")
+    mechanism = f"{tree / 'mechanisms.md'}#breakpoint"
+    nodes = hyp.add_question(
+        [], text="does window 1 replay deterministically off its parent's prefix", motivation="O1",
+        observation="O1", observations=[{"id": "O1", "source": "brief"}],
+    )
+    nodes = hyp.add_hypothesis(
+        nodes, parent="Q1", claim="window 1 replays deterministically off its parent's prefix",
         prediction="the zoom's train row for that version equals the parent's",
         refutes_if="any shared field between the two rows differs",
-        phenomenon="zoom fidelity",
-        observation="O1",
-        observations=[{"id": "O1", "source": "brief"}],
+        mechanism=mechanism, tests=["zoom window 1 with session_hung and compare train rows"],
     )
-    assert nodes[-1].id == "H1" and nodes[-1].status == "open"
+    nodes = hyp.add_hypothesis(
+        nodes, parent="Q1", claim="the zoom drifts from its parent once probes attach",
+        prediction="the zoom's train row differs from the parent's in some field",
+        refutes_if="every shared field matches",
+        mechanism=mechanism, tests=["same zoom, same comparison"],
+    )
+    for hid in ("H1", "H2"):
+        (tree / "evidence" / hid).mkdir(parents=True)
+        (tree / "evidence" / hid / "T1.md").write_text(f"probe records: {probe_path}\n")
+    assert nodes[1].id == "H1" and nodes[1].status == "open"
 
     with pytest.raises(ValueError, match="do not exist"):
         hyp.conclude(
-            nodes, "H1", status="confirmed", confidence=0.9, observed="x",
+            nodes, "H1", status="confirmed", confidence=0.9, observed="x", tree_dir=tree,
             evidence=[{"pointer": f"{probe_path}.missing#t", "note": "bad"}],
         )
 
+    probe_evidence = [{"pointer": f"{probe_path}#t", "note": "session_hung records from the zoom bundle"}]
     nodes = hyp.conclude(
-        nodes, "H1", status="confirmed", confidence=0.9,
+        nodes, "H1", status="confirmed", confidence=0.9, tree_dir=tree,
         observed="the probe recorded samples inside the zoomed window as predicted",
-        evidence=[{"pointer": f"{probe_path}#t", "note": "session_hung records from the zoom bundle"}],
-        tools=[{"kind": "probe", "name": "session_hung"}],
+        evidence=probe_evidence, tools=[{"kind": "probe", "name": "session_hung"}],
     )
-    assert nodes[0].status == "confirmed" and nodes[0].confidence == 0.9
+    nodes = hyp.conclude(
+        nodes, "H2", status="refuted", confidence=0.9, tree_dir=tree,
+        observed="zoom fidelity was ok, so no field differs", evidence=probe_evidence,
+    )
+    assert nodes[1].status == "confirmed" and nodes[1].confidence == 0.9
 
     conclusion = hyp.synthesize(
         nodes,
         summary="the zoom reproduced the parent's window exactly, nothing left open",
-        answers=[{"question": "does the zoom reproduce the parent window", "answer": "yes, exactly"}],
-        rests_on=["H1"],
+        answers=[{"question": "Q1", "answer": "yes, exactly"}],
+        rests_on=["H1", "H2"],
         unresolved=[],
         confidence=0.9,
         verdicts=[{"observation": "O1", "verdict": "expectation_met"}],

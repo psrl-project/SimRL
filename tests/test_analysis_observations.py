@@ -118,3 +118,12 @@ def test_a_pointer_into_the_diff_resolves_against_diff():
         [_obs(numbers=("diff#/windows/0/sections/rollout/numbers/peak_kv/relative",), source="diff")],
         diff=DIFF,
     ) == []
+
+
+def test_check_evidence_flags_a_causal_word(tmp_path):
+    (tmp_path / "H1").mkdir()
+    (tmp_path / "H1" / "T1.md").write_text("peak_queue: 3072\n")
+    assert obs_mod.check_evidence(tmp_path) == []
+    (tmp_path / "H1" / "T2.md").write_text("the queue grew because of the cap\n")
+    problems = obs_mod.check_evidence(tmp_path)
+    assert len(problems) == 1 and "because" in problems[0]

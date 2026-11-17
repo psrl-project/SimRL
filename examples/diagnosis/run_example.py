@@ -2,7 +2,8 @@
 
 This is the loop the analysis agent runs, written out as a script. It replays the row with full
 telemetry, refuses to continue unless the replay reproduces the row, runs the readers, and prints
-what `hypotheses.py` says about the tree in `<out>/hypotheses.json`. Add and conclude nodes with that script.
+what `hypotheses.py` says about the tree in `<out>/hypotheses.json`. Add questions and hypotheses, and conclude
+them, with that script.
 
 Usage:
     python examples/diagnosis/run_example.py \\

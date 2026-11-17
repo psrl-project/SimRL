@@ -1,4 +1,4 @@
-"""The hypothesis tree: predictions are frozen, conclusions cite evidence, and the stop rules are mechanical."""
+"""hypotheses: a tree of questions and competing hypotheses, and when it may stop."""
 
 from __future__ import annotations
 
@@ -10,554 +10,367 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location(
+    "hypotheses_under_test", ROOT / "workflow" / "analysis" / "scripts" / "hypotheses.py"
+)
+hyp = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = hyp
+_spec.loader.exec_module(hyp)
 
-
-def _load():
-    path = ROOT / "workflow" / "analysis" / "scripts" / "hypotheses.py"
-    spec = importlib.util.spec_from_file_location("hypotheses", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["hypotheses"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-hyp = _load()
-
-OBSERVATIONS = [{"id": "O1", "source": "brief"}, {"id": "O2", "source": "brief"}]
-
-
-def _obs_file(tmp_path) -> str:
-    """Write OBSERVATIONS to an observations.json the CLI's --observations-file can read."""
-    path = tmp_path / "observations.json"
-    path.write_text(json.dumps({"observations": OBSERVATIONS}))
-    return str(path)
+OBS = [{"id": "O1", "source": "brief"}, {"id": "O2", "source": "figure"}, {"id": "O3", "source": "diff"}]
 
 
 @pytest.fixture
-def evidence(tmp_path):
-    """One real file an evidence pointer can name."""
-    (tmp_path / "probe.jsonl").write_text("{}\n")
-    return [{"pointer": "probe.jsonl#3", "note": "row 3"}]
+def tree_dir(tmp_path: Path) -> Path:
+    (tmp_path / "mechanisms.md").write_text("## admission\n")
+    return tmp_path
 
 
-def _tree(n: int = 1) -> list:
-    nodes: list = []
-    for i in range(n):
-        nodes = hyp.add(
-            nodes,
-            claim=f"c{i}",
-            prediction=f"p{i}",
-            refutes_if=f"r{i}",
-            phenomenon="idle" if i % 2 else "hang",
-            observation="O1",
-            observations=OBSERVATIONS,
-        )
-    return nodes
+def _mech(tree_dir: Path) -> str:
+    return f"{tree_dir / 'mechanisms.md'}#admission"
 
 
-def _done(nodes, node_id, tmp_path, evidence, *, status="confirmed", confidence=0.9, **kw):
-    return hyp.conclude(
-        nodes, node_id, status=status, confidence=confidence, observed="o", evidence=evidence, root=tmp_path, **kw
+def _root(nodes=(), observation="O1"):
+    return hyp.add_question(
+        list(nodes), text="why is the span shorter", motivation="O1 shows a gap",
+        observation=observation, observations=OBS,
     )
 
 
-# --- add ---
+def _hyp(nodes, tree_dir, parent="Q1", claim="c", tests=("zoom window 0, compare peak_running",)):
+    return hyp.add_hypothesis(
+        nodes, parent=parent, claim=claim, prediction="p", refutes_if="r",
+        mechanism=_mech(tree_dir), tests=list(tests),
+    )
 
 
-def test_the_eleventh_root_is_refused():
-    nodes = _tree(hyp.MAX_ROOTS)
-    assert len(nodes) == 10
-    with pytest.raises(ValueError, match="roots"):
-        hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x",
-                observation="O1", observations=OBSERVATIONS)
+def _pair(tree_dir):
+    """A root question Q1 with two open competing hypotheses H1 and H2."""
+    return _hyp(_hyp(_root(), tree_dir, claim="mechanism"), tree_dir, claim="deflationary")
 
 
-def test_children_do_not_use_up_the_root_budget(tmp_path, evidence):
-    nodes = _tree(hyp.MAX_ROOTS - 1)
-    nodes = _done(nodes, "H1", tmp_path, evidence)
-    nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H1")
-    nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x",
-                     observation="O1", observations=OBSERVATIONS)
-    assert sum(n.parent is None for n in nodes) == hyp.MAX_ROOTS
+def _write_evidence(tree_dir: Path, hid: str, tids) -> list[dict]:
+    for tid in tids:
+        path = tree_dir / "evidence" / hid / f"{tid}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("numbers only\n")
+    return [{"pointer": f"{tree_dir / 'evidence' / hid / (tids[0] + '.md')}#all", "note": "n"}]
 
 
-def test_a_chain_cannot_go_deeper_than_the_limit(tmp_path, evidence):
-    nodes = _tree()
-    for level in range(1, hyp.MAX_DEPTH):
-        nodes = _done(nodes, nodes[-1].id, tmp_path, evidence)
-        nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent=nodes[-1].id)
-    assert hyp.depth(nodes, nodes[-1]) == hyp.MAX_DEPTH
-    nodes = _done(nodes, nodes[-1].id, tmp_path, evidence)
-    with pytest.raises(ValueError, match="depth"):
-        hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent=nodes[-1].id)
+def _done(nodes, tree_dir, hid, status="confirmed", confidence=0.9):
+    tids = [t["id"] for t in hyp._find(nodes, hid).tests]
+    evidence = _write_evidence(tree_dir, hid, tids)
+    return hyp.conclude(
+        nodes, hid, status=status, confidence=confidence, observed="o", evidence=evidence, tree_dir=tree_dir,
+    )
 
 
-def test_a_hypothesis_without_a_prediction_is_refused():
-    with pytest.raises(ValueError, match="prediction"):
-        hyp.add([], claim="c", prediction=" ", refutes_if="r", phenomenon="x",
-                 observation="O1", observations=OBSERVATIONS)
+def test_a_root_question_must_cite_an_existing_non_figure_observation():
+    with pytest.raises(ValueError, match="cite"):
+        hyp.add_question([], text="t", motivation="m", observations=OBS)
+    with pytest.raises(ValueError, match="No observation"):
+        _root(observation="O9")
+    with pytest.raises(ValueError, match="figure"):
+        _root(observation="O2")
 
 
-def test_ids_are_assigned_in_order():
-    assert [n.id for n in _tree(3)] == ["H1", "H2", "H3"]
+def test_ids_are_numbered_within_each_kind(tree_dir):
+    nodes = _done(_pair(tree_dir), tree_dir, "H1")
+    nodes = hyp.add_question(nodes, text="why does H1 hold", motivation="H1 confirmed", parent="H1")
+    assert [n.id for n in nodes] == ["Q1", "H1", "H2", "Q2"]
+    assert [t["id"] for t in hyp._find(nodes, "H1").tests] == ["T1"]
 
 
-def test_a_child_cannot_hang_under_an_open_node():
-    nodes = _tree()
-    with pytest.raises(ValueError, match="open"):
-        hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H1")
-
-
-def test_a_child_hangs_under_a_concluded_node(tmp_path, evidence):
-    nodes = _done(_tree(), "H1", tmp_path, evidence, status="refuted")
-    nodes = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H1")
-    assert nodes[-1].parent == "H1"
-
-
-def test_a_child_of_a_missing_node_is_refused():
-    with pytest.raises(KeyError):
-        hyp.add(_tree(), claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H9")
-
-
-# --- conclude ---
-
-
-def test_a_concluded_node_keeps_the_prediction_it_was_added_with(tmp_path, evidence):
-    before = _tree()[0]
-    after = _done(_tree(), "H1", tmp_path, evidence)[0]
-    assert (after.claim, after.prediction, after.refutes_if) == (before.claim, before.prediction, before.refutes_if)
-    assert after.status == "confirmed"
-
-
-def test_a_concluded_node_cannot_be_concluded_again(tmp_path, evidence):
-    nodes = _done(_tree(), "H1", tmp_path, evidence)
-    with pytest.raises(ValueError, match="already"):
-        _done(nodes, "H1", tmp_path, evidence, status="refuted")
-
-
-def test_confidence_without_evidence_is_capped(tmp_path):
-    node = hyp.conclude(_tree(), "H1", status="confirmed", confidence=0.95, observed="o", root=tmp_path)[0]
-    assert node.confidence == hyp.UNEVIDENCED_CAP and node.capped
-
-
-def test_a_low_confidence_without_evidence_is_not_flagged_as_capped(tmp_path):
-    node = hyp.conclude(_tree(), "H1", status="inconclusive", confidence=0.3, observed="o", root=tmp_path)[0]
-    assert node.confidence == 0.3 and not node.capped
-
-
-def test_evidence_must_name_a_file_that_exists(tmp_path):
-    with pytest.raises(ValueError, match="do not exist"):
-        hyp.conclude(
-            _tree(),
-            "H1",
-            status="confirmed",
-            confidence=0.9,
-            observed="o",
-            evidence=[{"pointer": "nope.jsonl#1", "note": ""}],
-            root=tmp_path,
-        )
-
-
-def test_a_failed_fidelity_gate_makes_the_node_invalid_whatever_the_status(tmp_path, evidence):
-    node = _done(_tree(), "H1", tmp_path, evidence, fidelity_ok=False)[0]
-    assert node.status == "invalid"
-
-
-def test_status_and_confidence_and_tool_kind_are_validated(tmp_path, evidence):
-    with pytest.raises(ValueError, match="Status"):
-        _done(_tree(), "H1", tmp_path, evidence, status="proven")
-    with pytest.raises(ValueError, match="Confidence"):
-        _done(_tree(), "H1", tmp_path, evidence, confidence=1.2)
-    with pytest.raises(ValueError, match="tool kind"):
-        _done(_tree(), "H1", tmp_path, evidence, tools=[{"kind": "magic", "name": "x"}])
-
-
-# --- decide ---
-
-
-def test_an_empty_tree_continues():
-    assert hyp.decide([]).kind == "continue"
-
-
-def test_an_open_node_continues_and_is_listed():
-    decision = hyp.decide(_tree(2))
-    assert (decision.kind, decision.proceed, decision.open) == ("continue", True, ("H1", "H2"))
-
-
-def test_everything_concluded_at_the_threshold_converges(tmp_path, evidence):
-    nodes = _done(_tree(2), "H1", tmp_path, evidence, confidence=hyp.THRESHOLD)
-    nodes = _done(nodes, "H2", tmp_path, evidence, confidence=0.95)
-    decision = hyp.decide(nodes)
-    assert decision.kind == "converged" and not decision.proceed
-
-
-def test_one_node_below_the_threshold_keeps_the_tree_going(tmp_path, evidence):
-    nodes = _done(_tree(2), "H1", tmp_path, evidence, confidence=0.9)
-    nodes = _done(nodes, "H2", tmp_path, evidence, confidence=0.79)
-    decision = hyp.decide(nodes)
-    assert (decision.kind, decision.below_threshold) == ("continue", ("H2",))
-
-
-def test_a_refuted_hypothesis_held_firmly_counts_as_understood(tmp_path, evidence):
-    nodes = _done(_tree(), "H1", tmp_path, evidence, status="refuted", confidence=0.9)
-    assert hyp.decide(nodes).kind == "converged"
-
-
-def test_an_inconclusive_node_never_converges_however_confident(tmp_path, evidence):
-    nodes = _done(_tree(), "H1", tmp_path, evidence, status="inconclusive", confidence=0.95)
-    decision = hyp.decide(nodes)
-    assert (decision.kind, decision.below_threshold) == ("continue", ("H1",))
-
-
-def test_the_cli_keeps_the_note_on_an_evidence_pointer(tmp_path):
-    file = str(tmp_path / "h.json")
-    (tmp_path / "log.jsonl").write_text("{}\n")
-    hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
-              "--observation", "O1", "--observations-file", _obs_file(tmp_path)])
-    pointer = f"{tmp_path / 'log.jsonl'}#2::row two"
-    args = ["conclude", "--file", file, "--id", "H1", "--status", "confirmed", "--confidence", "0.9"]
-    assert hyp.main([*args, "--observed", "o", "--evidence", pointer]) == 0
-    assert hyp.load(Path(file))[0].evidence[0]["note"] == "row two"
-
-
-@pytest.fixture
-def small(monkeypatch):
-    """A tree that is full after two roots, with no room beneath them."""
+def test_root_questions_are_capped_at_max_roots(monkeypatch):
     monkeypatch.setattr(hyp, "MAX_ROOTS", 2)
-    monkeypatch.setattr(hyp, "MAX_DEPTH", 1)
+    nodes = _root(_root())
+    with pytest.raises(ValueError, match="roots"):
+        _root(nodes)
 
 
-def test_a_tree_that_cannot_grow_and_is_not_converged_is_a_cap(small, tmp_path, evidence):
-    nodes = _done(_done(_tree(2), "H1", tmp_path, evidence), "H2", tmp_path, evidence, confidence=0.4)
-    decision = hyp.decide(nodes)
-    assert (decision.kind, decision.proceed, decision.below_threshold) == ("cap", False, ("H2",))
+def test_a_hypothesis_must_answer_a_question(tree_dir):
+    nodes = _pair(tree_dir)
+    with pytest.raises(ValueError, match="answers a question"):
+        _hyp(nodes, tree_dir, parent="H1")
 
 
-def test_a_full_tree_with_an_open_node_can_still_conclude_it(small):
-    assert hyp.decide(_tree(2)).kind == "continue"
+def test_a_child_question_goes_only_under_a_confirmed_or_inconclusive_hypothesis(tree_dir):
+    nodes = _pair(tree_dir)
+    with pytest.raises(ValueError, match="open"):
+        hyp.add_question(nodes, text="t", motivation="m", parent="H1")
+    with pytest.raises(ValueError, match="concluded hypothesis"):
+        hyp.add_question(nodes, text="t", motivation="m", parent="Q1")
+    nodes = _done(nodes, tree_dir, "H2", status="refuted")
+    with pytest.raises(ValueError, match="refuted"):
+        hyp.add_question(nodes, text="t", motivation="m", parent="H2")
+    nodes = _done(nodes, tree_dir, "H1")
+    with pytest.raises(ValueError, match="Only a root"):
+        hyp.add_question(nodes, text="t", motivation="m", parent="H1", observation="O1", observations=OBS)
+    nodes = hyp.add_question(nodes, text="t", motivation="m", parent="H1")
+    assert nodes[-1].parent == "H1" and nodes[-1].observation is None
 
 
-def test_a_concluded_node_with_room_under_it_keeps_the_tree_growing(small, monkeypatch, tmp_path, evidence):
+def test_question_depth_is_capped(tree_dir, monkeypatch):
     monkeypatch.setattr(hyp, "MAX_DEPTH", 2)
-    nodes = _done(_done(_tree(2), "H1", tmp_path, evidence, confidence=0.4), "H2", tmp_path, evidence)
-    assert hyp.decide(nodes).kind == "continue"
+    nodes = _done(_pair(tree_dir), tree_dir, "H1")
+    nodes = hyp.add_question(nodes, text="t", motivation="m", parent="H1")
+    nodes = _hyp(_hyp(nodes, tree_dir, parent="Q2"), tree_dir, parent="Q2")
+    nodes = _done(nodes, tree_dir, "H3")
+    with pytest.raises(ValueError, match="depth"):
+        hyp.add_question(nodes, text="t", motivation="m", parent="H3")
 
 
-def test_a_full_tree_that_converged_is_converged_not_capped(small, tmp_path, evidence):
-    nodes = _done(_done(_tree(2), "H1", tmp_path, evidence), "H2", tmp_path, evidence)
-    assert hyp.decide(nodes).kind == "converged"
+def test_hypotheses_per_question_are_capped(tree_dir, monkeypatch):
+    monkeypatch.setattr(hyp, "MAX_HYPOTHESES", 2)
+    nodes = _pair(tree_dir)
+    with pytest.raises(ValueError, match="hypotheses"):
+        _hyp(nodes, tree_dir)
 
 
-def test_an_invalid_node_stops_everything_even_a_full_tree(tmp_path, evidence):
-    nodes = _done(_tree(hyp.MAX_ROOTS), "H1", tmp_path, evidence, fidelity_ok=False)
+def test_the_mechanism_pointer_must_name_an_existing_file_and_a_row(tree_dir):
+    nodes = _root()
+    with pytest.raises(ValueError, match="does not exist"):
+        hyp.add_hypothesis(nodes, parent="Q1", claim="c", prediction="p", refutes_if="r",
+                           mechanism=f"{tree_dir / 'missing.md'}#row", tests=["t"])
+    with pytest.raises(ValueError, match="#"):
+        hyp.add_hypothesis(nodes, parent="Q1", claim="c", prediction="p", refutes_if="r",
+                           mechanism=str(tree_dir / "mechanisms.md"), tests=["t"])
+
+
+def test_a_hypothesis_needs_a_test(tree_dir):
+    with pytest.raises(ValueError, match="test"):
+        _hyp(_root(), tree_dir, tests=())
+    with pytest.raises(ValueError, match="test"):
+        _hyp(_root(), tree_dir, tests=("  ",))
+
+
+def test_a_lone_hypothesis_cannot_be_concluded(tree_dir):
+    nodes = _hyp(_root(), tree_dir)
+    with pytest.raises(ValueError, match="competing"):
+        _done(nodes, tree_dir, "H1")
+    nodes = _hyp(nodes, tree_dir)
+    assert hyp._find(_done(nodes, tree_dir, "H1"), "H1").status == "confirmed"
+
+
+def test_conclude_needs_evidence_or_a_reason_for_every_test(tree_dir):
+    nodes = _pair(tree_dir)
+    nodes = hyp.add_test(nodes, "H1", "zoom the onset at t0 2300 t1 2500")
+    evidence = _write_evidence(tree_dir, "H1", ["T1"])
+    with pytest.raises(ValueError, match="T2"):
+        hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o",
+                     evidence=evidence, tree_dir=tree_dir)
+    with pytest.raises(ValueError, match="reason"):
+        hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o",
+                     evidence=evidence, tree_dir=tree_dir, dropped={"T2": " "})
+    with pytest.raises(ValueError, match="T7"):
+        hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o",
+                     evidence=evidence, tree_dir=tree_dir, dropped={"T7": "no such test"})
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o",
+                         evidence=evidence, tree_dir=tree_dir, dropped={"T2": "the window hit the cp=2 gap"})
+    assert hyp._find(nodes, "H1").dropped == ({"test": "T2", "reason": "the window hit the cp=2 gap"},)
+
+
+def test_add_test_appends_to_an_open_hypothesis_only(tree_dir):
+    nodes = _pair(tree_dir)
+    nodes = hyp.add_test(nodes, "H1", "second span")
+    assert [t["id"] for t in hyp._find(nodes, "H1").tests] == ["T1", "T2"]
+    assert hyp._find(nodes, "H1").prediction == "p"
+    with pytest.raises(ValueError, match="test"):
+        hyp.add_test(nodes, "H1", "  ")
+    with pytest.raises(ValueError, match="question"):
+        hyp.add_test(nodes, "Q1", "x")
+    nodes = _done(nodes, tree_dir, "H1")
+    with pytest.raises(ValueError, match="confirmed"):
+        hyp.add_test(nodes, "H1", "too late")
+
+
+def test_a_conclusion_is_never_rewritten(tree_dir):
+    nodes = _done(_pair(tree_dir), tree_dir, "H1")
+    with pytest.raises(ValueError, match="already"):
+        _done(nodes, tree_dir, "H1")
+
+
+def test_a_question_is_never_concluded_or_corrected(tree_dir):
+    nodes = _pair(tree_dir)
+    with pytest.raises(ValueError, match="question"):
+        hyp.conclude(nodes, "Q1", status="confirmed", confidence=0.9, observed="o", tree_dir=tree_dir)
+    with pytest.raises(ValueError, match="question"):
+        hyp.erratum(nodes, "Q1", "x")
+
+
+def test_pointers_must_exist_and_no_pointer_caps_confidence(tree_dir):
+    nodes = _pair(tree_dir)
+    _write_evidence(tree_dir, "H1", ["T1"])
+    with pytest.raises(ValueError, match="do not exist"):
+        hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o", tree_dir=tree_dir,
+                     evidence=[{"pointer": f"{tree_dir / 'nope.md'}#x", "note": "n"}])
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o", tree_dir=tree_dir)
+    assert hyp._find(nodes, "H1").confidence == hyp.UNEVIDENCED_CAP
+    assert hyp._find(nodes, "H1").capped
+
+
+def test_a_failed_fidelity_gate_makes_the_node_invalid_and_stops_the_tree(tree_dir):
+    nodes = _pair(tree_dir)
+    evidence = _write_evidence(tree_dir, "H1", ["T1"])
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o",
+                         evidence=evidence, tree_dir=tree_dir, fidelity_ok=False)
+    assert hyp._find(nodes, "H1").status == "invalid"
     assert hyp.decide(nodes).kind == "invalid"
 
 
-def test_a_tree_with_no_evidence_cannot_converge(tmp_path):
-    nodes = hyp.conclude(_tree(), "H1", status="confirmed", confidence=0.99, observed="o", root=tmp_path)
-    assert hyp.decide(nodes).kind == "continue"
+def test_question_status_is_derived_from_its_hypotheses(tree_dir):
+    nodes = _pair(tree_dir)
+    assert hyp.question_status(nodes, "Q1") == "open"
+    refuted = _done(_done(nodes, tree_dir, "H1", status="refuted"), tree_dir, "H2", status="refuted")
+    assert hyp.question_status(refuted, "Q1") == "unanswered"
+    weak = _done(_done(nodes, tree_dir, "H1", confidence=0.79), tree_dir, "H2", status="refuted")
+    assert hyp.question_status(weak, "Q1") == "unanswered"
+    answered = _done(_done(nodes, tree_dir, "H1"), tree_dir, "H2", status="refuted")
+    assert hyp.question_status(answered, "Q1") == "answered"
 
 
-# --- files, CLI, render ---
+def test_converged_needs_every_question_answered(tree_dir):
+    nodes = _done(_done(_pair(tree_dir), tree_dir, "H1", status="refuted"), tree_dir, "H2", status="refuted")
+    decision = hyp.decide(nodes)
+    assert decision.kind == "continue" and decision.unanswered == ("Q1",)
+    nodes = _done(_hyp(nodes, tree_dir, claim="third"), tree_dir, "H3")
+    assert hyp.decide(nodes).kind == "converged"
 
 
-def test_a_missing_file_is_an_empty_tree(tmp_path):
-    assert hyp.load(tmp_path / "none.json") == []
+def test_a_refuted_hypothesis_held_firmly_counts_as_understood(tree_dir):
+    nodes = _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted", confidence=0.9)
+    assert hyp.decide(nodes).kind == "converged"
 
 
-def test_a_tree_survives_a_round_trip(tmp_path, evidence):
-    nodes = _done(_tree(2), "H1", tmp_path, evidence, tools=[{"kind": "probe", "name": "p"}])
-    hyp.save(tmp_path / "t" / "h.json", nodes)
-    assert hyp.load(tmp_path / "t" / "h.json") == nodes
+def test_a_weak_hypothesis_keeps_the_tree_going(tree_dir):
+    nodes = _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted", confidence=0.79)
+    decision = hyp.decide(nodes)
+    assert decision.kind == "continue" and decision.below_threshold == ("H2",)
 
 
-def test_the_cli_walks_a_tree_and_exits_nonzero_exactly_when_it_stops(tmp_path, capsys):
-    file = str(tmp_path / "h.json")
-    (tmp_path / "log.jsonl").write_text("{}\n")
-    assert (
-        hyp.main(
-            ["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
-             "--observation", "O1", "--observations-file", _obs_file(tmp_path)]
-        )
-        == 0
+def test_an_empty_tree_continues_and_a_lone_question_is_open():
+    assert hyp.decide([]).kind == "continue"
+    decision = hyp.decide(_root())
+    assert decision.kind == "continue" and decision.open == ("Q1",)
+
+
+def test_cap_when_nothing_can_grow(tree_dir, monkeypatch):
+    monkeypatch.setattr(hyp, "MAX_ROOTS", 1)
+    monkeypatch.setattr(hyp, "MAX_HYPOTHESES", 2)
+    nodes = _done(_done(_pair(tree_dir), tree_dir, "H1", status="refuted"), tree_dir, "H2", status="refuted")
+    assert hyp.decide(nodes).kind == "cap"
+
+
+def _converged(tree_dir):
+    return _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted")
+
+
+def _synth(nodes, **overrides):
+    args = dict(
+        summary="s", answers=[{"question": "Q1", "answer": "a"}], rests_on=["H1", "H2"], unresolved=[],
+        confidence=0.9, verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"],
     )
-    assert hyp.main(["decide", "--file", file]) == 0
-    capsys.readouterr()
-    evidence = str(tmp_path / "log.jsonl") + "#1"
-    assert (
-        hyp.main(
-            [
-                "conclude",
-                "--file",
-                file,
-                "--id",
-                "H1",
-                "--status",
-                "refuted",
-                "--confidence",
-                "0.9",
-                "--observed",
-                "o",
-                "--evidence",
-                evidence,
-                "--tool",
-                "probe:p",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-    assert hyp.main(["decide", "--file", file]) == 1
-    assert json.loads(capsys.readouterr().out)["kind"] == "converged"
+    args.update(overrides)
+    return hyp.synthesize(nodes, **args)
 
 
-def test_render_indents_children_under_their_parent(tmp_path, evidence):
-    nodes = _done(_tree(2), "H1", tmp_path, evidence)
-    nodes = hyp.add(nodes, claim="deeper", prediction="p", refutes_if="r", phenomenon="x", parent="H1")
-    lines = hyp.render(nodes).splitlines()
-    assert [line.startswith(" ") for line in lines] == [False, True, False]
-    assert "deeper" in lines[1] and lines[2].startswith("H2")
+def test_synthesize_answers_every_root_question_exactly_once_by_id(tree_dir):
+    nodes = _converged(tree_dir)
+    with pytest.raises(ValueError, match="root question"):
+        _synth(nodes, answers=[{"question": "why is the span shorter", "answer": "a"}])
+    with pytest.raises(ValueError, match="root question"):
+        _synth(nodes, answers=[{"question": "Q1", "answer": "a"}, {"question": "Q1", "answer": "b"}])
+    child = hyp.add_question(nodes, text="t", motivation="m", parent="H1")
+    child = _done(_done(_hyp(_hyp(child, tree_dir, parent="Q2"), tree_dir, parent="Q2"), tree_dir, "H3"),
+                  tree_dir, "H4", status="refuted")
+    with pytest.raises(ValueError, match="root question"):
+        _synth(child, answers=[{"question": "Q1", "answer": "a"}, {"question": "Q2", "answer": "b"}],
+               rests_on=["H1", "H2", "H3", "H4"])
+    assert _synth(nodes).answers == ({"question": "Q1", "answer": "a"},)
+    second = _root(nodes, observation="O3")
+    second = _done(_done(_hyp(_hyp(second, tree_dir, parent="Q2"), tree_dir, parent="Q2"), tree_dir, "H3"),
+                   tree_dir, "H4", status="refuted")
+    with pytest.raises(ValueError, match="root question"):
+        _synth(second, rests_on=["H1", "H2", "H3", "H4"])
 
 
-# --- erratum ---
-
-
-def test_an_erratum_is_appended_and_the_conclusion_is_untouched(tmp_path, evidence):
-    nodes = _done(_tree(), "H1", tmp_path, evidence)
-    nodes = hyp.erratum(hyp.erratum(nodes, "H1", "first"), "H1", "second")
-    assert nodes[0].errata == ("first", "second")
-    assert (nodes[0].status, nodes[0].confidence, nodes[0].observed) == ("confirmed", 0.9, "o")
-
-
-def test_an_open_node_has_nothing_to_correct():
-    with pytest.raises(ValueError, match="open"):
-        hyp.erratum(_tree(), "H1", "text")
-
-
-def test_an_erratum_survives_a_round_trip(tmp_path, evidence):
-    nodes = hyp.erratum(_done(_tree(), "H1", tmp_path, evidence), "H1", "fixed")
-    hyp.save(tmp_path / "h.json", nodes)
-    assert hyp.load(tmp_path / "h.json")[0].errata == ("fixed",)
-
-
-# --- synthesize ---
-
-ANSWER = [{"question": "why slow", "answer": "because"}]
-
-
-def _finished(tmp_path, evidence):
-    nodes = _done(_tree(3), "H1", tmp_path, evidence, confidence=0.9)
-    nodes = _done(nodes, "H2", tmp_path, evidence, status="refuted", confidence=0.85)
-    return _done(nodes, "H3", tmp_path, evidence, status="inconclusive", confidence=0.6)
-
-
-def test_a_conclusion_accounts_for_every_node_once(tmp_path, evidence):
-    nodes = _finished(tmp_path, evidence)
-    done = hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8,
-                            verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
-    assert (done.confidence, done.capped) == (0.8, False)
-    for rests, unresolved in (
-        (["H1"], ["H3"]),
-        (["H1", "H2", "H3"], []),
-        (["H1", "H2"], ["H3", "H3"]),
-        (["H1", "H2"], ["H9"]),
-    ):
-        with pytest.raises(ValueError):
-            hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=rests, unresolved=unresolved, confidence=0.8,
-                           verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
-
-
-def test_a_weak_node_cannot_be_something_the_answer_rests_on(tmp_path, evidence):
-    nodes = _finished(tmp_path, evidence)
+def test_synthesize_names_hypotheses_only_and_rejects_weak_ones_in_rests_on(tree_dir):
+    nodes = _converged(tree_dir)
+    with pytest.raises(ValueError, match="Unknown"):
+        _synth(nodes, rests_on=["H1", "H2", "Q1"])
+    with pytest.raises(ValueError, match="exactly once"):
+        _synth(nodes, rests_on=["H1"])
+    weak = _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted", confidence=0.6)
     with pytest.raises(ValueError, match="unresolved"):
-        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2", "H3"], unresolved=[], confidence=0.5,
-                       verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
+        _synth(weak)
+    conclusion = _synth(weak, rests_on=["H1"], unresolved=["H2"], confidence=0.95)
+    assert conclusion.confidence == 0.9 and conclusion.capped
 
 
-def test_a_conclusion_is_never_more_confident_than_its_weakest_premise(tmp_path, evidence):
-    nodes = _finished(tmp_path, evidence)
-    done = hyp.synthesize(
-        nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.99,
-        verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"]
-    )
-    assert (done.confidence, done.capped) == (0.85, True)
+def test_synthesize_needs_one_verdict_per_observation(tree_dir):
+    nodes = _converged(tree_dir)
+    with pytest.raises(ValueError, match="observation"):
+        _synth(nodes, observation_ids=["O1", "O3"])
+    with pytest.raises(ValueError, match="verdict"):
+        _synth(nodes, verdicts=[{"observation": "O1", "verdict": "supports"}])
 
 
-def test_a_conclusion_waits_for_every_node_to_be_concluded(tmp_path, evidence):
-    nodes = _done(_tree(2), "H1", tmp_path, evidence)
-    with pytest.raises(ValueError, match="not ready"):
-        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1"], unresolved=["H2"], confidence=0.8,
-                       verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
-    nodes = _done(_tree(2), "H1", tmp_path, evidence, fidelity_ok=False)
-    with pytest.raises(ValueError, match="not ready"):
-        hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=[], unresolved=["H1", "H2"], confidence=0.8,
-                       verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
+def test_a_conclusion_goes_stale_when_the_tree_grows(tree_dir):
+    nodes = _converged(tree_dir)
+    conclusion = _synth(nodes)
+    assert hyp.decide(nodes, conclusion).conclusion == "current"
+    grown = _root(nodes, observation="O3")
+    assert hyp.decide(grown, conclusion).conclusion == "stale"
+    assert hyp.decide(nodes, None).conclusion == "missing"
 
 
-def test_a_conclusion_needs_an_answer_to_each_question(tmp_path, evidence):
-    nodes = _finished(tmp_path, evidence)
-    for answers in ([], [{"question": "q", "answer": " "}]):
-        with pytest.raises(ValueError, match="answer"):
-            hyp.synthesize(
-                nodes, summary="s", answers=answers, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8,
-                verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"]
-            )
+def test_root_observation_follows_a_hypothesis_up_to_its_root_question(tree_dir):
+    nodes = hyp.add_question(_converged(tree_dir), text="t", motivation="m", parent="H1")
+    nodes = _hyp(_hyp(nodes, tree_dir, parent="Q2"), tree_dir, parent="Q2")
+    assert hyp.root_observation(nodes, "H4") == "O1"
+    assert hyp.root_observation(nodes, "Q2") == "O1"
 
 
-def test_decide_reports_whether_the_conclusion_covers_the_tree(tmp_path, evidence):
-    nodes = _finished(tmp_path, evidence)
-    done = hyp.synthesize(nodes, summary="s", answers=ANSWER, rests_on=["H1", "H2"], unresolved=["H3"], confidence=0.8,
-                            verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"])
-    assert hyp.decide(nodes).conclusion == "missing"
-    assert hyp.decide(nodes, done).conclusion == "current"
-    grown = hyp.add(nodes, claim="c", prediction="p", refutes_if="r", phenomenon="x", parent="H3")
-    assert hyp.decide(grown, done).conclusion == "stale"
-
-
-def test_the_cli_writes_and_renders_a_conclusion_and_keeps_it_when_nodes_change(tmp_path, capsys):
-    file = str(tmp_path / "h.json")
-    (tmp_path / "log.jsonl").write_text("{}\n")
-    (tmp_path / "observations_o1_only.json").write_text(json.dumps({"observations": [{"id": "O1", "source": "brief"}]}))
-    hyp.main(["add", "--file", file, "--claim", "c", "--prediction", "p", "--refutes-if", "r", "--phenomenon", "x",
-              "--observation", "O1", "--observations-file", _obs_file(tmp_path)])
-    pointer = f"{tmp_path / 'log.jsonl'}#1"
-    hyp.main(
-        [
-            "conclude",
-            "--file",
-            file,
-            "--id",
-            "H1",
-            "--status",
-            "confirmed",
-            "--confidence",
-            "0.9",
-            "--observed",
-            "o",
-            "--evidence",
-            pointer,
-        ]
-    )
-    assert (
-        hyp.main(
-            [
-                "synthesize",
-                "--file",
-                file,
-                "--summary",
-                "all of it",
-                "--answer",
-                "why::because",
-                "--rests-on",
-                "H1",
-                "--confidence",
-                "0.7",
-                "--verdict",
-                "O1::explained",
-                "--observations-file",
-                str(tmp_path / "observations_o1_only.json"),
-            ]
-        )
-        == 0
-    )
-    hyp.main(["erratum", "--file", file, "--id", "H1", "--text", "typo"])
-    capsys.readouterr()
-    hyp.main(["render", "--file", file])
-    out = capsys.readouterr().out
-    assert "CONCLUSION 0.70: all of it" in out and "A: because" in out and "1 erratum" in out
-
-
-# --- observation link and verdicts ---
-
-
-def test_a_root_without_an_observation_is_refused():
-    with pytest.raises(ValueError, match="must cite the observation"):
-        hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph")
-
-
-def test_a_root_citing_an_unknown_observation_is_refused():
-    with pytest.raises(ValueError, match="No observation"):
-        hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                observation="O9", observations=OBSERVATIONS)
-
-
-def test_a_root_citing_a_figure_only_observation_is_refused():
-    figure_only = [{"id": "O3", "source": "figure"}]
-    with pytest.raises(ValueError, match="cannot be a hypothesis root"):
-        hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                observation="O3", observations=figure_only)
-
-
-def test_a_child_may_not_cite_an_observation(tmp_path, evidence):
-    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                     observation="O1", observations=OBSERVATIONS)
-    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
-                          evidence=evidence, root=tmp_path)
-    with pytest.raises(ValueError, match="Only a root cites an observation"):
-        hyp.add(nodes, claim="c2", prediction="p2", refutes_if="r2", phenomenon="ph",
-                parent="H1", observation="O1")
-
-
-def test_a_node_with_a_non_reader_tool_cannot_conclude_against_an_unreplayable_bundle():
-    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                     observation="O1", observations=OBSERVATIONS)
-    with pytest.raises(ValueError, match="only reader tools are allowed"):
-        hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
-                      tools=[{"kind": "probe", "name": "p"}], replayable=False)
-
-
-def test_reader_tools_are_fine_against_an_unreplayable_bundle():
-    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                     observation="O1", observations=OBSERVATIONS)
-    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
-                          tools=[{"kind": "reader", "name": "r"}], replayable=False)
-    assert nodes[0].status == "confirmed"
-
-
-def test_synthesize_requires_a_verdict_for_every_observation(tmp_path, evidence):
-    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                     observation="O1", observations=OBSERVATIONS)
-    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
-                          evidence=evidence, root=tmp_path)
-    with pytest.raises(ValueError, match="verdicts must name every observation exactly once"):
-        hyp.synthesize(nodes, summary="s", answers=[{"question": "q", "answer": "a"}],
-                        rests_on=["H1"], unresolved=[], confidence=0.9,
-                        verdicts=[{"observation": "O1", "verdict": "explained"}],
-                        observation_ids=["O1", "O2"])
-
-
-def test_synthesize_rejects_an_unknown_verdict_word(tmp_path, evidence):
-    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                     observation="O1", observations=OBSERVATIONS)
-    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
-                          evidence=evidence, root=tmp_path)
-    with pytest.raises(ValueError, match="Each verdict must be one of"):
-        hyp.synthesize(nodes, summary="s", answers=[{"question": "q", "answer": "a"}],
-                        rests_on=["H1"], unresolved=[], confidence=0.9,
-                        verdicts=[{"observation": "O1", "verdict": "maybe"}], observation_ids=["O1"])
-
-
-def test_a_conclusion_with_a_complete_verdict_set_round_trips(tmp_path, evidence):
-    nodes = hyp.add([], claim="c", prediction="p", refutes_if="r", phenomenon="ph",
-                     observation="O1", observations=OBSERVATIONS)
-    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="x",
-                          evidence=evidence, root=tmp_path)
-    conclusion = hyp.synthesize(nodes, summary="s", answers=[{"question": "q", "answer": "a"}],
-                                 rests_on=["H1"], unresolved=[], confidence=0.9,
-                                 verdicts=[{"observation": "O1", "verdict": "explained"}],
-                                 observation_ids=["O1"])
-    path = tmp_path / "h.json"
+def test_save_and_load_round_trip(tree_dir):
+    nodes = _converged(tree_dir)
+    conclusion = _synth(nodes)
+    path = tree_dir / "hypotheses.json"
     hyp.save(path, nodes, conclusion)
-    assert hyp.load_conclusion(path).verdicts == ({"observation": "O1", "verdict": "explained"},)
+    assert hyp.load(path) == nodes
+    assert hyp.load_conclusion(path) == conclusion
+    kinds = [raw["kind"] for raw in json.loads(path.read_text())["nodes"]]
+    assert kinds == ["question", "hypothesis", "hypothesis"]
 
 
-def test_an_old_file_with_no_observation_field_still_loads(tmp_path):
-    path = tmp_path / "h.json"
-    path.write_text(json.dumps({
-        "nodes": [{"id": "H1", "claim": "c", "prediction": "p", "refutes_if": "r", "phenomenon": "ph",
-                   "parent": None, "status": "open", "confidence": None, "observed": "",
-                   "evidence": [], "tools": [], "capped": False}],
-        "conclusion": None,
-    }))
-    nodes = hyp.load(path)
-    assert nodes[0].observation is None
+def test_render_alternates_questions_and_hypotheses(tree_dir):
+    nodes = hyp.add_question(_converged(tree_dir), text="why does it hold", motivation="m", parent="H1")
+    lines = hyp.render(nodes).splitlines()
+    assert lines[0].startswith("Q1 <- O1 answered")
+    assert lines[1].startswith("  H1 confirmed 0.90")
+    assert lines[2].startswith("    Q2 open")
+    assert lines[3].startswith("  H2 refuted 0.90")
+
+
+def test_the_cli_builds_a_tree_and_decide_exits_by_kind(tree_dir, capsys):
+    obs = tree_dir / "observations.json"
+    obs.write_text(json.dumps({"observations": OBS}))
+    file = tree_dir / "hypotheses.json"
+    mech = _mech(tree_dir)
+    run = hyp.main
+    assert run(["add-question", "--file", str(file), "--text", "t", "--motivation", "m",
+                "--observation", "O1", "--observations-file", str(obs)]) == 0
+    for claim in ("a", "b"):
+        assert run(["add-hypothesis", "--file", str(file), "--parent", "Q1", "--claim", claim,
+                    "--prediction", "p", "--refutes-if", "r", "--mechanism", mech, "--test", "t1"]) == 0
+    assert run(["add-test", "--file", str(file), "--id", "H1", "--test", "t2"]) == 0
+    assert run(["decide", "--file", str(file)]) == 0
+    _write_evidence(tree_dir, "H1", ["T1"])
+    _write_evidence(tree_dir, "H2", ["T1"])
+    assert run(["conclude", "--file", str(file), "--id", "H1", "--status", "confirmed", "--confidence", "0.9",
+                "--observed", "o", "--evidence", f"{tree_dir / 'evidence' / 'H1' / 'T1.md'}#all::n",
+                "--drop-test", "T2::span hit a known gap"]) == 0
+    assert run(["conclude", "--file", str(file), "--id", "H2", "--status", "refuted", "--confidence", "0.9",
+                "--observed", "o", "--evidence", f"{tree_dir / 'evidence' / 'H2' / 'T1.md'}#all::n"]) == 0
+    capsys.readouterr()
+    assert run(["decide", "--file", str(file)]) == 1
+    assert json.loads(capsys.readouterr().out)["kind"] == "converged"
