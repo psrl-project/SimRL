@@ -10,8 +10,11 @@ export SIMRL_WORKSPACE=<workspace dir holding env/ and SimRL/>   # required, no 
 export SIMRL_KV_CACHE=$HOME/.cache/srl/kv_capacity.json           # measured cache, avoids re-probing
 source "$SIMRL_WORKSPACE/env/simrl.sh"
 cd "$SIMRL_WORKSPACE/SimRL"
-OUTPUT_DIR=outputs/simulate/<experiment>/<arm> bash examples/simulate/simulate.sh
+OUTPUT_DIR=outputs/simulate/<experiment>/<arm> \
+  python workflow/_shared/scripts/codepin.py run --snap -- bash examples/simulate/simulate.sh
 ```
+
+A run started without `codepin` records `commit: null` under `code` in its manifest, so it can never be replayed or zoomed.
 
 `simulate.sh` sources five files under `examples/simulate/conf/` and builds one Hydra override list.
 Every concern is an env var.

@@ -69,12 +69,13 @@ through uncaught.
 
 ## Workflow
 
-0. **Pin the code, then preflight.** Run every command of this workflow as
+0. **Pin the code, then preflight.** Run every command of this workflow that imports `srl` as
    `python workflow/_shared/scripts/codepin.py run --snap -- <command>`, so it executes on a clean tree of
-   the working tree's commit. Start with `... -- python workflow/validate/scripts/preflight.py`. It needs
+   the working tree's commit. `tier_check.py snapshot` and `check` stay bare, because they must see the real
+   working tree. Start with `... -- python workflow/validate/scripts/preflight.py`. It needs
    `SIMRL_WORKSPACE` and prints where `srl` was imported from, the binary hashes, the git head, and
-   uncommitted `srl/` files, and it blocks when `srl` came from outside the pinned tree. A non-zero exit
-   means stop. Quote its warnings in the report.
+   uncommitted `srl/` files. It blocks when `srl` was imported from outside the tree the script belongs to,
+   and it does not check that a pin exists. A non-zero exit means stop. Quote its warnings in the report.
 1. **Stack the change.** Put the mechanism behind a flag with a default that reproduces the
    baseline exactly.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare

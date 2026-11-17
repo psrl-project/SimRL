@@ -25,16 +25,21 @@ Every command that imports `srl` runs through `workflow/_shared/scripts/codepin.
     python workflow/_shared/scripts/codepin.py run --snap -- <command>
 
 `--snap` commits the working tree (tracked files, untracked files that are not ignored, and the
-gitignored experiment drivers and scratch plugins) under `refs/simrl/code/<sha>`, builds a clean
+gitignored experiment drivers) under `refs/simrl/code/<sha>`, builds a clean
 worktree for it under `workflow/_shared/trees/<sha12>` (gitignored) and starts the command there with that tree first
 on `PYTHONPATH`. `--commit <sha>` reuses an existing commit. The conda environment's editable install
-maps `srl` to one fixed directory, which wins whenever a command is started any other way.
+maps `srl` to one fixed directory, which wins unless `PYTHONPATH`, or `python -m` or `python -c` from the
+repository root, overrides it.
 
 A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
 zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
-commits and the trees both live in the shared repository, so a row can be replayed from any machine.
-The `code` of a converted real run (`verl` or `psrl`) names the commit of the process that converted it, not of
-the run, and nothing checks it.
+commits and the trees both live in the shared repository, so a row can be replayed from any machine that
+mounts this checkout. Scratch plugins of the analysis unit are read from the checkout `codepin` was started
+in, not from the pinned tree, and are not part of the snapshot. The `code` of a converted real run (`verl` or
+`psrl`) names the commit of the process that converted it, not of the run, and nothing checks it.
+
+`python workflow/_shared/scripts/codepin.py gc --older-than-days N` removes trees not launched recently and
+never removes a commit's ref.
 
 ## Handoffs
 

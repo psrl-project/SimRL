@@ -6,7 +6,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 - [ ] `SIMRL_WORKSPACE` exported and `scripts/preflight.py`, run under `codepin.py run`, exits 0
 - [ ] `env/simrl.sh` sourced
-- [ ] The input `summary.json` exists and every row carries `row_id` and `replay`
+- [ ] The input `summary.json` exists and every row carries `row_id`, `replay` and `code`
 - [ ] Row selection recorded, with one reason per row, at most 6 rows
 - [ ] Traces go to a local disk, not the shared filesystem
 

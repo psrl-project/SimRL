@@ -38,11 +38,13 @@ If you were given none of these, return the question instead of guessing.
 ## Before anything else
 
 Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/preflight.py`
-with `SIMRL_WORKSPACE` exported. Run every later script the same way. If it exits non-zero, stop and report
-the blocking message.
+with `SIMRL_WORKSPACE` exported. Run every later script that imports `srl` the same way, except that a replay
+or zoom of something already recorded uses `--commit <the commit it recorded>` instead of `--snap`. If it exits
+non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.
+`tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 
 ## Output
 

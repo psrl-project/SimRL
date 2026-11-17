@@ -36,16 +36,21 @@ declare `converged`, or append to any `lessons.md`.
 
 ## Steps
 
-1. Export `SIMRL_WORKSPACE`. Run every script of this unit as
+1. Export `SIMRL_WORKSPACE`. Run every script of this unit that imports `srl` as
    `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/<script>.py ...`,
-   which also puts a scratch plugin written a minute ago into the pinned tree. Start with `preflight.py`.
-   Stop on a non-zero exit.
+   which pins the drivers under `experiments/`, not the scratch plugins. A replay or a zoom uses `--commit`
+   instead, see step 3. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
    `fidelity` against the row. Any False means stop. A replay also refuses a row whose `code.commit`
    differs from the commit it is pinned to, and the error names the `codepin.py run --commit <sha>` that pins the
    right one.
+
+   Replaying or zooming something that was already recorded always uses `--commit` with the commit it
+   recorded. `--snap` is for a new run: a new snapshot is a different commit and a replay on it is refused.
+   Scratch probes, readers and figures are read from the checkout `codepin` was started in (the tool root,
+   `SIMRL_TOOL_ROOT`), not from the pinned tree, so one written after the row was recorded still attaches.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.
@@ -89,9 +94,10 @@ different probe set, a cache gone stale). `zoom.py` caches a breakpoint of the p
 up to each window's start in `breakpoints/` inside the PARENT bundle's own directory, not under
 `outputs/analysis/`, so nothing that cleans up analysis outputs removes it.
 
-1. `python workflow/analysis/scripts/zoom.py --bundle <session bundle> --window <index> --probe
-   <name> --out <dir>`, naming the window index the observation gave in its `windows` field and
-   the probe (repeatable, omit it for readers only) the hypothesis needs. Pass `--t0 <seconds>
+1. `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
+   --bundle <session bundle> --window <index> --probe <name> --out <dir>`, where `<commit>` is the commit in
+   the bundle's `manifest.json` under `code`, naming the window index the observation gave in its `windows`
+   field and the probe (repeatable, omit it for readers only) the hypothesis needs. Pass `--t0 <seconds>
    --t1 <seconds>` instead of `--window` to name an explicit span, when the window of interest is
    not one of the brief's own windows.
 2. Read the zoom bundle's `brief.json` and, when a probe was attached, its `probe/<name>` records

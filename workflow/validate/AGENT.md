@@ -20,11 +20,12 @@ points. If any is missing, return the question instead of guessing.
 ## Before anything else
 
 Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/validate/scripts/preflight.py`
-with `SIMRL_WORKSPACE` exported. Run every later command the same way, so the rows name the code they ran on.
+with `SIMRL_WORKSPACE` exported. Run every later command that imports `srl` the same way, so the rows name the code they ran on.
 If it exits non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.
+`tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 
 ## Output
 
