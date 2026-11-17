@@ -33,18 +33,20 @@ The treatment arm's result is not byte-identical to the control's.
 Why: an identical result almost always means the flag never reached the code path. Both arms ran
 the baseline. Report the wiring bug and fix it before reading anything into the comparison.
 
-### G5. Same simulation binary
+### G5. Same code
 
-Record the md5 of the simulator extension (`srl/**/*.so` when present) before and after the sweep.
-All arms in one comparison must share it.
+`gate_same_code` over every row of the comparison: each row's `code.commit` is present, and all are equal.
 
-Why: another session rebuilding the extension in place changes the model under a running sweep.
+Why: another session editing `srl/` or rebuilding the extension changes the model under a running sweep. A
+commit is a snapshot of every source and of the tracked compiled engine, so rows on one commit ran on one
+code. Rows from two snapshots fail even when `srl` is identical, which is why a control is rerun in the same
+session.
 
 ## Baseline discipline
 
 Not gates on a single result, but on the set of results.
 
-- **Controls run in the same session.** Same workload, same model, same TP, same binary.
+- **Controls run in the same session.** Same workload, same model, same TP, same code.
 - **Static caps are swept fresh at every point.** A cap that was best elsewhere is a starting point,
   not a baseline. Use the same grid at every point.
 - **Report the deployable baseline and the oracle separately.** The deployable one is a single fixed

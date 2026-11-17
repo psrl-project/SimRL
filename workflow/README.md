@@ -18,6 +18,24 @@ Each subfolder is one validation unit that can be handed to a subagent and run e
   the directory that holds `env/` next to the checkout. Never write an absolute path. A missing
   variable is an error, not a fallback.
 
+## Code identity
+
+Every command that imports `srl` runs through `workflow/_shared/scripts/codepin.py`:
+
+    python workflow/_shared/scripts/codepin.py run --snap -- <command>
+
+`--snap` commits the working tree (tracked files, untracked files that are not ignored, and the
+gitignored experiment drivers and scratch plugins) under `refs/simrl/code/<sha>`, builds a clean
+worktree for it under `workflow/_shared/trees/<sha12>` (gitignored) and starts the command there with that tree first
+on `PYTHONPATH`. `--commit <sha>` reuses an existing commit. The conda environment's editable install
+maps `srl` to one fixed directory, which wins whenever a command is started any other way.
+
+A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
+zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
+commits and the trees both live in the shared repository, so a row can be replayed from any machine.
+The `code` of a converted real run (`verl` or `psrl`) names the commit of the process that converted it, not of
+the run, and nothing checks it.
+
 ## Handoffs
 
 ```

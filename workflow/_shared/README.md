@@ -10,6 +10,7 @@ and no pointer is needed under `.claude/`.
 | `PERMISSIONS.md` | Which paths each unit may create, append to, insert into, or must never touch. |
 | `permissions.json` | The same rules in a form `scripts/tier_check.py` reads. It is the source of truth and `PERMISSIONS.md` cites it. |
 | `scripts/tier_check.py` | Classifies what a unit changed since a snapshot of the working tree. |
+| `scripts/codepin.py` | Pins a run to a commit of the working tree, builds a clean tree for it, and reports which `srl` a process imported. |
 
 Every unit's `AGENT.md` tells its agent to read `lessons.md` here as well as its own
 `memory/lessons.md`.

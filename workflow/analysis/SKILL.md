@@ -36,12 +36,16 @@ declare `converged`, or append to any `lessons.md`.
 
 ## Steps
 
-1. Export `SIMRL_WORKSPACE` and run `python workflow/analysis/scripts/preflight.py`. Stop on a
-   non-zero exit.
+1. Export `SIMRL_WORKSPACE`. Run every script of this unit as
+   `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/<script>.py ...`,
+   which also puts a scratch plugin written a minute ago into the pinned tree. Start with `preflight.py`.
+   Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
-   `fidelity` against the row. Any False means stop.
+   `fidelity` against the row. Any False means stop. A replay also refuses a row whose `code.commit`
+   differs from the commit it is pinned to, and the error names the `codepin.py run --commit <sha>` that pins the
+   right one.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.

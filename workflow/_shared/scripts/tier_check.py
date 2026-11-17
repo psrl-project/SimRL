@@ -86,7 +86,7 @@ def _git(args: list[str], env: dict[str, str], root: Path) -> str:
 
 
 def write_tree(state_dir: Path, root: Path) -> str:
-    """Return the tree hash of the current working tree, honoring `.gitignore`."""
+    """Return the tree hash of the current working tree, keeping tracked files and skipping untracked ignored ones."""
     return codepin.working_tree(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 

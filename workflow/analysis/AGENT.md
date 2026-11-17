@@ -37,8 +37,9 @@ If you were given none of these, return the question instead of guessing.
 
 ## Before anything else
 
-Run `python workflow/analysis/scripts/preflight.py` with `SIMRL_WORKSPACE` exported. If it exits
-non-zero, stop and report the blocking message.
+Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/preflight.py`
+with `SIMRL_WORKSPACE` exported. Run every later script the same way. If it exits non-zero, stop and report
+the blocking message.
 
 Then record the starting state of the working tree:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.

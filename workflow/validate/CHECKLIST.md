@@ -14,11 +14,11 @@ Tick each item in order. An unticked item means the result is not reportable yet
       load) or scaled proportionally (tests the hypothesis at constant per-resource pressure, e.g.
       `batch ∝ n_instances`). Holding the workload fixed while sweeping resources answers a
       different question than the one usually being asked, and the two are easy to conflate.
-- [ ] `SIMRL_WORKSPACE` is exported and `scripts/preflight.py` exits 0. Its warnings are carried
-      into the report.
+- [ ] `SIMRL_WORKSPACE` is exported and `scripts/preflight.py`, run under `codepin.py run`, exits 0.
+      Its warnings are carried into the report.
 - [ ] `source "$SIMRL_WORKSPACE/env/simrl.sh"` ran.
 - [ ] `SIMRL_KV_CACHE=$HOME/.cache/srl/kv_capacity.json` is set when any run re-sizes KV.
-- [ ] The md5 of the simulator binary used is recorded, before and after the sweep.
+- [ ] The sweep ran under `codepin.py run`, and `gate_same_code` passes over all of its rows.
 
 ## After each run
 
@@ -27,7 +27,7 @@ Tick each item in order. An unticked item means the result is not reportable yet
 - [ ] `tokens_per_group` is within 1% of the control arm at the same point.
 - [ ] The treatment is not byte-identical to the control. If it is, the flag is not wired.
 - [ ] The experiment script exposes `build(spec, output_dir=None) -> (Simulator, n_instances)`, and
-      every summary row carries `row_id` and `replay` via `scripts/replayspec.attach`. A row that
+      every summary row carries `row_id`, `replay` and `code` via `scripts/replayspec.attach`. A row that
       cannot be replayed cannot be diagnosed later.
 
 ## Before reporting

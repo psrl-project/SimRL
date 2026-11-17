@@ -45,6 +45,12 @@ pytest tests/test_forecast_plan.py -q
 `pyproject.toml` sets `testpaths = ["tests"]`. The dev extra installs `pytest`,
 `pytest-xdist` and `ruff`, with ruff configured for `E`, `F`, `W` and `I` at a line length of 119.
 
+`pyproject.toml` also sets `pythonpath = ["."]`, and `tests/conftest.py` refuses to run when `srl` is imported from
+outside the checkout the tests live in. The environment's editable install maps `srl` to one fixed directory, so a
+bare `pytest` in any other checkout would otherwise test that directory. `tests/conftest.py` also sets a stand-in
+`SIMRL_CODE_COMMIT` of `test-commit` in every test process when none is set, so hand-built rows and manifests carry
+a commit, and a run under `codepin` keeps its real one.
+
 Each of the nine console scripts can be smoke-tested with `--help`, which builds its parser
 without running a workflow:
 

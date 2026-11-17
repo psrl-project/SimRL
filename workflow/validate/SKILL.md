@@ -18,7 +18,7 @@ These are the only fixed rules. Everything else, including how you slice the exp
    Never substitute an analytic estimate, a microbenchmark, a single-instance timing, or a partial
    replay.
 2. **Baselines are re-run, not remembered.** Every comparison arm is produced in the same session
-   with the same workload, the same model, the same TP, and the same binary. A number from an old
+   with the same workload, the same model, the same TP, and the same code. A number from an old
    results file is a hint, not a baseline.
 3. **Same consumed work.** A speedup counts only if the arm consumed the same work as the
    baseline. Check `consumed_groups == batch_size * n_versions` and
@@ -69,9 +69,12 @@ through uncaught.
 
 ## Workflow
 
-0. **Preflight.** `python workflow/validate/scripts/preflight.py`. It needs
-   `SIMRL_WORKSPACE` and prints the binary hashes, the git head, and uncommitted `srl/` files. A
-   non-zero exit means stop. Quote its warnings in the report.
+0. **Pin the code, then preflight.** Run every command of this workflow as
+   `python workflow/_shared/scripts/codepin.py run --snap -- <command>`, so it executes on a clean tree of
+   the working tree's commit. Start with `... -- python workflow/validate/scripts/preflight.py`. It needs
+   `SIMRL_WORKSPACE` and prints where `srl` was imported from, the binary hashes, the git head, and
+   uncommitted `srl/` files, and it blocks when `srl` came from outside the pinned tree. A non-zero exit
+   means stop. Quote its warnings in the report.
 1. **Stack the change.** Put the mechanism behind a flag with a default that reproduces the
    baseline exactly.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare
@@ -79,7 +82,9 @@ through uncaught.
    fixed table in the framework.
 3. **Smoke it.** Run one point first. Confirm the control arm reproduces the baseline and the
    treatment arm differs. Read `reference/gates.md` before trusting anything.
-4. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`.
+4. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
+   `codepin.py run --snap -- python workflow/validate/experiments/<name>.py`, and pass
+   `codepin.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
 5. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
 6. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
    across points, the concurrency the treatment chose for itself, and every gate that failed.
@@ -89,7 +94,7 @@ through uncaught.
 Stop and re-check when you catch yourself:
 
 - Quoting a speedup whose `consumed_groups` or `tokens_per_group` you did not check.
-- Comparing against a baseline from another session, another binary, or another workload.
+- Comparing against a baseline from another session, another commit, or another workload.
 - Explaining a failing gate instead of dropping the point.
 - Treating a treatment arm that matches the control exactly as evidence of "no effect".
 - Using a microbenchmark, an analytic model, or a single instance to argue an end-to-end result.
@@ -120,7 +125,8 @@ and still had to be caught on four things. Each is a rule above for this reason.
 | `reference/simulate.md` | Exact `simulate.sh` invocation, env vars, output layout |
 | `reference/gates.md` | Gate definitions, thresholds, and why each exists |
 | `reference/report.md` | Report template and the fields every report must carry |
-| `scripts/preflight.py` | Session check: workspace, env script, binary hashes, dirty tree |
+| `scripts/preflight.py` | Session check: workspace, env script, binary hashes, dirty tree, and that `srl` was imported from the tree the script belongs to |
 | `scripts/parallel.py` | Run an independent-point grid across worker processes |
+| `workflow/_shared/scripts/codepin.py` | Pin a run to a commit and record which `srl` it imported |
 | `reference/reading-results.md` | Result fields, telemetry layout, reusable analysis entry points |
 | `experiments/smoke.py` | Smallest experiment that exercises both arms and every gate |

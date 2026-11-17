@@ -19,7 +19,8 @@ points. If any is missing, return the question instead of guessing.
 
 ## Before anything else
 
-Run `python workflow/validate/scripts/preflight.py` with `SIMRL_WORKSPACE` exported.
+Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/validate/scripts/preflight.py`
+with `SIMRL_WORKSPACE` exported. Run every later command the same way, so the rows name the code they ran on.
 If it exits non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree:
@@ -30,9 +31,9 @@ Then record the starting state of the working tree:
 Fill `reference/report.md`. Return the gated table, the failed-gate list, and what is not
 established. Do not return unprocessed run logs.
 
-Every row of `summary.json` must carry `row_id` and `replay`, built with
-`scripts/replayspec.attach`. The analysis unit replays a row from that field alone, so a row
-without it is a dead end. `build` must accept `output_dir` and, when given one, write full
+Every row of `summary.json` must carry `row_id`, `replay` and `code`, built with
+`scripts/replayspec.attach` and `codepin.launched_identity()`. The analysis unit replays a row from those
+fields alone, so a row without them is a dead end. `build` must accept `output_dir` and, when given one, write full
 telemetry there without changing anything else about the run.
 
 ## Stop conditions

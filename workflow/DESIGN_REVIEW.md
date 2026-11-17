@@ -83,9 +83,9 @@ workflow/
 | G2 消费组数 | `consumed_groups == batch_size * n_versions` | 调度器卡住/舰队排空,不是真的快 |
 | G3 单组 token 数 | 与对照臂同一点的 `tokens_per_group` 在 1% 内 | 调度器换了消费顺序,跑了更短的 mix |
 | G4 处理臂不同于对照臂 | 不能逐位相同 | 开关没接上代码路径 |
-| G5 二进制一致 | sweep 前后仿真器 `.so` 的 md5 一致 | 另一个 session 在 sweep 进行中原地重编,模型被偷换 |
+| G5 代码一致 | `gate_same_code`:每一行都带 `code.commit`,且全部相同 | 另一个 session 在 sweep 进行中改了 `srl/` 或原地重编了扩展,模型被偷换 |
 
-另有一组"baseline discipline"(不是单点门禁,是对结果集合的约束):对照组必须同 session/同 workload/同 TP/同二进制产出;静态上限(cap)必须在每个点重新扫一遍,不能借用别处调出来的最优值当基线;可部署基线(单一固定配置)和 oracle(逐点最优)要分开报告;在报告的这些点上调出来的旋钮值不能当作"泛化"证据。
+另有一组"baseline discipline"(不是单点门禁,是对结果集合的约束):对照组必须同 session/同 workload/同 TP/同代码产出;静态上限(cap)必须在每个点重新扫一遍,不能借用别处调出来的最优值当基线;可部署基线(单一固定配置)和 oracle(逐点最优)要分开报告;在报告的这些点上调出来的旋钮值不能当作"泛化"证据。
 
 ### 3.3 六步工作流
 

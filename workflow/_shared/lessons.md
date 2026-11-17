@@ -147,3 +147,10 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   worker count is deliberately conservative (not core count), see its module docstring. Related to
   the `ProcessPoolExecutor` import race recorded above -- more simultaneous worker starts make that
   race more likely.
+- 2026-11-17: The conda environment's editable install maps `srl` to one fixed directory, and its import hook
+  runs after `sys.path`. A script started from anywhere but the repository root, a bare `pytest`, and an
+  in-process `validate` driver therefore import that directory whatever checkout the caller is in. Only
+  `PYTHONPATH=<tree>`, or `python -m` and `python -c` from the repository root, change it. Run workflow
+  commands through `workflow/_shared/scripts/codepin.py run --snap --`, and check `srl.__file__` before
+  trusting a result from a worktree. Do not reinstall the package to fix it, which repoints every concurrent
+  session.
