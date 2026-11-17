@@ -251,14 +251,6 @@ def test_a_diverged_continuation_from_a_cached_breakpoint_is_still_refused(tmp_p
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "srl.cli.main.build_simulator passes SimConfig a max_model_len kwarg SimConfig does not "
-        "accept, a pre-existing break in the CLI rebuild path unrelated to zoom.py. See "
-        "tests/test_e2e.py::TestRunManifest, which fails the same way on this worktree."
-    ),
-)
 def test_a_hydra_config_bundle_is_rebuilt_through_build_simulator(tmp_path):
     from test_e2e import _simulate_cli
 

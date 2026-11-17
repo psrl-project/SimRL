@@ -915,7 +915,6 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         **workload_kwargs,
         max_prompt_length=_length_cap(job.get("max_prompt_length", None)),
         max_output_length=_length_cap(job.get("max_output_length", None)),
-        max_model_len=_max_model_len(job),
         livelock_rounds=rollout.get("livelock_rounds", 50),
         telemetry_level=cfg.telemetry.level,
     )
