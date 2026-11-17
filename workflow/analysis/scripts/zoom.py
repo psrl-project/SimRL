@@ -211,6 +211,7 @@ def zoom(
     probes: tuple[str, ...] = (),
     root: Path = ROOT,
     cache: bool = True,
+    plugin_dir: Path | None = None,
 ) -> dict:
     """
     Rerun one window of `bundle` alone, at full telemetry, into `out`.
@@ -226,6 +227,9 @@ def zoom(
         cache: When true, start from a saved breakpoint of this bundle's prefix at or
             before the window start when one exists for the current code, and leave a
             breakpoint at the window start behind for a later zoom to start from.
+        plugin_dir: Where scratch plugins live. Probes are loaded from its `probes/` subdirectory.
+            None means `workflow/analysis/experiments/` under the tool root, the checkout `codepin`
+            was started in.
 
     Returns:
         dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window),
@@ -287,7 +291,7 @@ def zoom(
             from srl._discovery import import_plugin_files
             from srl.telemetry.probe import attach_probes, build_probe
 
-            scratch = root / "workflow" / "analysis" / "experiments"
+            scratch = plugin_dir or codepin.tool_root() / "workflow" / "analysis" / "experiments"
             import_plugin_files(scratch / "probes", "analysis_scratch.probes")
             attach_probes(sim, [build_probe(name) for name in probes])
 

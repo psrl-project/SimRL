@@ -36,14 +36,12 @@ REF_PREFIX = "refs/simrl/code/"
 OVERLAY = (
     "workflow/validate/experiments/*.py",
     "workflow/analysis/experiments/*.py",
-    "workflow/analysis/experiments/readers/*.py",
-    "workflow/analysis/experiments/probes/*.py",
-    "workflow/analysis/experiments/figures/*.py",
 )
-"""Gitignored drivers and scratch plugins that a pinned tree must still hold."""
+"""Gitignored drivers that a pinned tree must still hold. They define the run, unlike scratch plugins."""
 MAX_UNTRACKED_BYTES = 20_000_000
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
+ENV_TOOLS = "SIMRL_TOOL_ROOT"
 _AUTHOR = "simrl-codepin"
 _AUTHOR_EMAIL = "codepin@simrl.invalid"
 
@@ -151,8 +149,7 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
 
     Args:
         root (Path): Repository root.
-        overlay (Sequence[str]): Globs of ignored files to include, by default the experiment drivers and
-            scratch plugins.
+        overlay (Sequence[str]): Globs of ignored files to include, by default the experiment drivers.
 
     Returns:
         str: The full commit sha.
@@ -285,7 +282,7 @@ def launch(
     Args:
         commit (str): A commit of the repository at `root`.
         argv (Sequence[str]): The command.
-        root (Path): Repository root.
+        root (Path): Repository root. The command finds its scratch plugins there, see `tool_root`.
         trees (Path | None): Directory the trees are built in. None means `trees_root(root)`.
         **run_kwargs: Passed to `subprocess.run`. An `env` mapping is merged over the parent's environment.
 
@@ -301,6 +298,7 @@ def launch(
     env["PYTHONPATH"] = os.pathsep.join([str(tree), *filter(None, [env.get("PYTHONPATH")])])
     env[ENV_COMMIT] = commit
     env[ENV_ROOT] = str(tree)
+    env[ENV_TOOLS] = str(root.resolve())
     return subprocess.run(list(argv), cwd=tree, env=env, check=False, **run_kwargs)
 
 
@@ -366,6 +364,12 @@ def launched_identity() -> dict[str, str | None]:
     if outside:
         raise CodePinError(f"srl was imported from {outside}, outside the pinned tree {tree}.")
     return found
+
+
+def tool_root() -> Path:
+    """Return the checkout `codepin` was started in, which holds the scratch plugins of the analysis unit."""
+    value = os.environ.get(ENV_TOOLS)
+    return Path(value) if value else ROOT
 
 
 def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:

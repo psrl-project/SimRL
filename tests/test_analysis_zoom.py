@@ -23,8 +23,11 @@ def _load(name: str):
 
 zoom_mod = _load("zoom")
 
+from codepin_fixtures import codepin  # noqa: E402
 from test_analysis_prepare import _args, _row_summary, prepare_mod  # noqa: E402
+from test_analysis_scratch_plugins import PROBE, _write  # noqa: E402
 
+from srl.telemetry import probe as probe_module  # noqa: E402
 from srl.telemetry.manifest import write_manifest  # noqa: E402
 
 
@@ -148,6 +151,28 @@ def test_a_probe_writes_records_inside_the_zoom_only(tmp_path):
     assert path.is_file() and path.read_text().strip(), "The probe wrote nothing in the window."
     parent_probe = parent / "logs" / "probe" / "session_hung.jsonl"
     assert not parent_probe.exists(), "The probe wrote into the parent bundle, not only the zoom."
+
+
+@pytest.fixture
+def isolated_probes(monkeypatch):
+    """A probe registry of its own, and no scratch probe module left in `sys.modules` for the next test."""
+    import srl.diagnosis.probes  # noqa: F401  (the promoted probes register into the real registry first)
+
+    monkeypatch.setattr(probe_module, "PROBE_REGISTRY", dict(probe_module.PROBE_REGISTRY))
+    yield
+    for name in [name for name in sys.modules if name.startswith("analysis_scratch.")]:
+        del sys.modules[name]
+
+
+def test_a_scratch_probe_is_loaded_from_the_tool_root_by_a_zoom(tmp_path, monkeypatch, isolated_probes):
+    parent = parent_bundle(tmp_path)
+    tool_root = tmp_path / "tools"
+    _write(tool_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tool_root))
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path)
+    path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
+    assert path.is_file() and path.read_text().strip(), "The probe on the tool root wrote nothing in the window."
+    assert out["fidelity"] == "ok", "The scratch probe changed the zoomed window."
 
 
 def test_a_first_zoom_leaves_a_breakpoint_at_its_window_start(tmp_path):

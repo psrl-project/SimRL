@@ -31,6 +31,9 @@ third_party/*
 workflow/_shared/trees/
 workflow/validate/experiments/*.py
 !workflow/validate/experiments/smoke.py
+workflow/analysis/experiments/probes/*.py
+workflow/analysis/experiments/readers/*.py
+workflow/analysis/experiments/figures/*.py
 vault.txt
 """
 
@@ -66,6 +69,13 @@ def test_snap_captures_untracked_files_and_the_overlay_but_not_outputs(repo):
     files = _files(repo, codepin.snap(repo))
     assert {"srl/new.py", "workflow/validate/experiments/driver.py"} <= files, f"Missing files: {files!r}."
     assert not any(name.startswith("outputs/") for name in files), f"Outputs entered the snapshot: {files!r}."
+
+
+def test_a_scratch_plugin_does_not_change_the_snapshot(repo):
+    before = codepin.snap(repo)
+    write(repo, "workflow/analysis/experiments/probes/scratch_probe.py", "x = 1\n")
+    write(repo, "workflow/analysis/experiments/readers/scratch_reader.py", "x = 1\n")
+    assert codepin.snap(repo) == before, "A scratch plugin changed the code identity of the run."
 
 
 def test_a_clean_tree_snaps_to_head(repo):
@@ -173,6 +183,21 @@ def test_launch_puts_the_pinned_tree_ahead_of_the_parents_pythonpath(repo, trees
     who_srl, seen_commit, seen_root = done.stdout.split()
     assert who_srl == "dirty", "The decoy srl on the parent's PYTHONPATH won over the pinned tree."
     assert seen_commit == commit and seen_root == str(codepin.materialize(commit, repo, trees))
+
+
+def test_launch_records_the_checkout_it_was_started_in_as_the_tool_root(repo, trees):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    show = [sys.executable, "-c", "import os; print(os.environ['SIMRL_TOOL_ROOT'])"]
+    done = codepin.launch(commit, show, root=repo, trees=trees, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()) == repo.resolve(), f"Unexpected tool root: {done.stdout!r}."
+
+
+def test_the_tool_root_defaults_to_the_checkout_holding_codepin(monkeypatch):
+    monkeypatch.delenv(codepin.ENV_TOOLS, raising=False)
+    assert codepin.tool_root() == codepin.ROOT
+    monkeypatch.setenv(codepin.ENV_TOOLS, "/somewhere")
+    assert codepin.tool_root() == Path("/somewhere")
 
 
 def test_gc_removes_an_old_tree_and_never_what_outputs_links_to(repo, trees):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import matplotlib
 import pytest
+from codepin_fixtures import codepin
 from diagnosis_run_fixtures import run_mixed_verl
 from test_replay_probes import DRIVER, _fidelity, _row, replay
 
@@ -165,3 +166,23 @@ def test_a_scratch_probe_replays_to_the_same_row(tmp_path):
 
 def test_the_default_scratch_location_is_workflow_analysis_experiments():
     assert diagnose.SCRATCH == ROOT / "workflow" / "analysis" / "experiments", diagnose.SCRATCH
+
+
+def test_the_default_scratch_location_follows_the_tool_root(tmp_path, monkeypatch):
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path))
+    started_in_tmp = _load("diagnose_scratch_tool_root", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+    assert started_in_tmp.SCRATCH == tmp_path / "workflow" / "analysis" / "experiments", started_in_tmp.SCRATCH
+
+
+def test_a_scratch_probe_is_read_from_the_tool_root_and_not_from_the_code_root(tmp_path, monkeypatch):
+    code_root = tmp_path / "code"
+    code_root.mkdir()
+    (code_root / "driver.py").write_text(DRIVER)
+    row = _row(code_root)
+    tool_root = tmp_path / "tools"
+    _write(tool_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tool_root))
+    sim, result, _ = replay.run(row, code_root, code_root / "trace", probes=["scratch_probe"])
+    assert all(ok for _, ok, _ in _fidelity(row, sim, result)), "The scratch probe changed the run."
+    rows = list(JsonlStore(code_root / "trace").iter("probe/scratch_probe"))
+    assert rows, "The probe on the tool root never fired."
