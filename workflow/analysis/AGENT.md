@@ -38,10 +38,12 @@ If you were given none of these, return the question instead of guessing.
 
 ## Before anything else
 
-Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/preflight.py`
-with `SIMRL_WORKSPACE` exported. Run every later script that imports `srl` the same way, except that a replay
-or zoom of something already recorded, including `prepare.py --row`, uses `--commit <the commit it recorded>`
-instead of `--snap`. If it exits non-zero, stop and report the blocking message.
+Run `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/preflight.py`
+with `SIMRL_WORKSPACE` exported, where `<commit>` is the commit the rows or bundles you were given recorded under
+`code`. Run every later script that imports `srl` the same way, which includes a replay or zoom of something already
+recorded and `prepare.py --row`. A new run of your own needs a new commit: snap once with `codepin.py snap`, reuse the
+printed commit for every command of that comparison, and snap again only when you mean to change the code. If it
+exits non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.

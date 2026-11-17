@@ -69,10 +69,14 @@ through uncaught.
 
 ## Workflow
 
-0. **Pin the code, then preflight.** Run every command of this workflow that imports `srl` as
-   `python workflow/_shared/scripts/codepin.py run --snap -- <command>`, so it executes on a clean tree of
-   the working tree's commit. `tier_check.py snapshot` and `check` stay bare, because they must see the real
-   working tree. Start with `... -- python workflow/validate/scripts/preflight.py`. It needs
+0. **Pin the code once, then preflight.** Run `python workflow/_shared/scripts/codepin.py snap`, which prints
+   the commit of the working tree. Run every command of this workflow that imports `srl` as
+   `python workflow/_shared/scripts/codepin.py run --commit <that commit> -- <command>`, so all of them execute
+   on the same clean tree. Snap again only when you mean to change the code. `run --snap` is for a single
+   one-off command: two commands of one comparison that each snapshot get two commits as soon as anything in the
+   checkout changed between them, and gate G5 then fails after the compute is spent. `tier_check.py snapshot`
+   and `check` stay bare, because they must see the real working tree. Start with
+   `... -- python workflow/validate/scripts/preflight.py`. It needs
    `SIMRL_WORKSPACE` and prints where `srl` was imported from, the binary hashes, the git head, and
    uncommitted `srl/` files. It blocks when `srl` was imported from outside the tree the script belongs to,
    and it does not check that a pin exists. A non-zero exit means stop. Quote its warnings in the report.
@@ -84,7 +88,7 @@ through uncaught.
 3. **Smoke it.** Run one point first. Confirm the control arm reproduces the baseline and the
    treatment arm differs. Read `reference/gates.md` before trusting anything.
 4. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
-   `codepin.py run --snap -- python workflow/validate/experiments/<name>.py`, and pass
+   `codepin.py run --commit <commit> -- python workflow/validate/experiments/<name>.py`, and pass
    `codepin.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
 5. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
 6. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean

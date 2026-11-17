@@ -15,6 +15,8 @@ OUTPUT_DIR=outputs/simulate/<experiment>/<arm> \
 ```
 
 A run started without `codepin` records `commit: null` under `code` in its manifest, so it can never be replayed or zoomed.
+The arms of one comparison run on one commit: snap once with `codepin.py snap` and start each arm with
+`run --commit <that commit> --` instead of `run --snap --`.
 
 `simulate.sh` sources five files under `examples/simulate/conf/` and builds one Hydra override list.
 Every concern is an env var.

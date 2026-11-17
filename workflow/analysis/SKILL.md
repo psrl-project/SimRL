@@ -37,10 +37,12 @@ declare `converged`, or append to any `lessons.md`.
 ## Steps
 
 1. Export `SIMRL_WORKSPACE`. Run every script of this unit that imports `srl` as
-   `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/analysis/scripts/<script>.py ...`,
-   which pins the drivers under `experiments/`, not the scratch plugins. A zoom and the scripts that replay a row
-   (`prepare.py --row` and `observe.py run`) use `--commit` instead, see step 3. Start with `preflight.py`.
-   Stop on a non-zero exit.
+   `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/<script>.py ...`,
+   where `<commit>` is the commit recorded under `code` in the rows or bundles under study, see step 3. The commit
+   pins the drivers under `experiments/`, not the scratch plugins. A new run of your own needs a new commit: snap
+   ONCE with `python workflow/_shared/scripts/codepin.py snap`, which prints it, run every command of that
+   comparison with that commit, and snap again only when you mean to change the code. `run --snap` is for a single
+   one-off command. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
@@ -49,8 +51,8 @@ declare `converged`, or append to any `lessons.md`.
    right one.
 
    Replaying or zooming something that was already recorded, which includes `prepare.py --row`, always uses
-   `--commit` with the commit it recorded. `--snap` is for a new run: a snapshot of a changed tree is a different
-   commit and a replay on it is refused.
+   `--commit` with the commit it recorded. A snapshot of a changed tree is a different commit and a replay on it
+   is refused, so a snapshot is for a new run only.
    Scratch probes, readers and figures are read from the checkout `codepin` was started in (the tool root,
    `SIMRL_TOOL_ROOT`), not from the pinned tree, so one written after the row was recorded still attaches.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.

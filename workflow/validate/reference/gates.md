@@ -39,8 +39,8 @@ the baseline. Report the wiring bug and fix it before reading anything into the 
 
 Why: another session editing `srl/` or rebuilding the extension changes the model under a running sweep. A
 commit is a snapshot of every source and of the tracked compiled engine, so rows on one commit ran on one
-code. Rows from two snapshots fail even when `srl` is identical, which is why a control is rerun in the same
-session.
+code. Rows from two snapshots fail even when `srl` is identical, so the rows of one comparison must come from
+one snapshot.
 
 ## Baseline discipline
 

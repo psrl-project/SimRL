@@ -151,6 +151,7 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   runs after `sys.path`. A script started by path, from any directory, and an in-process
   `validate` driver import that directory whatever checkout the caller is in. Only `PYTHONPATH=<tree>`,
   `python -m` or `python -c` from the repository root, or `pytest` under this repository's `pythonpath`
-  setting, change it. Run workflow commands through `workflow/_shared/scripts/codepin.py run --snap --`, and
-  check `srl.__file__` before trusting a result from a worktree. Do not reinstall the package to fix it, which
-  repoints every concurrent session.
+  setting, change it. Run workflow commands through
+  `workflow/_shared/scripts/codepin.py run --commit <commit> --`, with one commit from `codepin.py snap` per
+  comparison, and check `srl.__file__` before trusting a result from a worktree. Do not reinstall the package to
+  fix it, which repoints every concurrent session.
