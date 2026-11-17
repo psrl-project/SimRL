@@ -24,6 +24,7 @@ sys.path.insert(0, str(SCRIPTS))
 import codepin  # noqa: E402
 
 GITIGNORE = """\
+__pycache__/
 outputs
 **/outputs
 third_party/*
@@ -143,12 +144,75 @@ def test_materialize_survives_its_directory_being_deleted(repo, trees):
     assert (first / "srl" / "__init__.py").is_file()
 
 
-def test_materialize_repairs_a_tree_a_run_dirtied(repo, trees):
+def test_a_tree_a_run_wrote_into_is_reported_and_kept(repo, trees):
     commit = codepin.snap(repo)
     tree = codepin.materialize(commit, repo, trees)
-    write(tree, "srl/stray.py", "oops\n")
+    write(tree, "session1/bundle.txt", "result\n")
+    with pytest.raises(codepin.CodePinError, match="session1"):
+        codepin.materialize(commit, repo, trees)
+    assert (tree / "session1" / "bundle.txt").read_text() == "result\n", "A result a run wrote was deleted."
+
+
+def test_a_modified_tracked_file_is_reported(repo, trees):
+    commit = codepin.snap(repo)
+    tree = codepin.materialize(commit, repo, trees)
+    write(tree, "srl/__init__.py", 'WHO = "edited in the tree"\n')
+    with pytest.raises(codepin.CodePinError, match="srl/__init__.py"):
+        codepin.materialize(commit, repo, trees)
+
+
+def test_a_tree_at_the_wrong_commit_is_rebuilt(repo, trees):
+    first = codepin.snap(repo)
+    tree = codepin.materialize(first, repo, trees)
+    write(repo, "srl/__init__.py", 'WHO = "second"\n')
+    git(repo, "commit", "-q", "-am", "second")
+    git(tree, "checkout", "-q", "--detach", git(repo, "rev-parse", "HEAD").strip())
+    assert git(tree, "rev-parse", "HEAD").strip() != first
+    assert codepin.materialize(first, repo, trees) == tree
+    assert git(tree, "rev-parse", "HEAD").strip() == first, "A tree at another commit was reused."
+
+
+def test_materialize_records_the_use(repo, trees):
+    commit = codepin.snap(repo)
     codepin.materialize(commit, repo, trees)
-    assert not (tree / "srl" / "stray.py").exists(), "A dirty tree was reused."
+    assert (trees / f".used-{commit[:12]}").exists(), "A materialized tree has no use marker for gc."
+
+
+def _registered(repo: Path) -> str:
+    return git(repo, "worktree", "list", "--porcelain")
+
+
+def test_materialize_and_gc_leave_the_registration_of_a_worktree_whose_directory_is_missing(repo, trees, tmp_path):
+    ghost = tmp_path / "ghost"
+    git(repo, "worktree", "add", "--detach", "-q", str(ghost))
+    shutil.rmtree(ghost)
+    commit = codepin.snap(repo)
+    codepin.materialize(commit, repo, trees)
+    assert str(ghost) in _registered(repo), "materialize dropped a registration it does not own."
+    old = time.time() - 10 * 86400
+    os.utime(trees / f".used-{commit[:12]}", (old, old))
+    assert [path.name for path in codepin.gc(1.0, repo, trees)] == [commit[:12]]
+    assert str(ghost) in _registered(repo), "gc dropped a registration it does not own."
+
+
+def test_gc_skips_a_tree_whose_lock_is_held(repo, trees):
+    commit = codepin.snap(repo)
+    codepin.materialize(commit, repo, trees)
+    old = time.time() - 10 * 86400
+    os.utime(trees / f".used-{commit[:12]}", (old, old))
+    with codepin._locked(trees / f".lock-{commit[:12]}"):
+        removed = codepin.gc(1.0, repo, trees)
+    assert removed == [] and (trees / commit[:12]).is_dir(), "gc removed a tree another process holds."
+
+
+def test_gc_also_removes_the_registration(repo, trees):
+    commit = codepin.snap(repo)
+    tree = codepin.materialize(commit, repo, trees)
+    assert str(tree) in _registered(repo)
+    old = time.time() - 10 * 86400
+    os.utime(trees / f".used-{commit[:12]}", (old, old))
+    assert codepin.gc(1.0, repo, trees) == [tree]
+    assert str(tree) not in _registered(repo), "gc left the registration of a tree it removed."
 
 
 def test_concurrent_materialize_calls_agree(repo, trees):
@@ -235,6 +299,19 @@ def test_the_commit_variable_name_matches_the_one_the_manifest_reads():
     assert codepin.ENV_COMMIT == CODE_COMMIT_ENV, "launch sets a variable the manifest does not read."
 
 
+def test_the_root_variable_name_matches_the_one_the_manifest_reads():
+    from srl.telemetry.manifest import CODE_ROOT_ENV
+
+    assert codepin.ENV_ROOT == CODE_ROOT_ENV, "launch sets a variable the manifest does not read."
+
+
+def test_the_code_root_is_the_pinned_tree_when_there_is_one_and_the_default_otherwise(monkeypatch, tmp_path):
+    monkeypatch.delenv(codepin.ENV_ROOT, raising=False)
+    assert codepin.code_root(tmp_path) == tmp_path
+    monkeypatch.setenv(codepin.ENV_ROOT, "/pinned")
+    assert codepin.code_root(tmp_path) == Path("/pinned")
+
+
 def test_identity_reports_the_commit_and_file_of_the_imported_srl(monkeypatch):
     monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
     assert codepin.identity() == {"commit": "abc123", "srl_file": str(Path(srl.__file__).resolve())}
@@ -273,6 +350,15 @@ def test_a_recorded_commit_must_equal_the_one_this_process_is_pinned_to(monkeypa
     codepin.require_same_code({"commit": "abc123"}, "Row r1")
     with pytest.raises(codepin.CodeMismatch, match="--commit def4567890"):
         codepin.require_same_code({"commit": "def4567890"}, "Row r1")
+
+
+def test_a_pinned_process_must_have_imported_srl_from_its_tree(monkeypatch, tmp_path):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    monkeypatch.setenv(codepin.ENV_ROOT, str(ROOT))
+    codepin.require_same_code({"commit": "abc123"}, "Row r1")
+    monkeypatch.setenv(codepin.ENV_ROOT, str(tmp_path))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.require_same_code({"commit": "abc123"}, "Row r1")
 
 
 def test_an_unpinned_process_cannot_be_checked_against_a_recorded_commit(monkeypatch):

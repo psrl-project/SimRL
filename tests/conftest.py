@@ -22,3 +22,9 @@ def pytest_configure(config):
             "The environment's editable install maps srl to one fixed directory. "
             "Run python -m pytest from the checkout root, or set pythonpath in pyproject.toml."
         )
+
+
+@pytest.fixture(autouse=True)
+def unpinned_tree(monkeypatch):
+    """Run every test as if `codepin` had pinned no tree, because replay and zoom then read drivers from `root`."""
+    monkeypatch.delenv("SIMRL_CODE_ROOT", raising=False)

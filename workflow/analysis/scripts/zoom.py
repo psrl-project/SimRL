@@ -71,7 +71,7 @@ def _load(name: str, path: Path):
 
 def _rebuild_from_script(config: dict, root: Path) -> Simulator:
     """Build an unstarted simulator from a `{script, spec}` row config, at level off."""
-    script = root / config["script"]
+    script = codepin.code_root(root) / config["script"]
     driver = _load(f"zoom_driver_{abs(hash(script))}", script)
     tmp_dir = Path(tempfile.mkdtemp(prefix="zoom_rebuild_"))
     try:
@@ -228,7 +228,8 @@ def zoom(
         t0: Explicit window start, instead of `window`.
         t1: Explicit window end, instead of `window`.
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
-        root: Repository root a `{script, spec}` config's `script` is relative to.
+        root: Repository root a `{script, spec}` config's `script` is relative to. A process that `codepin`
+            started looks it up in its pinned tree instead.
         cache: When true, start from a saved breakpoint of this bundle's prefix at or
             before the window start when one exists for the current code, and leave a
             breakpoint at the window start behind for a later zoom to start from.

@@ -199,24 +199,46 @@ def resolve_commit(root: Path, ref: str) -> str:
 
 
 @contextlib.contextmanager
-def _locked(path: Path):
-    """Hold an exclusive advisory lock on `path` for the duration of the block."""
+def _locked(path: Path, *, blocking: bool = True):
+    """
+    Hold an exclusive advisory lock on `path` for the duration of the block.
+
+    Args:
+        path (Path): The lock file.
+        blocking (bool): Whether to wait for another holder. When false and another process holds the lock,
+            nothing is locked.
+
+    Yields:
+        bool: Whether the lock is held.
+    """
     with open(path, "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
         try:
-            yield
+            fcntl.flock(handle, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _is_clean_at(tree: Path, commit: str) -> bool:
-    """Return whether `tree` is a checkout of `commit` with nothing changed or added."""
+def _head_is(tree: Path, commit: str) -> bool:
+    """Return whether `tree` is a checkout whose HEAD is `commit`."""
     if not tree.is_dir():
         return False
     try:
-        return _git(tree, ["rev-parse", "HEAD"]).strip() == commit and _git(tree, ["status", "--porcelain"]) == ""
+        return _git(tree, ["rev-parse", "HEAD"]).strip() == commit
     except CodePinError:
         return False
+
+
+def _discard_tree(root: Path, tree: Path) -> None:
+    """Remove a pinned tree and its registration, and no other registration."""
+    try:
+        _git(root, ["worktree", "remove", "--force", str(tree)])
+    except CodePinError:
+        shutil.rmtree(tree, ignore_errors=True)
 
 
 def _link_shared(root: Path, tree: Path) -> None:
@@ -238,7 +260,10 @@ def _trees_dir(root: Path, trees: Path | None) -> Path:
 
 def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Path:
     """
-    Return a clean detached worktree of `commit`, building it when it is missing or was dirtied.
+    Return a clean detached worktree of `commit`, building it when it is missing or at another commit.
+
+    The registration of any other worktree of the repository is left alone, so a worktree whose directory is
+    missing on this machine stays registered.
 
     Args:
         commit (str): A commit of the repository at `root`.
@@ -249,7 +274,8 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
         Path: The tree, `<trees>/<first 12 of the sha>`, with `outputs/` and third-party checkouts linked in.
 
     Raises:
-        CodePinError: When `commit` is unknown, or the tree cannot be made clean.
+        CodePinError: When `commit` is unknown, or the tree holds changes, such as files a command wrote into it.
+            The tree is kept so that nothing a run produced is deleted.
     """
     root = Path(root)
     trees = _trees_dir(root, trees)
@@ -257,14 +283,19 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
     with _locked(trees / f".lock-{commit[:12]}"):
-        if not _is_clean_at(tree, commit):
-            if tree.exists():
-                shutil.rmtree(tree)
-            _git(root, ["worktree", "prune"])
-            _git(root, ["worktree", "add", "--detach", "-q", str(tree), commit])
+        if tree.exists() and not _head_is(tree, commit):
+            _discard_tree(root, tree)
+        if not tree.exists():
+            _git(root, ["worktree", "add", "-f", "--detach", "-q", str(tree), commit])
         _link_shared(main_checkout(root), tree)
-        if not _is_clean_at(tree, commit):
-            raise CodePinError(f"The tree {tree} is not a clean checkout of {commit} after it was built.")
+        changed = _git(tree, ["status", "--porcelain"]).splitlines()
+        if changed:
+            raise CodePinError(
+                f"The pinned tree {tree} holds changes: {', '.join(changed[:5])}. "
+                "A command run in it wrote there. Write results under outputs/ or to an absolute path "
+                "outside the tree, then remove these files."
+            )
+        (trees / f".used-{commit[:12]}").touch()
     return tree
 
 
@@ -293,7 +324,6 @@ def launch(
     trees = _trees_dir(root, trees)
     commit = resolve_commit(root, commit)
     tree = materialize(commit, root, trees)
-    (trees / f".used-{commit[:12]}").touch()
     env = {**os.environ, **(run_kwargs.pop("env", None) or {})}
     env["PYTHONPATH"] = os.pathsep.join([str(tree), *filter(None, [env.get("PYTHONPATH")])])
     env[ENV_COMMIT] = commit
@@ -312,6 +342,8 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     """
     Delete trees not launched for `older_than_days`. The commits stay reachable through their refs.
 
+    A tree whose lock another process holds is skipped, and no registration but the removed trees' own is touched.
+
     Returns:
         list[Path]: The trees removed.
     """
@@ -323,10 +355,12 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     for tree in sorted(trees.iterdir()):
         if tree.name.startswith(".") or not tree.is_dir() or _last_use(trees, tree) >= cutoff:
             continue
-        shutil.rmtree(tree)
-        (trees / f".used-{tree.name}").unlink(missing_ok=True)
-        removed.append(tree)
-    _git(Path(root), ["worktree", "prune"])
+        with _locked(trees / f".lock-{tree.name}", blocking=False) as held:
+            if not held:
+                continue
+            _discard_tree(Path(root), tree)
+            (trees / f".used-{tree.name}").unlink(missing_ok=True)
+            removed.append(tree)
     return removed
 
 
@@ -336,12 +370,18 @@ def _engine_file() -> str | None:
     return str(Path(spec.origin).resolve()) if spec is not None and spec.origin else None
 
 
+def _srl_file() -> str:
+    """Return the file of the `srl` package this process imported."""
+    import srl
+
+    return str(Path(srl.__file__).resolve())
+
+
 def identity() -> dict[str, str | None]:
     """Return the commit this process is pinned to, if any, and the `srl` file it imported."""
-    import srl
     from srl.telemetry.manifest import code_state
 
-    return {**code_state(), "srl_file": str(Path(srl.__file__).resolve())}
+    return {**code_state(), "srl_file": _srl_file()}
 
 
 def launched_identity() -> dict[str, str | None]:
@@ -358,12 +398,17 @@ def launched_identity() -> dict[str, str | None]:
             "This process was not started by codepin, so its code is not pinned. "
             "Start it with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
         )
-    found = identity()
     tree = Path(root).resolve()
-    outside = [path for path in (found["srl_file"], _engine_file()) if path and not Path(path).is_relative_to(tree)]
+    outside = [path for path in (_srl_file(), _engine_file()) if path and not Path(path).is_relative_to(tree)]
     if outside:
         raise CodePinError(f"srl was imported from {outside}, outside the pinned tree {tree}.")
-    return found
+    return identity()
+
+
+def code_root(default: Path) -> Path:
+    """Return the pinned tree this process runs in when `codepin` started it, otherwise `default`."""
+    value = os.environ.get(ENV_ROOT)
+    return Path(value) if value else Path(default)
 
 
 def tool_root() -> Path:
@@ -380,12 +425,15 @@ def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
     """
     Raise unless this process is pinned to the commit that `recorded` was produced on.
 
+    A process that `codepin` started must also have imported `srl` and its engine from the pinned tree.
+
     Args:
         recorded (Mapping | None): The `code` field of a row or manifest.
         what (str): What is being checked, for the message, such as `Row p/arm`.
 
     Raises:
         CodeMismatch: When `recorded` has no commit, or this process is pinned to a different one or to none.
+        CodePinError: When this process is pinned to the commit but imported `srl` from outside the pinned tree.
     """
     if not recorded or not recorded.get("commit"):
         raise CodeMismatch(
@@ -394,6 +442,8 @@ def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
         )
     pinned = os.environ.get(ENV_COMMIT)
     if pinned == recorded["commit"]:
+        if os.environ.get(ENV_ROOT):
+            launched_identity()
         return
     now = f"pinned to {pinned[:12]}" if pinned else "not pinned to a commit"
     raise CodeMismatch(

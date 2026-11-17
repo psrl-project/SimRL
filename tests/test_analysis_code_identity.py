@@ -93,3 +93,28 @@ def test_a_bundle_that_cannot_be_zoomed_says_so_before_its_code_is_compared(tmp_
     bundle = _bundle(tmp_path, mutate)
     with pytest.raises(zoom_mod.NotZoomable):
         zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)
+
+
+PINNED_DRIVER = "raise RuntimeError('the pinned driver ran')\n"
+
+
+def _pin(monkeypatch, pinned: Path) -> None:
+    """Make this process look started by codepin in `pinned`, which holds a driver that fails recognisably."""
+    pinned.mkdir()
+    (pinned / "driver.py").write_text(PINNED_DRIVER)
+    monkeypatch.setenv(codepin.ENV_ROOT, str(pinned))
+
+
+def test_a_replay_loads_its_driver_from_the_pinned_tree(tmp_path, monkeypatch):
+    _pin(monkeypatch, tmp_path / "pinned")
+    monkeypatch.setattr(codepin, "require_same_code", lambda recorded, what: None)
+    (tmp_path / "elsewhere").mkdir()
+    with pytest.raises(RuntimeError, match="the pinned driver ran"):
+        replay.run(ROW, tmp_path / "elsewhere", tmp_path / "trace")
+
+
+def test_a_zoom_rebuilds_from_the_driver_in_the_pinned_tree(tmp_path, monkeypatch):
+    _pin(monkeypatch, tmp_path / "pinned")
+    (tmp_path / "elsewhere").mkdir()
+    with pytest.raises(RuntimeError, match="the pinned driver ran"):
+        zoom_mod._rebuild_from_script({"script": "driver.py", "spec": {}}, tmp_path / "elsewhere")

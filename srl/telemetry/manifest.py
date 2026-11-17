@@ -16,6 +16,7 @@ from .store import JsonlStore
 SCHEMA = 1
 SOURCES = ("sim", "verl", "psrl")
 CODE_COMMIT_ENV = "SIMRL_CODE_COMMIT"
+CODE_ROOT_ENV = "SIMRL_CODE_ROOT"
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -37,8 +38,20 @@ def git_state() -> dict | None:
 
 
 def code_state() -> dict:
-    """The commit `codepin` pinned this process to, or None when it was not started by `codepin`."""
-    return {"commit": os.environ.get(CODE_COMMIT_ENV)}
+    """
+    The commit `codepin` pinned this process to, or None when it was not started by `codepin`.
+
+    Raises:
+        RuntimeError: When the process is pinned to a commit and a tree, and this `srl` is not under that tree.
+    """
+    commit, root = os.environ.get(CODE_COMMIT_ENV), os.environ.get(CODE_ROOT_ENV)
+    here = Path(__file__).resolve()
+    if commit and root and not here.is_relative_to(Path(root).resolve()):
+        raise RuntimeError(
+            f"This process is pinned to commit {commit[:12]} under {root} but srl was imported from "
+            f"{here.parents[1]}, so its results would carry a commit they did not run on."
+        )
+    return {"commit": commit}
 
 
 def _line_counts(logs: Path) -> dict[str, int]:
