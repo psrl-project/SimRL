@@ -20,6 +20,7 @@ from pathlib import Path
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 sys.path = [entry for entry in sys.path if entry not in ("", _SCRIPT_DIR)]
 
+ROOT = Path(__file__).resolve().parents[3]
 SCRATCH_ROOT = Path("/tmp/simrl_analysis")
 
 
@@ -35,6 +36,18 @@ def _check_workspace(blocking: list[str], report: dict) -> None:
     report["env_script"] = str(env_script)
     if not env_script.is_file():
         blocking.append(f"Environment script not found: {env_script}")
+
+
+def _check_srl_root(blocking: list[str], report: dict) -> None:
+    """Confirm `srl` was imported from the tree this script belongs to."""
+    sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
+    import codepin
+
+    imported = codepin.import_report()
+    report.update(imported)
+    problem = codepin.check_import_root(ROOT, imported)
+    if problem:
+        blocking.append(problem)
 
 
 def _check_diagnosis_import(blocking: list[str]) -> None:
@@ -75,6 +88,7 @@ def main() -> int:
     report: dict = {}
 
     _check_workspace(blocking, report)
+    _check_srl_root(blocking, report)
     _check_diagnosis_import(blocking)
     _check_matplotlib_agg(blocking, report)
     _check_scratch_root(blocking, report)
