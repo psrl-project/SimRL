@@ -42,6 +42,7 @@ MAX_UNTRACKED_BYTES = 20_000_000
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
 ENV_TOOLS = "SIMRL_TOOL_ROOT"
+_JOIN_HINT = "To join an earlier snapshot use run --commit <sha>, where codepin.py snap prints the sha."
 _AUTHOR = "simrl-codepin"
 _AUTHOR_EMAIL = "codepin@simrl.invalid"
 
@@ -224,8 +225,13 @@ def _locked(path: Path, *, blocking: bool = True):
 
 
 def _head_is(tree: Path, commit: str) -> bool:
-    """Return whether `tree` is a checkout whose HEAD is `commit`."""
-    if not tree.is_dir():
+    """
+    Return whether `tree` is a worktree whose HEAD is `commit`.
+
+    A plain directory is not one: pinned trees live inside the main checkout, so git run in a plain directory
+    answers with the HEAD of the outer repository.
+    """
+    if not (tree / ".git").is_file():
         return False
     try:
         return _git(tree, ["rev-parse", "HEAD"]).strip() == commit
@@ -233,12 +239,45 @@ def _head_is(tree: Path, commit: str) -> bool:
         return False
 
 
-def _discard_tree(root: Path, tree: Path) -> None:
-    """Remove a pinned tree and its registration, and no other registration."""
+def _is_locked(root: Path, tree: Path) -> bool:
+    """Return whether git lists the worktree at `tree` as locked, which a killed `git worktree add` leaves."""
+    wanted = tree.resolve()
+    for block in _git(root, ["worktree", "list", "--porcelain"]).split("\n\n"):
+        lines = block.strip().splitlines()
+        if lines and lines[0].startswith("worktree ") and Path(lines[0].removeprefix("worktree ")).resolve() == wanted:
+            return any(line == "locked" or line.startswith("locked ") for line in lines[1:])
+    return False
+
+
+def _holds_changes(root: Path, tree: Path) -> bool:
+    """
+    Return whether git sees a change in `tree`.
+
+    A directory git cannot read as a worktree holds none, and neither does a locked one, which is a build that
+    was killed, whose files are all missing.
+    """
+    if not (tree / ".git").is_file() or _is_locked(root, tree):
+        return False
     try:
-        _git(root, ["worktree", "remove", "--force", str(tree)])
+        return bool(_git(tree, ["status", "--porcelain"]).strip())
+    except CodePinError:
+        return False
+
+
+def _discard_tree(root: Path, tree: Path) -> None:
+    """
+    Remove a pinned tree and its registration, and no other registration.
+
+    Raises:
+        CodePinError: When the directory is still there afterwards.
+    """
+    try:
+        # A double force also removes a locked worktree. The path is codepin's own and codepin never locks one.
+        _git(root, ["worktree", "remove", "-f", "-f", str(tree)])
     except CodePinError:
         shutil.rmtree(tree, ignore_errors=True)
+    if tree.exists():
+        raise CodePinError(f"The pinned tree {tree} could not be removed.")
 
 
 def _link_shared(root: Path, tree: Path) -> None:
@@ -260,10 +299,12 @@ def _trees_dir(root: Path, trees: Path | None) -> Path:
 
 def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Path:
     """
-    Return a clean detached worktree of `commit`, building it when it is missing or at another commit.
+    Return a clean detached worktree of `commit`, building it when it is missing, at another commit, or left
+    locked by a build that was killed.
 
     The registration of any other worktree of the repository is left alone, so a worktree whose directory is
-    missing on this machine stays registered.
+    missing on this machine stays registered. A command only starts after the build finished and git dropped
+    its lock, so a locked tree never holds results.
 
     Args:
         commit (str): A commit of the repository at `root`.
@@ -283,17 +324,18 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
     with _locked(trees / f".lock-{commit[:12]}"):
-        if tree.exists() and not _head_is(tree, commit):
+        if tree.exists() and (not _head_is(tree, commit) or _is_locked(root, tree)):
             _discard_tree(root, tree)
         if not tree.exists():
-            _git(root, ["worktree", "add", "-f", "--detach", "-q", str(tree), commit])
+            _git(root, ["worktree", "add", "-f", "-f", "--detach", "-q", str(tree), commit])
         _link_shared(main_checkout(root), tree)
         changed = _git(tree, ["status", "--porcelain"]).splitlines()
         if changed:
             raise CodePinError(
                 f"The pinned tree {tree} holds changes: {', '.join(changed[:5])}. "
                 "A command run in it wrote there. Write results under outputs/ or to an absolute path "
-                "outside the tree, then remove these files."
+                f"outside the tree. If it holds nothing you need, remove it with git worktree remove --force {tree}, "
+                "never git worktree prune."
             )
         (trees / f".used-{commit[:12]}").touch()
     return tree
@@ -342,10 +384,15 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     """
     Delete trees not launched for `older_than_days`. The commits stay reachable through their refs.
 
-    A tree whose lock another process holds is skipped, and no registration but the removed trees' own is touched.
+    A tree is skipped when another process holds its lock, when it was launched again before gc held the lock, or
+    when git sees changes in it, so a result a run wrote there is kept. Output that git ignores is not protected.
+    No registration but the removed trees' own is touched.
 
     Returns:
         list[Path]: The trees removed.
+
+    Raises:
+        CodePinError: When a tree that qualified for removal could not be removed.
     """
     trees = _trees_dir(root, trees)
     if not trees.is_dir():
@@ -356,7 +403,7 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
         if tree.name.startswith(".") or not tree.is_dir() or _last_use(trees, tree) >= cutoff:
             continue
         with _locked(trees / f".lock-{tree.name}", blocking=False) as held:
-            if not held:
+            if not held or _last_use(trees, tree) >= cutoff or _holds_changes(Path(root), tree):
                 continue
             _discard_tree(Path(root), tree)
             (trees / f".used-{tree.name}").unlink(missing_ok=True)
@@ -386,22 +433,34 @@ def identity() -> dict[str, str | None]:
 
 def launched_identity() -> dict[str, str | None]:
     """
-    Return `identity()` after checking that `codepin` started this process and `srl` came from its tree.
+    Return `identity()` after checking that `codepin` started this process and its code came from the pinned tree.
+
+    The code checked is `srl`, its engine, this file, and the main script when that is a file of the tool root.
+    A main script outside the tool root, such as an installed `pytest`, and a process with no main file are fine.
 
     Raises:
-        CodePinError: When the process was not started by `launch`, or `srl` or its engine was imported
-            from outside the pinned tree.
+        CodePinError: When the process was not started by `launch`, or any of that code came from outside the
+            pinned tree.
     """
     root, commit = os.environ.get(ENV_ROOT), os.environ.get(ENV_COMMIT)
     if not root or not commit:
         raise CodePinError(
             "This process was not started by codepin, so its code is not pinned. "
-            "Start it with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
+            "Start it with python workflow/_shared/scripts/codepin.py run --snap -- <command>. " + _JOIN_HINT
         )
     tree = Path(root).resolve()
-    outside = [path for path in (_srl_file(), _engine_file()) if path and not Path(path).is_relative_to(tree)]
+    loaded = [_srl_file(), _engine_file(), str(Path(__file__).resolve())]
+    outside = [path for path in loaded if path and not Path(path).is_relative_to(tree)]
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if main_file:
+        main = Path(main_file).resolve()
+        if main.is_relative_to(tool_root().resolve()) and not main.is_relative_to(tree):
+            outside.append(str(main))
     if outside:
-        raise CodePinError(f"srl was imported from {outside}, outside the pinned tree {tree}.")
+        raise CodePinError(
+            f"Code was loaded from {outside}, outside the pinned tree {tree}. "
+            "Use paths relative to the tree, never an absolute path into another checkout."
+        )
     return identity()
 
 
@@ -475,7 +534,7 @@ def check_import_root(root: Path, imported: Mapping[str, str | None] | None = No
     via = f" The environment's editable install maps srl to {target}." if target else ""
     return (
         f"srl was imported from {found['srl_file']}, which is outside this tree's srl {expected}.{via} "
-        "Start the command with python workflow/_shared/scripts/codepin.py run --snap -- <command>."
+        "Start the command with python workflow/_shared/scripts/codepin.py run --snap -- <command>. " + _JOIN_HINT
     )
 
 

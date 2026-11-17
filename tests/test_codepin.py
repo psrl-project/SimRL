@@ -148,8 +148,9 @@ def test_a_tree_a_run_wrote_into_is_reported_and_kept(repo, trees):
     commit = codepin.snap(repo)
     tree = codepin.materialize(commit, repo, trees)
     write(tree, "session1/bundle.txt", "result\n")
-    with pytest.raises(codepin.CodePinError, match="session1"):
+    with pytest.raises(codepin.CodePinError, match="session1") as refused:
         codepin.materialize(commit, repo, trees)
+    assert f"git worktree remove --force {tree}" in str(refused.value), "The message does not name the way out."
     assert (tree / "session1" / "bundle.txt").read_text() == "result\n", "A result a run wrote was deleted."
 
 
@@ -170,6 +171,71 @@ def test_a_tree_at_the_wrong_commit_is_rebuilt(repo, trees):
     assert git(tree, "rev-parse", "HEAD").strip() != first
     assert codepin.materialize(first, repo, trees) == tree
     assert git(tree, "rev-parse", "HEAD").strip() == first, "A tree at another commit was reused."
+
+
+def _killed_add(repo: Path, trees: Path, commit: str) -> Path:
+    """Leave the state a killed `git worktree add` leaves: registered, locked, HEAD set, nothing checked out."""
+    trees.mkdir(parents=True, exist_ok=True)
+    tree = trees / commit[:12]
+    git(repo, "worktree", "add", "--no-checkout", "--lock", "--detach", "-q", str(tree), commit)
+    return tree
+
+
+def test_a_tree_whose_add_was_killed_is_rebuilt(repo, trees):
+    commit = codepin.snap(repo)
+    tree = _killed_add(repo, trees, commit)
+    assert codepin.materialize(commit, repo, trees) == tree
+    assert (tree / "srl" / "__init__.py").is_file() and git(tree, "status", "--porcelain") == ""
+    assert git(tree, "rev-parse", "HEAD").strip() == commit
+
+
+def test_a_locked_tree_whose_directory_is_gone_is_rebuilt(repo, trees):
+    commit = codepin.snap(repo)
+    shutil.rmtree(_killed_add(repo, trees, commit))
+    tree = codepin.materialize(commit, repo, trees)
+    assert (tree / "srl" / "__init__.py").is_file() and git(tree, "status", "--porcelain") == ""
+
+
+def test_gc_removes_the_registration_of_a_locked_tree(repo, trees):
+    commit = codepin.snap(repo)
+    tree = _killed_add(repo, trees, commit)
+    old = time.time() - 10 * 86400
+    os.utime(tree, (old, old))
+    assert codepin.gc(1.0, repo, trees) == [tree]
+    assert not tree.exists() and str(tree) not in _registered(repo), "gc left a locked registration behind."
+
+
+def test_a_plain_directory_under_a_tree_path_is_replaced_by_the_tree(tmp_path):
+    repo = init_repo(tmp_path / "inside")
+    write(repo, ".gitignore", GITIGNORE)
+    write(repo, "srl/__init__.py", 'WHO = "head"\n')
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    trees = repo / "workflow" / "_shared" / "trees"
+    (trees / commit[:12]).mkdir(parents=True)
+    tree = codepin.materialize(commit, repo, trees)
+    assert (tree / ".git").is_file(), "A plain directory was taken for the pinned tree."
+    assert git(tree, "rev-parse", "HEAD").strip() == commit and (tree / "srl" / "__init__.py").is_file()
+
+
+def test_materialize_refuses_to_return_a_tree_it_could_not_discard(repo, trees, monkeypatch):
+    first = codepin.snap(repo)
+    tree = codepin.materialize(first, repo, trees)
+    write(repo, "srl/__init__.py", 'WHO = "second"\n')
+    git(repo, "commit", "-q", "-am", "second")
+    git(tree, "checkout", "-q", "--detach", git(repo, "rev-parse", "HEAD").strip())
+    real_git = codepin._git
+
+    def refuse_removal(root, args, env=None, stdin=None):
+        if list(args[:2]) == ["worktree", "remove"]:
+            raise codepin.CodePinError("refused")
+        return real_git(root, args, env, stdin)
+
+    monkeypatch.setattr(codepin, "_git", refuse_removal)
+    monkeypatch.setattr(codepin, "shutil", types.SimpleNamespace(rmtree=lambda *args, **kwargs: None))
+    with pytest.raises(codepin.CodePinError, match="could not be removed"):
+        codepin.materialize(first, repo, trees)
 
 
 def test_materialize_records_the_use(repo, trees):
@@ -203,6 +269,25 @@ def test_gc_skips_a_tree_whose_lock_is_held(repo, trees):
     with codepin._locked(trees / f".lock-{commit[:12]}"):
         removed = codepin.gc(1.0, repo, trees)
     assert removed == [] and (trees / commit[:12]).is_dir(), "gc removed a tree another process holds."
+
+
+def test_gc_keeps_a_tree_that_holds_changes(repo, trees):
+    commit = codepin.snap(repo)
+    tree = codepin.materialize(commit, repo, trees)
+    write(tree, "session1/bundle.txt", "result\n")
+    old = time.time() - 10 * 86400
+    os.utime(trees / f".used-{commit[:12]}", (old, old))
+    assert codepin.gc(1.0, repo, trees) == []
+    assert (tree / "session1" / "bundle.txt").read_text() == "result\n", "gc deleted a result a run wrote."
+
+
+def test_gc_checks_the_age_again_once_it_holds_the_lock(repo, trees, monkeypatch):
+    commit = codepin.snap(repo)
+    tree = codepin.materialize(commit, repo, trees)
+    ages = iter([0.0, time.time()])
+    monkeypatch.setattr(codepin, "_last_use", lambda trees_dir, tree_dir: next(ages))
+    assert codepin.gc(1.0, repo, trees) == []
+    assert tree.is_dir(), "gc removed a tree that was launched while it waited for the lock."
 
 
 def test_gc_also_removes_the_registration(repo, trees):
@@ -345,6 +430,39 @@ def test_launched_identity_refuses_an_engine_imported_from_elsewhere(monkeypatch
         codepin.launched_identity()
 
 
+def _pin_to_this_checkout(monkeypatch) -> None:
+    """Make this process look started by codepin in this checkout, so `srl` and the engine are inside the tree."""
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    monkeypatch.setenv(codepin.ENV_ROOT, str(ROOT))
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(ROOT))
+
+
+def test_launched_identity_refuses_a_codepin_that_is_not_the_one_of_the_pinned_tree(monkeypatch, tmp_path):
+    _pin_to_this_checkout(monkeypatch)
+    monkeypatch.setattr(codepin, "__file__", str(tmp_path / "checkout" / "codepin.py"))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.launched_identity()
+
+
+def test_launched_identity_refuses_a_main_script_of_the_tool_root_that_is_outside_the_tree(monkeypatch, tmp_path):
+    _pin_to_this_checkout(monkeypatch)
+    checkout = tmp_path / "checkout"
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(checkout))
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__file__=str(checkout / "drv.py")))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.launched_identity()
+
+
+@pytest.mark.parametrize("main", ["inside", "elsewhere", "none"])
+def test_launched_identity_accepts_a_main_script_that_is_in_the_tree_or_not_ours(monkeypatch, tmp_path, main):
+    _pin_to_this_checkout(monkeypatch)
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path / "checkout"))
+    files = {"inside": str(ROOT / "drv.py"), "elsewhere": str(tmp_path / "site-packages" / "pytest" / "__main__.py")}
+    stub = types.SimpleNamespace(**({"__file__": files[main]} if main in files else {}))
+    monkeypatch.setitem(sys.modules, "__main__", stub)
+    assert codepin.launched_identity()["commit"] == "abc123"
+
+
 def test_a_recorded_commit_must_equal_the_one_this_process_is_pinned_to(monkeypatch):
     monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
     codepin.require_same_code({"commit": "abc123"}, "Row r1")
@@ -402,6 +520,7 @@ def test_check_import_root_is_silent_inside_the_tree_and_names_the_fix_outside(t
     assert codepin.check_import_root(ROOT) is None
     message = codepin.check_import_root(tmp_path)
     assert message is not None and str(tmp_path) in message and "codepin.py run --snap" in message
+    assert "run --commit <sha>" in message, "The message does not say how to join an earlier snapshot."
 
 
 @pytest.mark.parametrize("nested", ["workflow/_shared/trees/abc123", ".claude/worktrees/other"])
@@ -489,9 +608,10 @@ def real_clone(tmp_path):
 
 def test_a_pinned_process_reports_the_identity_of_the_tree_it_imported(real_clone, trees):
     head = git(real_clone, "rev-parse", "HEAD").strip()
+    tree = codepin.materialize(head, real_clone, trees)
     done = codepin.launch(
         head,
-        [sys.executable, str(SCRIPTS / "codepin.py"), "identity"],
+        [sys.executable, str(tree / "workflow" / "_shared" / "scripts" / "codepin.py"), "identity"],
         root=real_clone,
         trees=trees,
         capture_output=True,
@@ -499,7 +619,6 @@ def test_a_pinned_process_reports_the_identity_of_the_tree_it_imported(real_clon
     )
     assert done.returncode == 0, done.stderr
     found = json.loads(done.stdout)
-    tree = codepin.materialize(head, real_clone, trees)
     assert found["commit"] == head and Path(found["srl_file"]).is_relative_to(tree.resolve()), found
 
 

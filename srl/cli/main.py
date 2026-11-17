@@ -47,7 +47,7 @@ from ..profiler.hf import load_hf_model_descriptor
 from ..profiler.schema import Parallelism, mib_to_bytes
 from ..simulator import SimConfig, Simulator
 from ..simulator.measure import gated_values
-from ..telemetry.manifest import write_manifest
+from ..telemetry.manifest import code_state, write_manifest
 from ..telemetry.store import JsonlStore
 from ..visualizer.plots import SimPlotter
 from ..workload.agentic import AgenticWorkload, read_agentic_trace
@@ -969,7 +969,13 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
 
 
 def run_simulate(cfg: DictConfig) -> None:
-    """Run a simulation from a resolved Hydra config."""
+    """
+    Run a simulation from a resolved Hydra config.
+
+    Raises:
+        RuntimeError: When the process is pinned to a tree that this `srl` is not part of, before anything runs.
+    """
+    code_state()
     level = cfg.telemetry.level
     exclude = list(cfg.telemetry.get("exclude", []) or [])
     output_dir = Path(cfg.output_dir)
