@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from codepin_fixtures import this_code
 from test_telemetry_logging_neutral import _sim
 
 from srl._discovery import import_package_modules
@@ -93,7 +94,7 @@ def _row(workspace: Path) -> dict:
     sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
     result = sim.run()
     store.close()
-    return {**collect.measure(sim, result, 1), "replay": {"script": "driver.py", "spec": {}}}
+    return {**collect.measure(sim, result, 1), "replay": {"script": "driver.py", "spec": {}}, "code": this_code()}
 
 
 def _drop_in(monkeypatch, workspace: Path, name: str, source: str) -> None:

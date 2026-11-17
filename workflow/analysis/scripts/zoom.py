@@ -38,6 +38,12 @@ from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
 
 ROOT = Path(__file__).resolve().parents[3]
+_SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+
+import codepin  # noqa: E402
+
 _RESOLVED_BACKENDS = tuple(name for name in BACKENDS if name != "auto")
 
 
@@ -232,6 +238,7 @@ def zoom(
             not stop exactly at the window boundary it was asked for.
         IndexError: `window` is outside the bundle's brief.
         ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
+        CodeMismatch: `bundle`'s manifest carries no code identity, or was written under different `srl` sources.
     """
     bundle = Path(bundle)
     out = Path(out)
@@ -251,6 +258,7 @@ def zoom(
             f"{bundle} is not zoomable: source={manifest['source']!r}, "
             f"config={'present' if has_config else 'missing'}."
         )
+    codepin.require_same_code(manifest.get("code"), f"The bundle {bundle}")
     window_t0, window_t1, version = _resolve_window(bundle, window, t0, t1)
 
     from_breakpoint = None

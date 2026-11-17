@@ -16,6 +16,12 @@ from typing import Any
 
 from srl.simulator.measure import GATED_KEYS
 
+_SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+
+import codepin  # noqa: E402
+
 
 def _load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -55,7 +61,9 @@ def run(
 
     Raises:
         RuntimeError: When the driver did not run at the `full` telemetry level, or a probe wrote no record.
+        CodeMismatch: When the row carries no code identity, or was recorded under different `srl` sources.
     """
+    codepin.require_same_code(row.get("code"), f"Row {row.get('row_id', '?')}")
     script = root / row["replay"]["script"]
     driver = _load(f"replay_driver_{abs(hash(script))}", script)
     trace_dir.mkdir(parents=True, exist_ok=True)

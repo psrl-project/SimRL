@@ -1,0 +1,65 @@
+"""A replay or a zoom refuses to run a recorded row or bundle on different code."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from codepin_fixtures import codepin
+
+from srl.telemetry.manifest import write_manifest
+
+ROOT = Path(__file__).resolve().parents[1]
+ROW = {"row_id": "p/arm", "replay": {"script": "driver.py", "spec": {}}}
+
+
+def _load(name: str):
+    path = ROOT / "workflow" / "analysis" / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"code_identity_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+replay = _load("replay")
+zoom_mod = _load("zoom")
+
+
+def _bundle(tmp_path: Path, mutate) -> Path:
+    bundle = tmp_path / "bundle"
+    (bundle / "logs").mkdir(parents=True)
+    write_manifest(
+        bundle, source="sim", level="full", config={"script": "driver.py", "spec": {}},
+        n_instances=1, span_s=1.0, gated=None,
+    )
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    mutate(manifest)
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    return bundle
+
+
+def test_a_replay_refuses_a_row_with_no_code_identity(tmp_path):
+    with pytest.raises(codepin.CodeMismatch, match="no code identity"):
+        replay.run(ROW, tmp_path, tmp_path / "trace")
+
+
+def test_a_replay_refuses_a_row_recorded_on_another_commit(tmp_path):
+    row = {**ROW, "code": {"commit": "0" * 40}}
+    with pytest.raises(codepin.CodeMismatch, match="recorded on commit 000000000000"):
+        replay.run(row, tmp_path, tmp_path / "trace")
+
+
+def test_a_zoom_refuses_a_bundle_recorded_on_another_commit(tmp_path):
+    bundle = _bundle(tmp_path, lambda manifest: manifest["code"].update(commit="0" * 40))
+    with pytest.raises(codepin.CodeMismatch, match="recorded on commit 000000000000"):
+        zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)
+
+
+def test_a_zoom_refuses_a_bundle_with_no_code_identity(tmp_path):
+    bundle = _bundle(tmp_path, lambda manifest: manifest.pop("code"))
+    with pytest.raises(codepin.CodeMismatch, match="no code identity"):
+        zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)

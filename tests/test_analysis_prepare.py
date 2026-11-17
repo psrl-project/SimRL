@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from codepin_fixtures import this_code
 from diagnosis_fixtures import run_mixed
 from test_telemetry_logging_neutral import _sim
 
@@ -70,7 +71,12 @@ def _row_summary(workspace: Path) -> Path:
     sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
     result = sim.run()
     store.close()
-    row = {**gated_values(sim, result, 1), "row_id": "r1", "replay": {"script": "driver.py", "spec": {}}}
+    row = {
+        **gated_values(sim, result, 1),
+        "row_id": "r1",
+        "replay": {"script": "driver.py", "spec": {}},
+        "code": this_code(),
+    }
     summary_path = workspace / "summary.json"
     summary_path.write_text(json.dumps({"rows": [row]}))
     return summary_path
