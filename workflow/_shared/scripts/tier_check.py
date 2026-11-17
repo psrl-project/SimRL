@@ -2,8 +2,8 @@
 
 A snapshot records the working tree at the start of a session. A check diffs the tree now against
 that snapshot, so files that were already dirty before the session are never charged to the unit.
-Snapshot objects go to a separate object directory, so `.git/objects` is not written. Files matched
-by `.gitignore` are invisible to both sides.
+Snapshot objects go to a separate object directory, so `.git/objects` is not written. Untracked files
+matched by `.gitignore` are invisible to both sides.
 
 Exit code is non-zero when any change is outside the unit's permissions. A tier 1 change also
 requires the no-op proof described in `workflow/_shared/PERMISSIONS.md`.
@@ -18,13 +18,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import codepin  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 PERMISSIONS = ROOT / "workflow" / "_shared" / "permissions.json"
@@ -72,15 +75,7 @@ def matches(path: str, patterns: list[str]) -> bool:
 
 def _git_env(state_dir: Path, root: Path) -> dict[str, str]:
     """Return an environment that writes git objects and the index under `state_dir`."""
-    git_dir = subprocess.run(
-        ["git", "rev-parse", "--absolute-git-dir"], cwd=root, capture_output=True, text=True, check=True
-    ).stdout.strip()
-    return {
-        **os.environ,
-        "GIT_OBJECT_DIRECTORY": str(state_dir / "objects"),
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(Path(git_dir) / "objects"),
-        "GIT_INDEX_FILE": str(state_dir / "index"),
-    }
+    return codepin.git_env(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 
 def _git(args: list[str], env: dict[str, str], root: Path) -> str:
@@ -92,11 +87,7 @@ def _git(args: list[str], env: dict[str, str], root: Path) -> str:
 
 def write_tree(state_dir: Path, root: Path) -> str:
     """Return the tree hash of the current working tree, honoring `.gitignore`."""
-    (state_dir / "objects").mkdir(parents=True, exist_ok=True)
-    env = _git_env(state_dir, root)
-    (state_dir / "index").unlink(missing_ok=True)
-    _git(["add", "-A"], env, root)
-    return _git(["write-tree"], env, root).strip()
+    return codepin.working_tree(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 
 def snapshot(state_dir: Path, root: Path = ROOT) -> dict[str, str]:
