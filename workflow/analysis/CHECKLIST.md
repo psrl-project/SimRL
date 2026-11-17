@@ -19,18 +19,13 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] At most 10 observations, every id unique, no statement contains a causal word
 - [ ] A `source: figure` observation has no pointers yet and is not cited by any hypothesis root
 
-## Zooming (when an observation names windows a hypothesis needs a probe or finer telemetry for)
+## Zooming (each one runs a test the hypothesis agent designed)
 
-- [ ] `session.json`'s `bundle_replayable` (or `ref_bundle_replayable`) for the bundle is `true`
-      before `zoom.py` is run against it, otherwise readers ran on the coarse bundle instead
-- [ ] `zoom.py` was given the observation's window index and the probe(s) the hypothesis needs
-- [ ] one zoom bundle covers one window of interest, not several windows at once, and the same
-      window was not re-zoomed again and again without a reason
-- [ ] aware that `zoom.py` caches a breakpoint of the rebuilt prefix under `breakpoints/` inside
-      the PARENT bundle's own directory, not under `outputs/analysis/`
-- [ ] the zoom's fidelity is `ok`
-- [ ] the hypothesis cites the zoom bundle's brief and probe records, not the coarse bundle's
-- [ ] the zoom is recorded in `reference/report.md`: window, probes, `from_breakpoint`, fidelity
+- [ ] `session.json` reports the bundle `bundle_replayable: true` before `zoom.py` runs against it
+- [ ] The zoom used the span, level, probes and readers the test named
+- [ ] The zoom's fidelity is `ok`, or the evidence file says exactly how it failed
+- [ ] `diagnosis.json`'s `readers_failed`, when present, is reported as it is and no tolerance was widened
+- [ ] The evidence file records the command, `from_breakpoint` and the zoom's `streams` line counts
 
 ## Per row
 
@@ -43,29 +38,26 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 - [ ] Every bound carries its assumptions
 - [ ] Idle breakdown shares sum to within 1% of 1.0, or the residual is named
-- [ ] Hypotheses ranked by share of total idle time
+- [ ] Answers ranked by the share of the measured effect they account for
 - [ ] Each hypothesis names the `validate` experiment that would falsify it
 - [ ] No speedup claimed anywhere
 - [ ] Unexplained waits reported with their count and total seconds
 
 ## Deepening
 
-- [ ] Every root hypothesis cites an `--observation <id>` from `observations.json` that exists and
-      is not `source: figure`. A child cites none of its own
-- [ ] Every node was added with its claim, prediction and `refutes_if` before its evidence was read
-- [ ] The readers and probes under `srl/diagnosis/` were checked (their READMEs) before writing a new one
-- [ ] Each replay's `replay.spec` is byte-identical to the first one's
-- [ ] Each replay passed `fidelity` with its probes attached, or the node was concluded `--fidelity-failed`
-- [ ] Every conclusion points at files under `outputs/analysis/` that exist, and no confidence above 0.5 rests on
-      no pointer
-- [ ] A node that is only half proven was split in two, or its correction was appended with `erratum`
-- [ ] `hypotheses.py decide` was run after each conclusion
-- [ ] A `converged` stop was declared by the caller's model, not a delegated one
-- [ ] The conclusion (`synthesize`) was written by the caller's model after no node was open, names every node
-      once, and `decide` reports it `current`
-- [ ] `synthesize`'s `--verdict` flags name every observation in `observations.json` exactly once
-- [ ] A node whose evidence comes from a bundle with `bundle_replayable: false` used reader tools
-      only, and `conclude` was called with `--not-replayable`
+- [ ] Every round was a `hypothesis` subagent dispatch at Sonnet or above
+- [ ] `mechanisms.md` has a row for every mechanism a hypothesis cites, with file:line, and a
+      side-by-side table for every pair of overlapping mechanisms
+- [ ] Every root question cites an observation that exists and is not `source: figure`
+- [ ] Every question had at least two hypotheses before any was concluded, one of them deflationary
+- [ ] Every test was run as written, and has `evidence/<H>/<T>.md` or a dropped reason
+- [ ] `observations.py check-evidence` printed nothing
+- [ ] The readers and probes under `srl/diagnosis/` were checked before a new one was written
+- [ ] Each replay or zoom with a probe attached passed its fidelity compare, or the hypothesis is `invalid`
+- [ ] Every conclusion points at files that exist, and no confidence above 0.5 rests on no pointer
+- [ ] A `converged` stop was declared by the hypothesis agent
+- [ ] The conclusion answers every root question by id and accounts for the measured effect's size
+- [ ] `synthesize`'s verdicts name every observation once
 - [ ] The report carries `hypotheses.py render` and says what a `cap` left open
 - [ ] Every plugin is a scratch file under `experiments/{readers,probes,figures}/`, none is in `srl/`,
       and `tier_check.py check` has an empty `blocking`

@@ -41,23 +41,21 @@ Replays that failed fidelity, checks that failed, timeouts with exact elapsed ti
 hypothesis tree stopped on (`converged`, `cap` or `invalid`), and for a `cap` the nodes it left open or
 below 0.8. Empty is a valid answer.
 
-## 9. Hypothesis tree and conclusion
+## 9. Question tree and conclusion
 
-First, the observations: paste `observations.json`'s list (at most 10 lines) and, for each, the
-verdict `synthesize` gave it. Then paste `python
-workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>`, which ends with the
-conclusion. Then for each confirmed node: its share of total idle time, the evidence pointers, and the
-`validate` experiment that would falsify it. Refuted nodes stay, with what refuted them, and so do their errata.
-The conclusion answers each question the analysis started from. Put the nodes it lists as unresolved in section 10.
-No speedup claims.
+First, the observations: paste `observations.json`'s list and, for each, the verdict `synthesize` gave
+it. Then the mechanisms: the side-by-side tables from `mechanisms.md` the confirmed hypotheses rest on.
+Then paste `python workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>`, which ends
+with the conclusion. Then, per root question, the Answers section from the final round file: the
+measured effect, the share each confirmed mechanism accounts for with its evidence pointer, the
+residual, and the `validate` experiment that would falsify each mechanism. Refuted hypotheses stay, with
+what refuted them, and so do their errata. No speedup claims.
 
 ### Zooms
 
-One row per zoom run against an observation's window: the bundle, the window index, the probes
-attached, `from_breakpoint` (or that it rebuilt the prefix from the manifest), and the fidelity
-result. Empty when no window needed a closer look. `from_breakpoint`, when not null, points into
-`breakpoints/` inside the PARENT bundle's own directory, not under `outputs/analysis/`, where
-`zoom.py` caches a breakpoint of each rebuilt prefix for a later zoom to start from.
+One row per zoom: the test it ran (`H<n>/T<m>`), the bundle, the span (`--window` or `t0`/`t1`), the
+level, the probes and readers, `from_breakpoint` (or that it rebuilt the prefix from the manifest), the
+fidelity result, and the zoom manifest's total line count. Empty when no test needed a zoom.
 
 ## 10. Not established
 
