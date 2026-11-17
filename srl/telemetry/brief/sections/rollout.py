@@ -177,11 +177,14 @@ def _attributed_steps(store: JsonlStore, instance_id: int, t0: float, t1: float)
 
 
 def _numbers_fn(store: JsonlStore, instance_id: int):
+    """Per-segment numbers. `prefix_hit_rate` is hits over hits plus computed prefill tokens, since `n_prefill` counts computed tokens only."""
     def numbers(events, t0, t1) -> dict:
         width = t1 - t0
         steps = _attributed_steps(store, instance_id, t0, t1)
         n_prefill = sum(r["n_prefill"] for r in steps)
         n_prefill_hit = sum(r["n_prefill_hit"] for r in steps)
+        n_prefill_computed = sum(r["n_prefill_computed"] for r in steps)
+        n_prompt = n_prefill_hit + n_prefill_computed
         n_decode = sum(r["n_decode"] for r in steps)
         return {
             "duration_s": width,
@@ -193,7 +196,7 @@ def _numbers_fn(store: JsonlStore, instance_id: int):
             "peak_kv": peak(events, t0, t1, lambda e: e["kv"]),
             "prefill_tok_s": n_prefill / width if width else 0.0,
             "decode_tok_s": n_decode / width if width else 0.0,
-            "prefix_hit_rate": n_prefill_hit / n_prefill if n_prefill else 0.0,
+            "prefix_hit_rate": n_prefill_hit / n_prompt if n_prompt else 0.0,
             "saturated_share": (sum(1 for r in steps if r["saturated"]) / len(steps)) if steps else 0.0,
             "preemptions": delta(events, t0, t1, lambda e: e["preemptions"]),
         }
