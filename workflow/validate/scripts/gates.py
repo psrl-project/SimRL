@@ -16,7 +16,7 @@ PASS, FAIL = "pass", "fail"
 
 @dataclass(frozen=True)
 class Gate:
-    """One named pass/fail check on a single arm result."""
+    """One named pass/fail check on one result or on a set of rows."""
 
     name: str
     ok: bool
@@ -70,7 +70,7 @@ def gate_same_code(rows: Sequence[Mapping[str, Any]]) -> Gate:
         return Gate("same_code", False, "no rows")
     by_commit: dict[str | None, list[str]] = {}
     for row in rows:
-        found = (_get(row, "code") or {}).get("commit")
+        found = (_get(row, "code") or {}).get("commit") or None
         by_commit.setdefault(found, []).append(str(_get(row, "row_id", "?")))
     if None in by_commit:
         return Gate("same_code", False, f"no code identity on {sorted(by_commit[None])}")

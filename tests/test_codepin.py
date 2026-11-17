@@ -31,6 +31,7 @@ third_party/*
 workflow/_shared/trees/
 workflow/validate/experiments/*.py
 !workflow/validate/experiments/smoke.py
+workflow/analysis/experiments/*.py
 workflow/analysis/experiments/probes/*.py
 workflow/analysis/experiments/readers/*.py
 workflow/analysis/experiments/figures/*.py
@@ -75,7 +76,14 @@ def test_a_scratch_plugin_does_not_change_the_snapshot(repo):
     before = codepin.snap(repo)
     write(repo, "workflow/analysis/experiments/probes/scratch_probe.py", "x = 1\n")
     write(repo, "workflow/analysis/experiments/readers/scratch_reader.py", "x = 1\n")
+    write(repo, "workflow/analysis/experiments/figures/scratch_figure.py", "x = 1\n")
     assert codepin.snap(repo) == before, "A scratch plugin changed the code identity of the run."
+
+
+def test_an_analysis_driver_is_part_of_the_snapshot(repo):
+    write(repo, "workflow/analysis/experiments/scratch_driver.py", "y = 2\n")
+    files = _files(repo, codepin.snap(repo))
+    assert "workflow/analysis/experiments/scratch_driver.py" in files, f"The driver is missing: {files!r}."
 
 
 def test_a_clean_tree_snaps_to_head(repo):
@@ -320,6 +328,15 @@ def test_check_import_root_refuses_an_srl_from_a_tree_nested_under_the_root(tmp_
 def test_check_import_root_accepts_exactly_the_srl_of_the_root(tmp_path):
     imported = {"srl_file": str(tmp_path / "srl" / "__init__.py"), "editable_target": None}
     assert codepin.check_import_root(tmp_path, imported) is None
+
+
+def test_check_import_root_accepts_a_root_that_is_a_symlink_to_the_real_directory(tmp_path):
+    real = tmp_path / "real"
+    write(real, "srl/__init__.py", "")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    imported = {"srl_file": str(real / "srl" / "__init__.py"), "editable_target": None}
+    assert codepin.check_import_root(link, imported) is None, "A symlinked root was refused."
 
 
 def test_import_report_names_the_editable_finders_target(monkeypatch):

@@ -242,7 +242,8 @@ def zoom(
             not stop exactly at the window boundary it was asked for.
         IndexError: `window` is outside the bundle's brief.
         ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
-        CodeMismatch: `bundle`'s manifest carries no code identity, or was written under different `srl` sources.
+        CodeMismatch: When the bundle carries no code identity, or was recorded on a different commit than this
+            process is pinned to.
     """
     bundle = Path(bundle)
     out = Path(out)
@@ -304,8 +305,7 @@ def zoom(
             _compare_train_rows(mine, theirs)
         except ZoomDivergence as err:
             raise ZoomDivergence(
-                f"{err} from_breakpoint="
-                f"{str(from_breakpoint) if from_breakpoint is not None else None!r}."
+                f"{err} from_breakpoint={str(from_breakpoint) if from_breakpoint is not None else None!r}."
             ) from err
 
         write_manifest(

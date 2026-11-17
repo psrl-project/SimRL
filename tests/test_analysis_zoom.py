@@ -120,7 +120,7 @@ def test_a_diverged_continuation_is_refused_and_not_written(tmp_path, monkeypatc
 
 
 def test_a_bundle_with_no_config_is_not_zoomable(tmp_path):
-    bundle = bundle_without_config(tmp_path)   # a manifest whose config is None
+    bundle = bundle_without_config(tmp_path)  # a manifest whose config is None
     with pytest.raises(zoom_mod.NotZoomable):
         zoom_mod.zoom(bundle, tmp_path / "z", window=0, root=tmp_path)
 
@@ -173,6 +173,21 @@ def test_a_scratch_probe_is_loaded_from_the_tool_root_by_a_zoom(tmp_path, monkey
     path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
     assert path.is_file() and path.read_text().strip(), "The probe on the tool root wrote nothing in the window."
     assert out["fidelity"] == "ok", "The scratch probe changed the zoomed window."
+
+
+def test_an_explicit_plugin_dir_wins_over_the_tool_root(tmp_path, monkeypatch, isolated_probes):
+    parent = parent_bundle(tmp_path)
+    tool_root = tmp_path / "tools"
+    homes = {"tool_root": tool_root / "workflow" / "analysis" / "experiments", "plugin_dir": tmp_path / "plugins"}
+    for origin, home in homes.items():
+        _write(home, "probes", "scratch_probe", PROBE.replace("emit(inflight=", f"emit(origin={origin!r}, inflight="))
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tool_root))
+    out = zoom_mod.zoom(
+        parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path, plugin_dir=homes["plugin_dir"]
+    )
+    path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
+    origins = {json.loads(line)["origin"] for line in path.read_text().splitlines()}
+    assert origins == {"plugin_dir"}, f"The probe did not come from the plugin directory: {origins!r}."
 
 
 def test_a_first_zoom_leaves_a_breakpoint_at_its_window_start(tmp_path):
@@ -383,8 +398,7 @@ def test_a_breakpoint_saved_during_a_diverged_window_is_still_reused_cleanly(tmp
     second = zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
     assert second["fidelity"] == "ok"
     assert second["from_breakpoint"] == str(bp_path), (
-        "The second, unmonkeypatched attempt did not reuse the breakpoint the first, diverged "
-        "attempt left behind."
+        "The second, unmonkeypatched attempt did not reuse the breakpoint the first, diverged attempt left behind."
     )
     assert len(list((parent / "breakpoints").iterdir())) == 1, (
         "No duplicate breakpoint should have been saved for the same window start."
@@ -433,5 +447,3 @@ def test_resolve_window_accepts_a_window_index(tmp_path):
     t0, t1, version = zoom_mod._resolve_window(parent, 1, None, None)
     window = brief["windows"][1]
     assert (t0, t1, version) == (float(window["t0"]), float(window["t1"]), int(window["version"]))
-
-

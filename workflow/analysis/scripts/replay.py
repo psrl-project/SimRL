@@ -62,7 +62,8 @@ def run(
 
     Raises:
         RuntimeError: When the driver did not run at the `full` telemetry level, or a probe wrote no record.
-        CodeMismatch: When the row carries no code identity, or was recorded under different `srl` sources.
+        CodeMismatch: When the row carries no code identity, or was recorded on a different commit than this
+            process is pinned to.
     """
     codepin.require_same_code(row.get("code"), f"Row {row.get('row_id', '?')}")
     script = root / row["replay"]["script"]

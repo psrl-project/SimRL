@@ -164,8 +164,10 @@ def test_a_scratch_probe_replays_to_the_same_row(tmp_path):
     assert rows and all(r["event"] == "publish_weights" for r in rows), f"Unexpected records: {rows!r}."
 
 
-def test_the_default_scratch_location_is_workflow_analysis_experiments():
-    assert diagnose.SCRATCH == ROOT / "workflow" / "analysis" / "experiments", diagnose.SCRATCH
+def test_the_default_scratch_location_is_workflow_analysis_experiments(tmp_path, monkeypatch):
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path))
+    fresh = _load("diagnose_scratch_default", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+    assert fresh.SCRATCH == codepin.tool_root() / "workflow" / "analysis" / "experiments", fresh.SCRATCH
 
 
 def test_the_default_scratch_location_follows_the_tool_root(tmp_path, monkeypatch):

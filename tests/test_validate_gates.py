@@ -41,4 +41,10 @@ def test_a_row_without_a_code_identity_fails():
 
 
 def test_no_rows_fails():
-    assert not gates.gate_same_code([]).ok
+    gate = gates.gate_same_code([])
+    assert not gate.ok and "no rows" in gate.detail, gate
+
+
+def test_rows_whose_commit_is_the_empty_string_have_no_code_identity():
+    gate = gates.gate_same_code([_row("p/a", ""), _row("p/b", "")])
+    assert not gate.ok and "no code identity" in gate.detail, gate

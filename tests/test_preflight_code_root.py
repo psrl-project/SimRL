@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -24,19 +23,19 @@ def workspace(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _load(unit: str):
+def _load(unit: str, scratch: Path):
     path = ROOT / "workflow" / unit / "scripts" / "preflight.py"
     spec = importlib.util.spec_from_file_location(f"{unit}_preflight_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if hasattr(module, "SCRATCH_ROOT"):
-        module.SCRATCH_ROOT = module.Path(tempfile.mkdtemp(prefix="preflight-scratch-"))
+        module.SCRATCH_ROOT = scratch
     return module
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypatch, capsys):
-    module = _load(unit)
+def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypatch, capsys, tmp_path):
+    module = _load(unit, tmp_path / "scratch")
     monkeypatch.setattr(codepin, "import_report", lambda: ELSEWHERE)
     assert module.main() == 1
     report = json.loads(capsys.readouterr().out)
@@ -46,6 +45,6 @@ def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypa
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_passes_an_srl_from_its_own_tree(unit, workspace, capsys):
-    module = _load(unit)
+def test_preflight_passes_an_srl_from_its_own_tree(unit, workspace, capsys, tmp_path):
+    module = _load(unit, tmp_path / "scratch")
     assert module.main() == 0, capsys.readouterr().out

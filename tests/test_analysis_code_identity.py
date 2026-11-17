@@ -33,8 +33,13 @@ def _bundle(tmp_path: Path, mutate) -> Path:
     bundle = tmp_path / "bundle"
     (bundle / "logs").mkdir(parents=True)
     write_manifest(
-        bundle, source="sim", level="full", config={"script": "driver.py", "spec": {}},
-        n_instances=1, span_s=1.0, gated=None,
+        bundle,
+        source="sim",
+        level="full",
+        config={"script": "driver.py", "spec": {}},
+        n_instances=1,
+        span_s=1.0,
+        gated=None,
     )
     manifest = json.loads((bundle / "manifest.json").read_text())
     mutate(manifest)
@@ -43,14 +48,18 @@ def _bundle(tmp_path: Path, mutate) -> Path:
 
 
 def test_a_replay_refuses_a_row_with_no_code_identity(tmp_path):
+    (tmp_path / "driver.py").write_text("")
     with pytest.raises(codepin.CodeMismatch, match="no code identity"):
         replay.run(ROW, tmp_path, tmp_path / "trace")
+    assert not (tmp_path / "trace").exists(), "A refused replay left a trace directory behind."
 
 
 def test_a_replay_refuses_a_row_recorded_on_another_commit(tmp_path):
+    (tmp_path / "driver.py").write_text("")
     row = {**ROW, "code": {"commit": "0" * 40}}
     with pytest.raises(codepin.CodeMismatch, match="recorded on commit 000000000000"):
         replay.run(row, tmp_path, tmp_path / "trace")
+    assert not (tmp_path / "trace").exists(), "A refused replay left a trace directory behind."
 
 
 def test_a_zoom_refuses_a_bundle_recorded_on_another_commit(tmp_path):
@@ -62,4 +71,16 @@ def test_a_zoom_refuses_a_bundle_recorded_on_another_commit(tmp_path):
 def test_a_zoom_refuses_a_bundle_with_no_code_identity(tmp_path):
     bundle = _bundle(tmp_path, lambda manifest: manifest.pop("code"))
     with pytest.raises(codepin.CodeMismatch, match="no code identity"):
+        zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)
+
+
+@pytest.mark.parametrize("source", ["verl", "sim"])
+def test_a_bundle_that_cannot_be_zoomed_says_so_before_its_code_is_compared(tmp_path, source):
+    def mutate(manifest):
+        manifest["code"]["commit"] = "0" * 40
+        manifest["source"] = source
+        manifest["config"] = None
+
+    bundle = _bundle(tmp_path, mutate)
+    with pytest.raises(zoom_mod.NotZoomable):
         zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)

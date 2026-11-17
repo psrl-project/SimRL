@@ -367,7 +367,11 @@ def launched_identity() -> dict[str, str | None]:
 
 
 def tool_root() -> Path:
-    """Return the checkout `codepin` was started in, which holds the scratch plugins of the analysis unit."""
+    """
+    Return the checkout `codepin` was started in, which holds the scratch plugins of the analysis unit.
+
+    A process that `codepin` did not start has no `SIMRL_TOOL_ROOT`, so it gets the checkout holding `codepin.py`.
+    """
     value = os.environ.get(ENV_TOOLS)
     return Path(value) if value else ROOT
 
