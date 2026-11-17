@@ -40,11 +40,24 @@ overrides it.
 
 The command's working directory is the pinned tree. Results go under `outputs/` (linked to the shared one) or to an
 absolute path outside the tree, because a relative `--out` writes into the tree and the next launch of that commit
-reports the files and refuses to run. Use paths relative to the tree for scripts and for `simulate.sh`, never an
-absolute path into your own checkout. A process that calls `launched_identity()` (every `validate` driver does, through
-`replayspec.attach`) refuses when `srl`, `codepin` or the main script come from your checkout and not from the pinned
-tree, and a process that writes a manifest refuses when `srl` does. A plain script that does neither is not stopped,
+reports the files git does not ignore and refuses to run. Files git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
+written into a tree are neither reported by the next launch nor kept by `gc`, so results belong under `outputs/` or
+at an absolute path outside the tree. Use paths relative to the tree for scripts and for `simulate.sh`, never an
+absolute path into your own checkout. A process that calls `launched_identity()` refuses when `srl`, `codepin` or
+the main script come from your checkout and not from the pinned tree, and a process that writes a manifest refuses
+when `srl` does. A `validate` driver calls `launched_identity()` itself, as `smoke.py` does, because
+`replayspec.attach` only requires the identity it returns. A plain script that does none of this is not stopped,
 so always use paths relative to the tree.
+
+These are the limits of the pin:
+
+- A pinned tree that git cannot read, because its `.git` file is dangling or deleted or its registration is gone, is
+  rebuilt and loses whatever it held.
+- A tree locked by hand with `git worktree lock` is treated as a killed build and rebuilt.
+- The per-commit lock is an `flock`. It excludes processes on one machine, and whether it excludes across machines on
+  the shared filesystem is not verified, so do not build the same commit from two machines at once.
+- Hydra `--multirun` writes `multirun/` into the working directory, which is the tree, so under `codepin` pass
+  `hydra.sweep.dir=outputs/<name>`.
 
 A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
 zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
@@ -55,10 +68,12 @@ in, not from the pinned tree, and are not part of the snapshot. The `code` of a 
 
 Trees are about 60 MB each and are not removed automatically. Run
 `python workflow/_shared/scripts/codepin.py gc --older-than-days N` now and then. It removes trees not launched
-recently, skips a tree another process is building or that holds changes, and never removes a commit's ref. A tree
-that holds nothing you need is removed with `git worktree remove --force <tree>`, never with `git worktree prune`,
-which deregisters every worktree whose directory is missing on the machine running it, including those of other
-machines.
+recently, skips a tree another process is building or that holds changes, and never removes a commit's ref. It
+protects a tree a command is running in only by the age of its `.used-` marker, so N must exceed the longest run
+and `--older-than-days 0` is unsafe while anything runs on that trees directory. It stops at the first tree it
+cannot remove and names it. A tree that holds nothing you need is removed with `git worktree remove --force <tree>`,
+never with `git worktree prune`, which deregisters every worktree whose directory is missing on the machine
+running it, including those of other machines.
 
 ## Handoffs
 

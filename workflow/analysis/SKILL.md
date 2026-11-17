@@ -39,9 +39,9 @@ declare `converged`, or append to any `lessons.md`.
 1. Export `SIMRL_WORKSPACE`. Run every script of this unit that imports `srl` as
    `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/<script>.py ...`,
    where `<commit>` is the commit recorded under `code` in the rows or bundles under study, see step 3. The commit
-   pins the drivers under `experiments/`, not the scratch plugins. A new run of your own needs a new commit: snap
-   ONCE with `python workflow/_shared/scripts/codepin.py snap`, which prints it, run every command of that
-   comparison with that commit, and snap again only when you mean to change the code. `run --snap` is for a single
+   pins the drivers under `experiments/`, not the scratch plugins. A new run of your own needs a new commit: once
+   its driver is written, snap ONCE with `python workflow/_shared/scripts/codepin.py snap`, which prints it, run
+   every command of that comparison with that commit, and snap again only when you mean to change the code. `run --snap` is for a single
    one-off command. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
