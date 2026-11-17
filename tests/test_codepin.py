@@ -140,6 +140,23 @@ def test_concurrent_materialize_calls_agree(repo, trees):
     assert git(paths[0], "status", "--porcelain") == ""
 
 
+def test_a_tree_links_outputs_and_third_party_from_the_main_checkout_whatever_checkout_builds_it(
+    repo, trees, tmp_path
+):
+    write(repo, "outputs/keep.txt", "shared\n")
+    write(repo, "third_party/vllm/setup.py", "an ignored checkout\n")
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "--detach", "-q", str(linked))
+    assert not (linked / "outputs").exists(), "The linked worktree must not have its own outputs for this test."
+    tree = codepin.materialize(git(repo, "rev-parse", "HEAD").strip(), linked, trees)
+    assert (tree / "outputs" / "keep.txt").read_text() == "shared\n", (
+        "outputs was linked from the builder, not the main checkout."
+    )
+    assert (tree / "third_party" / "vllm").is_symlink(), (
+        "third_party was linked from the builder, not the main checkout."
+    )
+
+
 def test_launch_puts_the_pinned_tree_ahead_of_the_parents_pythonpath(repo, trees, tmp_path, monkeypatch):
     decoy = tmp_path / "decoy"
     write(decoy, "srl/__init__.py", 'WHO = "decoy"\n')
@@ -209,6 +226,14 @@ def test_launched_identity_refuses_srl_imported_from_elsewhere(monkeypatch, tmp_
         codepin.launched_identity()
 
 
+def test_launched_identity_refuses_an_engine_imported_from_elsewhere(monkeypatch, tmp_path):
+    monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
+    monkeypatch.setenv(codepin.ENV_ROOT, str(ROOT))
+    monkeypatch.setattr(codepin, "_engine_file", lambda: str(tmp_path / "elsewhere" / "_engine_cpp.so"))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.launched_identity()
+
+
 def test_a_recorded_commit_must_equal_the_one_this_process_is_pinned_to(monkeypatch):
     monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
     codepin.require_same_code({"commit": "abc123"}, "Row r1")
@@ -268,5 +293,5 @@ def test_import_report_names_the_editable_finders_target(monkeypatch):
 
     Finder.__module__ = "fake_editable_finder"
     monkeypatch.setitem(sys.modules, "fake_editable_finder", fake)
-    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, Finder])
+    monkeypatch.setattr(sys, "meta_path", [Finder, *sys.meta_path])
     assert codepin.import_report()["editable_target"] == "/somewhere/srl"

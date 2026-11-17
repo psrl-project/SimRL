@@ -180,10 +180,16 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
     return commit
 
 
+def main_checkout(root: Path = ROOT) -> Path:
+    """Return the main working tree of the repository `root` belongs to, which owns the trees and outputs."""
+    listing = _git(Path(root), ["worktree", "list", "--porcelain"])
+    first = next(line for line in listing.splitlines() if line.startswith("worktree "))
+    return Path(first.removeprefix("worktree "))
+
+
 def trees_root(root: Path = ROOT) -> Path:
     """Return the gitignored directory of the main checkout that pinned trees are built in."""
-    common = _git(Path(root), ["rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-    return Path(common).parent / "workflow" / "_shared" / "trees"
+    return main_checkout(root) / "workflow" / "_shared" / "trees"
 
 
 def resolve_commit(root: Path, ref: str) -> str:
@@ -250,7 +256,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
                 shutil.rmtree(tree)
             _git(root, ["worktree", "prune"])
             _git(root, ["worktree", "add", "--detach", "-q", str(tree), commit])
-        _link_shared(root, tree)
+        _link_shared(main_checkout(root), tree)
         if not _is_clean_at(tree, commit):
             raise CodePinError(f"The tree {tree} is not a clean checkout of {commit} after it was built.")
     return tree
@@ -388,6 +394,7 @@ def import_report() -> dict[str, str | None]:
         mapping = getattr(sys.modules.get(getattr(finder, "__module__", "")), "MAPPING", None)
         if isinstance(mapping, dict) and "srl" in mapping:
             target = mapping["srl"]
+            break
     return {"srl_file": str(Path(srl.__file__).resolve()), "editable_target": target}
 
 
