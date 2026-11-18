@@ -22,6 +22,7 @@ SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import codepin  # noqa: E402
+import gitwt  # noqa: E402
 
 GITIGNORE = """\
 __pycache__/
@@ -226,14 +227,14 @@ def test_materialize_refuses_to_return_a_tree_it_could_not_discard(repo, trees, 
     write(repo, "srl/__init__.py", 'WHO = "second"\n')
     git(repo, "commit", "-q", "-am", "second")
     git(tree, "checkout", "-q", "--detach", git(repo, "rev-parse", "HEAD").strip())
-    real_git = codepin._git
+    real_git = gitwt.run_git
 
     def refuse_removal(root, args, env=None, stdin=None):
         if list(args[:2]) == ["worktree", "remove"]:
-            raise codepin.CodePinError("refused")
+            raise gitwt.GitError("refused")
         return real_git(root, args, env, stdin)
 
-    monkeypatch.setattr(codepin, "_git", refuse_removal)
+    monkeypatch.setattr(gitwt, "run_git", refuse_removal)
     monkeypatch.setattr(codepin, "shutil", types.SimpleNamespace(rmtree=lambda *args, **kwargs: None))
     with pytest.raises(codepin.CodePinError, match="could not be removed"):
         codepin.materialize(first, repo, trees)
@@ -267,7 +268,7 @@ def test_gc_skips_a_tree_whose_lock_is_held(repo, trees):
     codepin.materialize(commit, repo, trees)
     old = time.time() - 10 * 86400
     os.utime(trees / f".used-{commit[:12]}", (old, old))
-    with codepin._locked(trees / f".lock-{commit[:12]}"):
+    with gitwt.file_lock(trees / f".lock-{commit[:12]}"):
         removed = codepin.gc(1.0, repo, trees)
     assert removed == [] and (trees / commit[:12]).is_dir(), "gc removed a tree another process holds."
 
@@ -586,12 +587,6 @@ def test_import_report_names_the_editable_finders_target(monkeypatch):
     monkeypatch.setitem(sys.modules, "fake_editable_finder", fake)
     monkeypatch.setattr(sys, "meta_path", [Finder, *sys.meta_path])
     assert codepin.import_report()["editable_target"] == "/somewhere/srl"
-
-
-def test_a_listing_with_no_working_tree_is_a_codepin_error(monkeypatch, tmp_path):
-    monkeypatch.setattr(codepin, "_git", lambda root, args, env=None, stdin=None: "")
-    with pytest.raises(codepin.CodePinError, match="no working tree"):
-        codepin.main_checkout(tmp_path)
 
 
 def _cli(repo, trees, *args):

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import importlib.util
 import json
 import os
@@ -31,6 +30,10 @@ import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gitwt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 REF_PREFIX = "refs/simrl/code/"
@@ -54,33 +57,6 @@ class CodePinError(RuntimeError):
 
 class CodeMismatch(CodePinError):
     """A recorded run and the process reading it are pinned to different commits."""
-
-
-def _git(root: Path, args: Sequence[str], env: Mapping[str, str] | None = None, stdin: str | None = None) -> str:
-    """Return stdout of a git command run at `root`, raising `CodePinError` with git's own message."""
-    done = subprocess.run(
-        ["git", "-c", "core.quotepath=false", *args],
-        cwd=root,
-        env=None if env is None else dict(env),
-        input=stdin,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if done.returncode != 0:
-        raise CodePinError(f"git {' '.join(args)} failed in {root}: {done.stderr.strip()}")
-    return done.stdout
-
-
-def git_env(root: Path, *, index_file: Path, object_dir: Path | None = None) -> dict[str, str]:
-    """Return an environment that keeps the git index at `index_file` and new objects in `object_dir`."""
-    env = {**os.environ, "GIT_INDEX_FILE": str(index_file)}
-    if object_dir is not None:
-        common = _git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-        Path(object_dir).mkdir(parents=True, exist_ok=True)
-        env["GIT_OBJECT_DIRECTORY"] = str(object_dir)
-        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(Path(common) / "objects")
-    return env
 
 
 def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
@@ -116,20 +92,20 @@ def working_tree(
             index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="codepin-index-"))) / "index"
         index_file = Path(index_file)
         index_file.unlink(missing_ok=True)
-        env = git_env(root, index_file=index_file, object_dir=object_dir)
+        env = gitwt.git_env(root, index_file=index_file, object_dir=object_dir)
         # An empty index would drop a tracked file that also matches `.gitignore`.
-        _git(root, ["read-tree", "HEAD"], env)
-        _git(root, ["add", "-A"], env)
+        gitwt.run_git(root, ["read-tree", "HEAD"], env)
+        gitwt.run_git(root, ["add", "-A"], env)
         forced = _overlay_paths(root, overlay)
         if forced:
             names = "\0".join(forced) + "\0"
-            _git(root, ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], env, names)
-        return _git(root, ["write-tree"], env).strip()
+            gitwt.run_git(root, ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], env, names)
+        return gitwt.run_git(root, ["write-tree"], env).strip()
 
 
 def _refuse_large_untracked(root: Path) -> None:
     """Raise when an untracked file is too big to belong in a code snapshot."""
-    names = _git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
+    names = gitwt.run_git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
     big = []
     for name in filter(None, names):
         path = root / name
@@ -157,16 +133,17 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
         str: The full commit sha.
 
     Raises:
-        CodePinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`, or git fails.
+        CodePinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`.
+        GitError: When git fails.
     """
     root = Path(root)
     _refuse_large_untracked(root)
     tree = working_tree(root, overlay=overlay)
-    head = _git(root, ["rev-parse", "HEAD"]).strip()
-    if tree == _git(root, ["rev-parse", "HEAD^{tree}"]).strip():
+    head = gitwt.run_git(root, ["rev-parse", "HEAD"]).strip()
+    if tree == gitwt.run_git(root, ["rev-parse", "HEAD^{tree}"]).strip():
         commit = head
     else:
-        stamp = _git(root, ["log", "-1", "--format=%ct", "HEAD"]).strip()
+        stamp = gitwt.run_git(root, ["log", "-1", "--format=%ct", "HEAD"]).strip()
         env = {
             **os.environ,
             "GIT_AUTHOR_NAME": _AUTHOR,
@@ -176,53 +153,26 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
             "GIT_COMMITTER_EMAIL": _AUTHOR_EMAIL,
             "GIT_COMMITTER_DATE": f"{stamp} +0000",
         }
-        commit = _git(root, ["commit-tree", "--no-gpg-sign", "-p", head, "-m", "codepin snapshot", tree], env).strip()
-    _git(root, ["update-ref", f"{REF_PREFIX}{commit}", commit])
+        commit = gitwt.run_git(
+            root, ["commit-tree", "--no-gpg-sign", "-p", head, "-m", "codepin snapshot", tree], env
+        ).strip()
+    gitwt.run_git(root, ["update-ref", f"{REF_PREFIX}{commit}", commit])
     return commit
-
-
-def main_checkout(root: Path = ROOT) -> Path:
-    """Return the main working tree of the repository `root` belongs to, which owns the trees and outputs."""
-    listing = _git(Path(root), ["worktree", "list", "--porcelain"])
-    first = next((line for line in listing.splitlines() if line.startswith("worktree ")), None)
-    if first is None:
-        raise CodePinError(f"git lists no working tree for {root}, so there is no main checkout.")
-    return Path(first.removeprefix("worktree "))
 
 
 def trees_root(root: Path = ROOT) -> Path:
     """Return the gitignored directory of the main checkout that pinned trees are built in."""
-    return main_checkout(root) / "workflow" / "_shared" / "trees"
+    return gitwt.main_checkout(root) / "workflow" / "_shared" / "trees"
 
 
 def resolve_commit(root: Path, ref: str) -> str:
-    """Return the full sha of `ref`, which must name a commit."""
-    return _git(Path(root), ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
-
-
-@contextlib.contextmanager
-def _locked(path: Path, *, blocking: bool = True):
     """
-    Hold an exclusive advisory lock on `path` for the duration of the block.
+    Return the full sha of `ref`, which must name a commit.
 
-    Args:
-        path (Path): The lock file.
-        blocking (bool): Whether to wait for another holder. When false and another process holds the lock,
-            nothing is locked.
-
-    Yields:
-        bool: Whether the lock is held.
+    Raises:
+        GitError: When `ref` names no commit.
     """
-    with open(path, "w") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    return gitwt.run_git(Path(root), ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
 
 
 def _head_is(tree: Path, commit: str) -> bool:
@@ -235,15 +185,15 @@ def _head_is(tree: Path, commit: str) -> bool:
     if not (tree / ".git").is_file():
         return False
     try:
-        return _git(tree, ["rev-parse", "HEAD"]).strip() == commit
-    except CodePinError:
+        return gitwt.run_git(tree, ["rev-parse", "HEAD"]).strip() == commit
+    except gitwt.GitError:
         return False
 
 
 def _is_locked(root: Path, tree: Path) -> bool:
     """Return whether git lists the worktree at `tree` as locked, which a killed `git worktree add` leaves."""
     wanted = tree.resolve()
-    for block in _git(root, ["worktree", "list", "--porcelain"]).split("\n\n"):
+    for block in gitwt.run_git(root, ["worktree", "list", "--porcelain"]).split("\n\n"):
         lines = block.strip().splitlines()
         if lines and lines[0].startswith("worktree ") and Path(lines[0].removeprefix("worktree ")).resolve() == wanted:
             return any(line == "locked" or line.startswith("locked ") for line in lines[1:])
@@ -275,8 +225,8 @@ def _holds_changes(root: Path, tree: Path) -> bool:
     if not (tree / ".git").is_file() or _is_locked(root, tree):
         return False
     try:
-        return bool(_git(tree, ["status", "--porcelain"]).strip())
-    except CodePinError:
+        return bool(gitwt.run_git(tree, ["status", "--porcelain"]).strip())
+    except gitwt.GitError:
         return False
 
 
@@ -289,8 +239,8 @@ def _discard_tree(root: Path, tree: Path) -> None:
     """
     try:
         # A double force also removes a locked worktree. The path is codepin's own and codepin never locks one.
-        _git(root, ["worktree", "remove", "-f", "-f", str(tree)])
-    except CodePinError:
+        gitwt.run_git(root, ["worktree", "remove", "-f", "-f", str(tree)])
+    except gitwt.GitError:
         shutil.rmtree(tree, ignore_errors=True)
     if tree.exists():
         raise CodePinError(f"The pinned tree {tree} could not be removed.")
@@ -331,21 +281,22 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
         Path: The tree, `<trees>/<first 12 of the sha>`, with `outputs/` and third-party checkouts linked in.
 
     Raises:
-        CodePinError: When `commit` is unknown, or the tree holds changes, such as files a command wrote into it.
-            The tree is kept so that nothing a run produced is deleted.
+        CodePinError: When the tree holds changes, such as files a command wrote into it. The tree is kept so that
+            nothing a run produced is deleted.
+        GitError: When `commit` is unknown or git cannot build the tree.
     """
     root = Path(root)
     trees = _trees_dir(root, trees)
     commit = resolve_commit(root, commit)
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
-    with _locked(trees / f".lock-{commit[:12]}"):
+    with gitwt.file_lock(trees / f".lock-{commit[:12]}"):
         if tree.exists() and (not _head_is(tree, commit) or _is_locked(root, tree)):
             _discard_tree(root, tree)
         if not tree.exists():
-            _git(root, ["worktree", "add", "-f", "-f", "--detach", "-q", str(tree), commit])
-        _link_shared(main_checkout(root), tree)
-        changed = _git(tree, ["status", "--porcelain"]).splitlines()
+            gitwt.run_git(root, ["worktree", "add", "-f", "-f", "--detach", "-q", str(tree), commit])
+        _link_shared(gitwt.main_checkout(root), tree)
+        changed = gitwt.run_git(tree, ["status", "--porcelain"]).splitlines()
         if changed:
             raise CodePinError(
                 f"The pinned tree {tree} holds changes: {', '.join(changed[:5])}. "
@@ -420,7 +371,7 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
     for tree in sorted(trees.iterdir()):
         if not _is_own_tree(trees, tree) or _last_use(trees, tree) >= cutoff:
             continue
-        with _locked(trees / f".lock-{tree.name}", blocking=False) as held:
+        with gitwt.file_lock(trees / f".lock-{tree.name}", blocking=False) as held:
             if not held or _last_use(trees, tree) >= cutoff or _holds_changes(Path(root), tree):
                 continue
             _discard_tree(Path(root), tree)
@@ -601,7 +552,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Cannot start the command: {error}.", file=sys.stderr)
                 return 127
             return 128 - code if code < 0 else code
-    except CodePinError as error:
+    except (CodePinError, gitwt.GitError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

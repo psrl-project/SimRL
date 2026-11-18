@@ -75,7 +75,7 @@ def matches(path: str, patterns: list[str]) -> bool:
 
 def _git_env(state_dir: Path, root: Path) -> dict[str, str]:
     """Return an environment that writes git objects and the index under `state_dir`."""
-    return codepin.git_env(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
+    return gitwt.git_env(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 
 def write_tree(state_dir: Path, root: Path) -> str:
