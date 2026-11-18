@@ -80,7 +80,11 @@ call, written in each test it designs. Run each test as written.
    [--probe <name> ...] [--reader <name> ...] [--level standard|full] --out <dir>`. A zoom resumes from
    the newest breakpoint at or before its start under `breakpoints/` inside the PARENT bundle's own
    directory, and leaves one at its own start, so later zooms nearby are cheap. Nothing that cleans up
-   `outputs/analysis/` removes them. It starts and stops exactly at the requested bounds. A step already running at `t0` is not in the span's rows.
+   `outputs/analysis/` removes them. A zoom lands exactly at its requested bounds, except in two cases
+   that report a later time instead: a target that lands exactly on a training publish, and a target
+   an instance's own clock has already passed. The zoom result and its own manifest both carry
+   `requested_t0`/`requested_t1` alongside the actual `t0`/`t1`, so you can always tell whether a span
+   landed where it asked. A step already running at `t0` is not in the span's rows.
 2. The same span may be zoomed in both arms of a pair, at several levels, or again with other probes.
    Each zoom answers a test, and the test says why that span was chosen.
 3. A bundle `session.json` reports `bundle_replayable: false` cannot be zoomed. Its tests run readers

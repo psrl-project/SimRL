@@ -208,7 +208,7 @@ class Simulator:
         self._idle_rounds = 0
         """The livelock counter of `_run_rounds`, an attribute so it survives a pause."""
         self._pause_target: float = math.inf
-        """The time `run_until` wants the run to stop at or after."""
+        """The time `run_until` wants the run to stop at."""
         self._resume: _Resume | None = None
         """Set while `run_until` has paused inside the engine loop, until the next call resumes there."""
         self._paused_at: float = 0.0
@@ -797,7 +797,7 @@ class Simulator:
         A later call continues from where this one stopped.
 
         Args:
-            t_target: The time to stop at or after. A target at or behind the
+            t_target: The time to stop at. A target at or behind the
                 current clock returns immediately without advancing anything,
                 unless the run is already over, which is reported instead.
 

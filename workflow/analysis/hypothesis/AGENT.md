@@ -188,7 +188,12 @@ A zoom resumes from the newest breakpoint at or before its `t0` saved under `<bu
 and leaves one at its own `t0`. A first zoom into a late span pays for the whole prefix. Later zooms
 near it are cheap.
 
-A zoom starts and stops exactly at the `t0` and `t1` you ask for. A step that was already running at `t0` ends inside the span but is not in its rows, so the first moments of a span can miss one step per instance.
+A zoom lands exactly at its requested `t0` and `t1`, except in two cases that report a later time
+instead: a target that lands exactly on a training publish, and a target an instance's own clock
+has already passed. `zoom()`'s result and its own manifest both carry `requested_t0`/`requested_t1`
+alongside the actual `t0`/`t1`, so you can always tell whether a span landed where it asked. A step
+that was already running at `t0` ends inside the span but is not in its rows, so the first moments
+of a span can miss one step per instance.
 
 **How far to look is your call, and it matters.** The longer the span, the more lines the caller reads
 through and the less likely anything can be read out of them. A whole-run zoom at full telemetry is far
