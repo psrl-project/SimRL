@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import sys
@@ -54,11 +55,16 @@ def repo(tmp_path):
     return root
 
 
-def linked(repo: Path, name: str) -> Path:
-    """Return a new linked worktree of `repo` beside it, checked out at its head."""
+def linked(repo: Path, name: str, commit: str = "HEAD") -> Path:
+    """Return a new linked worktree of `repo` beside it, checked out at `commit`."""
     tree = repo.parent / name
-    git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    git(repo, "worktree", "add", "-q", "--detach", str(tree), commit)
     return tree
+
+
+def leftovers(checkout: Path) -> list[str]:
+    """Return the staging files `carry` left anywhere in `checkout`."""
+    return sorted(path.relative_to(checkout).as_posix() for path in checkout.rglob(".carry-*"))
 
 
 def plant(checkout: Path) -> None:
@@ -154,6 +160,52 @@ def test_carry_stages_a_script_under_a_name_git_ignores(repo, monkeypatch):
     assert set(seen) == {""}, "A script being copied shows up as a change."
 
 
+def test_carry_removes_its_staged_file_when_the_copy_fails_and_raises_again(repo, monkeypatch):
+    plant(repo)
+    tree = linked(repo, "tree")
+
+    def full_disk(source, staged):
+        Path(staged).write_text("part")
+        raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+    monkeypatch.setattr(workspace.shutil, "copy2", full_disk)
+    with pytest.raises(OSError) as raised:
+        workspace.carry(repo, tree)
+    assert raised.value.errno == errno.EDQUOT
+    assert leftovers(tree) == []
+
+
+def test_carry_removes_its_staged_file_when_interrupted_before_the_rename(repo, monkeypatch):
+    plant(repo)
+    tree = linked(repo, "tree")
+
+    def interrupted(staged, target):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(workspace.os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        workspace.carry(repo, tree)
+    assert leftovers(tree) == []
+
+
+def test_carry_does_not_take_the_staged_file_of_a_copy_that_was_killed(repo):
+    plant(repo)
+    write(repo, "workflow/validate/experiments/.carry-999-driver.py", "part\n")
+    tree = linked(repo, "tree")
+    assert workspace.carry(repo, tree) == sorted(SCRIPTS_IGNORED)
+    assert leftovers(tree) == []
+
+
+def test_carry_refreshes_a_script_whose_only_change_is_its_mode(repo):
+    plant(repo)
+    tree = linked(repo, "tree")
+    workspace.carry(repo, tree)
+    driver = "workflow/validate/experiments/driver.py"
+    (repo / driver).chmod(0o755)
+    assert workspace.carry(repo, tree) == [driver]
+    assert stat.S_IMODE((tree / driver).stat().st_mode) == 0o755
+
+
 def test_link_shared_links_what_every_workspace_shares_and_git_ignores_the_links(repo, tmp_path):
     write(repo, "outputs/keep.txt", "shared\n")
     write(repo, "third_party/vllm/setup.py", "an ignored checkout\n")
@@ -173,6 +225,23 @@ def test_link_shared_replaces_nothing_and_is_idempotent(repo, tmp_path):
     assert workspace.link_shared(repo, tree) == ["outputs"]
     assert workspace.link_shared(repo, tree) == []
     assert not (tree / "third_party/pins.json").is_symlink(), "A tracked file was replaced by a link."
+
+
+def test_link_shared_leaves_what_the_source_tracks_to_a_tree_of_an_older_commit(tmp_path):
+    root = init_repo(tmp_path / "repo")
+    write(root, ".gitignore", GITIGNORE)
+    write(root, "srl/__init__.py", 'WHO = "head"\n')
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "old")
+    write(root, "third_party/pins.json", "{}\n")
+    write(root, "third_party/install.sh", "#!/bin/sh\n")
+    git(root, "add", "-f", "third_party/pins.json", "third_party/install.sh")
+    git(root, "commit", "-q", "-m", "new")
+    write(root, "third_party/vllm/setup.py", "an ignored checkout\n")
+    tree = linked(root, "tree", "HEAD~1")
+    assert workspace.link_shared(root, tree) == ["third_party/vllm"]
+    assert not (tree / "third_party/pins.json").exists()
+    assert git(tree, "status", "--porcelain") == ""
 
 
 def test_link_shared_skips_what_the_source_does_not_have(repo, tmp_path):
@@ -247,8 +316,29 @@ def test_a_text_that_cannot_be_encoded_touches_nothing(repo):
 
 
 def test_saving_does_not_leave_the_registry_looking_like_a_change(repo):
+    with workspace.registry_lock(repo):
+        workspace.save(registry.Registry(entries=(_entry("alpha"),)), repo)
+        workspace.save(registry.Registry(entries=(_entry("alpha"), _entry("beta"))), repo)
+        assert workspace.registry_path(repo).with_name("WORKSPACES.md.bak").exists()
+        assert git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(lambda text: text.replace("try it", "caf\xe9").encode("latin-1"), id="not-utf-8"),
+        pytest.param(lambda text: text[: text.index("- status")].encode(), id="truncated"),
+        pytest.param(lambda text: text.replace("- status: active", "- status active").encode(), id="bad-line"),
+    ],
+)
+def test_loading_an_unreadable_registry_names_the_file_and_where_the_backup_is(repo, damage):
     workspace.save(registry.Registry(entries=(_entry("alpha"),)), repo)
-    assert git(repo, "status", "--porcelain") == ""
+    path = workspace.registry_path(repo)
+    path.write_bytes(damage(path.read_text(encoding="utf-8")))
+    with pytest.raises(registry.RegistryError) as raised:
+        workspace.load(repo)
+    assert str(path) in str(raised.value)
+    assert "WORKSPACES.md.bak" in str(raised.value)
 
 
 def test_the_registry_lock_excludes_a_second_holder(repo):
@@ -267,7 +357,7 @@ def test_no_module_of_the_shared_scripts_directory_is_named_like_a_standard_libr
     )
 
 
-def test_a_symlink_made_with_os_symlink_is_what_link_shared_leaves(repo, tmp_path):
+def test_a_link_points_at_the_absolute_resolved_path_of_what_it_links(repo, tmp_path):
     write(repo, "outputs/keep.txt", "x\n")
     tree = linked(repo, "tree")
     workspace.link_shared(repo, tree)
