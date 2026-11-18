@@ -11,6 +11,7 @@ and no pointer is needed under `.claude/`.
 | `permissions.json` | The same rules in a form `scripts/tier_check.py` reads. It is the source of truth and `PERMISSIONS.md` cites it. |
 | `scripts/tier_check.py` | Classifies what a unit changed since a snapshot of the working tree. |
 | `scripts/codepin.py` | Pins a run to a commit of the working tree, builds a clean tree for it, and reports which `srl` a process imported. |
+| `scripts/gitwt.py` | The git worktree mechanics `codepin.py` and the worktree registry share: run git, lock a file, list, add and remove worktrees. It decides nothing about which worktree may be removed, and it has no function that runs `git worktree prune`. |
 
 Every unit's `AGENT.md` tells its agent to read `lessons.md` here as well as its own
 `memory/lessons.md`.

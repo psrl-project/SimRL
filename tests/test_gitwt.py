@@ -1,0 +1,263 @@
+"""gitwt runs the git worktree operations that codepin and the worktree registry share."""
+
+from __future__ import annotations
+
+import ast
+import os
+import shutil
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from git_fixtures import git, init_repo, write
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
+
+import gitwt  # noqa: E402
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = init_repo(tmp_path / "repo")
+    write(root, "a.txt", "one\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "init")
+    return root
+
+
+def _head(repo: Path) -> str:
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def _registered(repo: Path) -> str:
+    return git(repo, "worktree", "list", "--porcelain")
+
+
+def test_run_git_returns_stdout(repo):
+    assert gitwt.run_git(repo, ["rev-parse", "HEAD"]).strip() == _head(repo)
+
+
+def test_run_git_raises_with_gits_own_message(repo):
+    with pytest.raises(gitwt.GitError, match="not-a-ref") as failed:
+        gitwt.run_git(repo, ["rev-parse", "--verify", "not-a-ref^{commit}"])
+    assert "fatal" in str(failed.value).lower() or "needed a single revision" in str(failed.value), str(failed.value)
+
+
+def test_run_git_passes_stdin(repo):
+    assert (
+        gitwt.run_git(repo, ["hash-object", "--stdin"], stdin="hello\n").strip()
+        == "ce013625030ba8dba906f756967f9e9ca394464a"
+    )
+
+
+def test_run_git_uses_the_environment_it_is_given(repo, tmp_path):
+    env = {**os.environ, "GIT_INDEX_FILE": str(tmp_path / "idx")}
+    gitwt.run_git(repo, ["read-tree", "HEAD"], env)
+    assert (tmp_path / "idx").is_file(), "The index went to the repository's own file."
+
+
+def test_git_env_keeps_the_index_and_new_objects_away_from_the_repository(repo, tmp_path):
+    env = gitwt.git_env(repo, index_file=tmp_path / "idx", object_dir=tmp_path / "objs")
+    assert env["GIT_INDEX_FILE"] == str(tmp_path / "idx")
+    sha = gitwt.run_git(repo, ["hash-object", "-w", "--stdin"], env, "only here\n").strip()
+    assert (tmp_path / "objs" / sha[:2] / sha[2:]).is_file(), "The object did not go to the object directory."
+    assert not (repo / ".git" / "objects" / sha[:2] / sha[2:]).exists(), "The repository's object store was written."
+    assert gitwt.run_git(repo, ["cat-file", "-t", sha], env).strip() == "blob", "The repository's objects are hidden."
+
+
+def test_git_env_without_an_object_directory_leaves_the_object_store_alone(repo, tmp_path):
+    env = gitwt.git_env(repo, index_file=tmp_path / "idx")
+    assert "GIT_OBJECT_DIRECTORY" not in env or env["GIT_OBJECT_DIRECTORY"] == os.environ.get("GIT_OBJECT_DIRECTORY")
+
+
+def test_a_held_file_lock_turns_a_second_nonblocking_holder_away(tmp_path):
+    lock = tmp_path / "lock"
+    with gitwt.file_lock(lock) as first:
+        assert first is True
+        with gitwt.file_lock(lock, blocking=False) as second:
+            assert second is False
+    with gitwt.file_lock(lock, blocking=False) as again:
+        assert again is True, "The lock was not released."
+
+
+def test_the_main_checkout_is_listed_first_and_every_linked_worktree_follows(repo, tmp_path):
+    linked = tmp_path / "linked"
+    detached = tmp_path / "detached"
+    git(repo, "worktree", "add", "-q", "-b", "feature", str(linked))
+    git(repo, "worktree", "add", "-q", "--detach", str(detached))
+    listed = gitwt.list_worktrees(linked)
+    assert listed[0].path.resolve() == repo.resolve(), "The main checkout is not first."
+    by_path = {entry.path.resolve(): entry for entry in listed}
+    assert len(listed) == 3 and set(by_path) == {repo.resolve(), linked.resolve(), detached.resolve()}
+    assert by_path[repo.resolve()].branch == git(repo, "branch", "--show-current").strip()
+    assert by_path[linked.resolve()].branch == "feature" and by_path[detached.resolve()].branch is None
+    assert all(entry.head == _head(repo) for entry in listed)
+    assert not any(entry.locked for entry in listed)
+
+
+def test_a_locked_worktree_is_listed_as_locked_with_or_without_a_reason(repo, tmp_path):
+    plain, reasoned = tmp_path / "plain", tmp_path / "reasoned"
+    git(repo, "worktree", "add", "-q", "--detach", str(plain))
+    git(repo, "worktree", "add", "-q", "--detach", str(reasoned))
+    git(repo, "worktree", "lock", str(plain))
+    git(repo, "worktree", "lock", "--reason", "a build was killed", str(reasoned))
+    locked = {entry.path.resolve() for entry in gitwt.list_worktrees(repo) if entry.locked}
+    assert locked == {plain.resolve(), reasoned.resolve()}
+
+
+def test_the_main_checkout_is_the_same_from_any_worktree(repo, tmp_path):
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    assert gitwt.main_checkout(repo).resolve() == repo.resolve()
+    assert gitwt.main_checkout(linked).resolve() == repo.resolve(), "A linked worktree was taken for the main one."
+
+
+def test_a_listing_with_no_working_tree_is_an_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(gitwt, "run_git", lambda root, args, env=None, stdin=None: "")
+    with pytest.raises(gitwt.GitError, match="no working tree"):
+        gitwt.main_checkout(tmp_path)
+
+
+def test_only_a_linked_worktree_has_a_git_file(repo, tmp_path):
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    (repo / "plain").mkdir()
+    assert gitwt.is_linked_worktree(linked)
+    assert not gitwt.is_linked_worktree(repo), "The main checkout has a .git directory."
+    assert not gitwt.is_linked_worktree(repo / "plain")
+
+
+def test_is_locked_follows_the_lock_of_that_worktree_only(repo, tmp_path):
+    locked, free = tmp_path / "locked", tmp_path / "free"
+    git(repo, "worktree", "add", "-q", "--detach", str(locked))
+    git(repo, "worktree", "add", "-q", "--detach", str(free))
+    git(repo, "worktree", "lock", str(locked))
+    assert gitwt.is_locked(repo, locked) and not gitwt.is_locked(repo, free)
+    assert not gitwt.is_locked(repo, tmp_path / "unknown"), "A path git does not list was reported locked."
+
+
+def test_head_of_names_the_commit_of_a_linked_worktree(repo, tmp_path):
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    assert gitwt.head_of(linked) == _head(repo)
+
+
+def test_head_of_a_plain_directory_inside_a_repository_is_none_not_the_outer_head(repo):
+    (repo / "plain").mkdir()
+    assert gitwt.head_of(repo / "plain") is None, "git answered with the HEAD of the outer repository."
+    assert gitwt.head_of(repo / "missing") is None
+
+
+def test_changes_lists_modified_and_untracked_files_and_is_empty_when_clean(repo):
+    assert gitwt.changes(repo) == []
+    write(repo, "a.txt", "two\n")
+    write(repo, "b.txt", "new\n")
+    assert sorted(gitwt.changes(repo)) == [" M a.txt", "?? b.txt"]
+
+
+def test_changes_refuses_a_directory_that_is_not_a_working_tree(tmp_path):
+    (tmp_path / "plain").mkdir()
+    with pytest.raises(gitwt.GitError):
+        gitwt.changes(tmp_path / "plain")
+
+
+def test_add_worktree_detached_checks_the_commit_out(repo, tmp_path):
+    tree = tmp_path / "tree"
+    gitwt.add_worktree(repo, tree, _head(repo))
+    assert gitwt.is_linked_worktree(tree) and gitwt.head_of(tree) == _head(repo)
+    assert [entry.branch for entry in gitwt.list_worktrees(repo) if entry.path.resolve() == tree.resolve()] == [None]
+
+
+def test_add_worktree_with_a_branch_creates_it_at_the_ref(repo, tmp_path):
+    tree = tmp_path / "tree"
+    gitwt.add_worktree(repo, tree, _head(repo), branch="wt/x")
+    assert [entry.branch for entry in gitwt.list_worktrees(repo) if entry.path.resolve() == tree.resolve()] == ["wt/x"]
+    assert git(repo, "rev-parse", "wt/x").strip() == _head(repo)
+
+
+def test_add_worktree_refuses_a_branch_that_exists(repo, tmp_path):
+    git(repo, "branch", "taken")
+    with pytest.raises(gitwt.GitError, match="taken"):
+        gitwt.add_worktree(repo, tmp_path / "tree", _head(repo), branch="taken")
+
+
+def test_add_worktree_replaces_a_locked_registration_whose_directory_is_gone(repo, tmp_path):
+    tree = tmp_path / "tree"
+    git(repo, "worktree", "add", "--no-checkout", "--lock", "--detach", "-q", str(tree), _head(repo))
+    shutil.rmtree(tree)
+    gitwt.add_worktree(repo, tree, _head(repo))
+    assert (tree / "a.txt").is_file() and not gitwt.is_locked(repo, tree)
+
+
+def test_remove_worktree_removes_the_directory_and_its_registration_only(repo, tmp_path):
+    ghost, tree = tmp_path / "ghost", tmp_path / "tree"
+    git(repo, "worktree", "add", "-q", "--detach", str(ghost))
+    shutil.rmtree(ghost)
+    gitwt.add_worktree(repo, tree, _head(repo))
+    gitwt.remove_worktree(repo, tree)
+    assert not tree.exists() and str(tree) not in _registered(repo)
+    assert str(ghost) in _registered(repo), "A registration that was not the removed one's was dropped."
+
+
+def test_remove_worktree_removes_a_locked_worktree_that_holds_changes(repo, tmp_path):
+    tree = tmp_path / "tree"
+    gitwt.add_worktree(repo, tree, _head(repo))
+    git(repo, "worktree", "lock", str(tree))
+    write(tree, "a.txt", "edited\n")
+    gitwt.remove_worktree(repo, tree)
+    assert not tree.exists() and str(tree) not in _registered(repo)
+
+
+def test_remove_worktree_removes_a_plain_directory(repo, tmp_path):
+    plain = tmp_path / "plain"
+    write(plain, "x.txt", "x\n")
+    gitwt.remove_worktree(repo, plain)
+    assert not plain.exists()
+
+
+def test_remove_worktree_raises_when_the_directory_is_still_there(repo, tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    gitwt.add_worktree(repo, tree, _head(repo))
+    real_git = gitwt.run_git
+
+    def refuse_removal(root, args, env=None, stdin=None):
+        if list(args[:2]) == ["worktree", "remove"]:
+            raise gitwt.GitError("refused")
+        return real_git(root, args, env, stdin)
+
+    monkeypatch.setattr(gitwt, "run_git", refuse_removal)
+    monkeypatch.setattr(gitwt, "shutil", types.SimpleNamespace(rmtree=lambda *args, **kwargs: None))
+    with pytest.raises(gitwt.GitError, match="could not be removed"):
+        gitwt.remove_worktree(repo, tree)
+
+
+def test_gitwt_never_runs_git_worktree_prune():
+    source = ast.parse(Path(gitwt.__file__).read_text())
+    strings = [
+        node.value for node in ast.walk(source) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    assert "prune" not in strings, "gitwt passes prune to git, which deregisters worktrees of other machines."
+    names = [node.name for node in ast.walk(source) if isinstance(node, (ast.FunctionDef, ast.ClassDef))]
+    assert not [name for name in names if "prune" in name], f"gitwt defines a prune: {names!r}."
+
+
+def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
+    seen = []
+    real_git = gitwt.run_git
+
+    def spy(root, args, env=None, stdin=None):
+        seen.append(list(args))
+        return real_git(root, args, env, stdin)
+
+    monkeypatch.setattr(gitwt, "run_git", spy)
+    tree = tmp_path / "tree"
+    gitwt.add_worktree(repo, tree, _head(repo), branch="wt/y")
+    gitwt.list_worktrees(repo)
+    gitwt.main_checkout(tree)
+    gitwt.is_locked(repo, tree)
+    gitwt.head_of(tree)
+    gitwt.changes(tree)
+    gitwt.remove_worktree(repo, tree)
+    assert seen and not [args for args in seen if "prune" in args], f"A call passed prune: {seen!r}."

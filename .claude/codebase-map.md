@@ -292,7 +292,7 @@ workflow/                    # Agent-oriented workflow units
 ├── validate/                  # Decide whether a change improves end-to-end performance (renamed
 │                               #   from workflow/validate_performance/)
 ├── analysis/                  # Diagnose where a finished run's span went (new unit)
-└── _shared/                   # Lessons, permissions, tier_check.py, and codepin.py (pins a run to a commit)
+└── _shared/                   # Lessons, permissions, tier_check.py, codepin.py (pins a run to a commit), and gitwt.py (worktree mechanics)
 scripts/                     # Standalone analysis scripts
 examples/                    # profile/, regress/, simulate/, analysis/, visualize/, workload/ configs and arms
 tests/                       # Flat. Prefixes group them (kernel_, engine_, training_, workload_, rollout_,
