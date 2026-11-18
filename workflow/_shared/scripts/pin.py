@@ -1,4 +1,4 @@
-"""Pin a run to the code it ran on, and say which code that was.
+"""The pin module snapshots a working tree into a commit and says which code a process imported.
 
 The conda environment's editable install maps `srl` to one fixed directory, so a script started outside
 the repository root imports that directory whatever checkout the caller is in. Two runs are comparable
@@ -7,12 +7,12 @@ clean tree for that commit, starts a process there with the tree first on `PYTHO
 identity of the `srl` a process imported.
 
 Usage:
-    python workflow/_shared/scripts/codepin.py snap
-    python workflow/_shared/scripts/codepin.py run --snap -- <command>
-    python workflow/_shared/scripts/codepin.py run --commit <sha> -- <command>
-    python workflow/_shared/scripts/codepin.py materialize <sha>
-    python workflow/_shared/scripts/codepin.py identity
-    python workflow/_shared/scripts/codepin.py gc --older-than-days 7
+    python workflow/_shared/scripts/pin.py snap
+    python workflow/_shared/scripts/pin.py run --snap -- <command>
+    python workflow/_shared/scripts/pin.py run --commit <sha> -- <command>
+    python workflow/_shared/scripts/pin.py materialize <sha>
+    python workflow/_shared/scripts/pin.py identity
+    python workflow/_shared/scripts/pin.py gc --older-than-days 7
 """
 
 from __future__ import annotations
@@ -47,16 +47,16 @@ ENV_ROOT = "SIMRL_CODE_ROOT"
 ENV_TOOLS = "SIMRL_TOOL_ROOT"
 ENV_SOURCE = "SIMRL_CODE_SOURCE"
 """The checkout whose code was pinned, which `launch` records so that a main script started from it is noticed."""
-_JOIN_HINT = "To join an earlier snapshot use run --commit <sha>, where codepin.py snap prints the sha."
-_AUTHOR = "simrl-codepin"
-_AUTHOR_EMAIL = "codepin@simrl.invalid"
+_JOIN_HINT = "To join an earlier snapshot use run --commit <sha>, where pin.py snap prints the sha."
+_AUTHOR = "simrl-pin"
+_AUTHOR_EMAIL = "pin@simrl.invalid"
 
 
-class CodePinError(RuntimeError):
+class PinError(RuntimeError):
     """A run cannot be tied to the code it used."""
 
 
-class CodeMismatch(CodePinError):
+class CodeMismatch(PinError):
     """A recorded run and the process reading it are pinned to different commits."""
 
 
@@ -73,14 +73,14 @@ def _tools_dir(root: Path, tools: Path | None) -> Path:
     `root` itself is not checked, since the first git command run there says what is wrong with it.
 
     Raises:
-        CodePinError: When `tools` is given and is not a directory, since a missing one would drop the drivers
+        PinError: When `tools` is given and is not a directory, since a missing one would drop the drivers
             without a word.
     """
     if tools is None:
         return Path(root).resolve()
     chosen = Path(tools).resolve()
     if not chosen.is_dir():
-        raise CodePinError(
+        raise PinError(
             f"The tools directory {chosen} is not a directory, "
             "so the drivers and scratch plugins it should supply are missing."
         )
@@ -150,13 +150,13 @@ def working_tree(
         str: The tree hash.
 
     Raises:
-        CodePinError: When `tools` is not a directory.
+        PinError: When `tools` is not a directory.
     """
     root = Path(root)
     tools = _tools_dir(root, tools)
     with contextlib.ExitStack() as stack:
         if index_file is None:
-            index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="codepin-index-"))) / "index"
+            index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pin-index-"))) / "index"
         index_file = Path(index_file)
         index_file.unlink(missing_ok=True)
         env = gitwt.git_env(root, index_file=index_file, object_dir=object_dir)
@@ -184,7 +184,7 @@ def _refuse_large_untracked(root: Path) -> None:
         if size > MAX_UNTRACKED_BYTES:
             big.append(f"{name} ({size} bytes)")
     if big:
-        raise CodePinError(f"Untracked files too large for a code snapshot: {', '.join(big)}. Move or ignore them.")
+        raise PinError(f"Untracked files too large for a code snapshot: {', '.join(big)}. Move or ignore them.")
 
 
 def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY, tools: Path | None = None) -> str:
@@ -204,7 +204,7 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY, tools: Path | None
         str: The full commit sha.
 
     Raises:
-        CodePinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`, or `tools` is not a directory.
+        PinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`, or `tools` is not a directory.
         GitError: When git fails.
     """
     root = Path(root)
@@ -225,7 +225,7 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY, tools: Path | None
             "GIT_COMMITTER_DATE": f"{stamp} +0000",
         }
         commit = gitwt.run_git(
-            root, ["commit-tree", "--no-gpg-sign", "-p", head, "-m", "codepin snapshot", tree], env
+            root, ["commit-tree", "--no-gpg-sign", "-p", head, "-m", "pin snapshot", tree], env
         ).strip()
     gitwt.run_git(root, ["update-ref", f"{REF_PREFIX}{commit}", commit])
     return commit
@@ -251,7 +251,7 @@ def _is_own_tree(trees: Path, entry: Path) -> bool:
     Return whether `entry` of the trees directory is a tree `materialize` built.
 
     Such a tree is a real directory named by 12 hex digits, with the lock file `materialize` leaves beside it.
-    Anything else in the directory is not codepin's to remove.
+    Anything else in the directory is not pin's to remove.
     """
     return (
         re.fullmatch(r"[0-9a-f]{12}", entry.name) is not None
@@ -311,7 +311,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
         Path: The tree, `<trees>/<first 12 of the sha>`, with `outputs/` and third-party checkouts linked in.
 
     Raises:
-        CodePinError: When the tree holds changes, such as files a command wrote into it. The tree is kept so that
+        PinError: When the tree holds changes, such as files a command wrote into it. The tree is kept so that
             nothing a run produced is deleted.
         GitError: When `commit` is unknown or git cannot build the tree.
     """
@@ -328,7 +328,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
         _link_shared(gitwt.main_checkout(root), tree)
         changed = gitwt.changes(tree)
         if changed:
-            raise CodePinError(
+            raise PinError(
                 f"The pinned tree {tree} holds changes: {', '.join(changed[:5])}. "
                 "A command run in it wrote there. Write results under outputs/ or to an absolute path "
                 f"outside the tree. If it holds nothing you need, remove it with git worktree remove --force {tree}, "
@@ -437,21 +437,21 @@ def identity() -> dict[str, str | None]:
 
 def launched_identity() -> dict[str, str | None]:
     """
-    Return `identity()` after checking that `codepin` started this process and its code came from the pinned tree.
+    Return `identity()` after checking that `pin` started this process and its code came from the pinned tree.
 
     The code checked is `srl`, its engine, this file, `gitwt`, and the main script when that is a file of the tool
     root or of the source checkout. A main script of neither, such as an installed `pytest`, and a process with no
     main file are fine. A process whose environment records no source checkout watches the tool root only.
 
     Raises:
-        CodePinError: When the process was not started by `launch`, or any of that code came from outside the
+        PinError: When the process was not started by `launch`, or any of that code came from outside the
             pinned tree.
     """
     root, commit = os.environ.get(ENV_ROOT), os.environ.get(ENV_COMMIT)
     if not root or not commit:
-        raise CodePinError(
-            "This process was not started by codepin, so its code is not pinned. "
-            "Start it with python workflow/_shared/scripts/codepin.py run --snap -- <command>. " + _JOIN_HINT
+        raise PinError(
+            "This process was not started by pin, so its code is not pinned. "
+            "Start it with python workflow/_shared/scripts/pin.py run --snap -- <command>. " + _JOIN_HINT
         )
     tree = Path(root).resolve()
     loaded = [_srl_file(), _engine_file(), str(Path(__file__).resolve()), str(Path(gitwt.__file__).resolve())]
@@ -464,7 +464,7 @@ def launched_identity() -> dict[str, str | None]:
         if any(main.is_relative_to(checkout) for checkout in watched) and not main.is_relative_to(tree):
             outside.append(str(main))
     if outside:
-        raise CodePinError(
+        raise PinError(
             f"Code was loaded from {outside}, outside the pinned tree {tree}. "
             "Use paths relative to the tree, never an absolute path into another checkout."
         )
@@ -472,7 +472,7 @@ def launched_identity() -> dict[str, str | None]:
 
 
 def code_root(default: Path) -> Path:
-    """Return the pinned tree this process runs in when `codepin` started it, otherwise `default`."""
+    """Return the pinned tree this process runs in when `pin` started it, otherwise `default`."""
     value = os.environ.get(ENV_ROOT)
     return Path(value) if value else Path(default)
 
@@ -481,8 +481,8 @@ def tool_root() -> Path:
     """
     Return the checkout that holds the scratch plugins of the analysis unit.
 
-    `launch` records it as `SIMRL_TOOL_ROOT`. A process that `codepin` did not start has no `SIMRL_TOOL_ROOT`, so it
-    gets the checkout holding `codepin.py`.
+    `launch` records it as `SIMRL_TOOL_ROOT`. A process that `pin` did not start has no `SIMRL_TOOL_ROOT`, so it
+    gets the checkout holding `pin.py`.
     """
     value = os.environ.get(ENV_TOOLS)
     return Path(value) if value else ROOT
@@ -492,7 +492,7 @@ def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
     """
     Raise unless this process is pinned to the commit that `recorded` was produced on.
 
-    A process that `codepin` started must also have imported `srl` and its engine from the pinned tree.
+    A process that `pin` started must also have imported `srl` and its engine from the pinned tree.
 
     Args:
         recorded (Mapping | None): The `code` field of a row or manifest.
@@ -500,7 +500,7 @@ def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
 
     Raises:
         CodeMismatch: When `recorded` has no commit, or this process is pinned to a different one or to none.
-        CodePinError: When this process is pinned to the commit but imported `srl` from outside the pinned tree.
+        PinError: When this process is pinned to the commit but imported `srl` from outside the pinned tree.
     """
     if not recorded or not recorded.get("commit"):
         raise CodeMismatch(
@@ -515,7 +515,7 @@ def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:
     now = f"pinned to {pinned[:12]}" if pinned else "not pinned to a commit"
     raise CodeMismatch(
         f"{what} was recorded on commit {str(recorded['commit'])[:12]} but this process is {now}. Run it with "
-        f"python workflow/_shared/scripts/codepin.py run --commit {recorded['commit']} -- <command>."
+        f"python workflow/_shared/scripts/pin.py run --commit {recorded['commit']} -- <command>."
     )
 
 
@@ -542,7 +542,7 @@ def check_import_root(root: Path, imported: Mapping[str, str | None] | None = No
     via = f" The environment's editable install maps srl to {target}." if target else ""
     return (
         f"srl was imported from {found['srl_file']}, which is outside this tree's srl {expected}.{via} "
-        "Start the command with python workflow/_shared/scripts/codepin.py run --snap -- <command>. " + _JOIN_HINT
+        "Start the command with python workflow/_shared/scripts/pin.py run --snap -- <command>. " + _JOIN_HINT
     )
 
 
@@ -592,14 +592,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not command:
                 parser.error("run needs a command after --.")
             commit = snap(args.root, tools=args.tools) if args.snap else resolve_commit(args.root, args.commit)
-            print(f"codepin: running on {commit}", file=sys.stderr)
+            print(f"pin: running on {commit}", file=sys.stderr)
             try:
                 code = launch(commit, command, root=args.root, trees=args.trees, tools=args.tools).returncode
             except FileNotFoundError as error:
                 print(f"Cannot start the command: {error}.", file=sys.stderr)
                 return 127
             return 128 - code if code < 0 else code
-    except (CodePinError, gitwt.GitError) as error:
+    except (PinError, gitwt.GitError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

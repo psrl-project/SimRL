@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from codepin_fixtures import this_code
+from pin_fixtures import this_code
 from test_telemetry_logging_neutral import _sim
 
 from srl._discovery import import_package_modules

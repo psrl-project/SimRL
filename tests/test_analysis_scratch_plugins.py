@@ -8,8 +8,8 @@ from pathlib import Path
 
 import matplotlib
 import pytest
-from codepin_fixtures import codepin
 from diagnosis_run_fixtures import run_mixed_verl
+from pin_fixtures import pin
 from test_replay_probes import DRIVER, _fidelity, _row, replay
 
 matplotlib.use("Agg")
@@ -165,13 +165,13 @@ def test_a_scratch_probe_replays_to_the_same_row(tmp_path):
 
 
 def test_the_default_scratch_location_is_workflow_analysis_experiments(monkeypatch):
-    monkeypatch.delenv(codepin.ENV_TOOLS, raising=False)
+    monkeypatch.delenv(pin.ENV_TOOLS, raising=False)
     fresh = _load("diagnose_scratch_default", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
-    assert fresh.SCRATCH == codepin.ROOT / "workflow" / "analysis" / "experiments", fresh.SCRATCH
+    assert fresh.SCRATCH == pin.ROOT / "workflow" / "analysis" / "experiments", fresh.SCRATCH
 
 
 def test_the_default_scratch_location_follows_the_tool_root(tmp_path, monkeypatch):
-    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path))
+    monkeypatch.setenv(pin.ENV_TOOLS, str(tmp_path))
     started_in_tmp = _load("diagnose_scratch_tool_root", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
     assert started_in_tmp.SCRATCH == tmp_path / "workflow" / "analysis" / "experiments", started_in_tmp.SCRATCH
 
@@ -183,7 +183,7 @@ def test_a_scratch_probe_is_read_from_the_tool_root_and_not_from_the_code_root(t
     row = _row(code_root)
     tool_root = tmp_path / "tools"
     _write(tool_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
-    monkeypatch.setenv(codepin.ENV_TOOLS, str(tool_root))
+    monkeypatch.setenv(pin.ENV_TOOLS, str(tool_root))
     sim, result, _ = replay.run(row, code_root, code_root / "trace", probes=["scratch_probe"])
     assert all(ok for _, ok, _ in _fidelity(row, sim, result)), "The scratch probe changed the run."
     rows = list(JsonlStore(code_root / "trace").iter("probe/scratch_probe"))

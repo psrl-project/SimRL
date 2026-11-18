@@ -39,7 +39,7 @@ def git_state() -> dict | None:
 
 def code_state() -> dict:
     """
-    The commit `codepin` pinned this process to, or None when it was not started by `codepin`.
+    The commit `pin` pinned this process to, or None when it was not started by `pin`.
 
     Raises:
         RuntimeError: When the process is pinned to a commit and a tree, and this `srl` is not under that tree.

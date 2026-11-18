@@ -41,11 +41,11 @@ def _check_workspace(blocking: list[str], report: dict) -> None:
 def _check_srl_root(blocking: list[str], report: dict) -> None:
     """Confirm `srl` was imported from the tree this script belongs to."""
     sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
-    import codepin
+    import pin
 
-    imported = codepin.import_report()
+    imported = pin.import_report()
     report.update(imported)
-    problem = codepin.check_import_root(ROOT, imported)
+    problem = pin.check_import_root(ROOT, imported)
     if problem:
         blocking.append(problem)
 

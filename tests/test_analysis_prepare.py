@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from codepin_fixtures import this_code
 from diagnosis_fixtures import run_mixed
+from pin_fixtures import this_code
 from test_telemetry_logging_neutral import _sim
 
 from srl.simulator.measure import gated_values

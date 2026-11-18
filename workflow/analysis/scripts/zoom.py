@@ -47,7 +47,7 @@ _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-import codepin  # noqa: E402
+import pin  # noqa: E402
 
 _RESOLVED_BACKENDS = tuple(name for name in BACKENDS if name != "auto")
 
@@ -71,7 +71,7 @@ def _load(name: str, path: Path):
 
 def _rebuild_from_script(config: dict, root: Path) -> Simulator:
     """Build an unstarted simulator from a `{script, spec}` row config, at level off."""
-    script = codepin.code_root(root) / config["script"]
+    script = pin.code_root(root) / config["script"]
     driver = _load(f"zoom_driver_{abs(hash(script))}", script)
     tmp_dir = Path(tempfile.mkdtemp(prefix="zoom_rebuild_"))
     try:
@@ -228,13 +228,13 @@ def zoom(
         t0: Explicit window start, instead of `window`.
         t1: Explicit window end, instead of `window`.
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
-        root: Repository root a `{script, spec}` config's `script` is relative to. A process that `codepin`
+        root: Repository root a `{script, spec}` config's `script` is relative to. A process that `pin`
             started looks it up in its pinned tree instead.
         cache: When true, start from a saved breakpoint of this bundle's prefix at or
             before the window start when one exists for the current code, and leave a
             breakpoint at the window start behind for a later zoom to start from.
         plugin_dir: Where scratch plugins live. Probes are loaded from its `probes/` subdirectory.
-            None means `workflow/analysis/experiments/` under the tool root, the checkout given to codepin
+            None means `workflow/analysis/experiments/` under the tool root, the checkout given to pin
             as --tools (by default --root).
 
     Returns:
@@ -269,7 +269,7 @@ def zoom(
             f"{bundle} is not zoomable: source={manifest['source']!r}, "
             f"config={'present' if has_config else 'missing'}."
         )
-    codepin.require_same_code(manifest.get("code"), f"The bundle {bundle}")
+    pin.require_same_code(manifest.get("code"), f"The bundle {bundle}")
     window_t0, window_t1, version = _resolve_window(bundle, window, t0, t1)
 
     from_breakpoint = None
@@ -298,7 +298,7 @@ def zoom(
             from srl._discovery import import_plugin_files
             from srl.telemetry.probe import attach_probes, build_probe
 
-            scratch = plugin_dir or codepin.tool_root() / "workflow" / "analysis" / "experiments"
+            scratch = plugin_dir or pin.tool_root() / "workflow" / "analysis" / "experiments"
             import_plugin_files(scratch / "probes", "analysis_scratch.probes")
             attach_probes(sim, [build_probe(name) for name in probes])
 

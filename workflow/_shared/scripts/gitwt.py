@@ -1,7 +1,7 @@
 """Git worktree mechanics shared by the tools that build, inspect and remove worktrees.
 
 This module is mechanism only. It knows how to add a worktree, remove one, read what git lists and hold a file lock,
-and it never decides which worktree may be touched. That decision belongs to the caller: `codepin` removes the trees
+and it never decides which worktree may be touched. That decision belongs to the caller: `pin` removes the trees
 it built when they are old, and the worktree registry removes one only after its user agreed.
 
 It has no function that runs `git worktree prune`. Prune deregisters every worktree whose directory is missing on the

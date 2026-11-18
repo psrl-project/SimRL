@@ -26,8 +26,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import codepin  # noqa: E402
 import gitwt  # noqa: E402
+import pin  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 PERMISSIONS = ROOT / "workflow" / "_shared" / "permissions.json"
@@ -80,7 +80,7 @@ def _git_env(state_dir: Path, root: Path) -> dict[str, str]:
 
 def write_tree(state_dir: Path, root: Path) -> str:
     """Return the tree hash of the current working tree, keeping tracked files and skipping untracked ignored ones."""
-    return codepin.working_tree(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
+    return pin.working_tree(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 
 def snapshot(state_dir: Path, root: Path = ROOT) -> dict[str, str]:

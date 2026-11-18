@@ -5,7 +5,7 @@ harness, measures each arm with `collect.measure`, attaches the replay field eac
 prints the gate verdicts.
 
 Usage:
-    python workflow/_shared/scripts/codepin.py run --snap -- python workflow/validate/experiments/smoke.py
+    python workflow/_shared/scripts/pin.py run --snap -- python workflow/validate/experiments/smoke.py
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
 sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
 
-import codepin  # noqa: E402
 import collect  # noqa: E402
 import gates  # noqa: E402
+import pin  # noqa: E402
 import replayspec  # noqa: E402
 
 CAP = 24
@@ -87,7 +87,7 @@ def build(spec: dict, output_dir: Path | None = None):
 
 
 def main() -> int:
-    code = codepin.launched_identity()
+    code = pin.launched_identity()
     rows = []
     specs = {}
     for arm, arm_spec in ARMS.items():

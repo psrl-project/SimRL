@@ -23,7 +23,7 @@ def _load(name: str):
 
 zoom_mod = _load("zoom")
 
-from codepin_fixtures import codepin  # noqa: E402
+from pin_fixtures import pin  # noqa: E402
 from test_analysis_prepare import _args, _row_summary, prepare_mod  # noqa: E402
 from test_analysis_scratch_plugins import PROBE, _write  # noqa: E402
 
@@ -168,7 +168,7 @@ def test_a_scratch_probe_is_loaded_from_the_tool_root_by_a_zoom(tmp_path, monkey
     parent = parent_bundle(tmp_path)
     tool_root = tmp_path / "tools"
     _write(tool_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
-    monkeypatch.setenv(codepin.ENV_TOOLS, str(tool_root))
+    monkeypatch.setenv(pin.ENV_TOOLS, str(tool_root))
     out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path)
     path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
     assert path.is_file() and path.read_text().strip(), "The probe on the tool root wrote nothing in the window."
@@ -181,7 +181,7 @@ def test_an_explicit_plugin_dir_wins_over_the_tool_root(tmp_path, monkeypatch, i
     homes = {"tool_root": tool_root / "workflow" / "analysis" / "experiments", "plugin_dir": tmp_path / "plugins"}
     for origin, home in homes.items():
         _write(home, "probes", "scratch_probe", PROBE.replace("emit(inflight=", f"emit(origin={origin!r}, inflight="))
-    monkeypatch.setenv(codepin.ENV_TOOLS, str(tool_root))
+    monkeypatch.setenv(pin.ENV_TOOLS, str(tool_root))
     out = zoom_mod.zoom(
         parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path, plugin_dir=homes["plugin_dir"]
     )

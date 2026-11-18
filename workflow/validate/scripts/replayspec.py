@@ -73,7 +73,7 @@ def attach(
         script (Path): The driver that built them.
         specs (dict): `build` spec per row id.
         root (Path): Repository root.
-        code (dict): The identity of the code that produced the rows, from `codepin.launched_identity()`.
+        code (dict): The identity of the code that produced the rows, from `pin.launched_identity()`.
 
     Returns:
         list[dict]: New rows, each with `row_id`, `replay` and `code` added.
@@ -84,7 +84,7 @@ def attach(
         ValueError: When `code` carries no commit, so no replay could be checked against it.
     """
     if not code or not code.get("commit"):
-        raise ValueError(f"Rows need the identity from codepin.launched_identity, got {code!r}.")
+        raise ValueError(f"Rows need the identity from pin.launched_identity, got {code!r}.")
     out = []
     for row in rows:
         key = row_id(row["point"], row["arm"])

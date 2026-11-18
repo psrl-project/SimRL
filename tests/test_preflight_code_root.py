@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from codepin_fixtures import codepin
+from pin_fixtures import pin
 
 ROOT = Path(__file__).resolve().parents[1]
 ELSEWHERE = {"srl_file": "/elsewhere/srl/__init__.py", "editable_target": "/elsewhere/srl"}
@@ -36,11 +36,11 @@ def _load(unit: str, scratch: Path):
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
 def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypatch, capsys, tmp_path):
     module = _load(unit, tmp_path / "scratch")
-    monkeypatch.setattr(codepin, "import_report", lambda: ELSEWHERE)
+    monkeypatch.setattr(pin, "import_report", lambda: ELSEWHERE)
     assert module.main() == 1
     report = json.loads(capsys.readouterr().out)
     assert any("outside" in message for message in report["blocking"]), report["blocking"]
-    assert any("codepin.py run --snap" in message for message in report["blocking"]), report["blocking"]
+    assert any("pin.py run --snap" in message for message in report["blocking"]), report["blocking"]
     assert report["srl_file"] == ELSEWHERE["srl_file"] and report["editable_target"] == ELSEWHERE["editable_target"]
 
 

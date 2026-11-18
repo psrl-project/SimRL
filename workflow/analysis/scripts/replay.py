@@ -20,7 +20,7 @@ _SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-import codepin  # noqa: E402
+import pin  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -44,7 +44,7 @@ def run(
 
     Args:
         row (dict): A summary row carrying `replay`.
-        root (Path): Repository root the driver's `script` is relative to. A process that `codepin` started
+        root (Path): Repository root the driver's `script` is relative to. A process that `pin` started
             looks it up in its pinned tree instead.
         trace_dir (Path): Where the replay writes its streams. Use a local
             disk: the shared filesystem runs near its quota.
@@ -56,7 +56,7 @@ def run(
             is an error, because a probe that never fired proves nothing about itself.
         plugin_dir (Path | None): Where scratch plugins live. Probes are loaded from its `probes/`
             subdirectory. None means `workflow/analysis/experiments/` under the tool root, the checkout
-            given to codepin as --tools (by default --root).
+            given to pin as --tools (by default --root).
 
     Returns:
         tuple: The finished simulator, its `SimResult`, and the instance count.
@@ -66,8 +66,8 @@ def run(
         CodeMismatch: When the row carries no code identity, or was recorded on a different commit than this
             process is pinned to.
     """
-    codepin.require_same_code(row.get("code"), f"Row {row.get('row_id', '?')}")
-    script = codepin.code_root(root) / row["replay"]["script"]
+    pin.require_same_code(row.get("code"), f"Row {row.get('row_id', '?')}")
+    script = pin.code_root(root) / row["replay"]["script"]
     driver = _load(f"replay_driver_{abs(hash(script))}", script)
     trace_dir.mkdir(parents=True, exist_ok=True)
     sim, n_instances = driver.build(row["replay"]["spec"], trace_dir)
@@ -82,7 +82,7 @@ def run(
         from srl._discovery import import_plugin_files
         from srl.telemetry.probe import attach_probes, build_probe
 
-        scratch = plugin_dir or codepin.tool_root() / "workflow" / "analysis" / "experiments"
+        scratch = plugin_dir or pin.tool_root() / "workflow" / "analysis" / "experiments"
         import_plugin_files(scratch / "probes", "analysis_scratch.probes")
 
         bus = attach_probes(sim, [build_probe(name) for name in probes])

@@ -1,4 +1,4 @@
-"""gitwt runs the git worktree operations that codepin and the worktree registry share."""
+"""gitwt runs the git worktree operations that pin and the worktree registry share."""
 
 from __future__ import annotations
 
