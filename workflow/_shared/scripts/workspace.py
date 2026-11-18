@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import filecmp
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,6 +44,10 @@ LINKS = ("outputs", "third_party/*", "examples/workload/*.jsonl")
 
 class WorkspaceError(RuntimeError):
     """A workspace cannot be made, found or run."""
+
+
+class WorkspaceLimit(WorkspaceError):
+    """The number of live workspaces is at `max_live`, so no new one is made."""
 
 
 def workspaces_dir(root: Path = ROOT) -> Path:
@@ -305,8 +311,9 @@ def gc_replays(older_than_days: float, root: Path = ROOT) -> list[Path]:
 
     Only entries `ensure_replay` built are considered, see `_is_own_replay`. Every other entry of the directory is
     skipped without a word. A workspace is skipped when another process holds its lock, when it was run again
-    before gc held the lock, or when git sees changes in it, so a result a run wrote there is kept. Output that
-    git ignores is not protected. No registration but the removed workspaces' own is touched.
+    before gc held the lock, or when it holds changes that `carry` and `link_shared` do not explain, so a result a
+    run wrote there is kept. Output that git ignores is not protected. No registration but the removed workspaces'
+    own is touched.
 
     Args:
         older_than_days (float): The age in days of the last run, or of the build when it never ran, from which a
@@ -399,60 +406,6 @@ def run(
     return RunResult(pin.launch(tree, sha, argv).returncode, sha)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """
-    Run one subcommand of the command line and return the process exit code.
-
-    Args:
-        argv (Sequence[str] | None): The arguments after the program name, with the command to run after `--`.
-            None means `sys.argv[1:]`.
-
-    Returns:
-        int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. For `gc` it is 0. It is 127
-            when the command is not found, 126 when it cannot be executed, and 1 when a workspace or git fails.
-    """
-    # The command after -- is cut off before parsing, so argparse never sees its options.
-    raw = list(sys.argv[1:] if argv is None else argv)
-    command: list[str] = []
-    if "--" in raw:
-        cut = raw.index("--")
-        raw, command = raw[:cut], raw[cut + 1 :]
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", type=Path, default=ROOT, help="Any checkout of the repository.")
-    sub = parser.add_subparsers(dest="command", required=True)
-    runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
-    runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
-    runner.add_argument("--commit", help="Run an existing commit instead.")
-    collect = sub.add_parser("gc", help="Delete replay workspaces not run recently.")
-    collect.add_argument("--older-than-days", type=float, required=True)
-    args = parser.parse_args(raw)
-
-    try:
-        if args.command == "gc":
-            for path in gc_replays(args.older_than_days, args.root):
-                print(path)
-            return 0
-        if not command:
-            parser.error("run needs a command after --.")
-        result = run(
-            args.target,
-            command,
-            commit=args.commit,
-            root=args.root,
-            announce=lambda sha: print(f"workspace: running on {sha}", file=sys.stderr),
-        )
-        return 128 - result.returncode if result.returncode < 0 else result.returncode
-    except FileNotFoundError as error:
-        print(f"Cannot start the command: {error}.", file=sys.stderr)
-        return 127
-    except PermissionError as error:
-        print(f"Cannot execute the command: {error}.", file=sys.stderr)
-        return 126
-    except (WorkspaceError, pin.PinError, gitwt.GitError) as error:
-        print(str(error), file=sys.stderr)
-        return 1
-
-
 @contextlib.contextmanager
 def registry_lock(root: Path = ROOT) -> Iterator[None]:
     """
@@ -535,6 +488,388 @@ def save(reg: registry.Registry, root: Path = ROOT) -> None:
     staged = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     staged.write_bytes(data)
     os.replace(staged, path)
+
+
+@dataclass(frozen=True)
+class Created:
+    """
+    A dev workspace that `new_dev` made.
+
+    Attributes:
+        path (Path): The workspace directory.
+        forked_at (str): The head of the parent it started from.
+        warnings (tuple[str, ...]): Things the caller should tell the user, such as changes of root it does not get.
+    """
+
+    path: Path
+    forked_at: str
+    warnings: tuple[str, ...] = ()
+
+
+def _iso(now: datetime | None) -> str:
+    return (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+
+
+def _head(tree: Path) -> str:
+    return gitwt.run_git(tree, ["rev-parse", "HEAD"]).strip()
+
+
+def _idle_days(stamp: str, moment: datetime) -> float | None:
+    """Return the days from the ISO time `stamp` to `moment`, None when `stamp` is not a time. No zone means UTC."""
+    try:
+        then = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return round((moment - then).total_seconds() / 86400, 2)
+
+
+def _fork_source(reg: registry.Registry, main: Path, source: str) -> tuple[Path, list[str]]:
+    """Return the checkout a new workspace forks from and what to warn about, or raise when it cannot be forked."""
+    if source == registry.ROOT:
+        dirty = gitwt.changes(main)
+        warnings = (
+            [f"The main checkout holds {len(dirty)} uncommitted paths that the new workspace does not get."]
+            if dirty
+            else []
+        )
+        return main, warnings
+    parent = registry.get(reg, source)
+    if parent is None or parent.status != "active":
+        raise WorkspaceError(f"There is no live workspace named {source!r} to fork from.")
+    tree = main / parent.path
+    if not gitwt.is_linked_worktree(tree):
+        raise WorkspaceError(f"The directory of {source!r} is gone: {tree}. Run check.")
+    dirty = gitwt.changes(tree)
+    if dirty:
+        raise WorkspaceError(
+            f"The workspace {source!r} holds uncommitted changes ({', '.join(dirty[:5])}), "
+            "so a child would not get them. Commit or remove them first."
+        )
+    if parent.frozen_head and _head(tree) != parent.frozen_head:
+        raise WorkspaceError(
+            f"The workspace {source!r} moved from its frozen head {parent.frozen_head[:12]}. Run check."
+        )
+    return tree, []
+
+
+def _undo_new(main: Path, path: Path, branch: str) -> None:
+    """Remove the worktree and the branch of a workspace whose creation failed."""
+    try:
+        gitwt.remove_worktree(main, path)
+    finally:
+        with contextlib.suppress(gitwt.GitError):
+            gitwt.run_git(main, ["branch", "-D", branch])
+
+
+def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetime | None = None) -> Created:
+    """
+    Make a dev workspace on a new branch `ws/<name>` forked from `source`, and register it.
+
+    The new workspace gets the ignored scripts of `source` and links to the shared data. Its parent is frozen at the
+    fork point. A failure after the worktree exists removes it again and leaves the registry as it was.
+
+    Args:
+        name (str): The new name, unused by any registered workspace, closed ones included.
+        source (str): `root` for the main checkout, or the name of a live workspace without uncommitted changes.
+        why (str): One line saying what this workspace is for.
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time to record, now by default.
+
+    Returns:
+        Created: Where it is, the commit it forked at, and warnings.
+
+    Raises:
+        WorkspaceLimit: When `max_live` workspaces are live.
+        WorkspaceError: When the name, the reason or the source is not acceptable, or the registry is inconsistent.
+        RegistryError: When the registry file cannot be read.
+        GitError: When git fails.
+    """
+    main = gitwt.main_checkout(root)
+    stamp = _iso(now)
+    if not why or why != why.strip() or "\n" in why:
+        raise WorkspaceError(f"The reason {why!r} must be one non-empty line without padding.")
+    with registry_lock(main):
+        reg = load(main)
+        if inconsistent := registry.problems(reg):
+            raise WorkspaceError(f"The registry is inconsistent: {' '.join(inconsistent)} Run check and fix it first.")
+        if problem := registry.name_problem(name):
+            raise WorkspaceError(problem)
+        if registry.get(reg, name) is not None:
+            raise WorkspaceError(f"A workspace named {name!r} is already registered, closed ones included.")
+        living = registry.live(reg)
+        if len(living) >= reg.max_live:
+            names = ", ".join(entry.name for entry in living)
+            raise WorkspaceLimit(
+                f"{len(living)} workspaces are live and max_live is {reg.max_live}: {names}. "
+                "Merge or discard one first."
+            )
+        parent_tree, warnings = _fork_source(reg, main, source)
+        forked_at = _head(parent_tree)
+        path = main / registry.WORKSPACES_REL / name
+        if path.exists() or path.is_symlink():
+            raise WorkspaceError(f"{path} already exists.")
+        branch = f"ws/{name}"
+        gitwt.add_worktree(main, path, forked_at, branch=branch)
+        try:
+            link_shared(main, path)
+            carry(parent_tree, path)
+            entry = registry.Entry(
+                name=name,
+                parent=source,
+                branch=branch,
+                path=f"{registry.WORKSPACES_REL}/{name}",
+                status="active",
+                created=stamp,
+                last_used=stamp,
+                forked_at=forked_at,
+                why=why,
+            )
+            save(registry.adding(reg, entry), main)
+        except BaseException:
+            _undo_new(main, path, branch)
+            raise
+    return Created(path, forked_at, tuple(warnings))
+
+
+def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
+    """
+    Return one JSON-ready row per workspace: root first, then the registered ones, then the replay workspaces.
+
+    A dev row has `parent`, `status`, `frozen`, `why`, `note` (the last one), and for a live one whose directory is
+    there also `head`, `clean`, `ahead` (commits since the fork) and `idle_days`, which is left out when `last_used`
+    is not a time. A directory git cannot read gives a `problem` instead.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time idleness is measured to, now by default.
+
+    Returns:
+        list[dict]: The rows.
+
+    Raises:
+        RegistryError: When the registry file cannot be read.
+        GitError: When git cannot list the worktrees of `root`.
+    """
+    main = gitwt.main_checkout(root)
+    reg = load(main)
+    moment = now or datetime.now(timezone.utc)
+    rows: list[dict] = [{"name": registry.ROOT, "kind": "root", "path": str(main)}]
+    for entry in reg.entries:
+        path = main / entry.path
+        row = {
+            "name": entry.name,
+            "kind": "dev",
+            "path": str(path),
+            "parent": entry.parent,
+            "status": entry.status,
+            "frozen": registry.is_frozen(reg, entry.name),
+            "why": entry.why,
+            "note": entry.notes[-1] if entry.notes else "",
+        }
+        if entry.status == "active" and gitwt.is_linked_worktree(path):
+            try:
+                row["head"] = _head(path)
+                row["clean"] = not gitwt.changes(path)
+                row["ahead"] = int(gitwt.run_git(path, ["rev-list", "--count", f"{entry.forked_at}..HEAD"]))
+                if (idle := _idle_days(entry.last_used, moment)) is not None:
+                    row["idle_days"] = idle
+            except gitwt.GitError as error:
+                row["problem"] = str(error)
+        rows.append(row)
+    replays = replays_dir(main)
+    if replays.is_dir():
+        rows += [
+            {"name": tree.name, "kind": "replay", "path": str(tree), "head": gitwt.head_of(tree) or ""}
+            for tree in sorted(replays.iterdir())
+            if _is_own_replay(replays, tree)
+        ]
+    return rows
+
+
+def format_rows(rows: list[dict]) -> str:
+    """Return `rows` as an aligned text table, one line per workspace under a header."""
+    columns = ("name", "kind", "parent", "status", "frozen", "clean", "ahead", "idle_days", "why")
+
+    def cell(value) -> str:
+        if value is None:
+            return "-"
+        return ("yes" if value else "no") if isinstance(value, bool) else str(value)
+
+    table = [columns, *[tuple(cell(row.get(column)) for column in columns) for row in rows]]
+    widths = [max(len(line[i]) for line in table) for i in range(len(columns))]
+    return "\n".join("  ".join(text.ljust(width) for text, width in zip(line, widths)).rstrip() for line in table)
+
+
+def check(root: Path = ROOT) -> tuple[list[str], list[Path]]:
+    """
+    Compare the registry with git and the disk, and report. Nothing is repaired.
+
+    Args:
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        tuple[list[str], list[Path]]: The problems found, and the worktrees of the repository that are not
+            workspaces, which are never touched.
+
+    Raises:
+        RegistryError: When the registry file cannot be read.
+        GitError: When git cannot list the worktrees of `root`.
+    """
+    main = gitwt.main_checkout(root)
+    reg = load(main)
+    found = registry.problems(reg)
+    listed = {entry.path.resolve(): entry for entry in gitwt.list_worktrees(main)}
+    base = (main / registry.WORKSPACES_REL).resolve()
+    registered = set()
+    for entry in reg.entries:
+        path = (main / entry.path).resolve()
+        registered.add(path)
+        if entry.status != "active":
+            continue
+        if not gitwt.is_linked_worktree(path):
+            found.append(f"The directory of {entry.name!r} is missing or is not a worktree: {path}.")
+            continue
+        git_entry = listed.get(path)
+        if git_entry is None:
+            found.append(f"{entry.name!r} at {path} is not a worktree git knows.")
+        elif git_entry.branch != entry.branch:
+            found.append(f"{entry.name!r} has {git_entry.branch!r} checked out, the registry says {entry.branch!r}.")
+        moved = gitwt.head_of(path)
+        if entry.frozen_head and moved != entry.frozen_head:
+            found.append(
+                f"{entry.name!r} is frozen at {entry.frozen_head[:12]} but its head is {(moved or '?')[:12]}."
+            )
+    foreign = []
+    for path in listed:
+        if path == main.resolve() or path in registered:
+            continue
+        if path.parent == base:
+            found.append(f"The worktree {path} is under the workspaces directory but not registered.")
+        elif path.parent != base / REPLAY:
+            foreign.append(path)
+    return found, foreign
+
+
+def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None) -> None:
+    """
+    Append a stamped line to what the workspace `name` changed relative to its parent.
+
+    Args:
+        name (str): A registered workspace.
+        text (str): One non-empty line without padding.
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time to stamp the line with, now by default.
+
+    Raises:
+        RegistryError: When `name` is not registered or `text` is not one line, or the registry file cannot be read.
+        GitError: When git cannot list the worktrees of `root`.
+    """
+    main = gitwt.main_checkout(root)
+    with registry_lock(main):
+        save(registry.noted(load(main), name, text, _iso(now)), main)
+
+
+def _parser() -> argparse.ArgumentParser:
+    """Return the parser of the command line, one subparser per command."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=ROOT, help="Any checkout of the repository.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    creator = sub.add_parser("new", help="Make a dev workspace and print its path.")
+    creator.add_argument("name")
+    creator.add_argument("--from", dest="source", required=True, help="'root' or the name of a live workspace.")
+    creator.add_argument("--why", required=True, help="One line saying what it is for.")
+    lister = sub.add_parser("ls", help="List the workspaces.")
+    lister.add_argument("--json", action="store_true")
+    sub.add_parser("check", help="Compare the registry with git and the disk.")
+    noter = sub.add_parser("note", help="Add a line to what a workspace changed relative to its parent.")
+    noter.add_argument("name")
+    noter.add_argument("text")
+    runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
+    runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
+    runner.add_argument("--commit", help="Run an existing commit instead.")
+    collect = sub.add_parser("gc", help="Delete replay workspaces not run recently.")
+    collect.add_argument("--older-than-days", type=float, required=True)
+    return parser
+
+
+def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
+    """Run `command` as the `run` subcommand asks and return its exit code, or why it could not start."""
+    try:
+        result = run(
+            args.target,
+            command,
+            commit=args.commit,
+            root=args.root,
+            announce=lambda sha: print(f"workspace: running on {sha}", file=sys.stderr),
+        )
+    except FileNotFoundError as error:
+        print(f"Cannot start the command: {error}.", file=sys.stderr)
+        return 127
+    except OSError as error:
+        print(f"Cannot execute the command: {error}.", file=sys.stderr)
+        return 126
+    return 128 - result.returncode if result.returncode < 0 else result.returncode
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """
+    Run one subcommand of the command line and return the process exit code.
+
+    Args:
+        argv (Sequence[str] | None): The arguments after the program name, with the command to run after `--`.
+            None means `sys.argv[1:]`.
+
+    Returns:
+        int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. It is 127 when the command
+            is not found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails. `new`
+            gives 3 when the limit of live workspaces is reached, `check` gives 1 when it found a problem, and the
+            other commands give 0.
+    """
+    # The command after -- is cut off before parsing, so argparse never sees its options.
+    raw = list(sys.argv[1:] if argv is None else argv)
+    command: list[str] = []
+    if "--" in raw:
+        cut = raw.index("--")
+        raw, command = raw[:cut], raw[cut + 1 :]
+    parser = _parser()
+    args = parser.parse_args(raw)
+
+    try:
+        if args.command == "new":
+            created = new_dev(args.name, source=args.source, why=args.why, root=args.root)
+            for warning in created.warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+            print(created.path)
+            return 0
+        if args.command == "ls":
+            rows = describe(args.root)
+            print(json.dumps(rows, indent=1) if args.json else format_rows(rows))
+            return 0
+        if args.command == "check":
+            problems, foreign = check(args.root)
+            print("\n".join(problems) if problems else "No problems.")
+            print(f"{len(foreign)} other worktrees of the repository are not workspaces and were not touched.")
+            return 1 if problems else 0
+        if args.command == "note":
+            note(args.name, args.text, root=args.root)
+            return 0
+        if args.command == "gc":
+            for path in gc_replays(args.older_than_days, args.root):
+                print(path)
+            return 0
+        if not command:
+            parser.error("run needs a command after --.")
+        return _run_command(args, command)
+    except WorkspaceLimit as error:
+        print(str(error), file=sys.stderr)
+        return 3
+    except (WorkspaceError, pin.PinError, gitwt.GitError, registry.RegistryError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
