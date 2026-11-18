@@ -25,6 +25,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] The zoom used the span, level, probes and readers the test named
 - [ ] The zoom's fidelity is `ok`, or the evidence file says exactly how it failed
 - [ ] `diagnosis.json`'s `readers_failed`, when non-empty, is reported as it is and no tolerance was widened
+- [ ] `scratch_load_error` is `None`, or named and reported if not
 - [ ] The evidence file records the command, `from_breakpoint` and the zoom's `streams` line counts
 
 ## Per row

@@ -54,8 +54,9 @@ what refuted them, and so do their errata. No speedup claims.
 ### Zooms
 
 One row per zoom: the test it ran (`H<n>/T<m>`), the bundle, the span (`--window` or `t0`/`t1`), the
-level, the probes and readers, `from_breakpoint` (or that it rebuilt the prefix from the manifest), the
-fidelity result, and the zoom manifest's total line count. Empty when no test needed a zoom.
+level, the probes and readers, `from_breakpoint` (or that it rebuilt the prefix from the manifest),
+`scratch_load_error`, the fidelity result, and the zoom manifest's total line count. Empty when no
+test needed a zoom.
 
 ## 10. Not established
 

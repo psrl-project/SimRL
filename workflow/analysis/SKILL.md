@@ -90,7 +90,7 @@ call, written in each test it designs. Run each test as written.
    in the evidence file as it is. Never widen a tolerance to make it pass.
    `readers_failed` is always present, a mapping of reader name to message that is empty when nothing
    failed. Any other reader that raises is recorded under its name, and the readers after it still run,
-   so read `readers_ran`, `readers_skipped` and `readers_failed` together.
+   so read `readers_ran`, `readers_skipped`, `readers_failed` and `scratch_load_error` together.
    A scratch plugin file that fails to import is recorded in `scratch_load_error`, and every reader
    whose own file imported cleanly still runs. Only a reader whose plugin file itself failed to
    import, or whose own `read` raised, shows up in `readers_failed`.
@@ -107,9 +107,9 @@ hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/
    tests, and returns the tests to run as `H<n>/T<m>: <test>` lines.
 2. **Run every test as written.** Zoom, attach probes, run readers, and write a scratch reader or probe
    when a test specifies one (table below). Write one evidence file per test,
-   `evidence/<H>/<T>.md`: the exact command, the output bundle, its fidelity and `from_breakpoint`, its
-   `streams` line counts, and then the numbers the test asked for, each with a `<file>#<where>`
-   pointer. Numbers and pointers only, never an explanation. Run `python
+   `evidence/<H>/<T>.md`: the exact command, the output bundle, its fidelity, `from_breakpoint`,
+   `scratch_load_error`, its `streams` line counts, and then the numbers the test asked for, each
+   with a `<file>#<where>` pointer. Numbers and pointers only, never an explanation. Run `python
    workflow/analysis/scripts/observations.py check-evidence --dir <dir>/evidence` and fix any hit. A
    test that cannot run (a known gap, a failed fidelity compare) gets an evidence file saying exactly
    what failed and how.
