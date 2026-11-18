@@ -4,7 +4,7 @@ Every check is deterministic and read-only. Exit code is non-zero when a blockin
 an agent can gate on it.
 
 Usage:
-    python workflow/analysis/scripts/preflight.py
+    python workflow/_shared/scripts/workspace.py run root -- python workflow/analysis/scripts/preflight.py
 """
 
 from __future__ import annotations
@@ -13,12 +13,6 @@ import json
 import os
 import sys
 from pathlib import Path
-
-# Running this file directly puts its own directory at sys.path[0], which would shadow the
-# standard library `select` module with the sibling script/select.py and break subprocess
-# and matplotlib imports below.
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-sys.path = [entry for entry in sys.path if entry not in ("", _SCRIPT_DIR)]
 
 ROOT = Path(__file__).resolve().parents[3]
 

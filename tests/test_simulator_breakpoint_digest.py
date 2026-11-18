@@ -14,6 +14,7 @@ from srl.component.rollout.engine.undo import NULL_RECORDER
 from srl.component.rollout.router.request_queue import RouterQueue, SortKey
 from srl.simulator.breakpoint import Pause, state_digest
 from srl.simulator.breakpoint.digest import STEP_FIELDS
+from srl.simulator.simulator import _Resume
 from srl.workload.agentic import ToolTurn
 
 _FRESH_RID = 1000
@@ -79,6 +80,9 @@ def _rich_sim():
     first = next(iter(inv.trajectories.values()))
     first.pending_turns.append(ToolTurn(tool_tokens=3, tool_latency=1.5, next_gen_len=9))
     first.tool_wait = PendingToolCall(fire_time=sim.t + 2.0, tool_tokens=4, next_gen_len=5)
+
+    sim._resume = _Resume(had_batch=True, before=(sim.t, 1, 2, 3))
+    sim._paused_at = sim.t + 0.5
     return sim
 
 
@@ -259,6 +263,8 @@ _TOP_LEVEL = {
     "ingress_group_credits": lambda sim: setattr(sim, "_ingress_group_credits", sim._ingress_group_credits + 1),
     "ingress_granted": lambda sim: setattr(sim, "_ingress_granted", sim._ingress_granted + 1),
     "idle_rounds": lambda sim: setattr(sim, "_idle_rounds", sim._idle_rounds + 1),
+    "resume": lambda sim: setattr(sim, "_resume", None),
+    "paused_at": lambda sim: setattr(sim, "_paused_at", sim._paused_at + 1.0),
     "requests": lambda sim: setattr(sim.inv.consumed[0], "generated", sim.inv.consumed[0].generated + 1),
     "staged": lambda sim: sim.inv.staged.pop(next(iter(sim.inv.staged))),
     "admitted_group_ids": lambda sim: sim.inv.admitted_group_ids.add(10_000),
@@ -291,6 +297,23 @@ def test_mutating_the_state_behind_a_key_moves_that_key(key):
     _TOP_LEVEL[key](sim)
     after = state_digest(sim)
     assert before[key] != after[key], f"Mutating the state behind {key!r} did not move it."
+
+
+_RESUME_FIELDS = {
+    "dropped": lambda sim: setattr(sim, "_resume", None),
+    "had_batch": lambda sim: setattr(sim, "_resume", _Resume(not sim._resume.had_batch, sim._resume.before)),
+    "before": lambda sim: setattr(
+        sim, "_resume", _Resume(sim._resume.had_batch, (sim._resume.before[0] + 1.0, *sim._resume.before[1:]))
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_RESUME_FIELDS))
+def test_every_field_of_the_resume_record_moves_the_digest(name):
+    sim = _rich_sim()
+    before = state_digest(sim)["resume"]
+    _RESUME_FIELDS[name](sim)
+    assert state_digest(sim)["resume"] != before, f"Mutating {name!r} of the resume record did not move it."
 
 
 @pytest.mark.parametrize("key", ["staged", "pending", "ready", "ready_groups", "inflight", "dropped"])

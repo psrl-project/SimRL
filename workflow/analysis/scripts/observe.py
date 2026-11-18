@@ -8,10 +8,13 @@ Every run records the row's `replay.spec` in `fidelity_<tag>.json`, so each repl
 spec. Evidence for a hypothesis should be cited from `outputs/analysis/`, which these write, not from the
 `/tmp` trace, which the next replay of the same row from the same workspace overwrites.
 
-Usage:
-    python workflow/analysis/scripts/observe.py run --summary <summary.json> --row-id kv0.60/thunder_5s \\
+Usage, where `<commit>` is the commit the row recorded under `code`. `read` must run on the same commit as the `run`
+that wrote the trace, since each workspace has its own scratch directory:
+    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+        python workflow/analysis/scripts/observe.py run --summary <summary.json> --row-id kv0.60/thunder_5s \\
         --probes session_hung,session_capacity --readers resume_cache,session_tick --tag base
-    python workflow/analysis/scripts/observe.py read --summary <summary.json> --row-id kv0.60/thunder_5s \\
+    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+        python workflow/analysis/scripts/observe.py read --summary <summary.json> --row-id kv0.60/thunder_5s \\
         --gate-tag base --readers kv_pool --tag base
 """
 
@@ -25,10 +28,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-# Running this file directly puts its own directory at sys.path[0], which would shadow the standard library
-# `select` module with the sibling select.py and break the imports below.
-sys.path = [entry for entry in sys.path if entry not in ("", str(Path(__file__).resolve().parent))]
-
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "workflow" / "analysis" / "scripts"
 _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
@@ -39,7 +38,7 @@ import pin  # noqa: E402
 
 
 def _load(name: str, path: Path):
-    """Load a script by path. The workflow scripts are not a package, and `select.py` would shadow the stdlib."""
+    """Load a script by path. The workflow scripts are not a package."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module

@@ -2,7 +2,7 @@
 
 Observing and explaining stay separate. An observation names what changed, is missing, or does
 not match an expectation, backed by pointers into a brief or a diff. It never says why: that is
-the hypothesis tree's job (`hypotheses.py`), and a root cites one of these by id instead of
+the hypothesis tree's job (`hypotheses.py`), and a root question cites one of these by id instead of
 restating it in free text, so a tree can never start from an unchecked guess.
 
 Usage:
@@ -28,7 +28,7 @@ CAUSAL_WORDS = ("because", "due to", "caused", "因为", "由于", "导致")
 @dataclass(frozen=True)
 class Observation:
     """One thing the observer saw. `source="figure"` may have no `numbers` yet: nothing in the
-    streams has confirmed it, so it cannot become a hypothesis root until a reader does."""
+    streams has confirmed it, so it cannot become a root question until a reader does."""
 
     id: str
     component: str
@@ -146,6 +146,22 @@ def check(
     return problems
 
 
+def check_evidence(evidence_dir: Path) -> list[str]:
+    """Every causal word in the caller's evidence files. Evidence holds numbers and pointers, never a reason.
+
+    Raises:
+        FileNotFoundError: `evidence_dir` does not exist. An `rglob` over a missing directory
+            yields nothing, which would otherwise read as a clean pass rather than a bad path.
+    """
+    if not evidence_dir.is_dir():
+        raise FileNotFoundError(f"{evidence_dir} does not exist.")
+    problems = []
+    for path in sorted(evidence_dir.rglob("*.md")):
+        lowered = path.read_text().lower()
+        problems.extend(f"{path}: contains {word!r}" for word in CAUSAL_WORDS if word.lower() in lowered)
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -154,8 +170,19 @@ def main(argv: list[str] | None = None) -> int:
     checker.add_argument("--brief", type=Path)
     checker.add_argument("--ref-brief", type=Path)
     checker.add_argument("--diff", type=Path)
+    evidence = sub.add_parser("check-evidence")
+    evidence.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    if args.command == "check-evidence":
+        try:
+            problems = check_evidence(args.dir)
+        except FileNotFoundError as exc:
+            print(exc)
+            return 1
+        for line in problems:
+            print(line)
+        return 1 if problems else 0
     problems = check(
         load(args.file),
         brief=json.loads(args.brief.read_text()) if args.brief else None,

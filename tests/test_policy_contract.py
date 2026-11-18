@@ -329,15 +329,16 @@ def test_can_sample_gates_the_engine_stop_site() -> None:
     stops_with_gate_closed = 0
     original = sim._run_engine
 
-    def spy():
+    def spy(resume: bool = False) -> bool:
         nonlocal stops_with_gate_closed
         # Read before the call. "Was this a stop-for-batch run" is now the
         # engine's own `training_system.is_idle`, and a step in progress
         # publishes during the call, so reading it afterwards would flip it.
         stopping_for_a_batch = sim.training_system.is_idle
-        original()
+        paused = original(resume)
         if stopping_for_a_batch and sim.inv.inflight:
             stops_with_gate_closed += 1
+        return paused
 
     sim._run_engine = spy
     sim.run()

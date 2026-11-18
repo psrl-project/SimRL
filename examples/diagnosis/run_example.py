@@ -2,10 +2,11 @@
 
 This is the loop the analysis agent runs, written out as a script. It replays the row with full
 telemetry, refuses to continue unless the replay reproduces the row, runs the readers, and prints
-what `hypotheses.py` says about the tree in `<out>/hypotheses.json`. Add and conclude nodes with that script.
+what `hypotheses.py` says about the tree in `<out>/hypotheses.json`. Add questions and hypotheses, and conclude
+them, with that script.
 
-Usage:
-    python examples/diagnosis/run_example.py \\
+Usage, where `<commit>` is the commit the row recorded under `code`:
+    python workflow/_shared/scripts/workspace.py run --commit <commit> -- python examples/diagnosis/run_example.py \\
         --summary outputs/simulate/validate_smoke/summary.json \\
         --out /tmp/diagnosis_example \\
         --readers train_wait solo_finish --probes ready_backlog
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load(name: str, path: Path):
-    """Load a script by path. The workflow scripts are not a package, and `select.py` would shadow the stdlib."""
+    """Load a script by path. The workflow scripts are not a package."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -39,7 +40,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--row-id", help="Row to diagnose. Default: the first row select.pick chooses.")
+    parser.add_argument("--row-id", help="Row to diagnose. Default: the first row pick_rows.pick chooses.")
     parser.add_argument("--control-arm", default="control")
     parser.add_argument("--readers", nargs="*", default=[])
     parser.add_argument("--probes", nargs="*", default=[])
@@ -47,13 +48,13 @@ def main() -> int:
 
     scripts = ROOT / "workflow"
     replay = _load("ex_replay", scripts / "analysis" / "scripts" / "replay.py")
-    select = _load("ex_select", scripts / "analysis" / "scripts" / "select.py")
+    pick_rows = _load("ex_pick_rows", scripts / "analysis" / "scripts" / "pick_rows.py")
     diagnose = _load("ex_diagnose", scripts / "analysis" / "scripts" / "diagnose.py")
     hypotheses = _load("ex_hypotheses", scripts / "analysis" / "scripts" / "hypotheses.py")
     collect = _load("ex_collect", scripts / "validate" / "scripts" / "collect.py")
 
     summary = json.loads(args.summary.read_text())
-    chosen = select.pick(summary, args.control_arm)
+    chosen = pick_rows.pick(summary, args.control_arm)
     pick = next((c for c in chosen if c["row_id"] == args.row_id), None) if args.row_id else chosen[0]
     if pick is None:
         print(f"Row {args.row_id!r} is not among the gated rows: {[c['row_id'] for c in chosen]}")

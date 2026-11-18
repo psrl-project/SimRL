@@ -110,6 +110,32 @@ def test_a_file_that_fails_to_import_names_itself_and_can_be_fixed_and_reloaded(
     )
 
 
+OTHER_READER = """
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("scratch_other")
+class ScratchOther(Reader):
+    keys = ("scratch_other",)
+
+    def read(self, ctx):
+        return {"scratch_other": len(ctx.steps_)}
+"""
+
+
+def test_one_broken_file_does_not_stop_its_siblings_from_importing(tmp_path):
+    _write(tmp_path, "readers", "scratch_steps", READER)
+    _write(tmp_path, "readers", "scratch_other", OTHER_READER)
+    _write(tmp_path, "readers", "half_written", "raise RuntimeError('half written')\n")
+    with pytest.raises(ImportError, match="half_written.py") as excinfo:
+        import_plugin_files(tmp_path / "readers", "analysis_scratch.readers")
+    assert "scratch_steps" not in str(excinfo.value) and "scratch_other" not in str(excinfo.value), (
+        "The error named a working file, not only the broken one."
+    )
+    assert "scratch_steps" in reader_base.READER_REGISTRY, "A sibling of the broken file was not registered."
+    assert "scratch_other" in reader_base.READER_REGISTRY, "A sibling of the broken file was not registered."
+
+
 def test_a_scratch_reader_cannot_shadow_a_promoted_one(tmp_path):
     _write(tmp_path, "readers", "clash", READER.replace('"scratch_steps"', '"attribution"', 1))
     with pytest.raises(ImportError, match="already registered"):

@@ -20,19 +20,21 @@ description: Diagnose where span goes in one simulator run, or how two runs (a s
    sync point, do not widen the tolerance.
 4. **A bound is reported with its assumptions.** `span_solo_all` ignores fleet capacity entirely.
    Large headroom is necessary for a mechanism to win, never sufficient.
-5. **Rank hypotheses by share of total idle time.** Each hypothesis names the measurement that
-   supports it and the `validate` experiment that would falsify it. Deepening's hypothesis tree
-   (below) is where they come from.
+5. **Rank answers by the share of the effect they account for.** Every answer to a root question
+   names the measurement behind it, the share of the measured effect it explains, the residual, and
+   the `validate` experiment that would falsify it. The hypothesis tree (below) is where they come from.
 
-**Model split.** Choosing what to observe, writing a reader or a probe, reading a diff of two
-diagnoses, running the observer step, and deciding the loop has converged need judgment, so do
-them at the caller's own model (Sonnet or above). The observer subagent itself is never dispatched
-at a cheaper model, for the same reason. The mechanical steps have a pass or fail answer and can
-go to the `analysis` subagent with an explicit `model: "haiku"` on that `Agent` call: preflight,
-the permission check, `scripts/prepare.py`, `replay.run` and `fidelity`, `diagnose.write`,
-`observe.py`, `observations.py check`, and `hypotheses.py decide`. A Haiku run may stop on a `cap`
-or `invalid` result. It may not `add`, `conclude`, `erratum` or `synthesize`, give a confidence,
-declare `converged`, or append to any `lessons.md`.
+**Model split.** Asking questions, proposing hypotheses, judging them and writing the conclusion belong
+to the `hypothesis` subagent (`.claude/agents/hypothesis.md`), dispatched at Sonnet or above and never
+at a cheaper model. Observing belongs to the `observer` subagent, under the same rule. The caller,
+at its own model, runs every test the hypothesis agent designs, writes the scratch readers and probes it
+specifies, and writes the evidence files. The mechanical steps have a pass or fail answer and can go to
+the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permission check,
+`scripts/prepare.py`, `replay.run` and `fidelity`, `diagnose.write`, `observe.py`, `zoom.py`,
+`observations.py check` and `check-evidence`, and `hypotheses.py decide`. A Haiku run may stop on a
+`cap` or `invalid` result. It may not add, conclude, correct or synthesize anything in the tree, run
+`close-question` or `accept-unresolved`, give a confidence, declare `converged`, or append to any
+`lessons.md`.
 
 ## Steps
 
@@ -44,7 +46,7 @@ declare `converged`, or append to any `lessons.md`.
    every command of that comparison with that commit, and snap again only when you mean to change the code.
    `run root` is for a single one-off command. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
-   `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
+   `scripts/pick_rows.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<workspace>/<experiment>/<row>/`, then
    `fidelity` against the row. `<workspace>` is the name of the dev workspace the command ran in, or the 12 hex
    digits of the commit for `run root` and `run --commit`, so two workspaces replaying one row never overwrite
@@ -70,7 +72,7 @@ declare `converged`, or append to any `lessons.md`.
 ## Observing
 
 Every run, comparison or sweep row alike, starts before any hypothesis, with `scripts/prepare.py`:
-a single sweep row needs this step too, with no reference, so that its one hypothesis root has an
+a single sweep row needs this step too, with no reference, so that its one root question has an
 observation to cite.
 
 1. Build the bundle(s): `--row`/`--script`/`--bundle` for the run under study, optionally
@@ -88,79 +90,74 @@ observation to cite.
 3. Run `scripts/observations.py check` against it. A non-empty result means the observer's file
    is wrong, not that the run is: send it back to the observer, do not patch its output yourself.
 
-Every hypothesis root in the next section cites one of these observations by id. A `source:
+Every root question in the next section cites one of these observations by id. A `source:
 figure` observation is not citable until a reader confirms it in the streams and the observation
 is rewritten with real pointers.
 
 ## Zooming
 
-An observation that names windows is not yet something a hypothesis can cite a probe or finer
-telemetry against: the coarse bundle's brief has no more detail than a window summary. Run this
-step when an observation names windows and the hypothesis you are about to write needs a probe or
-a reader at full telemetry to test its prediction there. Skip it, and use readers directly on the
-coarse bundle instead, when `session.json` reports the bundle `bundle_replayable: false`: that
-bundle's manifest names a source other than `sim`, or is `sim`-sourced but carries no config, so
-there is no run `zoom.py` can rebuild.
+`scripts/zoom.py` reruns any span of a replayable bundle alone, with probes, readers and a telemetry
+level of the hypothesis agent's choosing. Which spans to zoom, how long and how often is that agent's
+call, written in each test it designs. Run each test as written.
 
-Zoom into one window of interest per run: one zoom bundle covers one window, never several at
-once, and the same window is not re-zoomed again and again without a reason (a code change, a
-different probe set, a cache gone stale). `zoom.py` caches a breakpoint of the prefix it rebuilds
-up to each window's start in `breakpoints/` inside the PARENT bundle's own directory, not under
-`outputs/analysis/`, so nothing that cleans up analysis outputs removes it.
-
-1. Run `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
-   --bundle <session bundle> --window <index> --probe <name> --out <dir>`. `<commit>` is the commit in the
-   bundle's `manifest.json` under `code`. `<index>` is the window index the observation gave in its `windows`
-   field, and `<name>` is the probe the hypothesis needs (repeatable, omit it for readers only). Pass
-   `--t0 <seconds> --t1 <seconds>` instead of `--window` to name an explicit span, when the window of interest
-   is not one of the brief's own windows.
-2. Read the zoom bundle's `brief.json` and, when a probe was attached, its `probe/<name>` records
-   under `<dir>/logs`.
-3. Cite these pointers from the hypothesis node, the same way a reader's output is cited. Record
-   the zoom in `reference/report.md`: window, probes, `from_breakpoint`, fidelity.
+1. `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
+   --bundle <bundle> (--window <i> | --t0 <s> --t1 <s>) [--probe <name> ...] [--reader <name> ...]
+   [--level standard|full] --out <dir>`, where `<commit>` is the commit in the bundle's `manifest.json` under
+   `code`. A zoom refuses a bundle recorded on another commit than the one it is pinned to. A zoom resumes from
+   the newest breakpoint at or before its start under `breakpoints/` inside the PARENT bundle's own
+   directory, and leaves one at its own start, so later zooms nearby are cheap. Nothing that cleans up
+   `outputs/analysis/` removes them. A zoom lands exactly at its requested bounds, except in two cases
+   that report a later time instead: a target that lands exactly on a training publish, and a target
+   an instance's own clock has already passed. The zoom result and its own manifest both carry
+   `requested_t0`/`requested_t1` alongside the actual `t0`/`t1`, so you can always tell whether a span
+   landed where it asked. A step already running at `t0` is not in the span's rows.
+2. The same span may be zoomed in both arms of a pair, at several levels, or again with other probes.
+   Each zoom answers a test, and the test says why that span was chosen.
+3. A bundle `session.json` reports `bundle_replayable: false` cannot be zoomed. Its tests run readers
+   on its streams only.
+4. On a span that starts mid-run, a reader that needs the phase reconstruction may fail its
+   cross-source checks. `diagnosis.json` then holds that reader's message in `readers_failed`. Report it
+   in the evidence file as it is. Never widen a tolerance to make it pass.
+   `readers_failed` is always present, a mapping of reader name to message that is empty when nothing
+   failed. Any other reader that raises is recorded under its name, and the readers after it still run,
+   so read `readers_ran`, `readers_skipped`, `readers_failed` and `scratch_load_error` together.
+   A scratch plugin file that fails to import is recorded in `scratch_load_error`, and every reader
+   whose own file imported cleanly still runs. Only a reader whose plugin file itself failed to
+   import, or whose own `read` raised, shows up in `readers_failed`.
 
 ## Deepening
 
-The first diagnosis shows where time went. Deepening asks why, as a tree of hypotheses kept in
-`outputs/analysis/<experiment>/<row>/hypotheses.json` and driven by `scripts/hypotheses.py`.
+Deepening is a loop between the `hypothesis` subagent and you. The tree lives in
+`outputs/analysis/<experiment>/<row>/hypotheses.json`, driven by `scripts/hypotheses.py`, beside the
+hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/<H>/<T>.md`.
 
-1. **List hypotheses first.** Each root cites an observation from `observations.json` by id
-   (`--observation O3`), which must exist and must not be `source: figure`. Each node is a
-   `claim`, a `prediction` (what you will see if it is true), `refutes_if` (what you will see if
-   it is false) and a free-text `phenomenon`. Start with several. They may compete to explain one
-   observation, or concern different ones. The prediction is frozen when the node is added, so
-   evidence cannot rewrite it.
-2. **Test a node.** Write the reader, probe or figure its prediction needs (table below), replay, read the
-   logs, and `conclude` the node as `confirmed`, `refuted` or `inconclusive`. A node may use several tools.
-3. **Give a confidence** between 0 and 1 in the *conclusion*, not in the hypothesis. A refuted claim held
-   at 0.9 is understood. Every conclusion points at the files that justify it as `<file>#<where>`, and the
-   file must exist. A node with no pointer is capped at 0.5.
-4. **Go deeper.** A concluded node may get children, which are more specific hypotheses. A node still open
-   cannot have any.
-5. Run `python workflow/analysis/scripts/hypotheses.py decide --file <hypotheses.json>`. Exit 1 means stop.
+1. **Round 1.** Dispatch the `hypothesis` subagent with the analysis directory, `session.json`,
+   `observations.json`, and the starting point in the user's own words. It reads the code of every
+   mechanism involved, asks root questions, proposes competing hypotheses with frozen predictions and
+   tests, and returns the tests to run as `H<n>/T<m>: <test>` lines.
+2. **Run every test as written.** Zoom, attach probes, run readers, and write a scratch reader or probe
+   when a test specifies one (table below). Write one evidence file per test,
+   `evidence/<H>/<T>.md`: the exact command, the output bundle, its fidelity, `from_breakpoint`,
+   `scratch_load_error`, its `streams` line counts, and then the numbers the test asked for, each
+   with a `<file>#<where>` pointer. Numbers and pointers only, never an explanation. Run `python
+   workflow/analysis/scripts/observations.py check-evidence --dir <dir>/evidence` and fix any hit. A
+   test that cannot run (a known gap, a failed fidelity compare) gets an evidence file saying exactly
+   what failed and how.
+3. **Round k.** Dispatch the hypothesis agent again, naming the new evidence files. It concludes what
+   has evidence, asks narrower questions, adds tests, and returns the next tests to run.
+4. Repeat 2 and 3 until a round returns `converged`, `cap` or `invalid`. The final round writes the
+   conclusion with `synthesize` and an Answers section with its magnitude accounting.
+5. Fill `reference/report.md` from the round files.
 
-6. **Conclude the tree.** When no node is open, write one conclusion with `hypotheses.py
-   synthesize`. It answers the questions the analysis started from, one `--answer
-   "question::answer"` each. It must name every node exactly once, as something the answer
-   `--rests-on` or as `--unresolved`, and every `inconclusive` node or node below 0.8 must be
-   unresolved. It must also give every observation in `observations.json` exactly one `--verdict
-   "<id>::<verdict>"` (`explained`, `unexplained`, `expectation_met` or `expectation_unmet`), so
-   an observation nobody got around to investigating is still accounted for, not silently
-   dropped. Its confidence is capped at the weakest node it rests on. Only the caller's model
-   writes it, because it needs the whole tree and every diagnosis in view.
-
-A tree holds at most 10 roots and goes at most 10 levels deep. Nothing else is limited: any number of
-children, probes, readers and replays (`select.pick` still bounds the rows). A concluded node cannot be
-rewritten, but `hypotheses.py erratum` appends a correction to it.
+The tree holds at most 10 root questions, 10 question levels deep, and 6 hypotheses per question.
+Tests, zooms, probes and readers are not limited. A concluded hypothesis is never rewritten, only
+corrected with an `erratum`.
 
 | `kind` | Meaning | Who may stop on it |
 |---|---|---|
-| `invalid` | A node's replay disagrees with its row | Anyone |
-| `cap` | No hypothesis can be added and the tree has not converged | Anyone |
-| `converged` | No node is open, none is `inconclusive`, and every confidence is at least 0.8 | The caller's model only |
-
-`decide` also says whether the conclusion is `missing`, `current`, or `stale` because nodes were added
-after it was written. A `cap` is a result: report what it left open, and do not raise the limits.
+| `invalid` | A hypothesis's replay or zoom failed its fidelity compare | Anyone |
+| `cap` | Nothing can be added and the tree has not converged | Anyone |
+| `converged` | Nothing open, no hypothesis below 0.8 or inconclusive unless explicitly accepted as unresolved, every question answered or explicitly closed as unresolved | The hypothesis agent only |
 
 | The signal you want to measure is | Use | Write the file in |
 |---|---|---|
@@ -189,11 +186,13 @@ says what you may and may not touch, and when a plugin is worth promoting. Pass 
 attach one.
 
 A probe is only usable if the replay with it attached still passes `fidelity` against the original
-row. If it does not, the probe changed the run: `conclude` the node with `--fidelity-failed`, which
-marks it `invalid`, drop the probe and say so.
+row. If it does not, the probe changed the run: when a replay or zoom with a probe attached fails its
+fidelity compare, you record the failed compare in that test's evidence file, drop the probe and say
+so. The hypothesis agent then concludes that hypothesis with `--fidelity-failed`, which marks it
+`invalid`.
 
-Cite evidence from `outputs/analysis/`, not from the replay's `/tmp` trace: re-replaying into a trace directory
-deletes the probe files cited there. A node that is only half proven should be split into two nodes, one claim each.
+Cite evidence from `outputs/analysis/`, not from a `/tmp` trace, which the next replay into the same
+directory overwrites.
 
 Every replay uses the same `replay.spec`. Changing a config field or a workload is a different run,
 which is `validate`'s job, and you never claim a speedup.
@@ -207,6 +206,7 @@ which is `validate`'s job, and you never claim a speedup.
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
-| `scripts/` | Deterministic work: preflight, select, replay, diagnose, observe, prepare, observations, hypotheses, zoom |
+| `scripts/` | Deterministic work: preflight, pick_rows, replay, diagnose, observe, prepare, observations, hypotheses, zoom |
 | `srl/diagnosis/readers/README.md`, `srl/diagnosis/probes/README.md` | The readers and probes that already exist, and what each answers |
 | `observer/AGENT.md` | The observer subagent's system prompt, dispatched via `.claude/agents/observer.md` |
+| `hypothesis/AGENT.md` | The hypothesis subagent's system prompt, dispatched via `.claude/agents/hypothesis.md` |

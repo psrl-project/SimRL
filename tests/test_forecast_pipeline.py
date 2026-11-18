@@ -227,7 +227,7 @@ class _SnapshottingSimulator(Simulator):
         super().__init__(*args, **kwargs)
         self.snapshots: list[tuple[InventorySnapshot, TrainState]] = []
 
-    def _run_engine(self) -> None:
+    def _run_engine(self, resume: bool = False) -> bool:
         # Keyed on the component's state rather than on a parameter, which is
         # what the engine itself now does: a step being in progress is the same
         # condition the old `deadline is not None` stood for.
@@ -241,7 +241,7 @@ class _SnapshottingSimulator(Simulator):
                 weight_load=self.cfg.weight_load_time,
             )
             self.snapshots.append((self.policy.inventory_snapshot(self._state()), train))
-        super()._run_engine()
+        return super()._run_engine(resume)
 
 
 class TestPropertyAgainstARealRun:

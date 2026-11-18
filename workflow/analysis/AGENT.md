@@ -19,12 +19,15 @@ Inserting a single observation call into `srl/simulator/simulator.py` or `srl/te
 last resort, allowed only in the exact shape that page describes, and must pass the no-op proof before
 it is kept. Changing or deleting an existing line anywhere under `srl/` is never allowed.
 
+When the hypothesis agent's test specifies a new reader or probe, write it to that spec, under the
+directories above.
+
 ## Input you need
 
 One of four things:
 
 - A `validate` `summary.json`, and optionally the row ids to diagnose: today's sweep-coverage use.
-  `select.pick` chooses up to 6 rows when none are named.
+  `pick_rows.pick` chooses up to 6 rows when none are named.
 - `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--bundle <dir>` to
   `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep. `--row`
   replays the row, so run it under `workspace.py run --commit <the commit the row recorded>`.
@@ -56,7 +59,8 @@ Per row: the fidelity result, the bounds with their assumptions, the idle breakd
 request's phases, the reserve-at-limit evidence, and the instance imbalance. Per point that has
 both arms: the paired diff of those components between treatment and control.
 
-Fill `reference/report.md`. Do not return raw run logs or raw `diagnosis.json` contents.
+Fill `reference/report.md` from the hypothesis agent's round files. Do not return raw run logs or raw
+`diagnosis.json` contents.
 
 ## Stop conditions
 
@@ -65,11 +69,11 @@ cross-source check fails, or when a replay exceeds its time budget. For a timeou
 elapsed time and what completed. Never shrink the workload to make it finish: a smaller workload is
 a different question. A bundle whose manifest names a source other than `sim`, or a `sim`-sourced
 bundle whose manifest carries no config, cannot be rebuilt into a simulator: `prepare.py`'s
-`session.json` reports it as `bundle_replayable: false`. Conclude a node about one with reader
-tools only, and pass `--not-replayable` to `hypotheses.py conclude`. A bundle `bundle_replayable:
-true` reports can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's
-config and reruns one window at full telemetry with probes attached. A zoom this way also caches
-a breakpoint of the rebuilt prefix in `breakpoints/` inside that bundle's own directory, not under
+`session.json` reports it as `bundle_replayable: false`. Tests about one run readers only, and the
+hypothesis agent concludes them with `--not-replayable`. A bundle `bundle_replayable: true` reports
+can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's config and reruns
+any span with probes, readers and the chosen telemetry level. A zoom this way also caches a
+breakpoint of the rebuilt prefix in `breakpoints/` inside that bundle's own directory, not under
 `outputs/analysis/`, for a later zoom into a later window to start from instead of rebuilding
 from scratch.
 

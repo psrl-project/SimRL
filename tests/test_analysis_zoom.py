@@ -449,3 +449,235 @@ def test_resolve_window_accepts_a_window_index(tmp_path):
     t0, t1, version = zoom_mod._resolve_window(parent, 1, None, None)
     window = brief["windows"][1]
     assert (t0, t1, version) == (float(window["t0"]), float(window["t1"]), int(window["version"]))
+
+
+def test_a_standard_level_zoom_writes_no_instance_detail_and_still_matches(tmp_path):
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, level="standard", root=tmp_path)
+    assert out["fidelity"] == "ok" and out["level"] == "standard" and out["readers"] is None
+    bundle = Path(out["bundle"])
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    assert manifest["telemetry_level"] == "standard"
+    assert not any(name.startswith("instance_detail") for name in manifest["streams"])
+    assert (bundle / "brief.json").is_file()
+    assert not (bundle / "diagnosis.json").exists()
+
+
+def test_a_zoom_at_level_off_is_refused(tmp_path):
+    parent = parent_bundle(tmp_path)
+    with pytest.raises(ValueError, match="off"):
+        zoom_mod.zoom(parent, tmp_path / "z", window=1, level="off", root=tmp_path)
+
+
+STEP_COUNTER = """
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("zoom_test_step_count")
+class StepCount(Reader):
+    keys = ("zoom_test_step_count",)
+    requires = ("rollout_step",)
+
+    def read(self, ctx):
+        return {"zoom_test_step_count": sum(1 for _ in ctx.store.iter("rollout_step"))}
+"""
+
+
+def test_a_reader_runs_on_the_zoom_and_writes_its_diagnosis(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    out = zoom_mod.zoom(
+        parent,
+        tmp_path / "z",
+        window=1,
+        readers=("zoom_test_step_count",),
+        root=tmp_path,
+        plugin_dir=readers_dir.parent,
+    )
+    bundle = Path(out["bundle"])
+    diagnosis = json.loads((bundle / "diagnosis.json").read_text())
+    rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
+    assert diagnosis["zoom_test_step_count"] == len(rows)
+    assert diagnosis["requested"] == ["zoom_test_step_count"]
+    assert diagnosis["readers_failed"] == {}
+    assert diagnosis["scratch_load_error"] is None
+    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": {}, "scratch_load_error": None}
+
+
+def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatch):
+    import srl.diagnosis.readers as readers_pkg
+    from srl.diagnosis.readers.base import CrossSourceCheckError
+
+    def _fails(ctx, names):
+        raise CrossSourceCheckError("the reconstruction disagrees with the streams")
+
+    monkeypatch.setattr(readers_pkg, "run_readers", _fails)
+    parent = parent_bundle(tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("attribution",), root=tmp_path)
+    assert out["fidelity"] == "ok"
+    assert "disagrees" in out["readers"]["failed"]["attribution"]
+    diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
+    assert "disagrees" in diagnosis["readers_failed"]["attribution"] and diagnosis["requested"] == ["attribution"]
+
+
+TIMELINE_READER = """
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("zoom_test_timelines")
+class Timelines(Reader):
+    keys = ("zoom_test_timelines",)
+    requires = ("rollout_step",)
+
+    def read(self, ctx):
+        return {"zoom_test_timelines": len(ctx.timelines)}
+"""
+
+
+def test_a_reader_that_builds_the_reconstruction_leaves_its_checks_in_the_diagnosis(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_timelines.py").write_text(TIMELINE_READER)
+    out = zoom_mod.zoom(
+        parent,
+        tmp_path / "z",
+        window=0,
+        readers=("zoom_test_timelines",),
+        root=tmp_path,
+        plugin_dir=readers_dir.parent,
+    )
+    assert out["readers"]["failed"] == {}
+    diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
+    assert diagnosis["readers_ran"] == ["zoom_test_timelines"]
+    assert diagnosis["checks"]
+
+
+BROKEN_READER = """
+from srl.diagnosis.readers import Reader, register_reader
+
+
+@register_reader("zoom_test_broken")
+class Broken(Reader):
+    keys = ("zoom_test_broken",)
+    requires = ("rollout_step",)
+
+    def read(self, ctx):
+        raise KeyError("session_tick")
+"""
+
+
+def test_a_reader_that_raises_leaves_the_zoom_ok_and_the_other_readers_running(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_broken.py").write_text(BROKEN_READER)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    names = ("zoom_test_broken", "zoom_test_step_count")
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path, plugin_dir=readers_dir.parent)
+    assert out["fidelity"] == "ok"
+    message = "KeyError: 'session_tick'"
+    assert out["readers"] == {
+        "ran": ["zoom_test_step_count"],
+        "skipped": {},
+        "failed": {"zoom_test_broken": message},
+        "scratch_load_error": None,
+    }
+    bundle = Path(out["bundle"])
+    diagnosis = json.loads((bundle / "diagnosis.json").read_text())
+    rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
+    assert diagnosis["readers_failed"] == {"zoom_test_broken": message}
+    assert diagnosis["scratch_load_error"] is None
+    assert diagnosis["readers_ran"] == ["zoom_test_step_count"]
+    assert diagnosis["readers_skipped"] == {}
+    assert diagnosis["zoom_test_step_count"] == len(rows)
+    assert diagnosis["requested"] == list(names)
+    assert (bundle / "brief.json").is_file()
+
+
+BROKEN_ON_IMPORT_READER = """
+raise RuntimeError("boom at import")
+"""
+
+
+def test_a_scratch_file_broken_on_import_does_not_fail_an_unrelated_reader(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_broken_import.py").write_text(BROKEN_ON_IMPORT_READER)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    names = ("zoom_test_broken_import", "zoom_test_step_count")
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path, plugin_dir=readers_dir.parent)
+    assert out["fidelity"] == "ok"
+    assert out["readers"]["ran"] == ["zoom_test_step_count"]
+    assert out["readers"]["failed"].keys() == {"zoom_test_broken_import"}
+    assert out["readers"]["failed"]["zoom_test_broken_import"]
+    scratch_error = out["readers"]["scratch_load_error"]
+    assert scratch_error is not None and "zoom_test_broken_import.py" in scratch_error
+    bundle = Path(out["bundle"])
+    diagnosis = json.loads((bundle / "diagnosis.json").read_text())
+    rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
+    assert diagnosis["readers_ran"] == ["zoom_test_step_count"]
+    assert diagnosis["zoom_test_step_count"] == len(rows)
+    assert diagnosis["scratch_load_error"] == scratch_error
+
+
+def test_naming_only_the_working_reader_still_reports_the_broken_scratch_file(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_broken_import.py").write_text(BROKEN_ON_IMPORT_READER)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    out = zoom_mod.zoom(
+        parent,
+        tmp_path / "z",
+        window=1,
+        readers=("zoom_test_step_count",),
+        root=tmp_path,
+        plugin_dir=readers_dir.parent,
+    )
+    assert out["fidelity"] == "ok"
+    assert out["readers"]["ran"] == ["zoom_test_step_count"]
+    assert out["readers"]["failed"] == {}
+    scratch_error = out["readers"]["scratch_load_error"]
+    assert scratch_error is not None and "zoom_test_broken_import.py" in scratch_error
+
+
+def _inner_span(parent: Path) -> tuple[float, float]:
+    """The middle of window 1, so neither bound is a training-step boundary."""
+    window = json.loads((parent / "brief.json").read_text())["windows"][1]
+    width = window["t1"] - window["t0"]
+    return window["t0"] + 0.1 * width, window["t0"] + 0.9 * width
+
+
+def test_an_explicit_span_lands_exactly_on_its_bounds(tmp_path):
+    parent = parent_bundle(tmp_path)
+    t0, t1 = _inner_span(parent)
+    out = zoom_mod.zoom(parent, tmp_path / "z", t0=t0, t1=t1, root=tmp_path)
+    assert out["fidelity"] == "ok"
+    assert out["requested_t0"] == t0 and out["requested_t1"] == t1
+    assert out["t0"] == t0 and out["t1"] == t1
+    manifest = json.loads((Path(out["bundle"]) / "manifest.json").read_text())
+    assert manifest["zoom"]["t0"] == out["t0"] and manifest["zoom"]["t1"] == out["t1"]
+    assert manifest["zoom"]["requested_t0"] == t0 and manifest["zoom"]["requested_t1"] == t1
+    assert manifest["span_s"] == pytest.approx(out["t1"] - out["t0"])
+
+
+def test_a_repeat_of_the_same_span_starts_from_its_breakpoint_and_lands_the_same(tmp_path):
+    parent = parent_bundle(tmp_path)
+    t0, t1 = _inner_span(parent)
+    first = zoom_mod.zoom(parent, tmp_path / "z1", t0=t0, t1=t1, root=tmp_path)
+    second = zoom_mod.zoom(parent, tmp_path / "z2", t0=t0, t1=t1, root=tmp_path)
+    assert first["from_breakpoint"] is None
+    assert second["from_breakpoint"] is not None
+    assert (second["t0"], second["t1"]) == (first["t0"], first["t1"])
+
+
+def test_a_window_zoom_still_lands_exactly_on_its_window(tmp_path):
+    parent = parent_bundle(tmp_path)
+    window = json.loads((parent / "brief.json").read_text())["windows"][1]
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, root=tmp_path)
+    assert (out["t0"], out["t1"]) == (window["t0"], window["t1"])
+    assert (out["requested_t0"], out["requested_t1"]) == (window["t0"], window["t1"])

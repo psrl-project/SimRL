@@ -25,33 +25,26 @@ def _ordered(events: Sequence[dict]) -> list[dict]:
     return sorted(events, key=lambda e: e["t"])
 
 
-_SORTED_CACHE: dict[int, tuple[list[dict], list[float]]] = {}
+class EventList(list):
+    """A list of events that remembers its own time-sorted copy, so it dies with the list."""
+
+    _sorted: tuple[list[dict], list[float]] | None = None
 
 
 def _sorted_with_times(events: Sequence[dict]) -> tuple[list[dict], list[float]]:
-    """`events` sorted by `t`, and that sort's `t` values on their own, memoized by `events`'s own
-    identity.
+    """`events` sorted by `t`, and that sort's `t` values on their own.
 
-    `integrate`, `peak` and `delta` each call this, and a section's `numbers_fn` calls the three
-    of them together once per segment and once per bin, many times per window, always with the
-    same `events` list. Re-sorting (or linearly rescanning) that list from scratch on every one
-    of those calls is what made a brief with a few hundred thousand events per instance cost that
-    sort's or scan's length again for each call. A `list` is not hashable, so it cannot key a
-    `dict` directly, and (unlike a plain object) it cannot be weakly referenced either, so there
-    is no callback to clean this entry up when the list it was built from is no longer live.
-    `id(events)` is used as the key anyway, accepting that entries accumulate for the life of the
-    process: every caller of this module is a short-lived CLI invocation (`prepare.py`, `zoom.py`)
-    building a brief for one or two bundles, each with a few dozen distinct `events` lists across
-    all sections and instances combined, which is a bounded, small number of entries, not a
-    growing one, for every process this runs in today.
+    An `EventList` keeps the pair on itself after the first call, so the many `integrate`, `peak`
+    and `delta` calls a section makes per segment and per bin sort once. Any other sequence is
+    sorted afresh on every call.
     """
-    key = id(events)
-    cached = _SORTED_CACHE.get(key)
-    if cached is None:
-        ordered = sorted(events, key=lambda e: e["t"])
-        cached = (ordered, [e["t"] for e in ordered])
-        _SORTED_CACHE[key] = cached
-    return cached
+    if isinstance(events, EventList) and events._sorted is not None:
+        return events._sorted
+    ordered = sorted(events, key=lambda e: e["t"])
+    pair = (ordered, [e["t"] for e in ordered])
+    if isinstance(events, EventList):
+        events._sorted = pair
+    return pair
 
 
 def integrate(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:

@@ -1,33 +1,35 @@
-"""Keep the analysis agent's deepening as a tree of hypotheses, and say when the tree may stop.
+"""Keep the analysis agent's deepening as a tree of questions and hypotheses, and say when it may stop.
 
-A node is one hypothesis: a claim, the prediction that would confirm it, and what would refute it.
-Those three are frozen when the node is added, so the evidence cannot rewrite what was predicted.
-The agent then writes the probes or readers the prediction calls for, reads the logs, and concludes
-the node with a status, a confidence and pointers to the files that justify it. A concluded node may
-get children that go one level deeper. The tree holds at most `MAX_ROOTS` roots and goes at most
-`MAX_DEPTH` deep, which are the only limits on its size.
+A question asks why something happened. Under it go two or more competing hypotheses, each a claim, the
+prediction that would confirm it, what would refute it, the mechanism it rests on and the tests that
+would tell it apart from its siblings. Those are frozen when the hypothesis is added, though a test may
+be appended while it is still open. A concluded hypothesis may get narrower child questions. A root
+question cites an observation. A question's status is derived from its hypotheses and never set.
 
-Confidence is the agent's confidence in the node's *conclusion*, so a refuted hypothesis held at 0.9
-counts as understood. An `inconclusive` node never does: the tree may stop when no node is left open and every
-node is confirmed or refuted at `THRESHOLD`.
-
-A conclusion is written once, after the nodes. It answers the questions the analysis started from, and it must
-account for every node: each one is either something the answer rests on, or named as unresolved. It is never
-more confident than the weakest node it rests on. Concluded nodes are not rewritten, but an erratum can be
-appended to one.
+Confidence is in a hypothesis's *conclusion*, so a refuted claim held at 0.9 counts as understood. The
+tree may stop when nothing is open, every hypothesis is confirmed or refuted at `THRESHOLD` or has been
+explicitly accepted as unresolved by `accept_unresolved`, and every question is answered or has been
+explicitly closed as unresolved by `close_question`. The conclusion is written once, answers every root
+question by id, and is never more confident than the weakest hypothesis it rests on.
 
 Usage:
-    python workflow/analysis/scripts/hypotheses.py add --file <hypotheses.json> --claim ... \\
-        --prediction ... --refutes-if ... --phenomenon ... [--parent H1] \\
-        [--observation O3 --observations-file observations.json]
+    python workflow/analysis/scripts/hypotheses.py add-question --file <hypotheses.json> --text ... \\
+        --motivation ... (--observation O3 --observations-file observations.json | --parent H1)
+    python workflow/analysis/scripts/hypotheses.py add-hypothesis --file <hypotheses.json> --parent Q1 \\
+        --claim ... --prediction ... --refutes-if ... --mechanism <mechanisms.md>#<row> --test ... [--test ...]
+    python workflow/analysis/scripts/hypotheses.py add-test --file <hypotheses.json> --id H1 --test ...
     python workflow/analysis/scripts/hypotheses.py conclude --file <hypotheses.json> --id H1 \\
-        --status confirmed --confidence 0.85 --observed ... --evidence path#where::note ... \\
-        --tool probe:name [--not-replayable]
+        --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> \\
+        [--tool probe:name] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]
     python workflow/analysis/scripts/hypotheses.py erratum --file <hypotheses.json> --id H1 --text ...
+    python workflow/analysis/scripts/hypotheses.py close-question --file <hypotheses.json> --id Q6 \\
+        --reason ...
+    python workflow/analysis/scripts/hypotheses.py accept-unresolved --file <hypotheses.json> --id H24 \\
+        --reason ...
     python workflow/analysis/scripts/hypotheses.py decide --file <hypotheses.json>
     python workflow/analysis/scripts/hypotheses.py synthesize --file <hypotheses.json> --summary ... \\
-        --answer "question::answer" --rests-on H1 --rests-on H2 --unresolved H4 --confidence 0.8 \\
-        --verdict "O1::explained" --verdict "O2::expectation_met" --observations-file observations.json
+        --answer "Q1::<answer>" --rests-on H1 --unresolved H4 --confidence 0.8 \\
+        --verdict "O1::explained" --observations-file observations.json
     python workflow/analysis/scripts/hypotheses.py render --file <hypotheses.json>
 """
 
@@ -44,38 +46,63 @@ ROOT = Path(__file__).resolve().parents[3]
 
 MAX_ROOTS = 10
 MAX_DEPTH = 10
+MAX_HYPOTHESES = 6
+MIN_COMPETING = 2
 THRESHOLD = 0.8
 UNEVIDENCED_CAP = 0.5
 CONCLUSIONS = ("confirmed", "refuted", "inconclusive")
 TOOL_KINDS = ("reader", "probe", "figure")
 VERDICTS = ("explained", "unexplained", "expectation_met", "expectation_unmet")
+_TUPLE_FIELDS = ("tests", "evidence", "tools", "dropped", "errata")
 
 
 @dataclass(frozen=True)
-class Node:
-    """One hypothesis. `claim`, `prediction`, `refutes_if`, `parent` and `observation` never
-    change after `add`. A root's `observation` names the `observations.json` entry it explains.
-    A child has none of its own, since it explains the same observation its ancestor root does."""
+class Question:
+    """Why something happened. Frozen at `add_question`. A root's `observation` names the
+    `observations.json` entry it asks about. A child's `parent` is the hypothesis it goes deeper under.
+    `closed_unanswered` is set only by `close_question`, never by `add_question`, and records why the
+    hypothesis agent judged no further hypothesis would resolve the question."""
 
     id: str
+    text: str
+    motivation: str
+    observation: str | None = None
+    parent: str | None = None
+    closed_unanswered: str | None = None
+
+
+@dataclass(frozen=True)
+class Hypothesis:
+    """One competing answer to its parent question. `claim`, `prediction`, `refutes_if`, `mechanism`
+    and `parent` never change after `add_hypothesis`, and `tests` only grows while the node is open.
+    `accepted_unresolved` is set only by `accept_unresolved`, never by `conclude`, and records why the
+    hypothesis agent judged no further evidence would move this hypothesis past `THRESHOLD`."""
+
+    id: str
+    parent: str
     claim: str
     prediction: str
     refutes_if: str
-    phenomenon: str
-    observation: str | None = None
-    parent: str | None = None
+    mechanism: str
+    tests: tuple[dict[str, str], ...]
     status: str = "open"
     confidence: float | None = None
     observed: str = ""
     evidence: tuple[dict[str, str], ...] = ()
     tools: tuple[dict[str, str], ...] = ()
+    dropped: tuple[dict[str, str], ...] = ()
     capped: bool = False
     errata: tuple[str, ...] = ()
+    accepted_unresolved: str | None = None
+
+
+Node = Question | Hypothesis
 
 
 @dataclass(frozen=True)
 class Conclusion:
-    """What the whole tree says. `rests_on` and `unresolved` together name every node exactly once."""
+    """What the whole tree says. `answers` covers every root question by id. `rests_on` and
+    `unresolved` together name every hypothesis exactly once."""
 
     summary: str
     answers: tuple[dict[str, str], ...]
@@ -95,6 +122,7 @@ class Decision:
     kind: str
     open: tuple[str, ...] = field(default=())
     below_threshold: tuple[str, ...] = field(default=())
+    unanswered: tuple[str, ...] = field(default=())
     conclusion: str = "missing"
 
 
@@ -102,12 +130,14 @@ def load(path: Path) -> list[Node]:
     """Read the nodes of a tree. A missing file is an empty tree."""
     if not path.is_file():
         return []
-    nodes = []
+    nodes: list[Node] = []
     for raw in json.loads(path.read_text())["nodes"]:
-        fields = {**raw, "evidence": tuple(raw["evidence"]), "tools": tuple(raw["tools"])}
-        fields["errata"] = tuple(raw.get("errata", ()))
-        fields.setdefault("observation", None)
-        nodes.append(Node(**fields))
+        fields = dict(raw)
+        kind = fields.pop("kind")
+        if kind == "question":
+            nodes.append(Question(**fields))
+        else:
+            nodes.append(Hypothesis(**{k: tuple(v) if k in _TUPLE_FIELDS else v for k, v in fields.items()}))
     return nodes
 
 
@@ -130,10 +160,12 @@ def load_conclusion(path: Path) -> Conclusion | None:
 
 
 def save(path: Path, nodes: list[Node], conclusion: Conclusion | None = None) -> None:
-    """Write a tree, creating the directory."""
+    """Write a tree, creating the directory. Each node records its `kind`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "nodes": [asdict(node) for node in nodes],
+        "nodes": [
+            {"kind": "question" if isinstance(node, Question) else "hypothesis", **asdict(node)} for node in nodes
+        ],
         "conclusion": None if conclusion is None else asdict(conclusion),
     }
     path.write_text(json.dumps(payload, indent=1))
@@ -146,93 +178,220 @@ def _find(nodes: list[Node], node_id: str) -> Node:
     raise KeyError(f"No node {node_id!r} in the tree.")
 
 
-def depth(nodes: list[Node], node: Node) -> int:
-    """Return 1 for a root, 2 for its child, and so on."""
-    level = 1
-    while node.parent is not None:
+def _questions(nodes: list[Node]) -> list[Question]:
+    return [node for node in nodes if isinstance(node, Question)]
+
+
+def _hypotheses(nodes: list[Node]) -> list[Hypothesis]:
+    return [node for node in nodes if isinstance(node, Hypothesis)]
+
+
+def _answers_to(nodes: list[Node], question_id: str) -> list[Hypothesis]:
+    return [node for node in _hypotheses(nodes) if node.parent == question_id]
+
+
+def _root_ids(nodes: list[Node]) -> set[str]:
+    return {node.id for node in _questions(nodes) if node.parent is None}
+
+
+def question_depth(nodes: list[Node], node: Node) -> int:
+    """How many questions lie on the path from the root down to `node`, `node` included if it is one."""
+    level = 0
+    while True:
+        if isinstance(node, Question):
+            level += 1
+        if node.parent is None:
+            return level
         node = _find(nodes, node.parent)
-        level += 1
-    return level
 
 
-def add(
-    nodes: list[Node],
-    *,
-    claim: str,
-    prediction: str,
-    refutes_if: str,
-    phenomenon: str,
-    observation: str | None = None,
-    observations: list[dict[str, Any]] | None = None,
-    parent: str | None = None,
-) -> list[Node]:
+def question_status(nodes: list[Node], question_id: str) -> str:
+    """`open` while any hypothesis under it is open or it has none, `answered` once one is confirmed at
+    `THRESHOLD` and all are concluded, `unanswered` when all are concluded and none is."""
+    answers = _answers_to(nodes, question_id)
+    if not answers or any(node.status == "open" for node in answers):
+        return "open"
+    if any(node.status == "confirmed" and node.confidence >= THRESHOLD for node in answers):
+        return "answered"
+    return "unanswered"
+
+
+def close_question(nodes: list[Node], question_id: str, reason: str) -> list[Node]:
     """
-    Add an open hypothesis.
+    Explicitly accept a question as unresolved, so it no longer blocks `converged`.
 
-    Args:
-        nodes (list[Node]): The tree so far.
-        claim (str): What is believed to explain the phenomenon.
-        prediction (str): What the logs or a probe will show if the claim is true.
-        refutes_if (str): What they will show if it is false.
-        phenomenon (str): Free-text label that groups competing hypotheses for the report.
-        observation (str | None): Required for a root: the id of the `observations.json` entry
-            this tree explains. A child leaves this None, since it explains the same observation
-            its root does.
-        observations (list[dict] | None): The loaded `observations.json` entries (each at least
-            `{"id": ..., "source": ...}`), checked against when `observation` is given.
-        parent (str | None): A concluded node this one goes deeper under. None for a root.
-
-    Returns:
-        list[Node]: The tree with the new node appended, ids assigned as H1, H2, ...
+    Only the hypothesis agent calls this, and only after judging that no further hypothesis
+    would resolve the question. The question's status stays `unanswered`, this only removes it
+    from what `decide` requires before `converged`.
 
     Raises:
-        ValueError: A field is empty, the tree already holds `MAX_ROOTS` roots, the new node would
-            sit deeper than `MAX_DEPTH`, the parent is open or invalid, a root has no `observation`
-            or names one absent from `observations` or one whose `source` is `"figure"`, or a child
-            was given an `observation`.
-        KeyError: The parent does not exist.
+        ValueError: The node is a hypothesis, its question is not `unanswered`, it is already
+            closed, or the reason is empty.
     """
-    fields = {"claim": claim, "prediction": prediction, "refutes_if": refutes_if, "phenomenon": phenomenon}
-    for name, text in fields.items():
-        if not text.strip():
-            raise ValueError(f"A hypothesis needs a non-empty {name}.")
-    if parent is None:
-        if sum(node.parent is None for node in nodes) >= MAX_ROOTS:
-            raise ValueError(f"The tree already holds {MAX_ROOTS} roots, which is the limit.")
-        if not observation or not observation.strip():
-            raise ValueError("A root hypothesis must cite the observation it explains.")
-        found = next((o for o in (observations or []) if o["id"] == observation), None)
-        if found is None:
-            raise ValueError(f"No observation {observation!r} in the observations given.")
-        if found["source"] == "figure":
-            raise ValueError(
-                f"Observation {observation!r} is source=figure: no reader has confirmed it in the "
-                "streams yet, so it cannot be a hypothesis root."
-            )
-    else:
-        if observation is not None:
-            raise ValueError("Only a root cites an observation. A child explains the same one its root does.")
-        above = _find(nodes, parent)
-        if above.status in ("open", "invalid"):
-            raise ValueError(f"Node {parent} is {above.status}, so nothing can go deeper under it.")
-        if depth(nodes, above) >= MAX_DEPTH:
-            raise ValueError(f"Node {parent} is already at depth {MAX_DEPTH}, which is the limit.")
-    node = Node(
-        id=f"H{len(nodes) + 1}",
-        claim=claim,
-        prediction=prediction,
-        refutes_if=refutes_if,
-        phenomenon=phenomenon,
-        observation=observation,
-        parent=parent,
-    )
-    return [*nodes, node]
+    node = _find(nodes, question_id)
+    if not isinstance(node, Question):
+        raise ValueError(f"Node {question_id} is a hypothesis, which cannot be closed as a question.")
+    if question_status(nodes, question_id) != "unanswered":
+        raise ValueError(f"Question {question_id} is not unanswered, so there is nothing to close.")
+    if node.closed_unanswered is not None:
+        raise ValueError(f"Question {question_id} is already closed: {node.closed_unanswered!r}.")
+    if not reason.strip():
+        raise ValueError("Closing a question needs a non-empty reason.")
+    closed = replace(node, closed_unanswered=reason)
+    return [closed if item.id == question_id else item for item in nodes]
+
+
+def root_observation(nodes: list[Node], node_id: str) -> str:
+    """The observation the root question above `node_id` asks about."""
+    node = _find(nodes, node_id)
+    while node.parent is not None:
+        node = _find(nodes, node.parent)
+    return node.observation
 
 
 def _pointer_exists(pointer: str, root: Path) -> bool:
     """A pointer is a file path, optionally followed by `#` and a line, key or note."""
     path = Path(pointer.split("#", 1)[0])
     return (path if path.is_absolute() else root / path).is_file()
+
+
+def add_question(
+    nodes: list[Node],
+    *,
+    text: str,
+    motivation: str,
+    observation: str | None = None,
+    observations: list[dict[str, Any]] | None = None,
+    parent: str | None = None,
+) -> list[Node]:
+    """
+    Add a question.
+
+    Args:
+        nodes (list[Node]): The tree so far.
+        text (str): The question.
+        motivation (str): The mechanism row or evidence that prompted it.
+        observation (str | None): Required for a root, forbidden for a child.
+        observations (list[dict] | None): The loaded `observations.json` entries a root is checked against.
+        parent (str | None): A confirmed or inconclusive hypothesis this question goes deeper under.
+
+    Returns:
+        list[Node]: The tree with the question appended as the next `Q<n>`.
+
+    Raises:
+        ValueError: A field is empty, the roots or the depth are at their limit, a root cites no valid
+            observation, a child cites one, or the parent is not a confirmed or inconclusive hypothesis.
+        KeyError: The parent does not exist.
+    """
+    for name, value in (("text", text), ("motivation", motivation)):
+        if not value.strip():
+            raise ValueError(f"A question needs a non-empty {name}.")
+    if parent is None:
+        if len(_root_ids(nodes)) >= MAX_ROOTS:
+            raise ValueError(f"The tree already holds {MAX_ROOTS} roots, which is the limit.")
+        if not observation or not observation.strip():
+            raise ValueError("A root question must cite the observation it asks about.")
+        found = next((o for o in (observations or []) if o["id"] == observation), None)
+        if found is None:
+            raise ValueError(f"No observation {observation!r} in the observations given.")
+        if found["source"] == "figure":
+            raise ValueError(
+                f"Observation {observation!r} is source=figure: no reader has confirmed it in the "
+                "streams yet, so no root question can ask about it."
+            )
+    else:
+        if observation is not None:
+            raise ValueError("Only a root question cites an observation. A child asks about its root's.")
+        above = _find(nodes, parent)
+        if not isinstance(above, Hypothesis):
+            raise ValueError(f"Node {parent} is a question. A child question goes under a concluded hypothesis.")
+        if above.status not in ("confirmed", "inconclusive"):
+            raise ValueError(
+                f"Hypothesis {parent} is {above.status}. A child question goes under a confirmed or "
+                "inconclusive one."
+            )
+        if question_depth(nodes, above) >= MAX_DEPTH:
+            raise ValueError(f"Hypothesis {parent} already sits at question depth {MAX_DEPTH}, the limit.")
+    question = Question(
+        id=f"Q{len(_questions(nodes)) + 1}", text=text, motivation=motivation, observation=observation, parent=parent
+    )
+    return [*nodes, question]
+
+
+def add_hypothesis(
+    nodes: list[Node],
+    *,
+    parent: str,
+    claim: str,
+    prediction: str,
+    refutes_if: str,
+    mechanism: str,
+    tests: list[str],
+    root: Path = ROOT,
+) -> list[Node]:
+    """
+    Add an open hypothesis under a question.
+
+    Args:
+        nodes (list[Node]): The tree so far.
+        parent (str): The question this hypothesis answers.
+        claim (str): What is believed to explain it.
+        prediction (str): What the tests will show if the claim is true.
+        refutes_if (str): What they will show if it is false.
+        mechanism (str): `<mechanisms.md>#<row>`, the mechanism row the claim rests on. The file must exist.
+        tests (list[str]): At least one test design, numbered `T1`, `T2`, ... in order.
+        root (Path): What a relative `mechanism` path is resolved against.
+
+    Returns:
+        list[Node]: The tree with the hypothesis appended as the next `H<n>`.
+
+    Raises:
+        ValueError: A field or test is empty, the parent is not a question, the question already has
+            `MAX_HYPOTHESES`, or the mechanism pointer has no `#` row or names a missing file.
+        KeyError: The parent does not exist.
+    """
+    for name, value in (("claim", claim), ("prediction", prediction), ("refutes_if", refutes_if)):
+        if not value.strip():
+            raise ValueError(f"A hypothesis needs a non-empty {name}.")
+    if not tests or any(not test.strip() for test in tests):
+        raise ValueError("A hypothesis needs at least one non-empty test.")
+    above = _find(nodes, parent)
+    if not isinstance(above, Question):
+        raise ValueError(f"Node {parent} is a hypothesis. A hypothesis answers a question.")
+    if len(_answers_to(nodes, parent)) >= MAX_HYPOTHESES:
+        raise ValueError(f"Question {parent} already has {MAX_HYPOTHESES} hypotheses, which is the limit.")
+    if "#" not in mechanism:
+        raise ValueError(f"The mechanism pointer {mechanism!r} must be <file>#<row>.")
+    if not _pointer_exists(mechanism, root):
+        raise ValueError(f"The mechanism pointer {mechanism!r} names a file that does not exist.")
+    node = Hypothesis(
+        id=f"H{len(_hypotheses(nodes)) + 1}",
+        parent=parent,
+        claim=claim,
+        prediction=prediction,
+        refutes_if=refutes_if,
+        mechanism=mechanism,
+        tests=tuple({"id": f"T{i}", "test": test} for i, test in enumerate(tests, 1)),
+    )
+    return [*nodes, node]
+
+
+def add_test(nodes: list[Node], node_id: str, test: str) -> list[Node]:
+    """
+    Append a test to an open hypothesis. Its prediction stays as it was frozen.
+
+    Raises:
+        ValueError: The node is a question or no longer open, or the test is empty.
+    """
+    node = _find(nodes, node_id)
+    if not isinstance(node, Hypothesis):
+        raise ValueError(f"Node {node_id} is a question. Only a hypothesis has tests.")
+    if node.status != "open":
+        raise ValueError(f"Hypothesis {node_id} is already {node.status}, so no test can be added.")
+    if not test.strip():
+        raise ValueError("A test needs a non-empty description.")
+    grown = replace(node, tests=(*node.tests, {"id": f"T{len(node.tests) + 1}", "test": test}))
+    return [grown if item.id == node_id else item for item in nodes]
 
 
 def conclude(
@@ -242,46 +401,58 @@ def conclude(
     status: str,
     confidence: float,
     observed: str,
+    tree_dir: Path,
     evidence: list[dict[str, str]] | None = None,
     tools: list[dict[str, str]] | None = None,
+    dropped: dict[str, str] | None = None,
     fidelity_ok: bool = True,
     replayable: bool = True,
     root: Path = ROOT,
 ) -> list[Node]:
     """
-    Conclude an open node.
+    Conclude an open hypothesis.
 
     Args:
         nodes (list[Node]): The tree so far.
-        node_id (str): The node to conclude. It must be open.
+        node_id (str): The hypothesis to conclude. It must be open.
         status (str): One of `CONCLUSIONS`. Ignored when `fidelity_ok` is False.
         confidence (float): Confidence in the conclusion, between 0 and 1.
-        observed (str): What the logs or probe showed.
+        observed (str): What the tests showed.
+        tree_dir (Path): The directory holding `hypotheses.json`, under which `evidence/<H>/<T>.md` lives.
         evidence (list[dict]): `{"pointer": "<file>#<where>", "note": ...}` items. Each file must exist.
-            A node with none is capped at `UNEVIDENCED_CAP`.
+            A hypothesis with none is capped at `UNEVIDENCED_CAP`.
         tools (list[dict]): `{"kind": "reader" | "probe" | "figure", "name": ...}` items used.
+        dropped (dict[str, str]): Test id to the reason it was not run. Every other test needs its file.
         fidelity_ok (bool): Whether the replay behind this conclusion passed the fidelity gate.
-        replayable (bool): False for a node whose evidence comes from a real verl/psrl bundle,
-            which cannot be replayed with a probe attached.
+        replayable (bool): False when the evidence comes from a bundle that cannot be rerun.
         root (Path): What a relative evidence pointer is resolved against.
 
     Returns:
-        list[Node]: The tree with the node concluded. `invalid` when the fidelity gate failed.
+        list[Node]: The tree with the hypothesis concluded, `invalid` when the fidelity gate failed.
 
     Raises:
-        ValueError: The node is not open, the status or a tool kind is unknown, the confidence is outside
-            0 to 1, an evidence pointer names a file that does not exist, or a non-reader tool is used
-            when replayable is False.
+        ValueError: The node is a question or not open, its question has fewer than `MIN_COMPETING`
+            hypotheses, the status or a tool kind is unknown, the confidence is outside 0 to 1, a test
+            has neither an evidence file nor a dropped reason, a dropped test is unknown or has no reason,
+            an evidence pointer names a missing file, or a non-reader tool is used when not replayable.
     """
     node = _find(nodes, node_id)
+    if not isinstance(node, Hypothesis):
+        raise ValueError(f"Node {node_id} is a question. A question's status follows from its hypotheses.")
     if node.status != "open":
         raise ValueError(f"Node {node_id} is already {node.status}, and its conclusion cannot be rewritten.")
+    rivals = len(_answers_to(nodes, node.parent))
+    if rivals < MIN_COMPETING:
+        raise ValueError(
+            f"Question {node.parent} has {rivals} hypothesis. Add a competing one before concluding any."
+        )
     if status not in CONCLUSIONS:
         raise ValueError(f"Status must be one of {CONCLUSIONS}, not {status!r}.")
     if not 0.0 <= confidence <= 1.0:
         raise ValueError(f"Confidence must be between 0 and 1, not {confidence}.")
     evidence = evidence or []
     tools = tools or []
+    dropped = dropped or {}
     for item in tools:
         if item.get("kind") not in TOOL_KINDS:
             raise ValueError(f"A tool kind must be one of {TOOL_KINDS}, not {item.get('kind')!r}.")
@@ -290,10 +461,24 @@ def conclude(
             "This node's evidence comes from a bundle that cannot be rerun (source is not sim), "
             "so only reader tools are allowed."
         )
+    test_ids = [test["id"] for test in node.tests]
+    unknown = sorted(set(dropped) - set(test_ids))
+    if unknown:
+        raise ValueError(f"Hypothesis {node_id} has no tests {unknown} to drop.")
+    silent = sorted(tid for tid, reason in dropped.items() if not reason.strip())
+    if silent:
+        raise ValueError(f"Dropped tests {silent} need a reason.")
+    unrun = [
+        tid for tid in test_ids if tid not in dropped and not (tree_dir / "evidence" / node_id / f"{tid}.md").is_file()
+    ]
+    if unrun:
+        raise ValueError(
+            f"Tests {unrun} have no evidence file under {tree_dir / 'evidence' / node_id} and were not "
+            "dropped with a reason."
+        )
     missing = [item["pointer"] for item in evidence if not _pointer_exists(item["pointer"], root)]
     if missing:
         raise ValueError(f"Evidence points at files that do not exist: {missing}.")
-    capped = not evidence and confidence > UNEVIDENCED_CAP
     done = replace(
         node,
         status=status if fidelity_ok else "invalid",
@@ -301,19 +486,22 @@ def conclude(
         observed=observed,
         evidence=tuple(evidence),
         tools=tuple(tools),
-        capped=capped,
+        dropped=tuple({"test": tid, "reason": reason} for tid, reason in dropped.items()),
+        capped=not evidence and confidence > UNEVIDENCED_CAP,
     )
     return [done if item.id == node_id else item for item in nodes]
 
 
 def erratum(nodes: list[Node], node_id: str, text: str) -> list[Node]:
     """
-    Append a correction to a concluded node. The conclusion itself stays as written.
+    Append a correction to a concluded hypothesis. The conclusion itself stays as written.
 
     Raises:
-        ValueError: The node is still open, or the text is empty.
+        ValueError: The node is a question or still open, or the text is empty.
     """
     node = _find(nodes, node_id)
+    if not isinstance(node, Hypothesis):
+        raise ValueError(f"Node {node_id} is a question, which has no conclusion to correct.")
     if node.status == "open":
         raise ValueError(f"Node {node_id} is still open, so there is no conclusion to correct.")
     if not text.strip():
@@ -321,9 +509,36 @@ def erratum(nodes: list[Node], node_id: str, text: str) -> list[Node]:
     return [replace(item, errata=(*item.errata, text)) if item.id == node_id else item for item in nodes]
 
 
-def _weak(node: Node) -> bool:
-    """Whether a concluded node is too weak for the tree to count it as understood."""
+def _weak(node: Hypothesis) -> bool:
+    """Whether a concluded hypothesis is too weak for the tree to count it as understood."""
     return node.status not in ("open", "invalid") and (node.status == "inconclusive" or node.confidence < THRESHOLD)
+
+
+def accept_unresolved(nodes: list[Node], hypothesis_id: str, reason: str) -> list[Node]:
+    """
+    Explicitly accept a concluded, weak hypothesis as permanently unresolved, so it no longer
+    blocks `converged`.
+
+    Only the hypothesis agent calls this, and only after judging that no further evidence would
+    move this hypothesis to or past `THRESHOLD`. Its status and confidence stay exactly as
+    concluded, so `synthesize` still requires it in `unresolved`. This only removes it from what
+    `decide` requires before `converged`.
+
+    Raises:
+        ValueError: The node is a question, it is not weak (open, invalid, or already at or above
+            `THRESHOLD`), it is already accepted, or the reason is empty.
+    """
+    node = _find(nodes, hypothesis_id)
+    if not isinstance(node, Hypothesis):
+        raise ValueError(f"Node {hypothesis_id} is a question, which has no confidence to accept as weak.")
+    if not _weak(node):
+        raise ValueError(f"Hypothesis {hypothesis_id} is not weak, so there is nothing to accept.")
+    if node.accepted_unresolved is not None:
+        raise ValueError(f"Hypothesis {hypothesis_id} is already accepted: {node.accepted_unresolved!r}.")
+    if not reason.strip():
+        raise ValueError("Accepting a hypothesis as unresolved needs a non-empty reason.")
+    accepted = replace(node, accepted_unresolved=reason)
+    return [accepted if item.id == hypothesis_id else item for item in nodes]
 
 
 def synthesize(
@@ -341,51 +556,50 @@ def synthesize(
     Write the conclusion of a finished tree.
 
     Args:
-        nodes (list[Node]): The tree. No node may be open or invalid.
+        nodes (list[Node]): The tree. No hypothesis may be open or invalid.
         summary (str): What the analysis established, in a few sentences.
-        answers (list[dict]): `{"question": ..., "answer": ...}`, one per question the analysis started from.
-        rests_on (list[str]): Ids of the nodes the answers rest on.
-        unresolved (list[str]): Ids of the nodes the answers do not rest on. Every weak node must be here.
-        confidence (float): Confidence in the whole conclusion. It is capped at the lowest confidence among
-            `rests_on`.
-        verdicts (list[dict]): {"observation": <id>, "verdict": <one of VERDICTS>}, one per
-            observation the session produced.
-        observation_ids (list[str]): Every observation's id, so a missing or duplicated verdict is caught.
+        answers (list[dict]): `{"question": <root question id>, "answer": ...}`, one per root question.
+        rests_on (list[str]): Ids of the hypotheses the answers rest on.
+        unresolved (list[str]): Ids of the hypotheses they do not rest on. Every weak one must be here.
+        confidence (float): Confidence in the whole conclusion, capped at the lowest among `rests_on`.
+        verdicts (list[dict]): `{"observation": <id>, "verdict": <one of VERDICTS>}`, one per observation.
+        observation_ids (list[str]): Every observation's id, so a missing or repeated verdict is caught.
 
     Returns:
         Conclusion: The conclusion, with `capped` set when the confidence was lowered.
 
     Raises:
-        ValueError: A node is open or invalid, the tree is empty, an answer is empty, the two lists overlap,
-            miss a node, or name an unknown one, a weak node is listed in `rests_on`, a verdict is not one
-            of VERDICTS, or verdicts and observation_ids do not name exactly the same set once each.
+        ValueError: There is no hypothesis, one is open or invalid, the summary or an answer is empty,
+            the answers do not cover each root question exactly once, the two lists overlap, miss a
+            hypothesis or name anything else, a weak hypothesis is in `rests_on`, or a verdict is bad.
     """
-    if not nodes:
-        raise ValueError("There is nothing to conclude from an empty tree.")
-    stuck = [node.id for node in nodes if node.status in ("open", "invalid")]
+    hypotheses = _hypotheses(nodes)
+    if not hypotheses:
+        raise ValueError("There is nothing to conclude from a tree with no hypothesis.")
+    stuck = [node.id for node in hypotheses if node.status in ("open", "invalid")]
     if stuck:
-        raise ValueError(f"Nodes {stuck} are open or invalid, so the tree is not ready for a conclusion.")
-    if (
-        not summary.strip()
-        or not answers
-        or any(not a.get("question", "").strip() or not a.get("answer", "").strip() for a in answers)
-    ):
-        raise ValueError("A conclusion needs a summary and, for each question, both the question and its answer.")
+        raise ValueError(f"Hypotheses {stuck} are open or invalid, so the tree is not ready for a conclusion.")
+    if not summary.strip() or not answers or any(not a.get("answer", "").strip() for a in answers):
+        raise ValueError("A conclusion needs a summary and a non-empty answer for each root question.")
+    roots = _root_ids(nodes)
+    asked = [a.get("question", "") for a in answers]
+    if len(asked) != len(set(asked)) or set(asked) != roots:
+        raise ValueError(f"The answers must answer each root question exactly once by id: {sorted(roots)}.")
     if not 0.0 <= confidence <= 1.0:
         raise ValueError(f"Confidence must be between 0 and 1, not {confidence}.")
-    ids = {node.id for node in nodes}
+    ids = {node.id for node in hypotheses}
     named = [*rests_on, *unresolved]
     if set(named) - ids:
-        raise ValueError(f"Unknown nodes {sorted(set(named) - ids)}.")
+        raise ValueError(f"Unknown hypotheses {sorted(set(named) - ids)}.")
     if len(named) != len(set(named)) or set(named) != ids:
         raise ValueError(
-            f"rests_on and unresolved must name every node exactly once, missing {sorted(ids - set(named))}."
+            f"rests_on and unresolved must name every hypothesis exactly once, missing {sorted(ids - set(named))}."
         )
-    weak = [node.id for node in nodes if _weak(node) and node.id in rests_on]
+    weak = [node.id for node in hypotheses if _weak(node) and node.id in rests_on]
     if weak:
-        raise ValueError(f"Nodes {weak} are inconclusive or below {THRESHOLD}, so they belong in unresolved.")
+        raise ValueError(f"Hypotheses {weak} are inconclusive or below {THRESHOLD}, so they belong in unresolved.")
     if not rests_on:
-        raise ValueError("A conclusion must rest on at least one node.")
+        raise ValueError("A conclusion must rest on at least one hypothesis.")
     bad_verdicts = [v["verdict"] for v in verdicts if v.get("verdict") not in VERDICTS]
     if bad_verdicts:
         raise ValueError(f"Each verdict must be one of {VERDICTS}, not {bad_verdicts}.")
@@ -408,10 +622,15 @@ def synthesize(
 
 
 def _can_grow(nodes: list[Node]) -> bool:
-    """Whether any hypothesis could still be added: a free root, or a concluded node with room under it."""
-    if sum(node.parent is None for node in nodes) < MAX_ROOTS:
+    """Whether anything could still be added: a root question, a hypothesis, or a child question."""
+    if len(_root_ids(nodes)) < MAX_ROOTS:
         return True
-    return any(node.status in CONCLUSIONS and depth(nodes, node) < MAX_DEPTH for node in nodes)
+    if any(len(_answers_to(nodes, q.id)) < MAX_HYPOTHESES for q in _questions(nodes)):
+        return True
+    return any(
+        node.status in ("confirmed", "inconclusive") and question_depth(nodes, node) < MAX_DEPTH
+        for node in _hypotheses(nodes)
+    )
 
 
 def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
@@ -419,45 +638,72 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
     Decide whether the tree may grow or conclude further.
 
     Returns:
-        Decision: `kind` is "invalid" when a node's replay failed the fidelity gate, "converged" (a stop) when no
-            node is open and every node is confirmed or refuted at `THRESHOLD`, "cap" when nothing more can be
-            added and the tree is not converged, and "continue" otherwise. `invalid` and `cap` are mechanical and
-            anyone may apply them. `converged` is a judgment about the diagnosis and belongs to the caller's model.
-            `conclusion` is "missing", "stale" when the tree has nodes the conclusion does not account for, or
-            "current".
+        Decision: `kind` is "invalid" when a replay failed the fidelity gate, "converged" when nothing is
+            open, no hypothesis is weak and unaccepted, and every question is answered or has been
+            explicitly closed as unresolved, "cap" when nothing more can be added and the tree has not
+            converged, and "continue" otherwise. `invalid` and `cap` are mechanical. `converged` is a
+            judgment that belongs to the hypothesis agent. `conclusion` is "missing", "stale" when the
+            tree changed under it, or "current".
     """
-    open_ids = tuple(node.id for node in nodes if node.status == "open")
-    low = tuple(node.id for node in nodes if _weak(node))
-    broken = [node.id for node in nodes if node.status == "invalid"]
+    hypotheses = _hypotheses(nodes)
+    questions = _questions(nodes)
+    status = {q.id: question_status(nodes, q.id) for q in questions}
+    open_ids = (
+        *(node.id for node in hypotheses if node.status == "open"),
+        *(qid for qid, s in status.items() if s == "open"),
+    )
+    low = tuple(
+        node.id for node in hypotheses if _weak(node) and not node.accepted_unresolved
+    )
+    unanswered = tuple(
+        qid for qid, s in status.items() if s == "unanswered" and not _find(nodes, qid).closed_unanswered
+    )
+    broken = [node.id for node in hypotheses if node.status == "invalid"]
     if conclusion is None:
         state = "missing"
     else:
-        state = "current" if {*conclusion.rests_on, *conclusion.unresolved} == {n.id for n in nodes} else "stale"
+        covers = {*conclusion.rests_on, *conclusion.unresolved} == {node.id for node in hypotheses}
+        answers = {a["question"] for a in conclusion.answers} == _root_ids(nodes)
+        state = "current" if covers and answers else "stale"
     if broken:
         return Decision(
             False,
-            f"Node(s) {broken} replayed to a different run than their row, so their numbers are invalid.",
+            f"Hypotheses {broken} replayed to a different run than their row, so their numbers are invalid.",
             "invalid",
             conclusion=state,
         )
-    if nodes and not open_ids and not low:
+    if hypotheses and not open_ids and not low and not unanswered:
         return Decision(
-            False, f"All {len(nodes)} nodes are concluded at or above {THRESHOLD}.", "converged", conclusion=state
+            False,
+            f"All {len(hypotheses)} hypotheses are concluded at or above {THRESHOLD} or accepted as "
+            "unresolved, and every question is answered or closed as unresolved.",
+            "converged",
+            conclusion=state,
         )
     if not open_ids and not _can_grow(nodes):
         return Decision(
             False,
-            f"The tree is full ({MAX_ROOTS} roots, depth {MAX_DEPTH}); {len(low)} nodes are below {THRESHOLD}.",
+            f"The tree is full. {len(low)} hypotheses are below {THRESHOLD} and {len(unanswered)} questions are "
+            "unanswered.",
             "cap",
             open_ids,
             low,
+            unanswered,
             state,
         )
-    return Decision(True, f"{len(open_ids)} open and {len(low)} below {THRESHOLD}.", "continue", open_ids, low, state)
+    return Decision(
+        True,
+        f"{len(open_ids)} open, {len(low)} below {THRESHOLD}, {len(unanswered)} unanswered.",
+        "continue",
+        open_ids,
+        low,
+        unanswered,
+        state,
+    )
 
 
 def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
-    """Return the tree as an indented outline, one line per node, then the conclusion, for the report."""
+    """Return the tree as an outline that alternates questions and hypotheses, then the conclusion."""
     children: dict[str | None, list[Node]] = {}
     for node in nodes:
         children.setdefault(node.parent, []).append(node)
@@ -465,27 +711,33 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
 
     def walk(parent: str | None, level: int) -> None:
         for node in children.get(parent, []):
-            score = "-" if node.confidence is None else f"{node.confidence:.2f}"
-            flag = " (capped: no evidence)" if node.capped else ""
-            note = f" [{len(node.errata)} erratum]" if node.errata else ""
-            tag = f" <- {node.observation}" if node.observation else ""
-            lines.append(
-                f"{'  ' * level}{node.id} [{node.phenomenon}]{tag} {node.status} {score}{flag}{note}: {node.claim}"
-            )
+            pad = "  " * level
+            if isinstance(node, Question):
+                tag = f" <- {node.observation}" if node.observation else ""
+                status = question_status(nodes, node.id)
+                closed = f" [closed: {node.closed_unanswered}]" if node.closed_unanswered else ""
+                lines.append(f"{pad}{node.id}{tag} {status}{closed}: {node.text}")
+            else:
+                score = "-" if node.confidence is None else f"{node.confidence:.2f}"
+                flag = " (capped: no evidence)" if node.capped else ""
+                note = f" [{len(node.errata)} erratum]" if node.errata else ""
+                accepted = f" [accepted: {node.accepted_unresolved}]" if node.accepted_unresolved else ""
+                tests = ",".join(test["id"] for test in node.tests)
+                lines.append(
+                    f"{pad}{node.id} {node.status} {score}{flag}{note}{accepted} [{node.mechanism}] "
+                    f"({tests}): {node.claim}"
+                )
             walk(node.id, level + 1)
 
     walk(None, 0)
     if conclusion is not None:
-        flag = " (capped by the weakest node it rests on)" if conclusion.capped else ""
+        flag = " (capped by the weakest hypothesis it rests on)" if conclusion.capped else ""
         lines.append(f"CONCLUSION {conclusion.confidence:.2f}{flag}: {conclusion.summary}")
-        lines.extend(f"  Q: {a['question']}\n  A: {a['answer']}" for a in conclusion.answers)
-        lines.append(
-            f"  rests on: {', '.join(conclusion.rests_on)}; unresolved: {', '.join(conclusion.unresolved) or 'none'}"
-        )
+        lines.extend(f"  {a['question']}: {a['answer']}" for a in conclusion.answers)
+        lines.append(f"  rests on: {', '.join(conclusion.rests_on)}")
+        lines.append(f"  unresolved: {', '.join(conclusion.unresolved) or 'none'}")
         if conclusion.verdicts:
-            lines.append(
-                "  verdicts: " + ", ".join(f"{v['observation']}={v['verdict']}" for v in conclusion.verdicts)
-            )
+            lines.append("  verdicts: " + ", ".join(f"{v['observation']}={v['verdict']}" for v in conclusion.verdicts))
     return "\n".join(lines)
 
 
@@ -495,25 +747,53 @@ def _tools(items: list[str]) -> list[dict[str, str]]:
 
 
 def _split(items: list[str], first: str, second: str) -> list[dict[str, str]]:
-    """Split `<first>::<second>` items; a missing second half is empty."""
+    """Split `<first>::<second>` items. A missing second half is empty."""
     return [dict(zip((first, second), [*item.split("::", 1), ""])) for item in items]
+
+
+def _dropped(items: list[str]) -> dict[str, str]:
+    """`<test id>::<reason>` items, as a dict.
+
+    Raises:
+        ValueError: The same test id was given more than once, named in the message, rather than
+            a dict comprehension silently keeping only the last reason and discarding the rest.
+    """
+    result: dict[str, str] = {}
+    for parsed in _split(items, "test", "reason"):
+        test_id = parsed["test"]
+        if test_id in result:
+            raise ValueError(f"--drop-test was given twice for {test_id!r}.")
+        result[test_id] = parsed["reason"]
+    return result
+
+
+def _observations(path: Path | None) -> list[dict[str, Any]]:
+    return [] if path is None else json.loads(path.read_text())["observations"]
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run one subcommand on a tree file. `decide` exits 0 to continue and 1 to stop."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("add", "conclude", "erratum", "decide", "synthesize", "render"):
-        sub.choices[name] = sub.add_parser(name)
-        sub.choices[name].add_argument("--file", type=Path, required=True)
-    adder = sub.choices["add"]
-    for flag in ("claim", "prediction", "refutes-if", "phenomenon"):
-        adder.add_argument(f"--{flag}", required=True)
-    adder.add_argument("--parent")
-    adder.add_argument("--observation")
-    adder.add_argument(
-        "--observations-file", type=Path, help="observations.json, checked when --observation is given"
+    names = (
+        "add-question", "add-hypothesis", "add-test", "conclude", "erratum", "close-question",
+        "accept-unresolved", "decide", "synthesize", "render",
     )
+    for name in names:
+        sub.add_parser(name).add_argument("--file", type=Path, required=True)
+    asker = sub.choices["add-question"]
+    asker.add_argument("--text", required=True)
+    asker.add_argument("--motivation", required=True)
+    asker.add_argument("--parent")
+    asker.add_argument("--observation")
+    asker.add_argument("--observations-file", type=Path)
+    proposer = sub.choices["add-hypothesis"]
+    for flag in ("parent", "claim", "prediction", "refutes-if", "mechanism"):
+        proposer.add_argument(f"--{flag}", required=True)
+    proposer.add_argument("--test", action="append", default=[], help="repeatable, at least one")
+    tester = sub.choices["add-test"]
+    tester.add_argument("--id", required=True)
+    tester.add_argument("--test", required=True)
     ender = sub.choices["conclude"]
     ender.add_argument("--id", required=True)
     ender.add_argument("--status", required=True, choices=CONCLUSIONS)
@@ -521,14 +801,21 @@ def main(argv: list[str] | None = None) -> int:
     ender.add_argument("--observed", required=True)
     ender.add_argument("--evidence", action="append", default=[], help="<file>#<where>[::<note>], repeatable")
     ender.add_argument("--tool", action="append", default=[], help="<kind>:<name>, repeatable")
+    ender.add_argument("--drop-test", action="append", default=[], help="<test id>::<reason>, repeatable")
     ender.add_argument("--fidelity-failed", action="store_true")
     ender.add_argument("--not-replayable", action="store_true")
     fixer = sub.choices["erratum"]
     fixer.add_argument("--id", required=True)
     fixer.add_argument("--text", required=True)
+    shutter = sub.choices["close-question"]
+    shutter.add_argument("--id", required=True)
+    shutter.add_argument("--reason", required=True)
+    accepter = sub.choices["accept-unresolved"]
+    accepter.add_argument("--id", required=True)
+    accepter.add_argument("--reason", required=True)
     closer = sub.choices["synthesize"]
     closer.add_argument("--summary", required=True)
-    closer.add_argument("--answer", action="append", default=[], help="<question>::<answer>, repeatable")
+    closer.add_argument("--answer", action="append", default=[], help="<root question id>::<answer>, repeatable")
     closer.add_argument("--rests-on", action="append", default=[])
     closer.add_argument("--unresolved", action="append", default=[])
     closer.add_argument("--confidence", type=float, required=True)
@@ -538,22 +825,35 @@ def main(argv: list[str] | None = None) -> int:
 
     nodes = load(args.file)
     conclusion = load_conclusion(args.file)
-    if args.command == "add":
-        obs_list = []
-        if args.observations_file is not None:
-            obs_list = json.loads(args.observations_file.read_text())["observations"]
-        nodes = add(
+    if args.command == "add-question":
+        nodes = add_question(
             nodes,
-            claim=args.claim,
-            prediction=args.prediction,
-            refutes_if=args.refutes_if,
-            phenomenon=args.phenomenon,
+            text=args.text,
+            motivation=args.motivation,
             observation=args.observation,
-            observations=obs_list,
+            observations=_observations(args.observations_file),
             parent=args.parent,
         )
         save(args.file, nodes, conclusion)
         print(nodes[-1].id)
+        return 0
+    if args.command == "add-hypothesis":
+        nodes = add_hypothesis(
+            nodes,
+            parent=args.parent,
+            claim=args.claim,
+            prediction=args.prediction,
+            refutes_if=args.refutes_if,
+            mechanism=args.mechanism,
+            tests=args.test,
+        )
+        save(args.file, nodes, conclusion)
+        print(nodes[-1].id)
+        return 0
+    if args.command == "add-test":
+        nodes = add_test(nodes, args.id, args.test)
+        save(args.file, nodes, conclusion)
+        print(_find(nodes, args.id).tests[-1]["id"])
         return 0
     if args.command == "conclude":
         nodes = conclude(
@@ -562,8 +862,10 @@ def main(argv: list[str] | None = None) -> int:
             status=args.status,
             confidence=args.confidence,
             observed=args.observed,
+            tree_dir=args.file.parent,
             evidence=_split(args.evidence, "pointer", "note"),
             tools=_tools(args.tool),
+            dropped=_dropped(args.drop_test),
             fidelity_ok=not args.fidelity_failed,
             replayable=not args.not_replayable,
         )
@@ -573,8 +875,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "erratum":
         save(args.file, erratum(nodes, args.id, args.text), conclusion)
         return 0
+    if args.command == "close-question":
+        nodes = close_question(nodes, args.id, args.reason)
+        save(args.file, nodes, conclusion)
+        print(_find(nodes, args.id).closed_unanswered)
+        return 0
+    if args.command == "accept-unresolved":
+        nodes = accept_unresolved(nodes, args.id, args.reason)
+        save(args.file, nodes, conclusion)
+        print(_find(nodes, args.id).accepted_unresolved)
+        return 0
     if args.command == "synthesize":
-        obs_ids = [o["id"] for o in json.loads(args.observations_file.read_text())["observations"]]
         conclusion = synthesize(
             nodes,
             summary=args.summary,
@@ -583,7 +894,7 @@ def main(argv: list[str] | None = None) -> int:
             unresolved=args.unresolved,
             confidence=args.confidence,
             verdicts=_split(args.verdict, "observation", "verdict"),
-            observation_ids=obs_ids,
+            observation_ids=[o["id"] for o in _observations(args.observations_file)],
         )
         save(args.file, nodes, conclusion)
         print(f"{conclusion.confidence:.2f}")
@@ -598,6 +909,7 @@ def main(argv: list[str] | None = None) -> int:
         "reason": decision.reason,
         "open": list(decision.open),
         "below_threshold": list(decision.below_threshold),
+        "unanswered": list(decision.unanswered),
         "conclusion": decision.conclusion,
     }
     print(json.dumps(payload, indent=2))

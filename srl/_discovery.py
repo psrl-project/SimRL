@@ -47,7 +47,9 @@ def import_plugin_files(directory: Path | str, namespace: str) -> list[str]:
 
     A file is imported once per process. Calling this again returns nothing for files already
     loaded, which lets the replay and the diagnosis each call it without registering anything twice.
-    Files whose name starts with an underscore are skipped.
+    Files whose name starts with an underscore are skipped. A file that fails to import does not
+    stop the others in the same directory: every working file still registers, and the failures are
+    all named together once every file has been tried.
 
     Args:
         directory (Path | str): The scratch directory. A missing directory is not an error.
@@ -58,9 +60,11 @@ def import_plugin_files(directory: Path | str, namespace: str) -> list[str]:
         list[str]: The file stems imported by this call, in name order.
 
     Raises:
-        ImportError: When a file fails to import. The message names the file.
+        ImportError: When one or more files failed to import. The message names every failed file
+            and its error.
     """
     imported = []
+    failures: list[tuple[Path, Exception]] = []
     for path in sorted(Path(directory).glob("*.py")):
         if path.name.startswith("_"):
             continue
@@ -74,6 +78,10 @@ def import_plugin_files(directory: Path | str, namespace: str) -> list[str]:
             spec.loader.exec_module(module)
         except Exception as error:
             del sys.modules[name]
-            raise ImportError(f"Plugin file {path} failed to import: {error}.") from error
+            failures.append((path, error))
+            continue
         imported.append(path.stem)
+    if failures:
+        detail = "; ".join(f"{path} failed to import: {error}" for path, error in failures)
+        raise ImportError(f"Plugin files failed to import: {detail}.")
     return imported

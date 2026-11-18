@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 import math
 import statistics
+from dataclasses import dataclass
 from typing import get_args
 
 from tqdm import tqdm
@@ -60,6 +61,24 @@ from .config import (
 )
 from .inventory import Inventory
 from .runtime import SchedulingRuntime
+
+_PAUSE_ENTRY_ID = 0
+"""The id slot of the bound a pause target imposes on a run of iterations. Paired with
+`ComponentKind.AGENT_PROXY`, the highest kind, so the bound admits every event at the target itself.
+The id slot is never reached, because the kind alone orders the bound against every rollout instance."""
+
+
+@dataclass(frozen=True)
+class _Resume:
+    """What a round had decided when `run_until` paused it inside the engine loop.
+
+    Attributes:
+        had_batch: Whether the round started a training step before the engine ran.
+        before: The livelock snapshot the round took before the engine ran.
+    """
+
+    had_batch: bool
+    before: tuple[float, int, int, int]
 
 
 def _drop_entries(queue: list[QueueEntry], kind: ComponentKind) -> None:
@@ -189,7 +208,15 @@ class Simulator:
         self._idle_rounds = 0
         """The livelock counter of `_run_rounds`, an attribute so it survives a pause."""
         self._pause_target: float = math.inf
-        """The time `run_until` wants the run to stop at or after."""
+        """The time `run_until` wants the run to stop at."""
+        self._resume: _Resume | None = None
+        """Set while `run_until` has paused inside the engine loop, until the next call resumes there."""
+        self._paused_at: float = 0.0
+        """The target the run is paused at inside the engine loop, and zero otherwise.
+
+        `self.t` is not moved to it, so `run_until` reads the later of the two as the current time.
+        A resume clears it, which keeps a continued run's state equal to an uninterrupted one's.
+        """
         self._settled: bool = True
         """Whether the last `run_until` returned instead of raising mid-round.
 
@@ -761,16 +788,16 @@ class Simulator:
     def run_until(self, t_target: float) -> SimResult | Pause:
         """Simulate until the clock reaches `t_target`, or the run ends.
 
-        The stop is not exact. The engine leaves only where it was already going
-        to be committed, aligned and holding no speculation, so the reported
-        time is at or after the target. Stopping anywhere else would mean
-        forcing an alignment or cutting a run of batched iterations short, and
-        both change the simulation being studied.
+        The stop is exact. The engine pauses inside its loop once every event at
+        or before the target is committed, rolling back what it had produced past
+        it, without aligning the fleet. A round that returns past the target (a
+        step that publishes exactly on it, or an instance whose clock was already
+        ahead) still reports its own time.
 
         A later call continues from where this one stopped.
 
         Args:
-            t_target: The time to stop at or after. A target at or behind the
+            t_target: The time to stop at. A target at or behind the
                 current clock returns immediately without advancing anything,
                 unless the run is already over, which is reported instead.
 
@@ -791,14 +818,15 @@ class Simulator:
         if self.train_version >= self.cfg.n_versions:
             self._settled = True
             return self._result()
-        # Only a livelock leaves the counter above its limit, since a round that
-        # advanced the clock zeroes it and a round that did not cannot pause.
+        # Both livelock checks return before the engine runs, so the counter
+        # never exceeds its limit at a pause.
         if self._idle_rounds > self.cfg.livelock_rounds:
             self._settled = True
             return self._result(livelocked=True)
-        if self.t >= t_target:
+        now = max(self.t, self._paused_at)
+        if now >= t_target:
             self._settled = True
-            return Pause(t=self.t, train_version=self.train_version)
+            return Pause(t=now, train_version=self.train_version)
         self._pause_target = t_target
         try:
             self._settled = False
@@ -816,35 +844,48 @@ class Simulator:
         )
         try:
             while self.train_version < self.cfg.n_versions:
-                self._stage()
-
-                # The authoritative take, and the only one: `_run_engine`'s own
-                # check is a `consume=False` peek that deliberately does not run
-                # the policy's eviction hook. That split is the real framework's
-                # shape, a trainer waits for a sampleable batch, assembles it,
-                # re-checks it live, and goes back to waiting if the recheck
-                # emptied it, so the extra rounds here are modelled, not noise.
-                batch = self._next_batch(consume=True)
-                if batch is not None:
-                    self._start_training(batch)
-                    self._idle_rounds = 0
+                if self._resume is not None:
+                    resume, self._resume = self._resume, None
+                    self._paused_at = 0.0
+                    had_batch, before = resume.had_batch, resume.before
+                    paused = self._run_engine(resume=True)
                 else:
-                    self.policy.on_batch_unavailable(self._state())
-                    if not self.inv.inflight and self._stage() == 0 and not self._has_work_pending():
-                        self._idle_rounds += 1
-                        if self._idle_rounds > self.cfg.livelock_rounds:
-                            self._settled = True
-                            return self._result(livelocked=True)
-                        continue
+                    self._stage()
 
-                # One call, both cases. With a step running it advances to that
-                # step's deadline and publishes it, with none it advances until
-                # a batch is worth taking. The engine reads which from
-                # `training_system`, so there is nothing to pass.
-                before = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
-                self._run_engine()
+                    # The authoritative take, and the only one: `_run_engine`'s own
+                    # check is a `consume=False` peek that deliberately does not run
+                    # the policy's eviction hook. That split is the real framework's
+                    # shape, a trainer waits for a sampleable batch, assembles it,
+                    # re-checks it live, and goes back to waiting if the recheck
+                    # emptied it, so the extra rounds here are modelled, not noise.
+                    batch = self._next_batch(consume=True)
+                    if batch is not None:
+                        self._start_training(batch)
+                        self._idle_rounds = 0
+                    else:
+                        self.policy.on_batch_unavailable(self._state())
+                        if not self.inv.inflight and self._stage() == 0 and not self._has_work_pending():
+                            self._idle_rounds += 1
+                            if self._idle_rounds > self.cfg.livelock_rounds:
+                                self._settled = True
+                                return self._result(livelocked=True)
+                            continue
+                    had_batch = batch is not None
 
-                if batch is not None:
+                    # One call, both cases. With a step running it advances to that
+                    # step's deadline and publishes it, with none it advances until
+                    # a batch is worth taking. The engine reads which from
+                    # `training_system`, so there is nothing to pass.
+                    before = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
+                    paused = self._run_engine()
+
+                if paused:
+                    self._resume = _Resume(had_batch, before)
+                    self._paused_at = self._pause_target
+                    self._settled = True
+                    return Pause(t=self._pause_target, train_version=self.train_version)
+
+                if had_batch:
                     pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
                     pbar.update(1)
                     if self.t >= self._pause_target:
@@ -1481,9 +1522,10 @@ class Simulator:
 
         This method does **not** reseed. It leaves the fleet committed and
         aligned, with an empty queue, and the caller chooses what happens next:
-        `_seed_events` to continue, or leave the loop (training `return` /
-        batch-ready `break`). Neither singleton is rolled back here -- see
-        `_refresh_agent_proxy_entry` for the one that can also go stale, and
+        `_seed_events` to continue, or leave the loop (training `return`,
+        batch-ready `break`, or the pause, which rolls the fleet back without
+        calling this method and aligns nothing). Neither singleton is rolled back here.
+        See `_refresh_agent_proxy_entry` for the one that can also go stale, and
         `TrainingSystem.has_speculation` for why the other never does.
 
         Alignment belongs to this scope for the same reason the rollback does:
@@ -1505,8 +1547,9 @@ class Simulator:
 
         Idempotent for a participant whose state was not touched -- `speculate`
         returns its outstanding event rather than producing another -- so a
-        reseed after `_rollback_rollout_fleet_and_align` cleared the queue puts
-        the survivors back unchanged.
+        reseed after `_rollback_rollout_fleet_and_align` cleared the queue, or
+        the reseed that opens a resumed loop after a pause, puts the survivors
+        back unchanged.
         """
         assert not queue, "The queue must be empty before seeding."
         for comp in self.components.values():
@@ -1514,7 +1557,19 @@ class Simulator:
             if event is not None:
                 heapq.heappush(queue, (event.t, comp.kind, comp.cid))
 
-    def _run_engine(self) -> None:
+    def _batch_bound(self, queue: list[QueueEntry]) -> QueueEntry:
+        """The bound for a run of iterations: the queue top, or the pause target when that is nearer.
+
+        A run of iterations commits only events earlier than its bound, so this keeps every
+        instance from committing work past a target. Batching does not change results, so a
+        tighter bound changes nothing either.
+        """
+        top = queue_top(queue)
+        if self._pause_target == math.inf:
+            return top
+        return min(top, (self._pause_target, ComponentKind.AGENT_PROXY, _PAUSE_ENTRY_ID))
+
+    def _run_engine(self, resume: bool = False) -> bool:
         """
         Unified engine loop driving every component in global time order.
 
@@ -1541,6 +1596,9 @@ class Simulator:
         - `training_system`'s event firing: every instance is rolled back and
           realigned, `agent_proxy`'s pointer is dropped, and the step publishes
           and reports itself (`_finish_training`) before the loop returns.
+        - A pause at `_pause_target`: every outstanding speculation is rolled
+          back and nothing is aligned, so the resumed loop reseeds from the
+          committed state.
 
         No parameters. It used to take two, and both were already determined by
         state:
@@ -1557,27 +1615,44 @@ class Simulator:
           one that had just started a step.
 
         Returns when a batch is worth taking, when the training step publishes,
-        or when the queue drains. The caller's loop decides what to do next; an
-        empty queue is not an error, it means every participant is idle and the
-        caller should stage more work.
+        when the queue drains, or when the next event is later than the pause
+        target. The caller's loop decides what to do next. An empty queue is not
+        an error, it means every participant is idle and the caller should stage
+        more work.
+
+        Args:
+            resume: Whether this call continues a loop that paused at the target.
+
+        Returns:
+            bool: True when it paused inside the loop at `_pause_target`, False
+                when it left for any other reason.
         """
         queue: list[QueueEntry] = []
 
-        # Place whatever is waiting before seeding. Entry to the engine loop is
-        # a committed point, and without this an instance that went idle while
-        # the router still held work would seed no event at all and the run
-        # would spin to a false livelock.
-        self._dispatch_router()
+        # A resume continues a loop that already did both, so neither runs again.
+        if not resume:
+            # Place whatever is waiting before seeding. Entry to the engine loop is
+            # a committed point, and without this an instance that went idle while
+            # the router still held work would seed no event at all and the run
+            # would spin to a false livelock.
+            self._dispatch_router()
 
-        # Telemetry reflects committed state only. Log it here, before any
-        # `speculate` call below has a chance to mutate step_stats / occupancy
-        # for an event that may still be undone.
-        self.telemetry.sync_all(self.instances)
+            # Telemetry reflects committed state only. Log it here, before any
+            # `speculate` call below has a chance to mutate step_stats / occupancy
+            # for an event that may still be undone.
+            self.telemetry.sync_all(self.instances)
 
         # Seed: every participant produces its first event.
         self._seed_events(queue)
 
         while queue:
+            if queue[0][0] > self._pause_target:
+                # Everything at or before the target is committed. What was produced past it is
+                # taken back, and nothing is aligned, so the run continues as if never stopped.
+                self._rollback_rollout_fleet()
+                self.agent_proxy.rollback()
+                return True
+
             t_event, kind, extra = heapq.heappop(queue)
 
             # --- The training step's deadline fired: publish and report it ---
@@ -1606,7 +1681,7 @@ class Simulator:
                 self.training_system.commit()
                 self.telemetry.sync_all(self.instances)
                 self._finish_training(step)
-                return
+                return False
 
             # --- Agent proxy entry: a tool call fired, or a scheduler tick is due ---
             if kind is ComponentKind.AGENT_PROXY:
@@ -1765,7 +1840,7 @@ class Simulator:
             # this component commit the run of iterations in between on its own:
             # every one of them would have been popped next anyway, in the same
             # order, so nothing but the per-event occupancy sample differs.
-            next_event = comp.speculate(self.rollout_version, queue_top(queue))
+            next_event = comp.speculate(self.rollout_version, self._batch_bound(queue))
             if comp.batched_through is not None:
                 self.t = max(self.t, comp.batched_through)
                 # Leave out the trailing row, which belongs to the pending event.
@@ -1786,6 +1861,7 @@ class Simulator:
         )
         self._align_rollout_instances(self.t)
         self.telemetry.sync_all(self.instances)
+        return False
 
     def _publish_weights(self) -> None:
         """Publish the finished training step, then pause generation as the policy directs.

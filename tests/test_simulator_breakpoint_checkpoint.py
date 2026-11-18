@@ -13,7 +13,13 @@ import warnings
 from pathlib import Path
 
 import pytest
-from test_simulator_breakpoint_equivalence import _boundaries, _midpoints
+from test_simulator_breakpoint_equivalence import (
+    THUNDER_SHAPE,
+    _boundaries,
+    _event_times,
+    _midpoints,
+    _n_versions,
+)
 from test_simulator_breakpoint_telemetry import _assert_every_key_recorded, _keys
 from test_telemetry_logging_neutral import PSRLPolicy, _sim
 
@@ -163,6 +169,78 @@ out = [res.sim_time, [[r.rid, r.admit_time, r.complete_time, r.generated, r.num_
     assert len(set(pause_times)) == 4, "The four targets collapsed to fewer than four distinct pause times."
 
 
+def _normalised(value):
+    """`value` as a JSON round trip returns it, so a digest built here compares with one built in a child."""
+    return json.loads(json.dumps(value))
+
+
+def _continue_in_a_fresh_process(directory: Path, *, hashseed: str) -> dict:
+    """Load `directory` in a new interpreter and run it out, returning its gated values and final digest."""
+    return _fresh_process(
+        f"""
+from srl.simulator.breakpoint import load_breakpoint, state_digest
+sim = load_breakpoint({str(directory)!r})
+res = sim.run_until(math.inf)
+gated = [res.sim_time, [[r.rid, r.admit_time, r.complete_time, r.generated, r.num_aborts] for r in res.consumed]]
+out = {{"gated": gated, "digest": state_digest(sim)}}
+""",
+        hashseed=hashseed,
+    )
+
+
+def _assert_a_pause_continues_unchanged(tmp_path, backend, shape, target, *, hashseed):
+    """Pause exactly at `target`, save, continue in a fresh process, and compare with the uninterrupted run."""
+    plain = _sim(None, level="off", backend=backend, **shape)
+    want = _gated(plain.run())
+    want_digest = _normalised(state_digest(plain))
+
+    sim = _paused(backend, target=target, shape=shape)
+    assert sim.t <= target, "An event after the target was committed."
+    assert sim.train_version < _n_versions(shape, backend), "The pause came after the run's last publish."
+    assert sim._resume is not None, "The pause left no resume record, so it was not inside a round."
+    save_breakpoint(sim, tmp_path / "bp")
+    got = _continue_in_a_fresh_process(tmp_path / "bp", hashseed=hashseed)
+    assert got["gated"] == want, "A loaded exact pause did not continue to the uninterrupted result."
+    assert got["digest"] == want_digest, "A loaded exact pause did not end in the uninterrupted state."
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_pause_inside_a_training_step_saves_and_continues_in_a_fresh_process(tmp_path, backend):
+    probe = _sim(None, level="off", backend=backend, **SHAPE)
+    started: list[tuple[float, float]] = []
+    start_training = probe._start_training
+
+    def record(batch):
+        start_training(batch)
+        started.append((probe.t, probe.training_system.step.deadline))
+
+    probe._start_training = record
+    probe.run()
+    assert started, "The fixture never started a training step."
+    begin, deadline = started[0]
+    assert deadline > begin, "The training step was instantaneous, so there is no inside to target."
+    target = (begin + deadline) / 2.0
+
+    sim = _paused(backend, target=target)
+    assert sim.train_version == 0, "The step published before the pause."
+    assert sim._resume is not None, "The pause left no resume record."
+    assert sim._paused_at == target, "The pause did not land on its target."
+    _assert_a_pause_continues_unchanged(tmp_path, backend, SHAPE, target, hashseed="451")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_pause_on_an_agentic_thunder_run_saves_and_continues_in_a_fresh_process(tmp_path, backend):
+    times = _event_times(THUNDER_SHAPE, backend)
+    assert len(times) > 20, "The fixture commits too few events to pick two from its middle."
+    first, second = times[len(times) // 2], times[len(times) // 2 + 1]
+    assert first < second, "The two event times coincide, so no target lies between them."
+    target = (first + second) / 2.0
+
+    sim = _paused(backend, target=target, shape=THUNDER_SHAPE)
+    assert sim._paused_at == target, "The pause did not land on its target."
+    _assert_a_pause_continues_unchanged(tmp_path, backend, THUNDER_SHAPE, target, hashseed="607")
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_preempting_shape_pauses_and_continues_in_a_fresh_process(tmp_path, backend):
     """KV pressure forces eviction before the pause, which is where a hand-written restore of a
@@ -221,6 +299,37 @@ def test_both_phases_written_into_one_store_equal_an_uninterrupted_run(tmp_path,
     assert plain, "The uninterrupted run wrote no streams, so this proves nothing."
     assert len(split["rollout_step.jsonl"]) > len(before["rollout_step.jsonl"]), "The second phase wrote no step rows."
     assert split == plain, "The two phases together did not write what one run writes."
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_both_phases_of_an_exact_pause_written_into_two_stores_concatenate_to_the_uninterrupted_streams(
+    tmp_path, backend
+):
+    boundaries = _boundaries(SHAPE, backend, "full")
+    target = (boundaries[1] + boundaries[2]) / 2.0 + 0.123
+    plain_dir = tmp_path / "plain"
+    store = JsonlStore(plain_dir, overwrite=True)
+    _sim(store, level="full", backend=backend, **SHAPE).run()
+    store.close()
+
+    first = JsonlStore(tmp_path / "s1", overwrite=True)
+    sim = _paused(backend, level="full", store=first, target=target)
+    assert sim._paused_at == target, "The pause did not land on its target."
+    assert sim._resume is not None, "The pause left no resume record, so it was not inside a round."
+    save_breakpoint(sim, tmp_path / "bp")
+    first.close()
+    second = JsonlStore(tmp_path / "s2", overwrite=True)
+    load_breakpoint(tmp_path / "bp", store=second, level="full").run_until(math.inf)
+    second.close()
+
+    plain = _streams(plain_dir)
+    one = _streams(tmp_path / "s1")
+    two = _streams(tmp_path / "s2")
+    assert plain, "The uninterrupted run wrote no streams, so this proves nothing."
+    assert one.get("rollout_step.jsonl") and two.get("rollout_step.jsonl"), "A phase wrote no step rows."
+    assert set(one) | set(two) == set(plain), "The two stores together did not hold the uninterrupted run's streams."
+    for name, rows in plain.items():
+        assert one.get(name, "") + two.get(name, "") == rows, f"Stream {name} did not concatenate to the plain run's."
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -287,7 +396,7 @@ def test_the_metadata_is_readable_without_unpickling(tmp_path):
     sim = _paused("native")
     save_breakpoint(sim, tmp_path / "bp")
     meta = json.loads((tmp_path / "bp" / "breakpoint.json").read_text())
-    assert meta["t"] == sim.t
+    assert meta["t"] == max(sim.t, sim._paused_at)
     assert meta["train_version"] == sim.train_version
     assert meta["n_versions"] == sim.cfg.n_versions
     assert meta["backend"] == "native"
@@ -295,6 +404,33 @@ def test_the_metadata_is_readable_without_unpickling(tmp_path):
     assert len(meta["digest_sha256"]) == 64
     assert meta["state_sha256"] == hashlib.sha256((tmp_path / "bp" / "state.pkl").read_bytes()).hexdigest()
     assert meta["srl_path"] == str(Path(srl.__file__).parent)
+
+
+def test_the_metadata_t_is_the_pause_not_the_last_committed_event(tmp_path):
+    """meta["t"] must be where the run paused, not sim.t, which `run_until` leaves behind at the
+    last committed event for an in-engine pause. A target inside a training step is before the
+    next round boundary, so sim.t stays behind while sim._paused_at holds the pause itself."""
+    probe = _sim(None, level="off", backend="native", **SHAPE)
+    started: list[tuple[float, float]] = []
+    start_training = probe._start_training
+
+    def record(batch):
+        start_training(batch)
+        started.append((probe.t, probe.training_system.step.deadline))
+
+    probe._start_training = record
+    probe.run()
+    assert started, "The fixture never started a training step."
+    begin, deadline = started[0]
+    assert deadline > begin, "The training step was instantaneous, so there is no inside to target."
+    target = (begin + deadline) / 2.0
+
+    sim = _paused("native", target=target)
+    assert sim._paused_at == target, "The pause did not land on its target."
+    assert sim.t < sim._paused_at, "sim.t already equals the pause, so this does not exercise the bug."
+    save_breakpoint(sim, tmp_path / "bp")
+    meta = _meta(tmp_path / "bp")
+    assert meta["t"] == target, "meta['t'] recorded the last committed event, not the pause itself."
 
 
 def test_saving_a_simulator_that_is_not_settled_is_refused(tmp_path):
@@ -635,6 +771,7 @@ def test_a_failed_save_into_an_existing_directory_keeps_the_directory(tmp_path):
 def test_a_save_taken_from_a_loaded_simulator_continues_to_the_uninterrupted_result(tmp_path):
     want = _gated(_sim(None, level="off", **SHAPE).run())
     sim = _paused("native", target=10.0)
+    first_pause = max(sim.t, sim._paused_at)
     save_breakpoint(sim, tmp_path / "first")
     loaded = load_breakpoint(tmp_path / "first")
     assert loaded is not sim
@@ -643,9 +780,10 @@ def test_a_save_taken_from_a_loaded_simulator_continues_to_the_uninterrupted_res
     first_t = loaded.t
     assert isinstance(loaded.run_until(25.0), Pause), "The run finished before the second pause."
     assert loaded.t > first_t, "The second pause is not later than the first."
+    second_pause = max(loaded.t, loaded._paused_at)
     save_breakpoint(loaded, tmp_path / "second")
     meta1, meta2 = _meta(tmp_path / "first"), _meta(tmp_path / "second")
-    assert meta1["t"] == first_t and meta2["t"] == loaded.t and meta2["t"] > meta1["t"]
+    assert meta1["t"] == first_pause and meta2["t"] == second_pause and meta2["t"] > meta1["t"]
     for name in ("state.pkl", "code.json", "breakpoint.json"):
         assert (tmp_path / "second" / name).is_file(), f"The second save did not write {name}."
     assert meta2["state_sha256"] == hashlib.sha256((tmp_path / "second" / "state.pkl").read_bytes()).hexdigest()

@@ -279,3 +279,21 @@ def test_phase_at_an_overlap_between_adjacent_intervals_keeps_the_earlier_starti
         "A t inside the overlap between two adjacent intervals should resolve to the "
         "earlier-starting one, as a front-to-back scan would."
     )
+
+
+def test_prefix_hit_rate_is_hits_over_hits_plus_computed(tmp_path):
+    from srl.telemetry.brief.sections.rollout import _numbers_fn
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("rollout_step", t=1.0, instance_id=0, phase="mixed", steps=1, n_prefill=100,
+                n_prefill_hit=300, n_prefill_computed=100, n_decode=4, n_tokens=104, dt=1.0,
+                dt_prefill=0.5, saturated=False, saturated_steps=0)
+    store.write("rollout_step", t=2.0, instance_id=1, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=4, n_tokens=4, dt=1.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    event = {"t": 0.0, "running": 1, "waiting": 0, "kv": 0.5, "preemptions": 0}
+    assert _numbers_fn(store, 0)([event], 0.0, 3.0)["prefix_hit_rate"] == pytest.approx(0.75)
+    assert _numbers_fn(store, 1)([event], 0.0, 3.0)["prefix_hit_rate"] == 0.0

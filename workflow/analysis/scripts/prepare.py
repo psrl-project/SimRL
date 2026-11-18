@@ -12,26 +12,22 @@ A bundle this produces or is pointed at always ends up with brief.json and plots
 even if it had neither before: an already-complete bundle is only ever added to, never rebuilt. A
 single run with no reference stays possible: pass only the primary entry point.
 
-Usage:
-    python workflow/analysis/scripts/prepare.py --row outputs/validate/x/summary.json#kv0.6/base \\
+Usage, where `<commit>` is the commit the row recorded under `code`:
+    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+        python workflow/analysis/scripts/prepare.py --row outputs/validate/x/summary.json#kv0.6/base \\
         --ref-bundle outputs/analysis/real_run_bundle --out /tmp/simrl_analysis/<workspace>/session1
 """
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-
-# Running this file directly puts its own directory at sys.path[0], which would shadow the standard library
-# `select` module with the sibling select.py and break the imports below.
-sys.path = [entry for entry in sys.path if entry not in ("", str(Path(__file__).resolve().parent))]
-
-import argparse  # noqa: E402
-import importlib.util  # noqa: E402
-import json  # noqa: E402
-import os  # noqa: E402
-import subprocess  # noqa: E402
-from collections.abc import Sequence  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "workflow" / "analysis" / "scripts"

@@ -17,14 +17,14 @@
 | 三条扩展缝：reader（读日志）、probe（写日志）、figure（画图） | 可用，有测试，有示例 |
 | 权限规范和机械检查（`tier_check.py`） | 可用 |
 | 共享 lessons | 可用 |
-| analysis 自己往下深挖的假设树（`hypotheses.py`） | 可用，有测试；还没有用新协议在真实 case 上端到端重走 |
+| analysis 自己往下深挖的假设树（`hypotheses.py`） | 已改为问题/假设交替的树，由独立的 hypothesis subagent 提问和判结论。端到端验收见 thunder × cap 重跑 |
 | 入口泛化（row/script/bundle）与观察步骤（observer、observations.json） | 可用，有测试；还没有用新协议在真实对拍场景上端到端重走 |
 
 下面这些是**没做完**的，我不想让你以为做完了：
 
 1. **没有派出过真正的 analysis 子代理。** 我跑的是 `examples/diagnosis/run_example.py`，它调用的就是子代理会调用的那组函数，但"子代理自己读 SKILL.md、自己决定写什么 reader"这一环没有实际跑过。
 2. **往 `simulator.py` 里插一行（tier 1）的"无扰动证明"脚本没写。** `tier_check.py` 只会标出"这个改动需要证明"，证明本身要人手做。
-3. **置信度是 agent 自报的。** 机械检查只保证有证据指针、预测先于结论，保证不了置信度本身准确，所以 `converged` 只有调用者模型能宣布。
+3. **置信度是 agent 自报的。** 机械检查只保证有证据指针、预测先于结论，保证不了置信度本身准确，所以 `converged` 只有 hypothesis subagent 能宣布。
 
 ---
 
@@ -90,7 +90,7 @@ observations.json，再进入下一步的假设树；单独一个 sweep 行也�
 
 ```
 summary.json
-   │ ① select.pick       挑最多 6 行来诊断（每个点的最好对照，加最差、最好、最典型的处理）
+   │ ① pick_rows.pick    挑最多 6 行来诊断（每个点的最好对照，加最差、最好、最典型的处理）
    ▼
 一行
    │ ② replay.run        用这一行里记的脚本和参数重新跑，写全部日志，可选地挂上 probe
@@ -101,7 +101,7 @@ summary.json
    │ ④ diagnose.write    依次运行一组 reader，各自往 diagnosis.json 里加一块，然后画图
    ▼
 diagnosis.json + figures/
-   │ ⑤ hypotheses.decide  假设树还能不能继续、能不能停
+   │ ⑤ hypothesis subagent 一轮 → 调用方跑测试 → 下一轮，每轮末尾 hypotheses.decide
    │ ⓘ observer 子代理      读 brief(s)、diff、instance_load 图，写 observations.json，
    │                        在任何假设之前
 ```
@@ -116,7 +116,7 @@ diagnosis.json + figures/
 
 reader 之外还有 probe（往日志里加新的观察）和 figure（画图），下一节讲。
 
-### zoom：把某个 window 单独摘出来重跑
+### zoom：任意时间段单独重跑
 
 当 `observations.json` 里某条观察指名了具体的 window，而下一步要写的假设需要在那几个 window 上挂
 probe 或者看比 brief 更细的遥测时，先用 `workflow/analysis/scripts/zoom.py` 把那个 window 单独重
@@ -125,7 +125,7 @@ probe 或者看比 brief 更细的遥测时，先用 `workflow/analysis/scripts/
 ```bash
 python workflow/_shared/scripts/workspace.py run --commit <bundle 的 manifest.json 里 code 记的 commit> -- \
     python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
-    --probe <假设需要的 probe 名字> --out <目录>
+    --probe <假设需要的 probe 名字> [--reader <名字>] [--level standard|full] --out <目录>
 ```
 
 想指定具体的时间段而不是 brief 里的 window 序号时，把 `--window <index>` 换成 `--t0 <秒>
@@ -138,12 +138,13 @@ zoom 结果的 `brief.json`，挂了 probe 的话再读 `<目录>/logs` 下的 `
 
 重建前缀这步会在 PARENT bundle 自己的目录下（不在 `outputs/analysis/` 底下，清理 analysis 输出时
 不会连带删掉）留一个 `breakpoints/` 缓存目录，记这次重建到 window 开头的断点，给后面再 zoom 晚一点
-的 window 时直接续着跑，不用重新从头重建。一次 zoom 只摘一个 window，不要一次覆盖好几个 window，
-也不要没理由地反复重 zoom 同一个 window。
+的 window 时直接续着跑，不用重新从头重建。看哪一段、多长、看几次由 hypothesis subagent 在测试里写
+明理由：段越长 log 越庞杂，越难读出东西，早期宽问题可以看整窗，假设越具体段越窄。`--level standard`
+可以先用较少的行扫宽段，`--reader` 可以直接在这一段上跑 reader。
 
 什么时候不要用它：`session.json` 里这个 bundle 的 `bundle_replayable` 是 `false`，就说明它的
 manifest 的 source 不是 `sim`（真实的 verl/psrl bundle），或者 source 是 `sim` 但没记 config，
-没有东西可以重建，只能用 reader，`hypotheses.py conclude` 要传 `--not-replayable`。
+没有东西可以重建，关于它的测试只能用 reader，由 hypothesis subagent 用 `--not-replayable` 下结论。
 
 ---
 
@@ -454,15 +455,15 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 以上都是 scratch。有价值的，报告里点名，由你判断后沉淀进 srl/diagnosis/。
 ```
 
-深挖是一棵假设树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动：先列若干假设（同一现象的竞争解释，或针对不同现象）。根节点必须引用 `observations.json` 里的一条观察（`--observation <id>`），且那条观察的 `source` 不能是 `figure`，也就是还没被 reader 在数据里证实过的、只在图里看到的东西不能直接变成假设。每条写好预测和证伪条件（加入时冻结）；据此写 reader/probe，重放，读日志，证实或证伪并给置信度，置信度必须指向存在的证据文件；结论之下可以继续长子假设。根节点最多 10 个，深度最多 10 层，子节点、probe 和重放数不另设限。节点写完结论后不改，但可以用 `erratum` 追加勘误。
+深挖现在是问题节点和假设节点交替的一棵树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动，调用方和 hypothesis subagent 一轮一轮地跑（见上面的流程图）。根节点是问题，必须引用 `observations.json` 里一条非 `source: figure` 的观察（`add-question --observation <id>`）。每个问题下至少有两个互相竞争的假设才允许判定其中任何一个，其中一个必须是去魅解释（效应是定义本身、测量 artifact、相关而非因果，或者是改动顺手带动的另一个旋钮）。每个假设引用 `mechanisms.md` 里的一行（`--mechanism <dir>/mechanisms.md#<row id>`），带若干测试，每个测试要有 `evidence/<H>/<T>.md`，或者 `conclude` 时用 `--drop-test` 写明放弃理由。判完为证实或不确定的假设下面可以再挂更细的子问题，还开着的假设不能挂。根问题最多 10 个，问题最多 10 层，每个问题最多 6 个假设，测试、zoom、probe 和 reader 不设上限。节点写完结论后不改，只能用 `erratum` 追加勘误。
 
-没有未检验节点之后，由调用者模型写一个总的 conclusion（`synthesize`）：回答分析一开始提的各个问题，并且把每个节点恰好归到"结论依据"或"未解决"之一；不确定或置信度低于 0.8 的节点必须归为未解决；整体置信度不高于它所依据的最弱节点。`synthesize` 还必须给 `observations.json` 里的每一条观察恰好一个结论（`explained`/`unexplained`/`expectation_met`/`expectation_unmet`），这样没人去查的观察也不会被悄悄漏掉。树加了新节点之后，`decide` 会报 conclusion 已过期。
+没有可判的测试之后，由 hypothesis subagent 跑 `synthesize` 写总的 conclusion，对每个根问题给一个 `--answer "Q1::..."`，把每个假设恰好归到某个答案的 `--rests-on` 或者 `--unresolved` 之一，不确定或置信度低于 0.8 的假设必须归为未解决，整体置信度不高于它所依据的最弱假设。`synthesize` 还要给 `observations.json` 里的每一条观察恰好一个 `--verdict`，这样没人去查的观察也不会被悄悄漏掉。树加了新节点之后，`decide` 会报 conclusion 已过期。
 
-停止有三种：`invalid`（保真门禁失败）、`cap`（再也加不出新假设且没收敛）、`converged`（没有未检验节点、没有 inconclusive、全部置信度 ≥ 0.8）。置信度是对"结论"的把握，被证伪的假设置信度 0.9 也算搞清楚了。注意：总节点数没有上限，所以 `cap` 在实践中几乎触发不到。
+停止有三种，`invalid`（某个假设的重放或 zoom 没过保真比较）、`cap`（再也加不出新假设且没收敛）、`converged`（没有未判的节点，没有置信度低于 0.8 或不确定的假设，而且每个问题都已回答，只有 hypothesis subagent 能宣布）。置信度是对结论的把握，被证伪的假设置信度 0.9 也算搞清楚了。
 
 已有的 reader 和 probe 列在 `srl/diagnosis/readers/README.md` 和 `srl/diagnosis/probes/README.md`，写新的之前先看，能用就直接按名字用。
 
-模型分工：判断力密集的事（选看什么、写 reader 或 probe、读两份诊断的差别、跑 observer 步骤、宣布收敛、写 conclusion）用 Sonnet 或更强。有明确对错的机械步骤（预检、权限检查、`prepare.py`、重放、保真比较、写诊断、`observations.py check`、判停）可以交给 Haiku。Haiku 可以因为"cap"或"重放不一致"停下，但不能写假设、给置信度、写 conclusion、宣布 `converged`，也不能写 lessons。
+模型分工：提问、提假设、判结论、写 conclusion 都是 hypothesis subagent（`.claude/agents/hypothesis.md`）的工作，派它必须用 Sonnet 或更强，不能用更便宜的模型。Observing 属于 observer subagent，同一条规则。调用方在自己的模型上，跑 hypothesis agent 设计的每一个测试，按它给的规格写 scratch reader 和 probe，写证据文件。有明确对错的机械步骤可以交给 `analysis` subagent 并显式传 `model: "haiku"`：预检、权限检查、`scripts/prepare.py`、`replay.run` 和 `fidelity`、`diagnose.write`、`observe.py`、`zoom.py`、`observations.py check` 和 `check-evidence`、`hypotheses.py decide`。Haiku 跑出来可以因为 `cap` 或 `invalid` 停下，但不能往树里加东西、下结论、改正或写总结，不能给置信度，不能宣布 `converged`，也不能往任何 `lessons.md` 里追加。
 
 ---
 
@@ -496,7 +497,8 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 | scratch 目录说明 | `workflow/analysis/experiments/README.md` |
 | 重放与保真 | `workflow/analysis/scripts/replay.py` |
 | 机械检查权限 | `workflow/_shared/scripts/tier_check.py` |
+| 提问、提假设、判结论、写结论 | `workflow/analysis/hypothesis/AGENT.md`（`.claude/agents/hypothesis.md`） |
 | 假设树加节点、下结论、判停 | `workflow/analysis/scripts/hypotheses.py` |
 | 通用入口（row/script/bundle）准备 bundle，和参照对拍 | `workflow/analysis/scripts/prepare.py` |
 | 观察步骤：写 observations.json、和假设树的联系 | `workflow/analysis/scripts/observations.py`、`workflow/analysis/observer/AGENT.md` |
-| 把观察指名的 window 单独摘出来重跑、挂 probe | `workflow/analysis/scripts/zoom.py` |
+| 任意时间段单独重跑、挂 probe/reader、选遥测级别 | `workflow/analysis/scripts/zoom.py` |

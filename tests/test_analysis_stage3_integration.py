@@ -1,5 +1,5 @@
 """Stage 3 end to end: two bundles, a diff, hand-written observations that pass the checker,
-a hypothesis root citing one of them, and a conclusion that gives every observation a verdict.
+a root question citing one of them, and a conclusion that gives every observation a verdict.
 
 This is the one test that exercises prepare.py, observations.py and hypotheses.py together,
 in the order the observer subagent and the caller's own model would use them.
@@ -64,22 +64,37 @@ def test_prepare_then_observe_then_hypothesize_round_trips(tmp_path):
     )
     assert problems == []
 
-    nodes = hyp.add(
-        [], claim="the reference bundle simply ran more training steps",
-        prediction="its train stream has more rows than the primary's",
-        refutes_if="the row counts are equal",
-        phenomenon="span gap", observation="O1",
-        observations=[{"id": "O1", "source": "diff"}],
+    (out / "mechanisms.md").write_text("## step-count\n")
+    mechanism = f"{out / 'mechanisms.md'}#step-count"
+    nodes = hyp.add_question(
+        [], text="why do the two bundles' spans differ", motivation="O1 shows the gap",
+        observation="O1", observations=[{"id": "O1", "source": "diff"}],
     )
+    nodes = hyp.add_hypothesis(
+        nodes, parent="Q1", claim="the reference bundle simply ran more training steps",
+        prediction="its train stream has more rows than the primary's", refutes_if="the row counts are equal",
+        mechanism=mechanism, tests=["count train rows in each bundle"],
+    )
+    nodes = hyp.add_hypothesis(
+        nodes, parent="Q1", claim="each step took longer in the reference bundle",
+        prediction="its mean step duration is higher", refutes_if="the mean step durations match",
+        mechanism=mechanism, tests=["compare mean train step durations"],
+    )
+    for hid in ("H1", "H2"):
+        (out / "evidence" / hid).mkdir(parents=True)
+        (out / "evidence" / hid / "T1.md").write_text("numbers only\n")
     nodes = hyp.conclude(
         nodes, "H1", status="confirmed", confidence=0.9, observed="row counts differ as predicted",
-        evidence=[{"pointer": "brief.json#windows", "note": "a has fewer windows than b"}],
-        root=a,
+        evidence=[{"pointer": "brief.json#windows", "note": "a has fewer windows than b"}], root=a, tree_dir=out,
+    )
+    nodes = hyp.conclude(
+        nodes, "H2", status="refuted", confidence=0.9, observed="the per-step durations match",
+        evidence=[{"pointer": "brief.json#windows", "note": "window durations"}], root=a, tree_dir=out,
     )
     conclusion = hyp.synthesize(
         nodes, summary="the span gap is fully explained by step count, nothing left open",
-        answers=[{"question": "why do the spans differ", "answer": "different training step counts"}],
-        rests_on=["H1"], unresolved=[], confidence=0.9,
+        answers=[{"question": "Q1", "answer": "different training step counts"}],
+        rests_on=["H1", "H2"], unresolved=[], confidence=0.9,
         verdicts=[{"observation": "O1", "verdict": "explained"}], observation_ids=["O1"],
     )
     decision = hyp.decide(nodes, conclusion)

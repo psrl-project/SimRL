@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
 from ..base import BriefSection, register_brief_section, segment_to_dict
-from ..segments import cut_segments, fixed_bins
+from ..segments import EventList, cut_segments, fixed_bins
 
 if TYPE_CHECKING:
     from ..windows import TrainWindow
@@ -55,7 +55,7 @@ class Training(BriefSection):
         row = _row_ending(store, window)
         if row is None:
             return {"segments": [], "bins": []}
-        events = _events(row, window)
+        events = EventList(_events(row, window))
         # Every sub-phase boundary is kept, however short: unlike every other section, training's
         # four fixed phases must never merge into each other just because `sync` (often a few
         # milliseconds) is shorter than the usual `min_segment_s`.

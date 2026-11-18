@@ -300,6 +300,17 @@ def test_a_reader_that_needs_the_reconstruction_is_skipped_with_the_reason_not_f
     assert all("instance_detail" in reason for reason in result.skipped.values()), result.skipped
 
 
+def test_a_missing_telemetry_failure_is_cached_not_rebuilt_on_a_second_access(run_without_detail):
+    sim, trace_dir = run_without_detail
+    ctx = diagnose.context(sim, trace_dir)
+    with pytest.raises(base.MissingTelemetry) as first:
+        ctx.timelines
+    with pytest.raises(base.MissingTelemetry) as second:
+        ctx.steps_
+    assert first.value is second.value, "A second access rebuilt the failure instead of reusing it."
+    assert ctx._reconstruction_error is first.value
+
+
 def test_the_reconstruction_is_built_once_however_many_readers_use_it(monkeypatch, run):
     sim, trace_dir, _ = run
     calls = []

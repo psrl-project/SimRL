@@ -54,6 +54,9 @@ python workflow/analysis/scripts/prepare.py \
 
 ## 3. hypotheses：提出一条可证伪的猜想（H1）
 
+下面这条命令是当时用的旧版 CLI（`hypotheses.py add` 加 `--phenomenon`），后来被 `add-question` 和
+`add-hypothesis` 取代，见 `workflow/analysis/hypothesis/AGENT.md`。
+
 ```bash
 python workflow/analysis/scripts/hypotheses.py add \
   --phenomenon "engine admission queueing under the 256 cap vs no cap" \

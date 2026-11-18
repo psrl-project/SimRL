@@ -10,10 +10,10 @@ class Pause:
     """A run stopped because it reached a requested time rather than finishing.
 
     Attributes:
-        t: The time the run actually stopped at, which is at or after the
-            requested target. The engine stops only where it was already going
-            to be in a committed, aligned state, so an exact stop at the target
-            is not offered.
+        t: The time the run stopped at. A pause is at any time, once every
+            event at or before the target is committed, so this is the target
+            itself. It is later only when a round returned past the target on
+            its own.
         train_version: The training version in force at that moment.
     """
 

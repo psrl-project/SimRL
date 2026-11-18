@@ -32,14 +32,12 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   as `ModuleNotFoundError` for a submodule, e.g. `psrl.workers.ps.staleness`, not an obvious env
   error) rather than failing to find `python` at all.
 - 2026-10-22: Running a unit's script directly puts that unit's `scripts/` directory at the front
-  of `sys.path`, so a sibling file named like a standard-library module shadows it.
-  `workflow/analysis/scripts/select.py` shadows `select`, which breaks any later
-  `import subprocess` or `import matplotlib`. Two fixes. Strip the script's own directory from
-  `sys.path` before importing anything, which is what `workflow/analysis/scripts/preflight.py`
-  does. Or, for an ad hoc driver that needs a sibling script (hit again on 2026-10-24 via
-  `sys.path.insert` + `import replay`), load it with `importlib.util.spec_from_file_location` and
-  never touch `sys.path`; `replay.py` and `workflow/validate/scripts/collect.py` have no
-  cross-file imports of their own, so that works for both.
+  of `sys.path`, so a sibling file named like a standard-library module shadows it, and a later
+  `import subprocess` or `import matplotlib` can resolve to that sibling instead and break. For an
+  ad hoc driver that needs a sibling script (hit again on 2026-10-24 via `sys.path.insert` +
+  `import replay`), load it with `importlib.util.spec_from_file_location` and never touch
+  `sys.path`; `replay.py` and `workflow/validate/scripts/collect.py` have no cross-file imports of
+  their own, so that works for both.
 - 2026-10-24: `FixedTrainingCost`/`FixedTrainingLatency` raises `ValueError` on `latency_s <= 0`
   (`srl/cost/training/fixed.py`). To isolate a pure-rollout span (no training/sync tax) use a
   negligible positive epsilon (e.g. `1e-6`), not `0.0`. `FixedSyncCost` has no such floor and
