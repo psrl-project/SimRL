@@ -184,6 +184,25 @@ def test_a_changed_workspace_exits_70_whatever_the_command_returned(repo):
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", script) == workspace_run.EXIT_CHANGED
 
 
+@pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])
+def test_a_replay_run_that_left_a_file_exits_70_whatever_the_command_returned_and_names_it(repo, capsys, which):
+    script = "import sys; open('stray.txt', 'w').write('x'); sys.exit(4)"
+    code = _cli(repo, "run", *which, "--", sys.executable, "-c", script)
+    err = capsys.readouterr().err
+    assert code == workspace_run.EXIT_CHANGED and "stray.txt" in err and "workspace: running on" in err, err
+
+
+@pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])
+def test_a_replay_run_that_left_nothing_returns_the_exit_code_of_the_command(repo, which):
+    assert _cli(repo, "run", *which, "--", sys.executable, "-c", "import sys; sys.exit(4)") == 4
+
+
+@pytest.mark.parametrize("which", [["root", "--commit", "HEAD"], []])
+def test_naming_both_or_neither_of_a_workspace_and_a_commit_is_a_workspace_error_and_exits_1(repo, capsys, which):
+    assert _cli(repo, "run", *which, "--", "true") == 1
+    assert "exactly one" in capsys.readouterr().err
+
+
 def test_the_run_command_returns_the_exit_code_of_an_unchanging_command(repo):
     new(repo, "alpha")
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", "import sys; sys.exit(4)") == 4

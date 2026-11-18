@@ -46,6 +46,8 @@ Give exactly one of `root`, a name and `--commit`. A replay workspace is a detac
 `workflow/_shared/workspaces/replay/<sha12>`, built the first time and reused after. Each use links the shared data
 into it again and copies in the gitignored scripts of the main checkout that the commit does not track, so a scratch
 plugin written after a row was recorded still attaches to a replay of it. A script the commit tracks is never replaced.
+The copy adds new scripts and updates changed ones and never deletes, so a scratch plugin removed from the main checkout
+stays in a replay workspace that already holds it, and is still loaded there.
 The main checkout cannot be held still while a command reads it, so `run root` always takes a snapshot first and runs
 the copy.
 
@@ -64,9 +66,17 @@ then fails after the compute is spent. So take the commit once with `pin.py snap
 comparison as `workspace.py run --commit <that commit> -- <command>`. `run root` is for a single one-off command.
 
 The working directory of the command is the workspace. Results go under `outputs/`, which is linked to the main
-checkout's `outputs/`, or to an absolute path outside the workspace. Use paths relative to the workspace for scripts and for
-`simulate.sh`, never an absolute path into your own checkout. Hydra `--multirun` writes `multirun/` into the working
-directory, so pass `hydra.sweep.dir=outputs/<name>`.
+checkout's `outputs/`, or to an absolute path outside the workspace. Use paths relative to the workspace for scripts
+and for `simulate.sh`, never an absolute path into your own checkout. Hydra `--multirun` writes `multirun/` into the
+working directory, so pass `hydra.sweep.dir=outputs/<name>`.
+
+After the command, every run checks that the workspace held still. For a dev workspace `run` takes a second snapshot
+and compares it with the first. For a replay workspace, which starts clean, `run` asks git what it holds beyond what
+the links and the carried scripts account for. When the workspace changed, `run` names up to five of the changed
+paths on stderr and exits 70 whatever the command returned, because the results are not tied to the commit it
+announced. A renamed file is listed under both names. The check does not prevent an edit, and it does not see an edit
+that was made and reverted inside one run, or a file that git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`, and
+`outputs/`).
 
 A process that calls `pin.launched_identity()` refuses when `srl`, its engine, `pin.py` or `gitwt.py` come from outside
 the workspace, or when its main script lies in another checkout of the repository, so an installed `pytest` is fine. A
@@ -101,37 +111,47 @@ A dev workspace has its own branch and a registry entry, and stays until a perso
 A dev workspace holds its branch `ws/<name>`, the gitignored scripts of its parent copied when `new` made it
 (`workflow/validate/experiments/*.py`, `workflow/analysis/experiments/*.py` and the `probes/`, `readers/` and
 `figures/` scripts under the latter), and links to the main checkout's `outputs/`, `third_party/*` and
-`examples/workload/*.jsonl`. `run <name>` takes a snapshot of it, runs the command in it where it stands, and takes a
-second snapshot afterwards. When the two differ, `run` names up to five of the changed paths on stderr and exits 70
-whatever the command returned, because the results are not tied to the commit it announced. Scratch plugins are read
-from `workflow/analysis/experiments/` of the workspace the command runs in, so a plugin for a dev workspace is written
-in that workspace.
+`examples/workload/*.jsonl`. `run <name>` runs the command in it where it stands. Scratch plugins are read from
+`workflow/analysis/experiments/` of the workspace the command runs in, so a plugin for a dev workspace is written in
+that workspace.
 
-For now there is no command that removes a dev workspace. After the user has agreed, remove one by hand with
-`git worktree remove --force --force <path>` and then `git branch -D ws/<name>`. Its registry entry stays, so `check`
-keeps naming it and it counts toward `max_live`. Never run `git worktree prune`, which deregisters every worktree whose
-directory is missing on the machine running it, including those of other machines.
+### Removing a workspace by hand
+
+No command removes a dev workspace. After the user agrees, remove one by hand:
+
+1. Take the sha of its last commit with `git rev-parse ws/<name>`.
+2. Run `git worktree remove --force --force <path>`, then `git branch -D ws/<name>`. Never run
+   `git worktree prune`, which deregisters every worktree whose directory is missing on the machine running it,
+   including those of other machines.
+3. The registry entry stays, `check` keeps naming it, and it counts toward `max_live`. To close it, edit
+   `workflow/_shared/WORKSPACES.md` under `## <name>`: set `status` to `discarded`, `closed_at` to an ISO time and
+   `result` to the sha of step 1. Close the children of a workspace first, because an active workspace under a closed
+   one is a problem. When it was the last live child of its parent, empty the `frozen_head` line of the parent, or
+   `check` reports it. Raising `max_live` in the header of that file makes room without closing the entry.
+
+A replay workspace that holds a change is skipped by `gc` until it is removed. After the user agrees, or after you
+checked that it holds nothing you need, remove it with `git worktree remove --force <path>`.
 
 ### Exit codes
 
 `workspace.py` exits 0 on success and 2 on a usage error. `new` exits 3 when the limit of live workspaces is reached.
-`check` exits 1 when it found a problem. Every command exits 1 when a workspace, the registry or git fails. `run` also
-exits with:
+`check` exits 1 when it found a problem. Every command exits 1 when a workspace, the registry or git fails, which
+includes naming both or neither of a workspace and `--commit` to `run`. `run` also exits with:
 
 - the exit code of the command, or `128 + n` when the command died of signal `n`;
-- 70 when the dev workspace changed during the run;
+- 70 when the workspace changed during the run;
 - 127 when the command is not found and 126 when it cannot be executed;
 - 1 when a step after the command ran fails, such as recording the run or taking the second snapshot, and the message
   then says what the command returned.
 
 ### Limits
 
-- The check after a run detects an edit made during the run. It does not prevent it, and it cannot see an edit that was
-  made and reverted inside one run. It applies to a dev workspace only.
-- A command in a replay workspace that writes a file git does not ignore makes the next `run` of that commit stop
-  with exit 1, naming the file, and `gc` keeps that workspace. A file git ignores (`*.jsonl`, `*.png`, `*.log`,
-  `logs/`) written into any workspace is neither reported nor protected from `gc`, so results belong under `outputs/` or
-  at an absolute path outside the workspace.
+- The check after a run detects an edit made during the run and does not prevent it. It applies to every run, dev,
+  root and commit. It does not see an edit that was made and reverted inside one run, or a file git ignores.
+- A replay workspace that a command left changed makes the next `run` of that commit stop with exit 1, naming the
+  files, and `gc` skips it until it is removed by hand. A file git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
+  written into a replay workspace is not reported, and `gc` deletes it together with the workspace. `gc` never touches
+  a dev workspace. Results belong under `outputs/` or at an absolute path outside the workspace.
 - Dev workspaces share `outputs/`. Experiment names, not workspace names, key results, so two workspaces that write the
   same experiment name overwrite each other.
 - `gc` protects a replay workspace a command is running in only by the age of its `.used-` marker, so N must exceed the
@@ -143,8 +163,8 @@ exits with:
   machine, and whether they exclude across machines on the shared filesystem is not verified, so do not operate the
   registry, or build the same replay workspace, from two machines at once.
 - A `kill -9` between creating a worktree and saving the registry entry leaves a worktree and a branch that no entry
-  owns. `new` refuses the same name until they are cleared, and `check` names both with the commands that clear them:
-  `git worktree remove --force --force <path>` when a worktree is registered there, then `git branch -D ws/<name>`.
+  owns. `new` refuses the same name until they are cleared, and `check` names both with the commands that clear them,
+  which are step 2 of Removing a workspace by hand. No registry entry exists to close.
 - A driver that is a symlink is snapshotted as a symlink and so points outside the workspace. When it calls
   `launched_identity()`, the guard refuses it only if the link points into another checkout of the repository. A link
   to anywhere else is not stopped, and the run's code is then outside the commit.

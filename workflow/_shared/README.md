@@ -16,7 +16,7 @@ and no pointer is needed under `.claude/`.
 | `scripts/workspace_store.py` | Where workspaces live and how the registry is stored: the workspaces directory, the registry lock, `load` and `save`. |
 | `scripts/workspace_placement.py` | What a workspace gets from the main checkout: `carry` copies the ignored scripts, `link_shared` links the shared data. |
 | `scripts/workspace_replay.py` | Replay workspaces: detached checkouts of past commits, built on demand and removed by age. |
-| `scripts/workspace_run.py` | Running a command pinned to a dev workspace, the main checkout or a commit, with the live-run marker and the check that a dev workspace held still. |
+| `scripts/workspace_run.py` | Running a command pinned to a dev workspace, the main checkout or a commit, with the live-run marker of a dev workspace and the check that the workspace held still. |
 | `scripts/workspace_dev.py` | Dev workspaces: make, list, check and annotate them. |
 | `scripts/gitwt.py` | The git worktree mechanics `pin.py` and the workspace modules share: run git, lock a file, list, add and remove worktrees. It decides nothing about which worktree may be removed, and it has no function that runs `git worktree prune`. |
 | `workspaces/`, `WORKSPACES.md`, `WORKSPACES.md.bak`, `.workspaces.lock` | Not in git. The workspaces, the registry with its backup, and the lock for writing the registry. Only the workspace modules write them. |

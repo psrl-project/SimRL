@@ -235,3 +235,21 @@ def test_unplaced_changes_lists_a_staged_rename_once_and_keeps_the_entry_after_i
     git(tree, "mv", "srl/old_name.py", "srl/new_name.py")
     write(tree, "zzz_after.txt", "after\n")
     assert workspace_placement.unplaced_changes(tree) == ["R  srl/new_name.py", "?? zzz_after.txt"]
+
+
+def test_unplaced_paths_lists_both_paths_of_a_staged_rename_and_the_paths_after_it(repo):
+    write(repo, "srl/old_name.py", "x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "named")
+    tree = linked(repo, "tree")
+    git(tree, "mv", "srl/old_name.py", "srl/new_name.py")
+    write(tree, "zzz_after.txt", "after\n")
+    assert workspace_placement.unplaced_paths(tree) == ["srl/new_name.py", "srl/old_name.py", "zzz_after.txt"]
+
+
+def test_unplaced_paths_names_a_path_that_has_a_space_and_one_that_is_not_utf_8(repo):
+    tree = linked(repo, "tree")
+    odd = os.fsdecode(b"srl/caf\xe9.py")
+    write(tree, "srl/with space.py", "x = 1\n")
+    (tree / odd).write_text("x = 1\n")
+    assert sorted(workspace_placement.unplaced_paths(tree)) == sorted([odd, "srl/with space.py"])

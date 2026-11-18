@@ -55,9 +55,10 @@ declare `converged`, or append to any `lessons.md`.
    is refused, so a snapshot is for a new run only.
    Scratch probes, readers and figures are read from `workflow/analysis/experiments/` of the code root, the workspace
    the command runs in. A run of an old commit happens in a replay workspace that is given the scratch plugins of the
-   main checkout each time, so a plugin written after the row was recorded still attaches. A dev workspace holds the
-   plugins it was given when `new` made it. They are not part of the snapshot, which keeps writing a plugin from
-   changing the code identity.
+   main checkout each time, so a plugin written after the row was recorded still attaches. That copy adds new
+   plugins and updates changed ones and never deletes, so a plugin removed from the main checkout stays in a replay
+   workspace that already holds it and is still loaded there. A dev workspace holds the plugins it was given when
+   `new` made it. They are not part of the snapshot, which keeps writing a plugin from changing the code identity.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.

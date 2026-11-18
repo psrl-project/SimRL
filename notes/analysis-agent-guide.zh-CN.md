@@ -123,7 +123,8 @@ probe 或者看比 brief 更细的遥测时，先用 `workflow/analysis/scripts/
 跑一遍：
 
 ```bash
-python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
+python workflow/_shared/scripts/workspace.py run --commit <bundle 的 manifest.json 里 code 记的 commit> -- \
+    python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
     --probe <假设需要的 probe 名字> --out <目录>
 ```
 
@@ -293,7 +294,8 @@ python workflow/_shared/scripts/tier_check.py check --unit analysis --state-dir 
 ```bash
 export SIMRL_ENV_HOME=<放着 env/ 的那个目录>
 source $SIMRL_ENV_HOME/env/simrl.sh
-python workflow/validate/experiments/smoke.py
+# 在主 checkout 里跑。run 会打印 "workspace: running on <commit>"，这就是每一行 code 里记的 commit
+python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
 ```
 
 它会跑一个 control 和一个 treatment，各 12 个训练步。实际结果：
@@ -356,7 +358,7 @@ cp examples/diagnosis/ready_backlog_probe.py workflow/analysis/experiments/probe
 ### 第四步：运行
 
 ```bash
-python examples/diagnosis/run_example.py \
+python workflow/_shared/scripts/workspace.py run --commit <上一步的 commit> -- python examples/diagnosis/run_example.py \
     --summary outputs/simulate/validate_smoke/summary.json \
     --out /tmp/diagnosis_example \
     --readers train_wait solo_finish --probes ready_backlog

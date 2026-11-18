@@ -1,7 +1,8 @@
 """What a workspace gets from the main checkout, and how to tell it from a change.
 
 `carry` copies the gitignored scripts a workspace does not track yet. `link_shared` links the gitignored data every
-workspace shares. `unplaced_changes` tells a caller which entries of `git status` neither of those two explains.
+workspace shares. `unplaced_changes` and `unplaced_paths` tell a caller which entries of `git status` neither of those
+two explains.
 """
 
 from __future__ import annotations
@@ -120,6 +121,37 @@ def is_placed(rel: str) -> bool:
     return any(len(path.parts) == len(PurePosixPath(p).parts) and path.match(p) for p in patterns)
 
 
+def _unplaced(tree: Path) -> list[tuple[str, list[str]]]:
+    """
+    Return the `git status` entries of `tree` that no run of `carry` or `link_shared` explains, parsed once.
+
+    Args:
+        tree (Path): A linked worktree.
+
+    Returns:
+        list[tuple[str, list[str]]]: One `(XY, paths)` per entry. `paths` holds the path, and for a rename the path it
+            was renamed from after it. A copy lists only the path it was made at, since its source is unchanged.
+
+    Raises:
+        GitError: When git cannot read `tree` as a working tree.
+    """
+    fields = iter(gitwt.run_git(Path(tree), ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0"))
+    found = []
+    for field in fields:
+        if not field:
+            continue
+        status, path = field[:2], field[3:]
+        paths = [path]
+        if "R" in status or "C" in status:
+            origin = next(fields, None)
+            if "R" in status and origin:
+                paths.append(origin)
+        if status == "??" and is_placed(path):
+            continue
+        found.append((status, paths))
+    return found
+
+
 def unplaced_changes(tree: Path) -> list[str]:
     """
     Return the `git status --porcelain` entries of `tree` that no run of `carry` or `link_shared` explains.
@@ -133,20 +165,27 @@ def unplaced_changes(tree: Path) -> list[str]:
         tree (Path): A linked worktree.
 
     Returns:
-        list[str]: One `XY path` entry per change, empty when `tree` holds nothing but what was placed.
+        list[str]: One `XY path` entry per change, empty when `tree` holds nothing but what was placed. A rename is
+            one entry, under its new path.
 
     Raises:
         GitError: When git cannot read `tree` as a working tree.
     """
-    fields = iter(gitwt.run_git(Path(tree), ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0"))
-    found = []
-    for field in fields:
-        if not field:
-            continue
-        status, path = field[:2], field[3:]
-        if "R" in status or "C" in status:
-            next(fields, None)
-        if status == "??" and is_placed(path):
-            continue
-        found.append(f"{status} {path}")
-    return found
+    return [f"{status} {paths[0]}" for status, paths in _unplaced(tree)]
+
+
+def unplaced_paths(tree: Path) -> list[str]:
+    """
+    Return the paths of the changes `unplaced_changes` lists, a renamed file under both its names.
+
+    Args:
+        tree (Path): A linked worktree.
+
+    Returns:
+        list[str]: The paths in the order of `git status`, the new path of a rename before the old one. Empty when
+            `tree` holds nothing but what was placed. A file that git ignores is not shown by git and so is not here.
+
+    Raises:
+        GitError: When git cannot read `tree` as a working tree.
+    """
+    return [path for _, paths in _unplaced(tree) for path in paths]

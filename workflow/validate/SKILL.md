@@ -71,10 +71,13 @@ through uncaught.
 
 0. **Preflight.** Run `python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/scripts/preflight.py`
    as a one-off command, with `run <name>` for `run root` in a dev workspace. It needs `SIMRL_ENV_HOME` and prints
-   where `srl` was imported from, the binary hashes, the git head, and uncommitted `srl/` files. It blocks when `srl`
-   was imported from outside the tree the script belongs to, and it does not check that a pin exists. A non-zero
-   exit means stop. Quote its warnings in the report. `tier_check.py snapshot` and `check` stay bare, because they
-   must see the real working tree.
+   where `srl` was imported from, the binary hashes, the git head, and uncommitted `srl/` files. Under `run <name>`
+   the uncommitted files are those of that dev workspace. Under `run root` and `run --commit` the script sees a
+   replay workspace, which is clean by construction, so that list is empty and the git head is the snapshot's:
+   read `git status` of the main checkout for what is uncommitted there. It blocks when `srl` was imported from
+   outside the tree the script belongs to, and it does not check that a pin exists. A non-zero exit means stop. Quote
+   its warnings in the report. `tier_check.py snapshot` and `check` stay bare, because they must see the real working
+   tree.
 1. **Stack the change.** Put the mechanism behind a flag with a default that reproduces the
    baseline exactly.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare

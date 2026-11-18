@@ -290,7 +290,7 @@ workflow/analysis/experiments/figures/*.py
 # Workspaces and their registry, made by workflow/_shared/scripts/workspace.py
 workflow/_shared/workspaces/
 workflow/_shared/WORKSPACES.md*
-workflow/_shared/.workspaces.lock
+# The registry lock, workflow/_shared/.workspaces.lock, is covered by **/*.lock above.
 
 # Re-recording traces exports a pinned checkout of srl/ here.
 docs/figures/.pinned/

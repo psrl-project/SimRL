@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
-from workspace_fixtures import GITIGNORE, SCRIPTS_IGNORED, linked, plant, repo  # noqa: F401
+from workspace_fixtures import GITIGNORE, SCRIPTS_IGNORED, linked, old_commit, plant, repo  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -328,39 +328,6 @@ def test_gc_keeps_a_recently_used_replay(repo):
 
 
 # --- a replay of an old commit: what carry and link_shared place is not a change ---
-
-OLD_GITIGNORE = """\
-__pycache__/
-workflow/_shared/workspaces/
-workflow/validate/experiments/*.py
-!workflow/validate/experiments/smoke.py
-workflow/analysis/experiments/*.py
-"""
-
-
-@pytest.fixture
-def old_commit(tmp_path):
-    """
-    A repository and a commit of it that predates the ignore rules for what `carry` and `link_shared` place.
-
-    The main checkout has the full rules and holds the scripts and the data, as the real one does.
-    """
-    root = init_repo(tmp_path / "repo")
-    write(root, ".gitignore", OLD_GITIGNORE)
-    write(root, "srl/__init__.py", 'WHO = "old"\n')
-    write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
-    write(root, "third_party/pins.json", "{}\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "old")
-    old = git(root, "rev-parse", "HEAD").strip()
-    write(root, ".gitignore", GITIGNORE)
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "ignore rules")
-    plant(root)
-    write(root, "outputs/keep.txt", "shared\n")
-    write(root, "third_party/vllm/setup.py", "an ignored checkout\n")
-    write(root, "examples/workload/trace.jsonl", "{}\n")
-    return root, old
 
 
 def _aged(repo: Path, commit: str) -> None:

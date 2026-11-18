@@ -110,7 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. It is `EXIT_CHANGED` when the
-            command changed the dev workspace it ran in, whatever the command returned, 127 when the command is not
+            command changed the workspace it ran in, whatever the command returned, 127 when the command is not
             found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails, which for a step
             after the command ran is said in the message together with what the command returned. `new` gives 3
             when the limit of live workspaces is reached, `check` gives 1 when it found a problem, and the other

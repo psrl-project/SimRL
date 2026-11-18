@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import _save_fails, at, linked, new, plant, repo, where  # noqa: F401
+from workspace_fixtures import _save_fails, at, linked, new, old_commit, plant, repo, where  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -24,6 +24,7 @@ sys.path.insert(0, str(SCRIPTS))
 import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
+import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
@@ -379,3 +380,83 @@ def test_a_renamed_file_is_reported_under_both_names(repo):
     script = "import os; os.rename('srl/__init__.py', 'srl/renamed.py')"
     done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
     assert set(done.changed) == {"srl/__init__.py", "srl/renamed.py"}
+
+
+# --- every run is checked: a replay workspace holds nothing the command left ---
+
+REPLAYS = pytest.mark.parametrize("how", ["root", "commit"])
+
+
+def _run_replay(repo, how, script):
+    """Run the Python `script` from root or by commit, the two ways to get a replay workspace."""
+    argv = [sys.executable, "-c", script]
+    if how == "root":
+        return workspace_run.run("root", argv, root=repo)
+    return workspace_run.run(None, argv, commit=git(repo, "rev-parse", "HEAD").strip(), root=repo)
+
+
+@REPLAYS
+def test_a_command_that_writes_a_new_file_into_a_replay_workspace_is_reported(repo, how):
+    done = _run_replay(repo, how, "import sys; open('stray.txt', 'w').write('x'); sys.exit(4)")
+    assert done.changed == ("stray.txt",) and done.returncode == 4
+
+
+@REPLAYS
+def test_a_command_that_edits_a_tracked_file_in_a_replay_workspace_is_reported(repo, how):
+    done = _run_replay(repo, how, "open('srl/__init__.py', 'a').write('# edited\\n')")
+    assert done.changed == ("srl/__init__.py",)
+
+
+@REPLAYS
+def test_a_command_that_renames_a_tracked_file_in_a_replay_workspace_is_reported_under_both_names(repo, how):
+    script = "import subprocess; subprocess.run(['git', 'mv', 'srl/__init__.py', 'srl/moved.py'])"
+    done = _run_replay(repo, how, script)
+    assert set(done.changed) == {"srl/__init__.py", "srl/moved.py"}
+
+
+@REPLAYS
+def test_a_command_that_writes_only_under_outputs_or_an_ignored_file_leaves_a_replay_workspace_as_it_was(repo, how):
+    write(repo, "outputs/.keep", "x\n")
+    done = _run_replay(repo, how, "open('outputs/row.json', 'w').write('{}'); open('trace.jsonl', 'w').write('{}')")
+    assert done.changed == () and (repo / "outputs" / "row.json").is_file()
+
+
+@REPLAYS
+def test_a_command_that_writes_nothing_leaves_a_replay_workspace_as_it_was_though_it_holds_carried_scripts(repo, how):
+    plant(repo)
+    assert _run_replay(repo, how, "pass").changed == ()
+
+
+def test_a_replay_of_a_commit_that_predates_the_ignore_rules_reports_nothing_when_the_command_wrote_nothing(
+    old_commit,
+):
+    repo, old = old_commit
+    done = workspace_run.run(None, [sys.executable, "-c", "pass"], commit=old, root=repo)
+    tree = workspace_replay.replays_dir(repo) / old[:12]
+    assert git(tree, "status", "--porcelain") != "", "The commit must predate the rules for this test to mean much."
+    assert done.changed == ()
+
+
+def test_a_replay_of_a_commit_that_predates_the_ignore_rules_reports_only_what_the_command_wrote(old_commit):
+    repo, old = old_commit
+    script = "open('result.json', 'w').write('{}')"
+    done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
+    assert done.changed == ("result.json",)
+
+
+@REPLAYS
+def test_the_next_run_of_a_replay_workspace_that_holds_a_stray_file_is_refused(repo, how):
+    _run_replay(repo, how, "open('stray.txt', 'w').write('x')")
+    with pytest.raises(workspace_store.WorkspaceError, match=r"holds changes: \?\? stray\.txt"):
+        _run_replay(repo, how, "pass")
+
+
+@REPLAYS
+def test_a_failure_of_the_check_after_a_replay_run_says_the_command_ran_and_what_it_returned(repo, monkeypatch, how):
+    def broken(tree):
+        raise gitwt.GitError("git exploded")
+
+    monkeypatch.setattr(workspace_placement, "unplaced_paths", broken)
+    with pytest.raises(workspace_store.WorkspaceError, match="The command ran and exited with 3, but ") as refused:
+        _run_replay(repo, how, "import sys; sys.exit(3)")
+    assert "git exploded" in str(refused.value) and isinstance(refused.value.__cause__, gitwt.GitError)

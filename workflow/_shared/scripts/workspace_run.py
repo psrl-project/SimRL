@@ -1,8 +1,8 @@
 """Running a command pinned to the code of a workspace, the main checkout, or a commit.
 
-`run` snapshots the code a command sees before it starts: a dev workspace runs where it stands, pinned to a
-snapshot of it, while the main checkout and a commit run in a replay workspace. A marker in `runs_dir` names the
-commands still running in a dev workspace.
+`run` pins the code a command sees before it starts: a dev workspace runs where it stands, pinned to a snapshot of
+it, while the main checkout and a commit run in a replay workspace. After the command, `run` reports what the
+command left in that workspace. A marker in `runs_dir` names the commands still running in a dev workspace.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
+import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
@@ -39,10 +40,13 @@ class RunResult:
     Attributes:
         returncode (int): The exit code of the command.
         commit (str): The commit the command was pinned to.
-        changed (tuple[str, ...]): Paths whose content differs between the commit and the workspace after the
-            command, a renamed file under both names, empty when the workspace held still. Held still means the
-            content is unchanged, not that its HEAD is: a command that only commits what the workspace held leaves it
-            held still. An edit that the same command reverts is not seen.
+        changed (tuple[str, ...]): Paths the command left changed in the workspace, a renamed file under both names,
+            empty when the workspace held still. For a dev workspace these are the paths whose content differs
+            between the snapshot before the command and the one after it, and held still means the content is
+            unchanged, not that its HEAD is: a command that only commits what the workspace held leaves it held
+            still. For a replay workspace these are the files git reports as modified, deleted or new, leaving out
+            what `carry` and `link_shared` place. An edit that the same command reverts is not seen, and neither
+            is a file that git ignores.
     """
 
     returncode: int
@@ -226,7 +230,9 @@ def run(
     `runs_dir` for the duration. The registry lock is not held while the command runs. A second snapshot after the
     command tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a
     command that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
-    The main checkout and a commit run in a replay workspace.
+    The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean. After the
+    command, whatever `git status` shows there beyond what `carry` and `link_shared` place is reported as changed,
+    and a file git ignores is not seen.
 
     Args:
         target (str | None): `root` to run the main checkout's current state, which cannot be held still and so runs
@@ -239,14 +245,14 @@ def run(
         now (datetime | None): The time recorded as `last_used` of a dev workspace. None means the current time.
 
     Returns:
-        RunResult: The exit code, the commit, and for a dev workspace the paths the command changed in it.
+        RunResult: The exit code, the commit, and the paths the command changed in the workspace.
 
     Raises:
         WorkspaceError: When both or neither of `target` and `commit` are given, or `target` is not `root` and names
             no live workspace, or its directory is missing, or a step before the command starts fails with an
-            OSError. Also when a step after the command ran fails, such as recording the run or the snapshot after it,
-            and then the message says that the command ran and what it returned. A failure to record the run is not
-            raised when the workspace also changed, since the result reports that.
+            OSError. Also when a step after the command ran fails, such as recording the run or checking whether the
+            workspace held still, and then the message says that the command ran and what it returned. A failure to
+            record the run is not raised when the workspace also changed, since the result reports that.
         GitError: When git fails before the command starts.
         PinError: When a file in the workspace is too large for the snapshot before the command starts.
         RegistryError: When the registry cannot be read before the command starts.
@@ -263,4 +269,7 @@ def run(
         tree = workspace_replay.ensure_replay(sha, main)
         if announce is not None:
             announce(sha)
-    return RunResult(pin.launch(tree, sha, argv).returncode, sha)
+    returncode = pin.launch(tree, sha, argv).returncode
+    with _reported("checking whether the workspace held still", returncode):
+        changed = tuple(workspace_placement.unplaced_paths(tree))
+    return RunResult(returncode, sha, changed)
