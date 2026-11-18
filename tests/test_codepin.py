@@ -235,8 +235,8 @@ def test_materialize_refuses_to_return_a_tree_it_could_not_discard(repo, trees, 
         return real_git(root, args, env, stdin)
 
     monkeypatch.setattr(gitwt, "run_git", refuse_removal)
-    monkeypatch.setattr(codepin, "shutil", types.SimpleNamespace(rmtree=lambda *args, **kwargs: None))
-    with pytest.raises(codepin.CodePinError, match="could not be removed"):
+    monkeypatch.setattr(gitwt, "shutil", types.SimpleNamespace(rmtree=lambda *args, **kwargs: None))
+    with pytest.raises(gitwt.GitError, match="could not be removed"):
         codepin.materialize(first, repo, trees)
 
 
@@ -281,6 +281,25 @@ def test_gc_keeps_a_tree_that_holds_changes(repo, trees):
     os.utime(trees / f".used-{commit[:12]}", (old, old))
     assert codepin.gc(1.0, repo, trees) == []
     assert (tree / "session1" / "bundle.txt").read_text() == "result\n", "gc deleted a result a run wrote."
+
+
+def test_a_tree_whose_git_file_points_nowhere_holds_no_changes(repo, tmp_path):
+    tree = tmp_path / "dangling"
+    write(tree, ".git", "gitdir: /nonexistent/worktrees/dangling\n")
+    assert codepin._holds_changes(repo, tree) is False, "A tree git cannot read was taken for one that holds changes."
+
+
+def test_a_locked_tree_holds_no_changes(repo, trees):
+    commit = codepin.snap(repo)
+    tree = _killed_add(repo, trees, commit)
+    assert (tree / "srl").exists() is False, "The killed build is expected to have nothing checked out."
+    assert codepin._holds_changes(repo, tree) is False, "A killed build was taken for a tree that holds changes."
+
+
+def test_a_plain_directory_inside_the_repository_holds_no_changes(repo):
+    write(repo, "plain/result.txt", "x\n")
+    held = codepin._holds_changes(repo, repo / "plain")
+    assert held is False, "git answered with the state of the outer repository."
 
 
 def test_gc_checks_the_age_again_once_it_holds_the_lock(repo, trees, monkeypatch):

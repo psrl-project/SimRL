@@ -23,7 +23,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -175,31 +174,6 @@ def resolve_commit(root: Path, ref: str) -> str:
     return gitwt.run_git(Path(root), ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
 
 
-def _head_is(tree: Path, commit: str) -> bool:
-    """
-    Return whether `tree` is a worktree whose HEAD is `commit`.
-
-    A plain directory is not one: pinned trees live inside the main checkout, so git run in a plain directory
-    answers with the HEAD of the outer repository.
-    """
-    if not (tree / ".git").is_file():
-        return False
-    try:
-        return gitwt.run_git(tree, ["rev-parse", "HEAD"]).strip() == commit
-    except gitwt.GitError:
-        return False
-
-
-def _is_locked(root: Path, tree: Path) -> bool:
-    """Return whether git lists the worktree at `tree` as locked, which a killed `git worktree add` leaves."""
-    wanted = tree.resolve()
-    for block in gitwt.run_git(root, ["worktree", "list", "--porcelain"]).split("\n\n"):
-        lines = block.strip().splitlines()
-        if lines and lines[0].startswith("worktree ") and Path(lines[0].removeprefix("worktree ")).resolve() == wanted:
-            return any(line == "locked" or line.startswith("locked ") for line in lines[1:])
-    return False
-
-
 def _is_own_tree(trees: Path, entry: Path) -> bool:
     """
     Return whether `entry` of the trees directory is a tree `materialize` built.
@@ -222,28 +196,12 @@ def _holds_changes(root: Path, tree: Path) -> bool:
     A directory git cannot read as a worktree holds none, and neither does a locked one, which is a build that
     was killed, whose files are all missing.
     """
-    if not (tree / ".git").is_file() or _is_locked(root, tree):
+    if not gitwt.is_linked_worktree(tree) or gitwt.is_locked(root, tree):
         return False
     try:
-        return bool(gitwt.run_git(tree, ["status", "--porcelain"]).strip())
+        return bool(gitwt.changes(tree))
     except gitwt.GitError:
         return False
-
-
-def _discard_tree(root: Path, tree: Path) -> None:
-    """
-    Remove a pinned tree and its registration, and no other registration.
-
-    Raises:
-        CodePinError: When the directory is still there afterwards.
-    """
-    try:
-        # A double force also removes a locked worktree. The path is codepin's own and codepin never locks one.
-        gitwt.run_git(root, ["worktree", "remove", "-f", "-f", str(tree)])
-    except gitwt.GitError:
-        shutil.rmtree(tree, ignore_errors=True)
-    if tree.exists():
-        raise CodePinError(f"The pinned tree {tree} could not be removed.")
 
 
 def _link_shared(root: Path, tree: Path) -> None:
@@ -291,12 +249,12 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
     with gitwt.file_lock(trees / f".lock-{commit[:12]}"):
-        if tree.exists() and (not _head_is(tree, commit) or _is_locked(root, tree)):
-            _discard_tree(root, tree)
+        if tree.exists() and (gitwt.head_of(tree) != commit or gitwt.is_locked(root, tree)):
+            gitwt.remove_worktree(root, tree)
         if not tree.exists():
-            gitwt.run_git(root, ["worktree", "add", "-f", "-f", "--detach", "-q", str(tree), commit])
+            gitwt.add_worktree(root, tree, commit)
         _link_shared(gitwt.main_checkout(root), tree)
-        changed = gitwt.run_git(tree, ["status", "--porcelain"]).splitlines()
+        changed = gitwt.changes(tree)
         if changed:
             raise CodePinError(
                 f"The pinned tree {tree} holds changes: {', '.join(changed[:5])}. "
@@ -360,8 +318,8 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
         list[Path]: The trees removed.
 
     Raises:
-        CodePinError: When a tree that qualified for removal could not be removed. It names that tree, and the trees
-            after it in sorted order are not visited.
+        GitError: When a tree that qualified for removal could not be removed. It names that tree, and the trees after
+            it in sorted order are not visited.
     """
     trees = _trees_dir(root, trees)
     if not trees.is_dir():
@@ -374,7 +332,7 @@ def gc(older_than_days: float, root: Path = ROOT, trees: Path | None = None) -> 
         with gitwt.file_lock(trees / f".lock-{tree.name}", blocking=False) as held:
             if not held or _last_use(trees, tree) >= cutoff or _holds_changes(Path(root), tree):
                 continue
-            _discard_tree(Path(root), tree)
+            gitwt.remove_worktree(Path(root), tree)
             (trees / f".used-{tree.name}").unlink(missing_ok=True)
             removed.append(tree)
     return removed

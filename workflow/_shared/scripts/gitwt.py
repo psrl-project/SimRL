@@ -109,7 +109,7 @@ def list_worktrees(root: Path) -> list[Worktree]:
 
 
 def main_checkout(root: Path) -> Path:
-    """Return the main working tree of the repository `root` belongs to, which owns the trees and outputs."""
+    """Return the main working tree of the repository `root` belongs to, the first one git lists."""
     listed = list_worktrees(root)
     if not listed:
         raise GitError(f"git lists no working tree for {root}, so there is no main checkout.")
@@ -158,8 +158,8 @@ def add_worktree(root: Path, tree: Path, ref: str, *, branch: str | None = None)
 
     Args:
         root (Path): Any checkout of the repository.
-        tree (Path): Where the worktree goes. A registration of `tree` that is locked or whose directory is missing is
-            overwritten, so the caller must own the path.
+        tree (Path): Where the worktree goes. A registration of `tree` whose directory is missing is overwritten,
+            locked or not, so the caller must own the path. A directory that is present is never overwritten.
         ref (str): The commit or branch to check out.
         branch (str | None): A new branch to create at `ref` and check out. None checks `ref` out detached.
 
