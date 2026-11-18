@@ -396,7 +396,7 @@ def test_the_metadata_is_readable_without_unpickling(tmp_path):
     sim = _paused("native")
     save_breakpoint(sim, tmp_path / "bp")
     meta = json.loads((tmp_path / "bp" / "breakpoint.json").read_text())
-    assert meta["t"] == sim.t
+    assert meta["t"] == max(sim.t, sim._paused_at)
     assert meta["train_version"] == sim.train_version
     assert meta["n_versions"] == sim.cfg.n_versions
     assert meta["backend"] == "native"
@@ -404,6 +404,33 @@ def test_the_metadata_is_readable_without_unpickling(tmp_path):
     assert len(meta["digest_sha256"]) == 64
     assert meta["state_sha256"] == hashlib.sha256((tmp_path / "bp" / "state.pkl").read_bytes()).hexdigest()
     assert meta["srl_path"] == str(Path(srl.__file__).parent)
+
+
+def test_the_metadata_t_is_the_pause_not_the_last_committed_event(tmp_path):
+    """meta["t"] must be where the run paused, not sim.t, which `run_until` leaves behind at the
+    last committed event for an in-engine pause. A target inside a training step is before the
+    next round boundary, so sim.t stays behind while sim._paused_at holds the pause itself."""
+    probe = _sim(None, level="off", backend="native", **SHAPE)
+    started: list[tuple[float, float]] = []
+    start_training = probe._start_training
+
+    def record(batch):
+        start_training(batch)
+        started.append((probe.t, probe.training_system.step.deadline))
+
+    probe._start_training = record
+    probe.run()
+    assert started, "The fixture never started a training step."
+    begin, deadline = started[0]
+    assert deadline > begin, "The training step was instantaneous, so there is no inside to target."
+    target = (begin + deadline) / 2.0
+
+    sim = _paused("native", target=target)
+    assert sim._paused_at == target, "The pause did not land on its target."
+    assert sim.t < sim._paused_at, "sim.t already equals the pause, so this does not exercise the bug."
+    save_breakpoint(sim, tmp_path / "bp")
+    meta = _meta(tmp_path / "bp")
+    assert meta["t"] == target, "meta['t'] recorded the last committed event, not the pause itself."
 
 
 def test_saving_a_simulator_that_is_not_settled_is_refused(tmp_path):
@@ -744,6 +771,7 @@ def test_a_failed_save_into_an_existing_directory_keeps_the_directory(tmp_path):
 def test_a_save_taken_from_a_loaded_simulator_continues_to_the_uninterrupted_result(tmp_path):
     want = _gated(_sim(None, level="off", **SHAPE).run())
     sim = _paused("native", target=10.0)
+    first_pause = max(sim.t, sim._paused_at)
     save_breakpoint(sim, tmp_path / "first")
     loaded = load_breakpoint(tmp_path / "first")
     assert loaded is not sim
@@ -752,9 +780,10 @@ def test_a_save_taken_from_a_loaded_simulator_continues_to_the_uninterrupted_res
     first_t = loaded.t
     assert isinstance(loaded.run_until(25.0), Pause), "The run finished before the second pause."
     assert loaded.t > first_t, "The second pause is not later than the first."
+    second_pause = max(loaded.t, loaded._paused_at)
     save_breakpoint(loaded, tmp_path / "second")
     meta1, meta2 = _meta(tmp_path / "first"), _meta(tmp_path / "second")
-    assert meta1["t"] == first_t and meta2["t"] == loaded.t and meta2["t"] > meta1["t"]
+    assert meta1["t"] == first_pause and meta2["t"] == second_pause and meta2["t"] > meta1["t"]
     for name in ("state.pkl", "code.json", "breakpoint.json"):
         assert (tmp_path / "second" / name).is_file(), f"The second save did not write {name}."
     assert meta2["state_sha256"] == hashlib.sha256((tmp_path / "second" / "state.pkl").read_bytes()).hexdigest()

@@ -178,7 +178,7 @@ def save_breakpoint(sim: "Simulator", path: Path) -> Path:
         manifest = _code_manifest()
         written[2].write_text(json.dumps(manifest, indent=1))
         meta = {
-            "t": sim.t,
+            "t": max(sim.t, sim._paused_at),
             "train_version": sim.train_version,
             "n_versions": sim.cfg.n_versions,
             "backend": sim._backend,
