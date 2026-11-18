@@ -1617,6 +1617,15 @@ def test_live_runs_lists_running_processes_and_other_hosts_but_not_dead_ones_on_
     assert workspace.live_runs("nobody", repo) == []
 
 
+def test_live_runs_takes_the_name_literally_and_not_as_a_pattern(repo):
+    runs = workspace.runs_dir(repo)
+    runs.mkdir(parents=True)
+    here = socket.gethostname()
+    for file, commit in (("ab.1.aaaa.json", "other"), ("a*.2.bbbb.json", "star")):
+        (runs / file).write_text(json.dumps({"pid": os.getpid(), "host": here, "commit": commit, "started": "t"}))
+    assert [run["commit"] for run in workspace.live_runs("a*", repo)] == ["star"]
+
+
 def test_live_runs_is_empty_when_no_run_ever_started(repo):
     assert workspace.live_runs("alpha", repo) == []
 
@@ -1631,8 +1640,13 @@ def test_a_run_whose_after_snapshot_fails_still_updates_last_used_and_leaves_no_
     new(repo, "alpha", hour=10)
     monkeypatch.setattr(pin, "MAX_UNTRACKED_BYTES", 50)
     script = "open('big.bin', 'w').write('x' * 100)"
-    with pytest.raises(pin.PinError, match="big.bin"):
+    with pytest.raises(workspace.WorkspaceError, match="big.bin") as refused:
         workspace.run("alpha", [sys.executable, "-c", script], root=repo, now=at(15))
+    assert "The command ran and exited with 0" in str(refused.value)
+    assert "Untracked files too large for a code snapshot: big.bin (100 bytes). Move or ignore them." in str(
+        refused.value
+    )
+    assert isinstance(refused.value.__cause__, pin.PinError)
     assert registry.get(workspace.load(repo), "alpha").last_used == "2026-11-18T15:00:00+00:00"
     assert list(workspace.runs_dir(repo).glob("alpha.*")) == []
 
@@ -1686,13 +1700,14 @@ def test_run_refuses_a_closed_workspace_and_one_whose_directory_is_gone(repo):
 
 
 def _waiter(flag: Path) -> str:
-    """Return a script that runs until `flag` exists, for at most ten seconds."""
+    """Return a script that exits 0 once `flag` exists and 1 when ten seconds pass without it."""
     return (
-        "import os, time\n"
+        "import os, sys, time\n"
         "for _ in range(200):\n"
         f"    if os.path.exists({str(flag)!r}):\n"
-        "        break\n"
+        "        sys.exit(0)\n"
         "    time.sleep(0.05)\n"
+        "sys.exit(1)\n"
     )
 
 
@@ -1703,10 +1718,13 @@ def test_two_runs_in_one_workspace_at_once_are_both_allowed(repo, tmp_path):
     setter = f"open({str(flag)!r}, 'w').write('x')"
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(workspace.run, "alpha", [sys.executable, "-c", waiter], root=repo)
-        time.sleep(0.5)
+        deadline = time.monotonic() + 10
+        while not workspace.live_runs("alpha", repo) and time.monotonic() < deadline:
+            time.sleep(0.05)
         second = pool.submit(workspace.run, "alpha", [sys.executable, "-c", setter], root=repo)
         results = [first.result(timeout=30), second.result(timeout=30)]
-    assert [r.returncode for r in results] == [0, 0] and [r.changed for r in results] == [(), ()]
+    assert [r.returncode for r in results] == [0, 0], "The first command did not see the second one finish."
+    assert [r.changed for r in results] == [(), ()]
 
 
 def test_a_running_command_does_not_hold_the_registry_lock(repo, tmp_path):
@@ -1747,17 +1765,165 @@ def test_the_run_command_returns_the_exit_code_of_an_unchanging_command(repo):
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", "import sys; sys.exit(4)") == 4
 
 
-def test_the_run_command_keeps_its_signal_and_start_failure_codes_in_a_dev_workspace(repo, capsys):
+def test_the_run_command_keeps_its_signal_and_start_failure_codes_in_a_dev_workspace(repo, tmp_path, capsys):
     new(repo, "alpha")
     assert _cli(repo, "run", "alpha", "--", "sh", "-c", "kill -9 $$") == 137
     assert _cli(repo, "run", "alpha", "--", "definitely-not-a-command") == 127
     assert "Cannot start the command" in capsys.readouterr().err
+    script = tmp_path / "plain.sh"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o644)
+    assert _cli(repo, "run", "alpha", "--", str(script)) == 126
+    assert "Cannot execute the command" in capsys.readouterr().err
     assert list(workspace.runs_dir(repo).glob("alpha.*")) == []
 
 
 def test_the_run_command_names_a_workspace_that_is_not_live_and_exits_1(repo, capsys):
     assert _cli(repo, "run", "ghost", "--", "true") == 1
     assert "ghost" in capsys.readouterr().err
+
+
+def _quota(*args, **kwargs):
+    raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+
+def _save_fails(monkeypatch) -> str:
+    monkeypatch.setattr(workspace, "save", _quota)
+    return "Disk quota exceeded"
+
+
+def _registry_fails(monkeypatch) -> str:
+    def touched(*args):
+        raise registry.RegistryError("The registry is broken.")
+
+    monkeypatch.setattr(registry, "touched", touched)
+    return "The registry is broken."
+
+
+def _second_snapshot_fails(monkeypatch) -> str:
+    real, calls = pin.snap, []
+
+    def snap(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise gitwt.GitError("git exploded")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pin, "snap", snap)
+    return "git exploded"
+
+
+@pytest.mark.parametrize("breaker", [_save_fails, _registry_fails, _second_snapshot_fails])
+def test_a_step_that_fails_after_the_command_ran_says_so_and_names_its_exit_code(repo, monkeypatch, capsys, breaker):
+    new(repo, "alpha")
+    detail = breaker(monkeypatch)
+    code = _cli(repo, "run", "alpha", "--", sys.executable, "-c", "import sys; sys.exit(7)")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "The command ran and exited with 7, but " in err and detail in err, err
+    assert "Cannot execute" not in err
+    assert list(workspace.runs_dir(repo).glob("alpha.*")) == []
+
+
+def test_the_failure_after_a_command_keeps_its_cause_for_a_caller_of_run(repo, monkeypatch):
+    new(repo, "alpha")
+    _save_fails(monkeypatch)
+    with pytest.raises(workspace.WorkspaceError, match="exited with 7") as refused:
+        workspace.run("alpha", [sys.executable, "-c", "import sys; sys.exit(7)"], root=repo)
+    assert isinstance(refused.value.__cause__, OSError) and refused.value.__cause__.errno == errno.EDQUOT
+
+
+def test_a_changed_workspace_is_reported_even_when_recording_the_run_failed(repo, monkeypatch):
+    new(repo, "alpha")
+    _save_fails(monkeypatch)
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", "open('x.txt', 'w').write('1')") == 70
+
+
+def test_a_failure_to_build_the_replay_workspace_exits_1_and_does_not_say_a_command_ran(
+    repo, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(workspace, "carry", _quota)
+    ran = tmp_path / "ran"
+    assert _cli(repo, "run", "root", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
+    err = capsys.readouterr().err
+    assert "Disk quota exceeded" in err and "Cannot execute" not in err and "exited with" not in err, err
+    assert not ran.exists()
+
+
+def test_a_run_that_cannot_write_its_marker_exits_1_without_starting_the_command(repo, tmp_path, capsys):
+    new(repo, "alpha")
+    workspace.runs_dir(repo).write_text("a file where the directory goes\n")
+    ran = tmp_path / "ran"
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
+    err = capsys.readouterr().err
+    assert "Cannot execute" not in err and "exited with" not in err, err
+    assert not ran.exists()
+
+
+def test_a_file_too_large_for_the_snapshot_before_the_command_exits_1_without_starting_it(
+    repo, tmp_path, monkeypatch, capsys
+):
+    new(repo, "alpha")
+    monkeypatch.setattr(pin, "MAX_UNTRACKED_BYTES", 50)
+    write(where(repo, "alpha"), "big.bin", "x" * 100)
+    ran = tmp_path / "ran"
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
+    err = capsys.readouterr().err
+    assert "big.bin" in err and "exited with" not in err, err
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("target", ["alpha", "root"])
+def test_announce_is_called_once_with_the_commit_before_the_command_starts(repo, tmp_path, target):
+    new(repo, "alpha")
+    order = tmp_path / "order"
+    seen = []
+
+    def announce(commit: str) -> None:
+        seen.append(commit)
+        with order.open("a") as handle:
+            handle.write("announce\n")
+
+    script = f"open({str(order)!r}, 'a').write('command\\n')"
+    done = workspace.run(target, [sys.executable, "-c", script], root=repo, announce=announce)
+    assert seen == [done.commit]
+    assert order.read_text().split() == ["announce", "command"]
+
+
+def test_a_command_that_only_commits_what_the_workspace_held_leaves_it_held_still(repo, capsys):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/__init__.py", 'WHO = "pending"\n')
+    first = head(alpha)
+    commit = "import subprocess, sys; subprocess.run(['git', 'commit', '-qam', 'c'], check=True); sys.exit(5)"
+    done = workspace.run("alpha", [sys.executable, "-c", commit], root=repo)
+    assert head(alpha) != first, "The command did not commit."
+    assert done.changed == () and done.returncode == 5
+    second = head(alpha)
+    empty = "import subprocess; subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'e'], check=True)"
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", empty) == 0
+    assert head(alpha) != second, "The command did not commit."
+    assert "changed while the command ran" not in capsys.readouterr().err
+
+
+def test_a_renamed_file_is_reported_under_both_names(repo):
+    new(repo, "alpha")
+    script = "import os; os.rename('srl/__init__.py', 'srl/renamed.py')"
+    done = workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    assert set(done.changed) == {"srl/__init__.py", "srl/renamed.py"}
+
+
+def test_the_run_command_names_five_changed_paths_and_counts_the_rest(repo, capsys):
+    def writing(count: int) -> list[str]:
+        return [sys.executable, "-c", f"[open(f'f{{n}}.txt', 'w').write('1') for n in range({count})]"]
+
+    new(repo, "alpha")
+    assert _cli(repo, "run", "alpha", "--", *writing(7)) == 70
+    err = capsys.readouterr().err
+    assert "f4.txt" in err and "f5.txt" not in err and "and 2 more" in err, err
+    new(repo, "beta")
+    assert _cli(repo, "run", "beta", "--", *writing(5)) == 70
+    assert " more" not in capsys.readouterr().err
 
 
 # --- the words of the recovery message and the spelling of an option ---

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import filecmp
+import glob
 import json
 import os
 import re
@@ -356,8 +357,10 @@ class RunResult:
     Attributes:
         returncode (int): The exit code of the command.
         commit (str): The commit the command was pinned to.
-        changed (tuple[str, ...]): Paths that differ between the commit and the workspace after the command, empty
-            when the workspace held still.
+        changed (tuple[str, ...]): Paths whose content differs between the commit and the workspace after the
+            command, a renamed file under both names, empty when the workspace held still. Held still means the
+            content is unchanged, not that its HEAD is: a command that only commits what the workspace held leaves it
+            held still. An edit that the same command reverts is not seen.
     """
 
     returncode: int
@@ -381,9 +384,8 @@ def runs_dir(root: Path = ROOT) -> Path:
     return workspaces_dir(root) / ".runs"
 
 
-@contextlib.contextmanager
-def _marked(main: Path, name: str, commit: str) -> Iterator[None]:
-    """Leave a marker saying a command runs in the workspace `name` on `commit`, and remove it when the block ends."""
+def _place_marker(main: Path, name: str, commit: str) -> Path:
+    """Write a marker saying a command runs in the workspace `name` on `commit`, and return its path."""
     directory = runs_dir(main)
     directory.mkdir(parents=True, exist_ok=True)
     marker = directory / f"{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.json"
@@ -392,10 +394,40 @@ def _marked(main: Path, name: str, commit: str) -> Iterator[None]:
     try:
         staged.write_text(json.dumps(stamp))
         os.replace(staged, marker)
-        yield
     finally:
         staged.unlink(missing_ok=True)
-        marker.unlink(missing_ok=True)
+    return marker
+
+
+@contextlib.contextmanager
+def _reported(step: str, returncode: int | None = None) -> Iterator[None]:
+    """
+    Turn the failure of a step of `run` into a WorkspaceError, which the command line prints before it exits 1.
+
+    The start of the command is not a step: its failure reaches the caller as it is, so the caller can tell a command
+    that cannot start from a step of `run` that failed.
+
+    Args:
+        step (str): What the step does, such as "recording the run", worded to follow "but" and precede "failed".
+        returncode (int | None): None for a step before the command starts, where only an OSError is turned into a
+            WorkspaceError, since the other errors of a step are already printed as they are. The exit code of the
+            command for a step after it ran, where an OSError, a RegistryError, a PinError and a GitError are all
+            turned into a WorkspaceError that says the command ran and what it returned.
+
+    Yields:
+        None: While the step runs.
+
+    Raises:
+        WorkspaceError: When the step fails with one of those errors. The error is its cause.
+    """
+    caught = (OSError,) if returncode is None else (OSError, registry.RegistryError, pin.PinError, gitwt.GitError)
+    try:
+        yield
+    except caught as error:
+        detail = f"{str(error).rstrip('.')}."
+        if returncode is None:
+            raise WorkspaceError(f"{step.capitalize()} failed: {detail}") from error
+        raise WorkspaceError(f"The command ran and exited with {returncode}, but {step} failed: {detail}") from error
 
 
 def _alive(pid: object) -> bool:
@@ -436,7 +468,7 @@ def live_runs(name: str, root: Path = ROOT) -> list[dict]:
         return []
     here = socket.gethostname()
     found = []
-    for marker in sorted(directory.glob(f"{name}.*.json")):
+    for marker in sorted(directory.glob(f"{glob.escape(name)}.*.json")):
         try:
             data = json.loads(marker.read_text())
         except (OSError, ValueError):
@@ -451,24 +483,44 @@ def _run_in_place(
     main: Path, name: str, argv: Sequence[str], announce: Callable[[str], None] | None, now: datetime | None
 ) -> RunResult:
     """Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first."""
-    entry = registry.get(load(main), name)
-    if entry is None or entry.status != "active":
-        raise WorkspaceError(f"There is no live workspace named {name!r}.")
-    tree = main / entry.path
-    if not gitwt.is_linked_worktree(tree):
-        raise WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
-    before = pin.snap(tree)
-    if announce is not None:
-        announce(before)
-    with _marked(main, name, before):
+    with _reported("preparing the run"):
+        entry = registry.get(load(main), name)
+        if entry is None or entry.status != "active":
+            raise WorkspaceError(f"There is no live workspace named {name!r}.")
+        tree = main / entry.path
+        if not gitwt.is_linked_worktree(tree):
+            raise WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
+        before = pin.snap(tree)
+        if announce is not None:
+            announce(before)
+        marker = _place_marker(main, name, before)
+    try:
         returncode = pin.launch(tree, before, argv).returncode
-    with registry_lock(main):
-        save(registry.touched(load(main), name, _iso(now)), main)
-    after = pin.snap(tree)
-    changed: tuple[str, ...] = ()
-    if after != before:
-        names = gitwt.run_git(tree, ["diff", "--name-only", "-z", before, after])
-        changed = tuple(filter(None, names.split("\0")))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            marker.unlink(missing_ok=True)
+        raise
+    # A failure to record the run is raised only after the snapshot after the command was taken. When the workspace
+    # also changed, that result is returned and the failure is dropped: exit 70 wins over exit 1 because it carries
+    # the more useful information.
+    recording: WorkspaceError | None = None
+    try:
+        with _reported("recording the run", returncode):
+            try:
+                with registry_lock(main):
+                    save(registry.touched(load(main), name, _iso(now)), main)
+            finally:
+                marker.unlink(missing_ok=True)
+    except WorkspaceError as error:
+        recording = error
+    with _reported("checking whether the workspace held still", returncode):
+        after = pin.snap(tree)
+        changed: tuple[str, ...] = ()
+        if after != before:
+            names = gitwt.run_git(tree, ["diff", "--name-only", "--no-renames", "-z", before, after])
+            changed = tuple(filter(None, names.split("\0")))
+    if recording is not None and not changed:
+        raise recording
     return RunResult(returncode, before, changed)
 
 
@@ -486,7 +538,9 @@ def run(
 
     A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, with a marker in
     `runs_dir` for the duration. The registry lock is not held while the command runs. A second snapshot after the
-    command tells whether the workspace held still. The main checkout and a commit run in a replay workspace.
+    command tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a
+    command that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
+    The main checkout and a commit run in a replay workspace.
 
     Args:
         target (str | None): `root` to run the main checkout's current state, which cannot be held still and so runs
@@ -503,9 +557,13 @@ def run(
 
     Raises:
         WorkspaceError: When both or neither of `target` and `commit` are given, or `target` is not `root` and names
-            no live workspace, or its directory is missing.
-        GitError: When git fails.
-        PinError: When a file the command wrote into a dev workspace is too large for the snapshot after it.
+            no live workspace, or its directory is missing, or a step before the command starts fails with an
+            OSError. Also when a step after the command ran fails, such as recording the run or the snapshot after it,
+            and then the message says that the command ran and what it returned. A failure to record the run is not
+            raised when the workspace also changed, since the result reports that.
+        GitError: When git fails before the command starts.
+        PinError: When a file in the workspace is too large for the snapshot before the command starts.
+        RegistryError: When the registry cannot be read before the command starts.
         FileNotFoundError: When the command cannot be started.
         PermissionError: When the command cannot be executed.
     """
@@ -514,10 +572,11 @@ def run(
     main = gitwt.main_checkout(root)
     if commit is None and target != registry.ROOT:
         return _run_in_place(main, target, argv, announce, now)
-    sha = pin.resolve_commit(main, commit) if commit is not None else pin.snap(main)
-    tree = ensure_replay(sha, main)
-    if announce is not None:
-        announce(sha)
+    with _reported("preparing the run"):
+        sha = pin.resolve_commit(main, commit) if commit is not None else pin.snap(main)
+        tree = ensure_replay(sha, main)
+        if announce is not None:
+            announce(sha)
     return RunResult(pin.launch(tree, sha, argv).returncode, sha)
 
 
@@ -1028,8 +1087,10 @@ def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
         print(f"Cannot execute the command: {error}.", file=sys.stderr)
         return 126
     if result.changed:
+        shown = ", ".join(result.changed[:5])
+        more = f", and {len(result.changed) - 5} more" if len(result.changed) > 5 else ""
         print(
-            f"The workspace changed while the command ran: {', '.join(result.changed[:5])}. "
+            f"The workspace changed while the command ran: {shown}{more}. "
             f"The results are not tied to {result.commit}. Write results under outputs/.",
             file=sys.stderr,
         )
@@ -1048,7 +1109,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. It is `EXIT_CHANGED` when the
             command changed the dev workspace it ran in, whatever the command returned, 127 when the command is not
-            found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails. `new` gives 3
+            found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails, which for a step
+            after the command ran is said in the message together with what the command returned. `new` gives 3
             when the limit of live workspaces is reached, `check` gives 1 when it found a problem, and the other
             commands give 0.
     """
