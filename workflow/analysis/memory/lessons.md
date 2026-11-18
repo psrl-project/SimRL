@@ -5,9 +5,6 @@ unreplayable, a command that needed a workaround, a telemetry cost worth knowing
 stream. One bullet each, newest last, with the date. **Never record result numbers.** Remove a
 bullet when it stops being true.
 
-- 2026-10-22: `workflow/analysis/scripts/preflight.py` strips its own directory from `sys.path`
-  before importing anything, because `scripts/select.py` shadows the standard library `select`.
-  Keep that guard if the file is edited. The mechanism is in the shared lessons.
 - 2026-10-22: For the extreme long-tail point (`long_tail_baseline.py`), a full-telemetry replay's
   `instance/*` streams dominate trace size, not `rollout_step`. That makes `rollout_step` a weaker
   size lever than it looks: excluding it via `JsonlStore(exclude=...)` only trades away the

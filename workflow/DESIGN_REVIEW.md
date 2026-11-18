@@ -130,7 +130,7 @@ workflow/
 ### 4.3 六步工作流
 
 ```
-1 Preflight → 2 从给定 summary.json 选行(没指定就用 select.py::pick,最多 6 行,每行记录选择理由)
+1 Preflight → 2 从给定 summary.json 选行(没指定就用 pick_rows.py::pick,最多 6 行,每行记录选择理由)
 → 3 对每行:replay.py::run 重放到 /tmp,再 replay.py::fidelity 校验 → 4 diagnose.py::write 写诊断
 → 5 如果某点同时有对照臂和处理臂,diff 两者的诊断,这个 diff 才是真正解释"赢在哪/输在哪"的东西
 → 6 填报告模板,把机制性发现追加进 memory/lessons.md
