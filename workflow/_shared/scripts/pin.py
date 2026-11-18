@@ -35,6 +35,9 @@ OVERLAY = (
     "workflow/analysis/experiments/*.py",
 )
 """Gitignored drivers that a snapshot must still hold. They define the run, unlike scratch plugins."""
+STAGED_PREFIX = ".carry-"
+"""Prefix of the name a script has while `workspace.carry` copies it. It matches the driver globs, so a snapshot
+must skip it."""
 MAX_UNTRACKED_BYTES = 20_000_000
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
@@ -54,7 +57,7 @@ class CodeMismatch(PinError):
 def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
     """Return the files under `root` that match any of `patterns`, relative and sorted.
 
-    A file whose name starts with `.carry-` is skipped. `workspace.carry` stages a copy under that name and
+    A file whose name starts with `STAGED_PREFIX` is skipped. `workspace.carry` stages a copy under that name and
     removes it on every failure it can see, but a `kill -9` leaves it, and it matches `patterns`, so without this
     it would change the snapshot hash of the checkout it sits in.
     """
@@ -62,7 +65,7 @@ def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
         path
         for pattern in patterns
         for path in root.glob(pattern)
-        if path.is_file() and not path.name.startswith(".carry-")
+        if path.is_file() and not path.name.startswith(STAGED_PREFIX)
     )
     return sorted({path.relative_to(root).as_posix() for path in paths})
 

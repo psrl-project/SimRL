@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -111,6 +112,24 @@ def test_a_tracked_file_whose_name_is_not_utf8_does_not_stop_a_snapshot(repo):
     assert pin.snap(repo) == git(repo, "rev-parse", "HEAD").strip()
 
 
+def _write_odd_file(checkout: Path, rel: bytes) -> str:
+    """Write a file whose name holds the byte 0xff in `checkout` and return the name as Python reads it."""
+    try:
+        path = os.fsencode(checkout) + b"/" + rel
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b"x = 1\n")
+    except OSError:
+        pytest.skip("The filesystem refuses a file name that is not UTF-8.")
+    return os.fsdecode(rel)
+
+
+def test_a_driver_whose_name_is_not_utf8_is_snapshotted(repo):
+    odd = _write_odd_file(repo, b"workflow/validate/experiments/odd-\xff.py")
+    listed = gitwt.run_git(repo, ["ls-tree", "-r", "-z", "--name-only", pin.snap(repo)]).split("\0")
+    assert odd in listed, f"The driver with a name that is not UTF-8 is missing: {listed!r}."
+
+
 def test_a_snapshot_has_head_as_its_parent(repo):
     write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
     commit = pin.snap(repo)
@@ -161,6 +180,35 @@ def test_identity_reports_the_commit_and_file_of_the_imported_srl(monkeypatch):
     assert pin.identity() == {"commit": "abc123", "srl_file": str(Path(srl.__file__).resolve())}
 
 
+def test_launch_puts_the_tree_ahead_of_the_parents_pythonpath_and_records_the_pin(tmp_path, monkeypatch):
+    decoy = tmp_path / "decoy"
+    write(decoy, "srl/__init__.py", 'WHO = "decoy"\n')
+    write(tmp_path, "tree/srl/__init__.py", 'WHO = "tree"\n')
+    script = tmp_path / "bin" / "who.py"
+    write(
+        tmp_path, "bin/who.py", "import json, os, srl\nprint(json.dumps([srl.WHO, os.getcwd(), dict(os.environ)]))\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(decoy))
+    monkeypatch.setenv("FROM_PARENT", "parent")
+    monkeypatch.chdir(tmp_path)
+    done = pin.launch(
+        Path("tree"),
+        "abc123",
+        [sys.executable, str(script)],
+        env={"FROM_CALLER": "caller"},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    who, cwd, env = json.loads(done.stdout)
+    tree = str((tmp_path / "tree").resolve())
+    assert who == "tree", "The decoy srl on the parent's PYTHONPATH won over the tree."
+    assert env["PYTHONPATH"].split(os.pathsep) == [tree, str(decoy)]
+    assert cwd == tree and env[pin.ENV_ROOT] == tree, "A relative tree was not resolved to an absolute path."
+    assert env[pin.ENV_COMMIT] == "abc123"
+    assert env["FROM_CALLER"] == "caller" and env["FROM_PARENT"] == "parent", "env= did not merge over the parent's."
+
+
 def test_launched_identity_requires_a_pin_launch(monkeypatch):
     monkeypatch.delenv(pin.ENV_COMMIT, raising=False)
     monkeypatch.delenv(pin.ENV_ROOT, raising=False)
@@ -209,11 +257,8 @@ def test_launched_identity_refuses_a_gitwt_that_is_not_the_one_of_the_pinned_tre
         pin.launched_identity()
 
 
-@pytest.fixture
-def pinned_tree(repo, tmp_path, monkeypatch):
-    """A linked worktree that this process pretends `launch` started in, with srl and the scripts inside it."""
-    tree = tmp_path / "tree"
-    git(repo, "worktree", "add", "-q", "--detach", str(tree))
+def _pin_this_process_to(monkeypatch, tree: Path) -> None:
+    """Make this process look started by `launch` in `tree`, with srl and the scripts inside it."""
     monkeypatch.setenv(pin.ENV_COMMIT, "abc123")
     monkeypatch.setenv(pin.ENV_ROOT, str(tree))
     monkeypatch.setattr(pin, "_srl_file", lambda: str(tree / "srl" / "__init__.py"))
@@ -221,6 +266,23 @@ def pinned_tree(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(pin, "identity", lambda: {"commit": "abc123", "srl_file": "x"})
     monkeypatch.setattr(pin, "__file__", str(tree / "pin.py"))
     monkeypatch.setattr(gitwt, "__file__", str(tree / "gitwt.py"))
+
+
+@pytest.fixture
+def pinned_tree(repo, tmp_path, monkeypatch):
+    """A linked worktree beside the repository that this process pretends `launch` started in."""
+    tree = tmp_path / "tree"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    _pin_this_process_to(monkeypatch, tree)
+    return tree
+
+
+@pytest.fixture
+def nested_pinned_tree(repo, monkeypatch):
+    """A replay workspace in the place `workspace.py` builds it, inside the main checkout."""
+    tree = repo / "workflow" / "_shared" / "workspaces" / "replay" / "abc123abc123"
+    git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    _pin_this_process_to(monkeypatch, tree)
     return tree
 
 
@@ -252,6 +314,19 @@ def test_a_main_script_in_the_tree_or_of_no_checkout_is_accepted(pinned_tree, tm
     }
     _main_script(monkeypatch, paths[where])
     assert pin.launched_identity()["commit"] == "abc123"
+
+
+def test_a_pinned_tree_nested_in_the_main_checkout_accepts_its_own_script_and_refuses_the_others(
+    nested_pinned_tree, repo, monkeypatch
+):
+    sibling = nested_pinned_tree.parent / "def456def456"
+    git(repo, "worktree", "add", "-q", "--detach", str(sibling))
+    _main_script(monkeypatch, nested_pinned_tree / "drv.py")
+    assert pin.launched_identity()["commit"] == "abc123"
+    for refused in (repo / "drv.py", sibling / "drv.py"):
+        _main_script(monkeypatch, refused)
+        with pytest.raises(pin.PinError, match="outside"):
+            pin.launched_identity()
 
 
 def test_a_pinned_tree_that_is_not_a_repository_is_named_when_the_checkouts_cannot_be_listed(tmp_path, monkeypatch):
@@ -336,6 +411,13 @@ def test_import_report_names_the_editable_finders_target(monkeypatch):
     monkeypatch.setitem(sys.modules, "fake_editable_finder", fake)
     monkeypatch.setattr(sys, "meta_path", [Finder, *sys.meta_path])
     assert pin.import_report()["editable_target"] == "/somewhere/srl"
+
+
+def test_the_snap_command_prints_the_sha_of_the_snapshot(repo, capsys):
+    write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
+    assert pin.main(["--root", str(repo), "snap"]) == 0
+    printed = capsys.readouterr().out.strip()
+    assert printed == pin.snap(repo) and printed != git(repo, "rev-parse", "HEAD").strip()
 
 
 def test_a_missing_code_root_is_a_message_and_exit_1_from_the_command_line(tmp_path, capsys):

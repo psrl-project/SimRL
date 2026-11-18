@@ -18,7 +18,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -38,8 +38,6 @@ CARRY = (
 """Gitignored scripts a workspace gets from the checkout it was made from."""
 LINKS = ("outputs", "third_party/*", "examples/workload/*.jsonl")
 """Gitignored data every workspace links from the main checkout. Each must be ignored as a symlink."""
-_STAGED = ".carry-"
-"""Prefix of the name a script has while `carry` copies it. It matches `CARRY`, so git ignores it meanwhile."""
 
 
 class WorkspaceError(RuntimeError):
@@ -105,7 +103,7 @@ def carry(source: Path, dest: Path) -> list[str]:
         path.relative_to(source).as_posix()
         for pattern in CARRY
         for path in source.glob(pattern)
-        if path.is_file() and not path.is_symlink() and not path.name.startswith(_STAGED)
+        if path.is_file() and not path.is_symlink() and not path.name.startswith(pin.STAGED_PREFIX)
     }
     copied = []
     for rel in sorted(wanted - tracked):
@@ -113,7 +111,7 @@ def carry(source: Path, dest: Path) -> list[str]:
         if target.is_file() and _same(source / rel, target):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        staged = target.with_name(f"{_STAGED}{os.getpid()}-{target.name}")
+        staged = target.with_name(f"{pin.STAGED_PREFIX}{os.getpid()}-{target.name}")
         try:
             shutil.copy2(source / rel, staged)
             os.replace(staged, target)
@@ -165,7 +163,18 @@ EXIT_CHANGED = 70
 
 
 def replays_dir(root: Path = ROOT) -> Path:
-    """Return the directory that replay workspaces are built in, inside `workspaces_dir`."""
+    """
+    Return the directory that replay workspaces are built in, inside `workspaces_dir`.
+
+    Args:
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        Path: `REPLAY` under `workspaces_dir`, the same from every checkout. It may not exist yet.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
     return workspaces_dir(root) / REPLAY
 
 
@@ -184,9 +193,48 @@ def _is_own_replay(replays: Path, entry: Path) -> bool:
     )
 
 
+def _is_placed(rel: str) -> bool:
+    """Return whether `rel` is a path that `carry` or `link_shared` places, which is matched segment by segment."""
+    path = PurePosixPath(rel)
+    patterns = (*CARRY, *LINKS)
+    return any(len(path.parts) == len(PurePosixPath(p).parts) and path.match(p) for p in patterns)
+
+
+def _unplaced_changes(tree: Path) -> list[str]:
+    """
+    Return the `git status --porcelain` entries of `tree` that no run of `carry` or `link_shared` explains.
+
+    A commit that predates the ignore rules for the carried scripts or the linked data shows what these two place
+    as untracked. Only an untracked entry at a path they place is dropped, so a modified tracked file stays in the
+    result even when its path matches `CARRY`, and so does any untracked file elsewhere. Every untracked file is
+    listed on its own, so a result is named and not hidden in a collapsed directory.
+
+    Args:
+        tree (Path): A linked worktree.
+
+    Returns:
+        list[str]: One `XY path` entry per change, empty when `tree` holds nothing but what was placed.
+
+    Raises:
+        GitError: When git cannot read `tree` as a working tree.
+    """
+    fields = iter(gitwt.run_git(Path(tree), ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0"))
+    found = []
+    for field in fields:
+        if not field:
+            continue
+        status, path = field[:2], field[3:]
+        if "R" in status or "C" in status:
+            next(fields, None)
+        if status == "??" and _is_placed(path):
+            continue
+        found.append(f"{status} {path}")
+    return found
+
+
 def _holds_changes(main: Path, tree: Path) -> bool:
     """
-    Return whether git sees a change in `tree`.
+    Return whether `tree` holds a change that `carry` and `link_shared` do not explain.
 
     A directory git cannot read as a worktree holds none, and neither does a locked one, which is a build that
     was killed, whose files are all missing.
@@ -194,7 +242,7 @@ def _holds_changes(main: Path, tree: Path) -> bool:
     if not gitwt.is_linked_worktree(tree) or gitwt.is_locked(main, tree):
         return False
     try:
-        return bool(gitwt.changes(tree))
+        return bool(_unplaced_changes(tree))
     except gitwt.GitError:
         return False
 
@@ -233,7 +281,7 @@ def ensure_replay(commit: str, root: Path = ROOT) -> Path:
             gitwt.add_worktree(main, tree, commit)
         link_shared(main, tree)
         carry(main, tree)
-        changed = gitwt.changes(tree)
+        changed = _unplaced_changes(tree)
         if changed:
             raise WorkspaceError(
                 f"The replay workspace {tree} holds changes: {', '.join(changed[:5])}. "
@@ -259,6 +307,11 @@ def gc_replays(older_than_days: float, root: Path = ROOT) -> list[Path]:
     skipped without a word. A workspace is skipped when another process holds its lock, when it was run again
     before gc held the lock, or when git sees changes in it, so a result a run wrote there is kept. Output that
     git ignores is not protected. No registration but the removed workspaces' own is touched.
+
+    Args:
+        older_than_days (float): The age in days of the last run, or of the build when it never ran, from which a
+            workspace is removed. Zero removes every workspace that qualifies.
+        root (Path): Any checkout of the repository.
 
     Returns:
         list[Path]: The workspaces removed.
@@ -329,6 +382,7 @@ def run(
         WorkspaceError: When both or neither of `target` and `commit` are given, or `target` names no workspace.
         GitError: When git fails.
         FileNotFoundError: When the command cannot be started.
+        PermissionError: When the command cannot be executed.
     """
     if (target is None) == (commit is None):
         raise WorkspaceError("Name exactly one of a workspace and --commit.")
@@ -346,7 +400,17 @@ def run(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one subcommand and return the process exit code."""
+    """
+    Run one subcommand of the command line and return the process exit code.
+
+    Args:
+        argv (Sequence[str] | None): The arguments after the program name, with the command to run after `--`.
+            None means `sys.argv[1:]`.
+
+    Returns:
+        int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. For `gc` it is 0. It is 127
+            when the command is not found, 126 when it cannot be executed, and 1 when a workspace or git fails.
+    """
     # The command after -- is cut off before parsing, so argparse never sees its options.
     raw = list(sys.argv[1:] if argv is None else argv)
     command: list[str] = []
@@ -381,6 +445,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileNotFoundError as error:
         print(f"Cannot start the command: {error}.", file=sys.stderr)
         return 127
+    except PermissionError as error:
+        print(f"Cannot execute the command: {error}.", file=sys.stderr)
+        return 126
     except (WorkspaceError, pin.PinError, gitwt.GitError) as error:
         print(str(error), file=sys.stderr)
         return 1

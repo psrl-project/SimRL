@@ -8,8 +8,10 @@ import os
 import shutil
 import stat
 import sys
+import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -673,15 +675,184 @@ def test_gc_keeps_a_recently_used_replay(repo):
     assert (replays / commit[:12]).is_dir()
 
 
+# --- a replay of an old commit: what carry and link_shared place is not a change ---
+
+OLD_GITIGNORE = """\
+__pycache__/
+workflow/_shared/workspaces/
+workflow/validate/experiments/*.py
+!workflow/validate/experiments/smoke.py
+workflow/analysis/experiments/*.py
+"""
+
+
+@pytest.fixture
+def old_commit(tmp_path):
+    """
+    A repository and a commit of it that predates the ignore rules for what `carry` and `link_shared` place.
+
+    The main checkout has the full rules and holds the scripts and the data, as the real one does.
+    """
+    root = init_repo(tmp_path / "repo")
+    write(root, ".gitignore", OLD_GITIGNORE)
+    write(root, "srl/__init__.py", 'WHO = "old"\n')
+    write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
+    write(root, "third_party/pins.json", "{}\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "old")
+    old = git(root, "rev-parse", "HEAD").strip()
+    write(root, ".gitignore", GITIGNORE)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "ignore rules")
+    plant(root)
+    write(root, "outputs/keep.txt", "shared\n")
+    write(root, "third_party/vllm/setup.py", "an ignored checkout\n")
+    write(root, "examples/workload/trace.jsonl", "{}\n")
+    return root, old
+
+
+def _aged(repo: Path, commit: str) -> None:
+    """Make the replay workspace of `commit` look as if it was last run ten days ago."""
+    old = time.time() - 10 * 86400
+    os.utime(workspace.replays_dir(repo) / f".used-{commit[:12]}", (old, old))
+
+
+def test_a_replay_of_a_commit_that_predates_the_ignore_rules_is_not_dirty_for_what_carry_placed(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    assert (tree / "workflow/analysis/experiments/probes/p.py").is_file(), "carry placed no script."
+    assert (tree / "outputs").is_symlink() and (tree / "examples/workload/trace.jsonl").is_symlink()
+    assert git(tree, "status", "--porcelain") != "", (
+        "The commit must predate the rules for this test to mean anything."
+    )
+    assert workspace.ensure_replay(old, repo) == tree, "A second call did not accept the workspace it built."
+
+
+def test_gc_removes_a_replay_of_an_old_commit_whose_only_changes_are_what_carry_placed(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    _aged(repo, old)
+    assert workspace.gc_replays(0.0, repo) == [tree]
+    assert not tree.exists()
+
+
+def test_a_tracked_file_edited_in_a_replay_of_an_old_commit_is_still_reported(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    write(tree, "srl/__init__.py", 'WHO = "edited"\n')
+    with pytest.raises(workspace.WorkspaceError) as refused:
+        workspace.ensure_replay(old, repo)
+    assert "srl/__init__.py" in str(refused.value)
+
+
+def test_a_tracked_script_edited_in_a_replay_is_still_reported_though_it_matches_the_carry_globs(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    write(tree, "workflow/validate/experiments/smoke.py", "x = 2\n")
+    with pytest.raises(workspace.WorkspaceError) as refused:
+        workspace.ensure_replay(old, repo)
+    assert "smoke.py" in str(refused.value)
+
+
+def test_a_new_untracked_file_in_a_replay_of_an_old_commit_is_still_reported(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    write(tree, "result.json", "{}\n")
+    with pytest.raises(workspace.WorkspaceError) as refused:
+        workspace.ensure_replay(old, repo)
+    assert "result.json" in str(refused.value)
+
+
+def test_a_file_under_a_carried_directory_that_carry_does_not_place_is_still_reported(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    write(tree, "workflow/validate/experiments/sub/result.py", "x = 1\n")
+    write(tree, "vendor/workflow/validate/experiments/copy.py", "x = 1\n")
+    with pytest.raises(workspace.WorkspaceError) as refused:
+        workspace.ensure_replay(old, repo)
+    assert "sub/result.py" in str(refused.value), "A glob crossed a directory separator."
+    assert "vendor/workflow/validate/experiments/copy.py" in str(refused.value), "A glob matched from the right."
+
+
+def test_gc_keeps_a_replay_of_an_old_commit_that_holds_a_result(old_commit):
+    repo, old = old_commit
+    tree = workspace.ensure_replay(old, repo)
+    write(tree, "result.json", "{}\n")
+    _aged(repo, old)
+    assert workspace.gc_replays(0.0, repo) == []
+    assert (tree / "result.json").is_file(), "gc deleted a result a run wrote."
+
+
+# --- concurrency, and a linked worktree as the checkout the caller names ---
+
+
+def test_concurrent_replay_calls_agree(repo):
+    commit = pin.snap(repo)
+    workers = 6
+    start = threading.Barrier(workers)
+
+    def build(_):
+        start.wait()
+        return workspace.ensure_replay(commit, repo)
+
+    with ThreadPoolExecutor(workers) as pool:
+        paths = list(pool.map(build, range(workers)))
+    assert len(set(paths)) == 1, f"Callers disagreed on the replay workspace: {paths!r}."
+    assert git(paths[0], "status", "--porcelain") == ""
+
+
+def test_ensure_replay_from_a_linked_worktree_builds_in_the_main_checkout_from_its_data_and_scripts(repo):
+    plant(repo)
+    write(repo, "outputs/keep.txt", "shared\n")
+    other = linked(repo, "other")
+    driver = "workflow/validate/experiments/driver.py"
+    assert not (other / "outputs").exists() and not (other / driver).exists()
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    tree = workspace.ensure_replay(commit, other)
+    assert tree.resolve() == repo.resolve() / "workflow" / "_shared" / "workspaces" / "replay" / commit[:12]
+    assert os.readlink(tree / "outputs") == str((repo / "outputs").resolve()), "outputs was not linked from the main."
+    assert (tree / driver).read_text() == SCRIPTS_IGNORED[driver], "A script of the main checkout was not carried."
+
+
+def test_gc_from_a_linked_worktree_removes_the_replay_in_the_main_checkout(repo):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    _aged(repo, commit)
+    removed = workspace.gc_replays(0.0, linked(repo, "other"))
+    assert [path.resolve() for path in removed] == [tree.resolve()]
+    assert not tree.exists()
+
+
+def test_run_root_from_a_linked_worktree_runs_the_snapshot_of_the_main_checkout(repo, capfd):
+    plant(repo)
+    write(repo, "outputs/keep.txt", "shared\n")
+    write(repo, "srl/__init__.py", 'WHO = "dirty main"\n')
+    other = linked(repo, "other")
+    write(other, "srl/__init__.py", 'WHO = "dirty other"\n')
+    show = [
+        sys.executable,
+        "-c",
+        "import os; print(open('srl/__init__.py').read().strip()); print(open('outputs/keep.txt').read().strip());"
+        " print(os.path.exists('workflow/validate/experiments/driver.py'))",
+    ]
+    done = workspace.run("root", show, root=other)
+    assert capfd.readouterr().out.splitlines() == ['WHO = "dirty main"', "shared", "True"]
+    assert done.commit == pin.snap(repo)
+    assert (workspace.replays_dir(repo) / done.commit[:12]).is_dir()
+
+
 # --- run: pinning a command to root, a commit, or (from Task 6) a dev workspace ---
 
 
-def test_run_root_runs_the_snapshot_of_the_main_checkout_in_a_replay_workspace(repo):
+def test_run_root_runs_the_snapshot_of_the_main_checkout_in_a_replay_workspace(repo, capfd):
     write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
     show = [sys.executable, "-c", "import os; print(os.getcwd()); print(open('srl/__init__.py').read().strip())"]
     done = workspace.run("root", show, root=repo)
     expected = workspace.replays_dir(repo) / done.commit[:12]
+    cwd, content = capfd.readouterr().out.splitlines()
     assert expected.is_dir() and done.returncode == 0
+    assert Path(cwd).resolve() == expected.resolve(), "The command did not run in the replay workspace."
+    assert content == 'WHO = "dirty"', "The command did not see the edited file of the main checkout."
     assert done.commit == pin.snap(repo)
 
 
@@ -750,6 +921,27 @@ def test_cli_run_reports_a_signal_kill_with_the_shell_convention(repo):
 def test_cli_run_reports_a_command_that_cannot_be_started(repo, capsys):
     assert _cli(repo, "run", "root", "--", "definitely-not-a-command") == 127
     assert "Cannot start the command" in capsys.readouterr().err
+
+
+def test_cli_run_reports_a_command_that_cannot_be_executed(repo, tmp_path, capsys):
+    script = tmp_path / "plain.sh"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o644)
+    assert _cli(repo, "run", "root", "--", str(script)) == 126
+    assert "Cannot execute the command" in capsys.readouterr().err
+
+
+def test_cli_run_passes_the_exit_code_of_the_command_through(repo):
+    assert _cli(repo, "run", "root", "--", sys.executable, "-c", "import sys; sys.exit(3)") == 3
+
+
+def test_cli_gc_prints_what_it_removed_and_exits_0(repo, capsys):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    _aged(repo, commit)
+    assert _cli(repo, "gc", "--older-than-days", "0") == 0
+    assert capsys.readouterr().out.strip() == str(tree)
+    assert not tree.exists()
 
 
 # --- the identity of code pinned through a real clone of this repository ---
