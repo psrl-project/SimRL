@@ -5,8 +5,11 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shlex
 import shutil
+import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -1154,7 +1157,8 @@ def test_a_branch_that_is_already_there_refuses_before_anything_is_built_and_nam
     with pytest.raises(workspace.WorkspaceError, match="already exists") as refused:
         new(repo, "alpha")
     message = str(refused.value)
-    assert "git branch -D ws/alpha" in message and f"git worktree remove --force {where(repo, 'alpha')}" in message
+    assert "git branch -D ws/alpha" in message
+    assert f"git worktree remove --force --force {shlex.quote(str(where(repo, 'alpha')))}" in message
     assert not where(repo, "alpha").exists() and workspace.load(repo) == registry.Registry()
     assert git(repo, "branch", "--list", "ws/alpha").strip() == "ws/alpha", (
         "A branch this call did not make was deleted."
@@ -1315,7 +1319,8 @@ def test_check_names_a_worktree_under_the_workspaces_directory_that_is_not_regis
     git(repo, "worktree", "add", "-q", "--detach", str(stray))
     problems, _ = workspace.check(repo)
     assert any("stray" in problem and "not registered" in problem for problem in problems), problems
-    assert any(f"git worktree remove --force {stray}" in p and "git branch -D ws/stray" in p for p in problems)
+    clear = f"git worktree remove --force --force {shlex.quote(str(stray))}"
+    assert any(clear in p and "git branch -D ws/stray" in p for p in problems)
 
 
 def test_check_names_a_frozen_workspace_that_moved(repo):
@@ -1348,7 +1353,9 @@ def test_check_names_a_ws_branch_that_no_entry_owns_and_says_how_to_clear_it(rep
     problems, _ = workspace.check(repo)
     path = where(repo, "orphan")
     assert any(
-        "ws/orphan" in p and f"git worktree remove --force {path}" in p and "git branch -D ws/orphan" in p
+        "ws/orphan" in p
+        and f"git worktree remove --force --force {shlex.quote(str(path))}" in p
+        and "git branch -D ws/orphan" in p
         for p in problems
     ), problems
 
@@ -1490,6 +1497,290 @@ def test_run_cuts_its_command_at_the_first_double_dash_and_keeps_a_later_one(rep
 def test_a_registry_error_is_a_message_and_exit_1(repo, capsys):
     assert _cli(repo, "note", "ghost", "text") == 1
     assert "ghost" in capsys.readouterr().err
+
+
+# --- run in a dev workspace, where it stands ---
+
+
+def test_run_in_a_dev_workspace_runs_there_pinned_to_the_snapshot_of_that_workspace(repo, capfd):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/__init__.py", 'WHO = "alpha edit"\n')
+    script = (
+        "import os\n"
+        "print(os.getcwd()); print(os.environ['SIMRL_CODE_COMMIT']); print(os.environ['SIMRL_CODE_ROOT'])\n"
+        "print(os.environ['PYTHONPATH'].split(os.pathsep)[0]); print(open('srl/__init__.py').read().strip())\n"
+    )
+    done = workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    cwd, commit, code_root, first, text = capfd.readouterr().out.strip().split("\n")
+    assert Path(cwd).resolve() == Path(code_root).resolve() == Path(first).resolve() == alpha.resolve()
+    assert commit == done.commit == pin.snap(alpha)
+    assert text == 'WHO = "alpha edit"' and done.returncode == 0 and done.changed == ()
+    assert not workspace.replays_dir(repo).exists(), "A run in place built a replay workspace."
+
+
+def test_a_run_in_a_workspace_returns_the_exit_code_of_the_command(repo):
+    new(repo, "alpha")
+    assert workspace.run("alpha", [sys.executable, "-c", "import sys; sys.exit(3)"], root=repo).returncode == 3
+
+
+def test_a_command_that_edits_a_tracked_file_is_reported_with_the_path(repo):
+    new(repo, "alpha")
+    script = "open('srl/__init__.py', 'a').write('# edited\\n')"
+    done = workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    assert done.changed == ("srl/__init__.py",)
+
+
+def test_a_command_that_writes_a_new_file_into_the_workspace_is_reported(repo):
+    new(repo, "alpha")
+    done = workspace.run("alpha", [sys.executable, "-c", "open('result.json', 'w').write('{}')"], root=repo)
+    assert done.changed == ("result.json",)
+
+
+def test_a_command_that_deletes_a_tracked_file_is_reported(repo):
+    new(repo, "alpha")
+    done = workspace.run("alpha", [sys.executable, "-c", "import os; os.remove('srl/__init__.py')"], root=repo)
+    assert done.changed == ("srl/__init__.py",)
+
+
+def test_a_command_that_deletes_an_untracked_file_the_workspace_held_is_reported(repo):
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "scratch/notes.txt", "kept for the run\n")
+    done = workspace.run("alpha", [sys.executable, "-c", "import os; os.remove('scratch/notes.txt')"], root=repo)
+    assert done.changed == ("scratch/notes.txt",)
+
+
+def test_a_changed_path_with_a_space_a_quote_or_a_non_ascii_name_is_reported_as_it_is_named(repo):
+    new(repo, "alpha")
+    script = "[open(n, 'w').write('{}') for n in ('result one.json', 'odd\"name.json', '结果.json')]"
+    done = workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    assert set(done.changed) == {"result one.json", 'odd"name.json', "结果.json"}
+
+
+def test_a_command_that_writes_under_outputs_leaves_the_workspace_as_it_was(repo):
+    write(repo, "outputs/.keep", "x\n")
+    new(repo, "alpha")
+    script = "open('outputs/row.json', 'w').write('{}')"
+    done = workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    assert done.changed == () and (repo / "outputs" / "row.json").is_file()
+
+
+def test_a_live_run_leaves_a_marker_for_its_duration_and_none_after(repo, capfd):
+    new(repo, "alpha")
+    runs = workspace.runs_dir(repo)
+    script = f"import os; print(sorted(os.listdir({str(runs)!r})))"
+    workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    during = capfd.readouterr().out.strip()
+    assert "alpha." in during and during.count("alpha.") == 1, during
+    assert list(runs.glob("alpha.*")) == []
+
+
+def test_the_marker_of_a_live_run_names_its_process_host_and_commit(repo, capfd):
+    new(repo, "alpha")
+    script = (
+        f"import glob, json; print(json.dumps([json.load(open(p)) for p in glob.glob({str(workspace.runs_dir(repo))!r}"
+        " + '/alpha.*.json')]))"
+    )
+    done = workspace.run("alpha", [sys.executable, "-c", script], root=repo)
+    (marker,) = json.loads(capfd.readouterr().out)
+    assert (marker["pid"], marker["host"], marker["commit"]) == (os.getpid(), socket.gethostname(), done.commit)
+    assert marker["started"]
+
+
+def test_a_marker_is_removed_even_when_the_command_cannot_start(repo):
+    new(repo, "alpha")
+    with pytest.raises(FileNotFoundError):
+        workspace.run("alpha", ["/no/such/binary"], root=repo)
+    assert list(workspace.runs_dir(repo).glob("alpha.*")) == []
+
+
+def test_live_runs_lists_running_processes_and_other_hosts_but_not_dead_ones_on_this_host(repo):
+    runs = workspace.runs_dir(repo)
+    runs.mkdir(parents=True)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    here = socket.gethostname()
+    markers = {
+        "alpha.1.aaaa.json": {"pid": os.getpid(), "host": here, "commit": "c1", "started": "t"},
+        "alpha.2.bbbb.json": {"pid": gone.pid, "host": here, "commit": "c2", "started": "t"},
+        "alpha.3.cccc.json": {"pid": gone.pid, "host": "another-host", "commit": "c3", "started": "t"},
+        "beta.4.dddd.json": {"pid": os.getpid(), "host": here, "commit": "c4", "started": "t"},
+        "alpha.6.ffff.json": {"pid": 0, "host": here, "commit": "c6", "started": "t"},
+        "alpha.7.gggg.json": {"pid": True, "host": here, "commit": "c7", "started": "t"},
+        "alpha.9.iiii.json": {"pid": 2**70, "host": here, "commit": "c9", "started": "t"},
+    }
+    for name, data in markers.items():
+        (runs / name).write_text(json.dumps(data))
+    (runs / "alpha.5.eeee.json").write_text("not json")
+    (runs / "alpha.8.hhhh.json").write_text("[1, 2]")
+    assert {run["commit"] for run in workspace.live_runs("alpha", repo)} == {"c1", "c3"}
+    assert workspace.live_runs("nobody", repo) == []
+
+
+def test_live_runs_is_empty_when_no_run_ever_started(repo):
+    assert workspace.live_runs("alpha", repo) == []
+
+
+def test_a_run_updates_last_used(repo):
+    new(repo, "alpha", hour=10)
+    workspace.run("alpha", [sys.executable, "-c", "pass"], root=repo, now=at(15))
+    assert registry.get(workspace.load(repo), "alpha").last_used == "2026-11-18T15:00:00+00:00"
+
+
+def test_a_run_whose_after_snapshot_fails_still_updates_last_used_and_leaves_no_marker(repo, monkeypatch):
+    new(repo, "alpha", hour=10)
+    monkeypatch.setattr(pin, "MAX_UNTRACKED_BYTES", 50)
+    script = "open('big.bin', 'w').write('x' * 100)"
+    with pytest.raises(pin.PinError, match="big.bin"):
+        workspace.run("alpha", [sys.executable, "-c", script], root=repo, now=at(15))
+    assert registry.get(workspace.load(repo), "alpha").last_used == "2026-11-18T15:00:00+00:00"
+    assert list(workspace.runs_dir(repo).glob("alpha.*")) == []
+
+
+def test_a_run_changes_the_registry_only_while_it_holds_the_registry_lock(repo, monkeypatch):
+    new(repo, "alpha")
+    lock = workspace.registry_path(repo).with_name(".workspaces.lock")
+
+    def lock_is_held() -> bool:
+        with gitwt.file_lock(lock, blocking=False) as free:
+            return not free
+
+    held = []
+    real_touched, real_save = registry.touched, workspace.save
+
+    def touched(*args):
+        held.append(("touched", lock_is_held()))
+        return real_touched(*args)
+
+    def save(*args):
+        held.append(("save", lock_is_held()))
+        return real_save(*args)
+
+    monkeypatch.setattr(registry, "touched", touched)
+    monkeypatch.setattr(workspace, "save", save)
+    workspace.run("alpha", [sys.executable, "-c", "pass"], root=repo)
+    assert held == [("touched", True), ("save", True)]
+
+
+def test_run_refuses_a_closed_workspace_and_one_whose_directory_is_gone(repo):
+    closed = registry.Entry(
+        name="old",
+        parent="root",
+        branch="ws/old",
+        path=f"{registry.WORKSPACES_REL}/old",
+        status="discarded",
+        created="2026-11-17T10:00:00+00:00",
+        last_used="2026-11-17T10:00:00+00:00",
+        forked_at="a" * 40,
+        why="done",
+        closed_at="2026-11-17T12:00:00+00:00",
+        result="b" * 40,
+    )
+    workspace.save(registry.Registry(entries=(closed,)), repo)
+    with pytest.raises(workspace.WorkspaceError, match="no live workspace"):
+        workspace.run("old", ["true"], root=repo)
+    new(repo, "alpha")
+    shutil.rmtree(where(repo, "alpha"))
+    with pytest.raises(workspace.WorkspaceError, match="missing"):
+        workspace.run("alpha", ["true"], root=repo)
+
+
+def _waiter(flag: Path) -> str:
+    """Return a script that runs until `flag` exists, for at most ten seconds."""
+    return (
+        "import os, time\n"
+        "for _ in range(200):\n"
+        f"    if os.path.exists({str(flag)!r}):\n"
+        "        break\n"
+        "    time.sleep(0.05)\n"
+    )
+
+
+def test_two_runs_in_one_workspace_at_once_are_both_allowed(repo, tmp_path):
+    new(repo, "alpha")
+    flag = tmp_path / "flag"
+    waiter = _waiter(flag)
+    setter = f"open({str(flag)!r}, 'w').write('x')"
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(workspace.run, "alpha", [sys.executable, "-c", waiter], root=repo)
+        time.sleep(0.5)
+        second = pool.submit(workspace.run, "alpha", [sys.executable, "-c", setter], root=repo)
+        results = [first.result(timeout=30), second.result(timeout=30)]
+    assert [r.returncode for r in results] == [0, 0] and [r.changed for r in results] == [(), ()]
+
+
+def test_a_running_command_does_not_hold_the_registry_lock(repo, tmp_path):
+    new(repo, "alpha")
+    flag = tmp_path / "flag"
+    waiter = _waiter(flag)
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(workspace.run, "alpha", [sys.executable, "-c", waiter], root=repo)
+        deadline = time.monotonic() + 10
+        while not workspace.live_runs("alpha", repo) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert workspace.live_runs("alpha", repo), "The run did not start."
+        started = time.monotonic()
+        new(repo, "beta", hour=11)
+        waited = time.monotonic() - started
+        flag.write_text("x")
+        running.result(timeout=30)
+    assert waited < 5, f"A new workspace waited {waited:.1f}s for a command that was running."
+    assert registry.get(workspace.load(repo), "beta") is not None
+
+
+def test_the_run_command_reports_a_changed_workspace_and_exits_70(repo, capsys):
+    new(repo, "alpha")
+    code = _cli(repo, "run", "alpha", "--", sys.executable, "-c", "open('x.txt', 'w').write('1')")
+    err = capsys.readouterr().err
+    assert code == workspace.EXIT_CHANGED == 70
+    assert "x.txt" in err and "workspace: running on" in err
+
+
+def test_a_changed_workspace_exits_70_whatever_the_command_returned(repo):
+    new(repo, "alpha")
+    script = "import sys; open('x.txt', 'w').write('1'); sys.exit(4)"
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", script) == workspace.EXIT_CHANGED
+
+
+def test_the_run_command_returns_the_exit_code_of_an_unchanging_command(repo):
+    new(repo, "alpha")
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", "import sys; sys.exit(4)") == 4
+
+
+def test_the_run_command_keeps_its_signal_and_start_failure_codes_in_a_dev_workspace(repo, capsys):
+    new(repo, "alpha")
+    assert _cli(repo, "run", "alpha", "--", "sh", "-c", "kill -9 $$") == 137
+    assert _cli(repo, "run", "alpha", "--", "definitely-not-a-command") == 127
+    assert "Cannot start the command" in capsys.readouterr().err
+    assert list(workspace.runs_dir(repo).glob("alpha.*")) == []
+
+
+def test_the_run_command_names_a_workspace_that_is_not_live_and_exits_1(repo, capsys):
+    assert _cli(repo, "run", "ghost", "--", "true") == 1
+    assert "ghost" in capsys.readouterr().err
+
+
+# --- the words of the recovery message and the spelling of an option ---
+
+
+def test_the_recovery_message_forces_twice_quotes_the_path_and_forbids_prune():
+    message = workspace._recovery(Path("/tmp/a b/alpha"), "ws/alpha")
+    assert f"git worktree remove --force --force {shlex.quote('/tmp/a b/alpha')}" in message, message
+    assert "git branch -D ws/alpha" in message
+    assert "Never run git worktree prune." in message
+
+
+def test_an_abbreviated_root_option_is_a_usage_error_and_runs_nothing(repo, tmp_path, capsys):
+    ran = tmp_path / "ran"
+    for args in (
+        ["--ro", str(repo), "ls"],
+        ["--ro", str(repo), "run", "root", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')"],
+    ):
+        with pytest.raises(SystemExit) as stop:
+            workspace.main(args)
+        assert stop.value.code == 2, args
+        capsys.readouterr()
+    assert not ran.exists()
 
 
 # --- the identity of code pinned through a real clone of this repository ---

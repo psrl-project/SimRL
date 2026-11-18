@@ -13,10 +13,13 @@ import filecmp
 import json
 import os
 import re
+import shlex
 import shutil
+import socket
 import stat
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -362,6 +365,113 @@ class RunResult:
     changed: tuple[str, ...] = ()
 
 
+def runs_dir(root: Path = ROOT) -> Path:
+    """
+    Return the directory that holds one marker per command running in a dev workspace.
+
+    Args:
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        Path: A directory inside `workspaces_dir`. It may not exist yet.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
+    return workspaces_dir(root) / ".runs"
+
+
+@contextlib.contextmanager
+def _marked(main: Path, name: str, commit: str) -> Iterator[None]:
+    """Leave a marker saying a command runs in the workspace `name` on `commit`, and remove it when the block ends."""
+    directory = runs_dir(main)
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / f"{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.json"
+    staged = marker.with_name(f"{marker.name}.tmp")
+    stamp = {"pid": os.getpid(), "host": socket.gethostname(), "commit": commit, "started": _iso(None)}
+    try:
+        staged.write_text(json.dumps(stamp))
+        os.replace(staged, marker)
+        yield
+    finally:
+        staged.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+
+
+def _alive(pid: object) -> bool:
+    """Return whether a process with the id `pid` exists on this machine."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def live_runs(name: str, root: Path = ROOT) -> list[dict]:
+    """
+    Return the markers of commands that may still be running in the dev workspace `name`.
+
+    A marker made on this machine counts when its process still exists. A marker made on another machine always
+    counts, because its process cannot be checked from here. A marker that cannot be read is skipped. A marker is
+    advice for a guard, not a lock: it does not stop anything from running, a process id can be reused by another
+    process after the run died, and the marker of a run that was killed stays on disk.
+
+    Args:
+        name (str): The workspace name.
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        list[dict]: One dict per marker, with `pid` (the process that supervises the command), `host`, `commit`
+            (the snapshot the command is pinned to) and `started` (an ISO time).
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
+    directory = runs_dir(root)
+    if not directory.is_dir():
+        return []
+    here = socket.gethostname()
+    found = []
+    for marker in sorted(directory.glob(f"{name}.*.json")):
+        try:
+            data = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or (data.get("host") == here and not _alive(data.get("pid"))):
+            continue
+        found.append(data)
+    return found
+
+
+def _run_in_place(
+    main: Path, name: str, argv: Sequence[str], announce: Callable[[str], None] | None, now: datetime | None
+) -> RunResult:
+    """Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first."""
+    entry = registry.get(load(main), name)
+    if entry is None or entry.status != "active":
+        raise WorkspaceError(f"There is no live workspace named {name!r}.")
+    tree = main / entry.path
+    if not gitwt.is_linked_worktree(tree):
+        raise WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
+    before = pin.snap(tree)
+    if announce is not None:
+        announce(before)
+    with _marked(main, name, before):
+        returncode = pin.launch(tree, before, argv).returncode
+    with registry_lock(main):
+        save(registry.touched(load(main), name, _iso(now)), main)
+    after = pin.snap(tree)
+    changed: tuple[str, ...] = ()
+    if after != before:
+        names = gitwt.run_git(tree, ["diff", "--name-only", "-z", before, after])
+        changed = tuple(filter(None, names.split("\0")))
+    return RunResult(returncode, before, changed)
+
+
 def run(
     target: str | None,
     argv: Sequence[str],
@@ -369,37 +479,42 @@ def run(
     commit: str | None = None,
     root: Path = ROOT,
     announce: Callable[[str], None] | None = None,
+    now: datetime | None = None,
 ) -> RunResult:
     """
     Run `argv` pinned to the code of a workspace, of the main checkout, or of a commit.
 
+    A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, with a marker in
+    `runs_dir` for the duration. The registry lock is not held while the command runs. A second snapshot after the
+    command tells whether the workspace held still. The main checkout and a commit run in a replay workspace.
+
     Args:
         target (str | None): `root` to run the main checkout's current state, which cannot be held still and so runs
-            in a replay workspace of its snapshot. None when `commit` is given.
+            in a replay workspace of its snapshot, or the name of a live dev workspace. None when `commit` is given.
         argv (Sequence[str]): The command.
         commit (str | None): Run an existing commit, in its replay workspace.
         root (Path): Any checkout of the repository.
         announce (Callable[[str], None] | None): Called with the commit once it is known and before the command
             starts, so a caller can say what the command will run on.
+        now (datetime | None): The time recorded as `last_used` of a dev workspace. None means the current time.
 
     Returns:
-        RunResult: The exit code and the commit.
+        RunResult: The exit code, the commit, and for a dev workspace the paths the command changed in it.
 
     Raises:
-        WorkspaceError: When both or neither of `target` and `commit` are given, or `target` names no workspace.
+        WorkspaceError: When both or neither of `target` and `commit` are given, or `target` is not `root` and names
+            no live workspace, or its directory is missing.
         GitError: When git fails.
+        PinError: When a file the command wrote into a dev workspace is too large for the snapshot after it.
         FileNotFoundError: When the command cannot be started.
         PermissionError: When the command cannot be executed.
     """
     if (target is None) == (commit is None):
         raise WorkspaceError("Name exactly one of a workspace and --commit.")
     main = gitwt.main_checkout(root)
-    if commit is not None:
-        sha = pin.resolve_commit(main, commit)
-    elif target == registry.ROOT:
-        sha = pin.snap(main)
-    else:
-        raise WorkspaceError(f"No workspace is named {target!r}.")
+    if commit is None and target != registry.ROOT:
+        return _run_in_place(main, target, argv, announce, now)
+    sha = pin.resolve_commit(main, commit) if commit is not None else pin.snap(main)
     tree = ensure_replay(sha, main)
     if announce is not None:
         announce(sha)
@@ -534,10 +649,15 @@ def _ws_branches(main: Path) -> set[str]:
 
 
 def _recovery(path: Path, branch: str) -> str:
-    """Return how to clear the leftovers of a dev workspace that was never registered, or that is no longer."""
+    """
+    Return how to clear the leftovers of a dev workspace that was never registered, or that is no longer.
+
+    The worktree is removed with `--force` twice, because a worktree that a killed `git worktree add` left locked is
+    removed by nothing less.
+    """
     return (
-        f"To clear it, run git worktree remove --force {path} when a worktree is registered there, "
-        f"then git branch -D {branch}. Never run git worktree prune."
+        f"To clear it, run git worktree remove --force --force {shlex.quote(str(path))} "
+        f"when a worktree is registered there, then git branch -D {branch}. Never run git worktree prune."
     )
 
 
@@ -907,6 +1027,13 @@ def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
     except OSError as error:
         print(f"Cannot execute the command: {error}.", file=sys.stderr)
         return 126
+    if result.changed:
+        print(
+            f"The workspace changed while the command ran: {', '.join(result.changed[:5])}. "
+            f"The results are not tied to {result.commit}. Write results under outputs/.",
+            file=sys.stderr,
+        )
+        return EXIT_CHANGED
     return 128 - result.returncode if result.returncode < 0 else result.returncode
 
 
@@ -919,10 +1046,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             None means `sys.argv[1:]`.
 
     Returns:
-        int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. It is 127 when the command
-            is not found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails. `new`
-            gives 3 when the limit of live workspaces is reached, `check` gives 1 when it found a problem, and the
-            other commands give 0.
+        int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. It is `EXIT_CHANGED` when the
+            command changed the dev workspace it ran in, whatever the command returned, 127 when the command is not
+            found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails. `new` gives 3
+            when the limit of live workspaces is reached, `check` gives 1 when it found a problem, and the other
+            commands give 0.
     """
     raw, command = _split_command(list(sys.argv[1:] if argv is None else argv))
     parser = _parser()
