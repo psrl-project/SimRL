@@ -31,7 +31,7 @@ if _SHARED not in sys.path:
 
 import pin  # noqa: E402
 
-SCRATCH = pin.tool_root() / "workflow" / "analysis" / "experiments"
+SCRATCH = pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
 """Where the analysis agent's scratch readers and figures live, in `readers/` and `figures/`."""
 
 

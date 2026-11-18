@@ -165,26 +165,12 @@ def test_a_scratch_probe_replays_to_the_same_row(tmp_path):
 
 
 def test_the_default_scratch_location_is_workflow_analysis_experiments(monkeypatch):
-    monkeypatch.delenv(pin.ENV_TOOLS, raising=False)
+    monkeypatch.delenv(pin.ENV_ROOT, raising=False)
     fresh = _load("diagnose_scratch_default", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
     assert fresh.SCRATCH == pin.ROOT / "workflow" / "analysis" / "experiments", fresh.SCRATCH
 
 
-def test_the_default_scratch_location_follows_the_tool_root(tmp_path, monkeypatch):
-    monkeypatch.setenv(pin.ENV_TOOLS, str(tmp_path))
-    started_in_tmp = _load("diagnose_scratch_tool_root", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+def test_the_default_scratch_location_follows_the_code_root(tmp_path, monkeypatch):
+    monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path))
+    started_in_tmp = _load("diagnose_scratch_code_root", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
     assert started_in_tmp.SCRATCH == tmp_path / "workflow" / "analysis" / "experiments", started_in_tmp.SCRATCH
-
-
-def test_a_scratch_probe_is_read_from_the_tool_root_and_not_from_the_code_root(tmp_path, monkeypatch):
-    code_root = tmp_path / "code"
-    code_root.mkdir()
-    (code_root / "driver.py").write_text(DRIVER)
-    row = _row(code_root)
-    tool_root = tmp_path / "tools"
-    _write(tool_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
-    monkeypatch.setenv(pin.ENV_TOOLS, str(tool_root))
-    sim, result, _ = replay.run(row, code_root, code_root / "trace", probes=["scratch_probe"])
-    assert all(ok for _, ok, _ in _fidelity(row, sim, result)), "The scratch probe changed the run."
-    rows = list(JsonlStore(code_root / "trace").iter("probe/scratch_probe"))
-    assert rows, "The probe on the tool root never fired."

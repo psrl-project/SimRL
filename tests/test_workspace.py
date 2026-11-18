@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
+import shutil
 import stat
 import sys
+import time
+import types
 from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "workflow" / "_shared" / "scripts"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import gitwt  # noqa: E402
+import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace  # noqa: E402
 
@@ -255,6 +261,7 @@ def test_the_workspaces_directory_is_inside_the_main_checkout_from_any_of_its_wo
     assert workspace.workspaces_dir(repo).resolve() == expected
     assert workspace.workspaces_dir(tree).resolve() == expected
     assert workspace.registry_path(tree).resolve() == repo.resolve() / "workflow" / "_shared" / "WORKSPACES.md"
+    assert workspace.replays_dir(tree).resolve() == expected / "replay"
 
 
 def test_loading_a_registry_that_does_not_exist_gives_an_empty_one(repo):
@@ -362,3 +369,415 @@ def test_a_link_points_at_the_absolute_resolved_path_of_what_it_links(repo, tmp_
     tree = linked(repo, "tree")
     workspace.link_shared(repo, tree)
     assert os.readlink(tree / "outputs") == str((repo / "outputs").resolve())
+
+
+# --- ensure_replay: building and reusing a replay workspace ---
+
+
+def test_replay_builds_a_clean_tree_at_the_commit(repo):
+    write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
+    write(repo, "outputs/keep.txt", "shared\n")
+    write(repo, "third_party/vllm/setup.py", "an ignored checkout\n")
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    assert (tree / "srl" / "__init__.py").read_text() == 'WHO = "dirty"\n'
+    assert git(tree, "rev-parse", "HEAD").strip() == commit
+    assert git(tree, "status", "--porcelain") == "", "The replay workspace is not clean."
+    assert (tree / "outputs").is_symlink() and (tree / "outputs" / "keep.txt").read_text() == "shared\n"
+    assert (tree / "third_party" / "vllm").is_symlink(), "An ignored third_party checkout was not linked."
+    assert not (tree / "third_party" / "pins.json").is_symlink(), "A tracked file was replaced by a link."
+
+
+def test_replay_survives_its_directory_being_deleted(repo):
+    commit = pin.snap(repo)
+    first = workspace.ensure_replay(commit, repo)
+    shutil.rmtree(first)
+    assert workspace.ensure_replay(commit, repo) == first
+    assert (first / "srl" / "__init__.py").is_file()
+
+
+def test_a_replay_a_run_wrote_into_is_reported_and_kept(repo):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    write(tree, "session1/bundle.txt", "result\n")
+    with pytest.raises(workspace.WorkspaceError, match="session1") as refused:
+        workspace.ensure_replay(commit, repo)
+    assert f"git worktree remove --force {tree}" in str(refused.value), "The message does not name the way out."
+    assert (tree / "session1" / "bundle.txt").read_text() == "result\n", "A result a run wrote was deleted."
+
+
+def test_a_modified_tracked_file_is_reported(repo):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    write(tree, "srl/__init__.py", 'WHO = "edited in the tree"\n')
+    with pytest.raises(workspace.WorkspaceError, match="srl/__init__.py"):
+        workspace.ensure_replay(commit, repo)
+
+
+def test_a_tree_at_the_wrong_commit_is_rebuilt(repo):
+    first = pin.snap(repo)
+    tree = workspace.ensure_replay(first, repo)
+    write(repo, "srl/__init__.py", 'WHO = "second"\n')
+    git(repo, "commit", "-q", "-am", "second")
+    git(tree, "checkout", "-q", "--detach", git(repo, "rev-parse", "HEAD").strip())
+    assert git(tree, "rev-parse", "HEAD").strip() != first
+    assert workspace.ensure_replay(first, repo) == tree
+    assert git(tree, "rev-parse", "HEAD").strip() == first, "A tree at another commit was reused."
+
+
+def _killed_add(repo: Path, commit: str) -> Path:
+    """Leave what a killed `ensure_replay` leaves: its lock file and a locked tree with nothing checked out."""
+    replays = workspace.replays_dir(repo)
+    replays.mkdir(parents=True, exist_ok=True)
+    (replays / f".lock-{commit[:12]}").touch()
+    tree = replays / commit[:12]
+    git(repo, "worktree", "add", "--no-checkout", "--lock", "--detach", "-q", str(tree), commit)
+    return tree
+
+
+def test_a_tree_whose_add_was_killed_is_rebuilt(repo):
+    commit = pin.snap(repo)
+    tree = _killed_add(repo, commit)
+    assert workspace.ensure_replay(commit, repo) == tree
+    assert (tree / "srl" / "__init__.py").is_file() and git(tree, "status", "--porcelain") == ""
+    assert git(tree, "rev-parse", "HEAD").strip() == commit
+
+
+def test_a_locked_tree_whose_directory_is_gone_is_rebuilt(repo):
+    commit = pin.snap(repo)
+    shutil.rmtree(_killed_add(repo, commit))
+    tree = workspace.ensure_replay(commit, repo)
+    assert (tree / "srl" / "__init__.py").is_file() and git(tree, "status", "--porcelain") == ""
+
+
+def _registered(repo: Path) -> str:
+    return git(repo, "worktree", "list", "--porcelain")
+
+
+def test_gc_removes_the_registration_of_a_locked_tree(repo):
+    commit = pin.snap(repo)
+    tree = _killed_add(repo, commit)
+    old = time.time() - 10 * 86400
+    os.utime(tree, (old, old))
+    assert workspace.gc_replays(1.0, repo) == [tree]
+    assert not tree.exists() and str(tree) not in _registered(repo), "gc left a locked registration behind."
+
+
+def test_a_plain_directory_under_a_tree_path_is_replaced_by_the_tree(tmp_path):
+    repo = init_repo(tmp_path / "inside")
+    write(repo, ".gitignore", GITIGNORE)
+    write(repo, "srl/__init__.py", 'WHO = "head"\n')
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    replays = workspace.replays_dir(repo)
+    (replays / commit[:12]).mkdir(parents=True)
+    tree = workspace.ensure_replay(commit, repo)
+    assert (tree / ".git").is_file(), "A plain directory was taken for the replay workspace."
+    assert git(tree, "rev-parse", "HEAD").strip() == commit and (tree / "srl" / "__init__.py").is_file()
+
+
+def test_replay_refuses_to_return_a_tree_it_could_not_discard(repo, monkeypatch):
+    first = pin.snap(repo)
+    tree = workspace.ensure_replay(first, repo)
+    write(repo, "srl/__init__.py", 'WHO = "second"\n')
+    git(repo, "commit", "-q", "-am", "second")
+    git(tree, "checkout", "-q", "--detach", git(repo, "rev-parse", "HEAD").strip())
+    real_git = gitwt.run_git
+
+    def refuse_removal(root, args, env=None, stdin=None):
+        if list(args[:2]) == ["worktree", "remove"]:
+            raise gitwt.GitError("refused")
+        return real_git(root, args, env, stdin)
+
+    monkeypatch.setattr(gitwt, "run_git", refuse_removal)
+    monkeypatch.setattr(gitwt, "shutil", types.SimpleNamespace(rmtree=lambda *args, **kwargs: None))
+    with pytest.raises(gitwt.GitError, match="could not be removed"):
+        workspace.ensure_replay(first, repo)
+
+
+def test_replay_records_the_use(repo):
+    commit = pin.snap(repo)
+    workspace.ensure_replay(commit, repo)
+    replays = workspace.replays_dir(repo)
+    assert (replays / f".used-{commit[:12]}").exists(), "A replay workspace has no use marker for gc."
+
+
+def test_replay_and_gc_leave_the_registration_of_a_worktree_whose_directory_is_missing(repo, tmp_path):
+    ghost = tmp_path / "ghost"
+    git(repo, "worktree", "add", "--detach", "-q", str(ghost))
+    shutil.rmtree(ghost)
+    commit = pin.snap(repo)
+    workspace.ensure_replay(commit, repo)
+    assert str(ghost) in _registered(repo), "ensure_replay dropped a registration it does not own."
+    replays = workspace.replays_dir(repo)
+    old = time.time() - 10 * 86400
+    os.utime(replays / f".used-{commit[:12]}", (old, old))
+    assert [path.name for path in workspace.gc_replays(1.0, repo)] == [commit[:12]]
+    assert str(ghost) in _registered(repo), "gc dropped a registration it does not own."
+
+
+def _link_tree_to_a_worktree_at_an_older_commit(repo: Path, tmp_path: Path) -> tuple[str, Path, Path]:
+    """Link the tree path of a new commit to a registered worktree of the first commit, which holds a result."""
+    older = git(repo, "rev-parse", "HEAD").strip()
+    borrowed = tmp_path / "borrowed"
+    git(repo, "worktree", "add", "-q", "--detach", str(borrowed), older)
+    write(borrowed, "outputs/result.jsonl", "kept\n")
+    write(repo, "srl/__init__.py", 'WHO = "second"\n')
+    git(repo, "commit", "-q", "-am", "second")
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    replays = workspace.replays_dir(repo)
+    replays.mkdir(parents=True)
+    link = replays / commit[:12]
+    link.symlink_to(borrowed)
+    return commit, link, borrowed
+
+
+def test_replay_refuses_a_tree_that_is_a_symlink_to_another_worktree_and_leaves_that_worktree(repo, tmp_path):
+    commit, link, borrowed = _link_tree_to_a_worktree_at_an_older_commit(repo, tmp_path)
+    with pytest.raises(gitwt.GitError, match="symlink"):
+        workspace.ensure_replay(commit, repo)
+    assert link.is_symlink(), "The link was deleted."
+    result = borrowed / "outputs" / "result.jsonl"
+    assert result.read_text() == "kept\n", "A worktree the tree linked to lost a file."
+    assert str(borrowed) in _registered(repo), "A worktree the tree linked to lost its registration."
+
+
+def test_replay_names_a_broken_symlink_instead_of_failing_in_git(repo):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    replays = workspace.replays_dir(repo)
+    replays.mkdir(parents=True)
+    link = replays / commit[:12]
+    link.symlink_to(replays / "nowhere")
+    with pytest.raises(gitwt.GitError, match="symlink") as refused:
+        workspace.ensure_replay(commit, repo)
+    assert "already exists" not in str(refused.value), f"Git failed in place of the symlink check: {refused.value}."
+    assert link.is_symlink() and not link.exists(), "The link was changed."
+
+
+def test_gc_skips_a_tree_whose_lock_is_held(repo):
+    commit = pin.snap(repo)
+    workspace.ensure_replay(commit, repo)
+    replays = workspace.replays_dir(repo)
+    old = time.time() - 10 * 86400
+    os.utime(replays / f".used-{commit[:12]}", (old, old))
+    with gitwt.file_lock(replays / f".lock-{commit[:12]}"):
+        removed = workspace.gc_replays(1.0, repo)
+    assert removed == [] and (replays / commit[:12]).is_dir(), "gc removed a tree another process holds."
+
+
+def test_gc_keeps_a_tree_that_holds_changes(repo):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    write(tree, "session1/bundle.txt", "result\n")
+    replays = workspace.replays_dir(repo)
+    old = time.time() - 10 * 86400
+    os.utime(replays / f".used-{commit[:12]}", (old, old))
+    assert workspace.gc_replays(1.0, repo) == []
+    assert (tree / "session1" / "bundle.txt").read_text() == "result\n", "gc deleted a result a run wrote."
+
+
+def test_a_tree_whose_git_file_points_nowhere_holds_no_changes(repo, tmp_path):
+    tree = tmp_path / "dangling"
+    write(tree, ".git", "gitdir: /nonexistent/worktrees/dangling\n")
+    held = workspace._holds_changes(repo, tree)
+    assert held is False, "A tree git cannot read was taken for one that holds changes."
+
+
+def test_a_locked_tree_holds_no_changes(repo):
+    commit = pin.snap(repo)
+    tree = _killed_add(repo, commit)
+    assert (tree / "srl").exists() is False, "The killed build is expected to have nothing checked out."
+    assert workspace._holds_changes(repo, tree) is False, "A killed build was taken for a tree that holds changes."
+
+
+def test_a_plain_directory_inside_the_repository_holds_no_changes(repo):
+    write(repo, "plain/result.txt", "x\n")
+    held = workspace._holds_changes(repo, repo / "plain")
+    assert held is False, "git answered with the state of the outer repository."
+
+
+def test_gc_checks_the_age_again_once_it_holds_the_lock(repo, monkeypatch):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    ages = iter([0.0, time.time()])
+    monkeypatch.setattr(workspace, "_last_use", lambda replays_dir, tree_dir: next(ages))
+    assert workspace.gc_replays(1.0, repo) == []
+    assert tree.is_dir(), "gc removed a tree that was run again while it waited for the lock."
+
+
+def test_gc_only_touches_the_replays_ensure_replay_built(repo, tmp_path):
+    commit = pin.snap(repo)
+    own = workspace.ensure_replay(commit, repo)
+    replays = workspace.replays_dir(repo)
+    foreign = replays / "someone-else"
+    git(repo, "worktree", "add", "--detach", "-q", str(foreign))
+    git(repo, "worktree", "lock", str(foreign))
+    (replays / ".lock-someone-else").touch()
+    results = replays / "results"
+    write(results, "table.csv", "keep\n")
+    elsewhere = tmp_path / "elsewhere"
+    write(elsewhere, "data.txt", "keep\n")
+    link = replays / "0123456789ab"
+    link.symlink_to(elsewhere)
+    (replays / f".lock-{link.name}").touch()
+    unowned = replays / "ba9876543210"
+    write(unowned, "data.txt", "keep\n")
+    old = time.time() - 10 * 86400
+    for path in (own, foreign, results, elsewhere, unowned):
+        os.utime(path, (old, old))
+    os.utime(replays / f".used-{commit[:12]}", (old, old))
+
+    assert workspace.gc_replays(0.0, repo) == [own]
+
+    assert not own.exists()
+    assert foreign.is_dir() and str(foreign) in _registered(repo), "gc removed a worktree it did not build."
+    assert (results / "table.csv").read_text() == "keep\n", "gc deleted a plain directory."
+    assert link.is_symlink() and (elsewhere / "data.txt").read_text() == "keep\n", "gc followed a symlink."
+    assert (unowned / "data.txt").read_text() == "keep\n", "gc deleted a directory with no lock."
+
+
+def test_gc_also_removes_the_registration(repo):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    assert str(tree) in _registered(repo)
+    replays = workspace.replays_dir(repo)
+    old = time.time() - 10 * 86400
+    os.utime(replays / f".used-{commit[:12]}", (old, old))
+    assert workspace.gc_replays(1.0, repo) == [tree]
+    assert str(tree) not in _registered(repo), "gc left the registration of a tree it removed."
+
+
+def test_gc_removes_an_old_replay_and_never_what_outputs_links_to(repo):
+    write(repo, "outputs/keep.txt", "shared\n")
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    pin.launch(tree, commit, ["true"])
+    replays = workspace.replays_dir(repo)
+    marker = replays / f".used-{commit[:12]}"
+    old = time.time() - 10 * 86400
+    os.utime(marker, (old, old))
+    removed = workspace.gc_replays(1.0, repo)
+    assert [path.name for path in removed] == [commit[:12]]
+    assert not (replays / commit[:12]).exists()
+    assert (repo / "outputs" / "keep.txt").read_text() == "shared\n", "gc followed the outputs link."
+    assert git(repo, "rev-parse", f"{pin.REF_PREFIX}{commit}").strip() == commit, "gc dropped the commit's ref."
+
+
+def test_gc_keeps_a_recently_used_replay(repo):
+    commit = pin.snap(repo)
+    tree = workspace.ensure_replay(commit, repo)
+    pin.launch(tree, commit, ["true"])
+    assert workspace.gc_replays(1.0, repo) == []
+    replays = workspace.replays_dir(repo)
+    assert (replays / commit[:12]).is_dir()
+
+
+# --- run: pinning a command to root, a commit, or (from Task 6) a dev workspace ---
+
+
+def test_run_root_runs_the_snapshot_of_the_main_checkout_in_a_replay_workspace(repo):
+    write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
+    show = [sys.executable, "-c", "import os; print(os.getcwd()); print(open('srl/__init__.py').read().strip())"]
+    done = workspace.run("root", show, root=repo)
+    expected = workspace.replays_dir(repo) / done.commit[:12]
+    assert expected.is_dir() and done.returncode == 0
+    assert done.commit == pin.snap(repo)
+
+
+def test_a_run_from_root_sees_the_commit_root_and_scratch_plugins_of_the_main_checkout(repo, capfd):
+    plant(repo)
+    script = (
+        "import os; print(os.environ['SIMRL_CODE_COMMIT']); print(os.environ['SIMRL_CODE_ROOT']);"
+        " print(os.path.exists('workflow/analysis/experiments/probes/p.py'))"
+    )
+    done = workspace.run("root", [sys.executable, "-c", script], root=repo)
+    commit, code_root, plugin = capfd.readouterr().out.split()
+    assert commit == done.commit and code_root == str(workspace.replays_dir(repo) / done.commit[:12])
+    assert plugin == "True", "The scratch plugin of the main checkout did not reach the replay workspace."
+
+
+def test_a_second_run_from_root_refreshes_a_plugin_that_changed_without_changing_the_commit(repo, capfd):
+    plant(repo)
+    show = [sys.executable, "-c", "print(open('workflow/analysis/experiments/probes/p.py').read().strip())"]
+    first = workspace.run("root", show, root=repo)
+    write(repo, "workflow/analysis/experiments/probes/p.py", "p = 2\n")
+    second = workspace.run("root", show, root=repo)
+    assert first.commit == second.commit, "A plugin changed the code identity."
+    assert capfd.readouterr().out.split("\n")[:2] == ["p = 1", "p = 2"]
+
+
+def test_run_commit_runs_that_commit(repo, capfd):
+    head = git(repo, "rev-parse", "HEAD").strip()
+    done = workspace.run(None, [sys.executable, "-c", "print(1)"], commit=head, root=repo)
+    assert done.commit == head and capfd.readouterr().out.strip() == "1"
+
+
+def test_run_needs_exactly_one_of_a_target_and_a_commit(repo):
+    with pytest.raises(workspace.WorkspaceError, match="exactly one"):
+        workspace.run(None, ["true"], root=repo)
+    with pytest.raises(workspace.WorkspaceError, match="exactly one"):
+        workspace.run("root", ["true"], commit="HEAD", root=repo)
+
+
+def test_run_names_a_workspace_that_does_not_exist(repo):
+    with pytest.raises(workspace.WorkspaceError, match="ghost"):
+        workspace.run("ghost", ["true"], root=repo)
+
+
+# --- workspace.main: the CLI wrapper around run and gc ---
+
+
+def _cli(repo, *args):
+    return workspace.main(["--root", str(repo), *args])
+
+
+def test_cli_run_needs_a_command(repo, capsys):
+    with pytest.raises(SystemExit) as stop:
+        _cli(repo, "run", "root")
+    assert stop.value.code == 2 and "needs a command" in capsys.readouterr().err, "The exit is not from the check."
+
+
+def test_cli_run_refuses_an_unknown_commit(repo, capsys):
+    assert _cli(repo, "run", "--commit", "deadbeef", "--", "true") == 1
+    assert "deadbeef" in capsys.readouterr().err
+
+
+def test_cli_run_reports_a_signal_kill_with_the_shell_convention(repo):
+    assert _cli(repo, "run", "root", "--", "sh", "-c", "kill -9 $$") == 137
+
+
+def test_cli_run_reports_a_command_that_cannot_be_started(repo, capsys):
+    assert _cli(repo, "run", "root", "--", "definitely-not-a-command") == 127
+    assert "Cannot start the command" in capsys.readouterr().err
+
+
+# --- the identity of code pinned through a real clone of this repository ---
+
+
+@pytest.fixture
+def real_clone(tmp_path):
+    """
+    A throwaway clone of this repository at its HEAD, so a test pins the real srl without writing to the shared .git.
+
+    The clone reads the source object store through alternates and checks nothing out, so a replay workspace built
+    from it registers its worktree only in the clone's own .git.
+    """
+    clone = tmp_path / "clone"
+    git(ROOT, "clone", "-q", "--shared", "--no-checkout", str(ROOT), str(clone))
+    return clone
+
+
+def test_a_pinned_process_reports_the_identity_of_the_tree_it_imported(real_clone):
+    head = git(real_clone, "rev-parse", "HEAD").strip()
+    tree = workspace.ensure_replay(head, real_clone)
+    done = pin.launch(
+        tree,
+        head,
+        [sys.executable, str(tree / "workflow" / "_shared" / "scripts" / "pin.py"), "identity"],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout)
+    assert found["commit"] == head and Path(found["srl_file"]).is_relative_to(tree.resolve()), found

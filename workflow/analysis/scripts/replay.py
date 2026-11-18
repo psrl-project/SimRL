@@ -55,8 +55,7 @@ def run(
         allow_silent_probes (bool): Whether a probe that wrote nothing is acceptable. By default it
             is an error, because a probe that never fired proves nothing about itself.
         plugin_dir (Path | None): Where scratch plugins live. Probes are loaded from its `probes/`
-            subdirectory. None means `workflow/analysis/experiments/` under the tool root, the checkout
-            given to pin as --tools (by default --root).
+            subdirectory. None means `workflow/analysis/experiments/` under the code root, a workspace.
 
     Returns:
         tuple: The finished simulator, its `SimResult`, and the instance count.
@@ -82,7 +81,7 @@ def run(
         from srl._discovery import import_plugin_files
         from srl.telemetry.probe import attach_probes, build_probe
 
-        scratch = plugin_dir or pin.tool_root() / "workflow" / "analysis" / "experiments"
+        scratch = plugin_dir or pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
         import_plugin_files(scratch / "probes", "analysis_scratch.probes")
 
         bus = attach_probes(sim, [build_probe(name) for name in probes])

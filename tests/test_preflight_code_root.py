@@ -40,7 +40,7 @@ def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypa
     assert module.main() == 1
     report = json.loads(capsys.readouterr().out)
     assert any("outside" in message for message in report["blocking"]), report["blocking"]
-    assert any("pin.py run --snap" in message for message in report["blocking"]), report["blocking"]
+    assert any("workspace.py run <workspace>" in message for message in report["blocking"]), report["blocking"]
     assert report["srl_file"] == ELSEWHERE["srl_file"] and report["editable_target"] == ELSEWHERE["editable_target"]
 
 

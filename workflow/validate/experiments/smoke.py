@@ -5,7 +5,7 @@ harness, measures each arm with `collect.measure`, attaches the replay field eac
 prints the gate verdicts.
 
 Usage:
-    python workflow/_shared/scripts/pin.py run --snap -- python workflow/validate/experiments/smoke.py
+    python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
 """
 
 from __future__ import annotations

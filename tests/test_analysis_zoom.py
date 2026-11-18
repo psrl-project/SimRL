@@ -164,24 +164,26 @@ def isolated_probes(monkeypatch):
         del sys.modules[name]
 
 
-def test_a_scratch_probe_is_loaded_from_the_tool_root_by_a_zoom(tmp_path, monkeypatch, isolated_probes):
+def test_a_scratch_probe_is_loaded_from_the_code_root_by_a_zoom(tmp_path, monkeypatch, isolated_probes):
     parent = parent_bundle(tmp_path)
-    tool_root = tmp_path / "tools"
-    _write(tool_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
-    monkeypatch.setenv(pin.ENV_TOOLS, str(tool_root))
+    code_root = tmp_path / "tools"
+    _write(code_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
+    # `pin.ROOT`, not the SIMRL_CODE_ROOT env var: setting the env var would also arm
+    # `require_same_code`'s `launched_identity` check, which this bare test process cannot pass.
+    monkeypatch.setattr(pin, "ROOT", code_root)
     out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path)
     path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
-    assert path.is_file() and path.read_text().strip(), "The probe on the tool root wrote nothing in the window."
+    assert path.is_file() and path.read_text().strip(), "The probe on the code root wrote nothing in the window."
     assert out["fidelity"] == "ok", "The scratch probe changed the zoomed window."
 
 
-def test_an_explicit_plugin_dir_wins_over_the_tool_root(tmp_path, monkeypatch, isolated_probes):
+def test_an_explicit_plugin_dir_wins_over_the_code_root(tmp_path, monkeypatch, isolated_probes):
     parent = parent_bundle(tmp_path)
-    tool_root = tmp_path / "tools"
-    homes = {"tool_root": tool_root / "workflow" / "analysis" / "experiments", "plugin_dir": tmp_path / "plugins"}
+    code_root = tmp_path / "tools"
+    homes = {"code_root": code_root / "workflow" / "analysis" / "experiments", "plugin_dir": tmp_path / "plugins"}
     for origin, home in homes.items():
         _write(home, "probes", "scratch_probe", PROBE.replace("emit(inflight=", f"emit(origin={origin!r}, inflight="))
-    monkeypatch.setenv(pin.ENV_TOOLS, str(tool_root))
+    monkeypatch.setattr(pin, "ROOT", code_root)
     out = zoom_mod.zoom(
         parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path, plugin_dir=homes["plugin_dir"]
     )
