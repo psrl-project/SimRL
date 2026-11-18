@@ -213,12 +213,19 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
     zoom. A failure is recorded under the reader's name as `ExceptionType: message`, never raised. A
     span that starts mid-run holds requests whose timelines began before it, so a reader that needs the
     phase reconstruction can fail its cross-source checks there. That failure is recorded, never hidden.
-    When the reconstruction itself cannot be built, every requested reader is recorded as failed with it.
+
+    Loading the scratch plugins under `workflow/analysis/experiments/` and loading the readers that
+    do not depend on it are two separate concerns. A scratch plugin that fails to import is recorded
+    once, in `scratch_load_error`, but does not by itself fail a reader whose own registration did not
+    depend on the broken file: a reader named in `readers` whose plugin file was among the failures is
+    simply absent from the registry, which the per-reader lookup already turns into a `KeyError` that
+    `readers_failed` records like any other reader exception.
 
     `diagnosis.json` holds the sections the readers produced, `checks`, `requested`, `readers_ran`,
-    `readers_skipped` and `readers_failed`. `readers_failed` is always a mapping of reader name to message,
-    empty when nothing failed. The reconstruction's own cross-source checks are listed once the readers
-    have run, because the reconstruction is built on first read.
+    `readers_skipped`, `readers_failed` and `scratch_load_error`. `readers_failed` is always a mapping
+    of reader name to message, empty when nothing failed. `scratch_load_error` is `None` when the
+    scratch directory loaded cleanly. The reconstruction's own cross-source checks are listed once the
+    readers have run, because the reconstruction is built on first read.
     """
     diagnose = _load("zoom_diagnose", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
     sections: dict = {}
@@ -230,8 +237,13 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
     def _record(name: str, error: Exception) -> None:
         failed[name] = f"{type(error).__name__}: {error}"
 
+    scratch_error: str | None = None
     try:
         diagnose.load_scratch(root / "workflow" / "analysis" / "experiments")
+    except Exception as error:
+        scratch_error = f"{type(error).__name__}: {error}"
+
+    try:
         ctx = diagnose.context(sim, bundle / "logs")
     except Exception as error:
         for name in readers:
@@ -257,9 +269,10 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
         "readers_ran": ran,
         "readers_skipped": skipped,
         "readers_failed": failed,
+        "scratch_load_error": scratch_error,
     }
     (bundle / "diagnosis.json").write_text(json.dumps(payload, indent=1, default=str))
-    return {"ran": ran, "skipped": skipped, "failed": failed}
+    return {"ran": ran, "skipped": skipped, "failed": failed, "scratch_load_error": scratch_error}
 
 
 def zoom(
@@ -299,9 +312,13 @@ def zoom(
             explicit `t0`/`t1` window),
             `fidelity`, `from_breakpoint` (the breakpoint path this zoom started from,
             or `None` when it rebuilt the prefix from the manifest instead), `level`, and
-            `readers` (`None` when none was asked for, else `ran`, `skipped` and `failed`).
+            `readers` (`None` when none was asked for, else `ran`, `skipped`, `failed` and
+            `scratch_load_error`).
             `failed` is always a dict of reader name to `ExceptionType: message` for each reader
-            that raised, empty when none did. A reader failing never fails the zoom.
+            that raised, empty when none did. `scratch_load_error` is `ExceptionType: message` when
+            loading the scratch plugins under `workflow/analysis/experiments/` failed, else `None`;
+            it never by itself fails a reader that does not depend on the broken scratch file. A
+            reader failing never fails the zoom.
 
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.

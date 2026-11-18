@@ -454,7 +454,8 @@ def test_a_reader_runs_on_the_zoom_and_writes_its_diagnosis(tmp_path):
     assert diagnosis["zoom_test_step_count"] == len(rows)
     assert diagnosis["requested"] == ["zoom_test_step_count"]
     assert diagnosis["readers_failed"] == {}
-    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": {}}
+    assert diagnosis["scratch_load_error"] is None
+    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": {}, "scratch_load_error": None}
 
 
 def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatch):
@@ -523,16 +524,63 @@ def test_a_reader_that_raises_leaves_the_zoom_ok_and_the_other_readers_running(t
     out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path)
     assert out["fidelity"] == "ok"
     message = "KeyError: 'session_tick'"
-    assert out["readers"] == {"ran": ["zoom_test_step_count"], "skipped": {}, "failed": {"zoom_test_broken": message}}
+    assert out["readers"] == {
+        "ran": ["zoom_test_step_count"],
+        "skipped": {},
+        "failed": {"zoom_test_broken": message},
+        "scratch_load_error": None,
+    }
     bundle = Path(out["bundle"])
     diagnosis = json.loads((bundle / "diagnosis.json").read_text())
     rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
     assert diagnosis["readers_failed"] == {"zoom_test_broken": message}
+    assert diagnosis["scratch_load_error"] is None
     assert diagnosis["readers_ran"] == ["zoom_test_step_count"]
     assert diagnosis["readers_skipped"] == {}
     assert diagnosis["zoom_test_step_count"] == len(rows)
     assert diagnosis["requested"] == list(names)
     assert (bundle / "brief.json").is_file()
+
+
+BROKEN_ON_IMPORT_READER = """
+raise RuntimeError("boom at import")
+"""
+
+
+def test_a_scratch_file_broken_on_import_does_not_fail_an_unrelated_reader(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_broken_import.py").write_text(BROKEN_ON_IMPORT_READER)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    names = ("zoom_test_broken_import", "zoom_test_step_count")
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path)
+    assert out["fidelity"] == "ok"
+    assert out["readers"]["ran"] == ["zoom_test_step_count"]
+    assert out["readers"]["failed"].keys() == {"zoom_test_broken_import"}
+    assert out["readers"]["failed"]["zoom_test_broken_import"]
+    scratch_error = out["readers"]["scratch_load_error"]
+    assert scratch_error is not None and "zoom_test_broken_import.py" in scratch_error
+    bundle = Path(out["bundle"])
+    diagnosis = json.loads((bundle / "diagnosis.json").read_text())
+    rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
+    assert diagnosis["readers_ran"] == ["zoom_test_step_count"]
+    assert diagnosis["zoom_test_step_count"] == len(rows)
+    assert diagnosis["scratch_load_error"] == scratch_error
+
+
+def test_naming_only_the_working_reader_still_reports_the_broken_scratch_file(tmp_path):
+    parent = parent_bundle(tmp_path)
+    readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
+    readers_dir.mkdir(parents=True, exist_ok=True)
+    (readers_dir / "zoom_test_broken_import.py").write_text(BROKEN_ON_IMPORT_READER)
+    (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("zoom_test_step_count",), root=tmp_path)
+    assert out["fidelity"] == "ok"
+    assert out["readers"]["ran"] == ["zoom_test_step_count"]
+    assert out["readers"]["failed"] == {}
+    scratch_error = out["readers"]["scratch_load_error"]
+    assert scratch_error is not None and "zoom_test_broken_import.py" in scratch_error
 
 
 def _inner_span(parent: Path) -> tuple[float, float]:
