@@ -147,7 +147,14 @@ def check(
 
 
 def check_evidence(evidence_dir: Path) -> list[str]:
-    """Every causal word in the caller's evidence files. Evidence holds numbers and pointers, never a reason."""
+    """Every causal word in the caller's evidence files. Evidence holds numbers and pointers, never a reason.
+
+    Raises:
+        FileNotFoundError: `evidence_dir` does not exist. An `rglob` over a missing directory
+            yields nothing, which would otherwise read as a clean pass rather than a bad path.
+    """
+    if not evidence_dir.is_dir():
+        raise FileNotFoundError(f"{evidence_dir} does not exist.")
     problems = []
     for path in sorted(evidence_dir.rglob("*.md")):
         lowered = path.read_text().lower()
@@ -168,7 +175,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "check-evidence":
-        problems = check_evidence(args.dir)
+        try:
+            problems = check_evidence(args.dir)
+        except FileNotFoundError as exc:
+            print(exc)
+            return 1
         for line in problems:
             print(line)
         return 1 if problems else 0

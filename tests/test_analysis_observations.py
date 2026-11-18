@@ -127,3 +127,8 @@ def test_check_evidence_flags_a_causal_word(tmp_path):
     (tmp_path / "H1" / "T2.md").write_text("the queue grew because of the cap\n")
     problems = obs_mod.check_evidence(tmp_path)
     assert len(problems) == 1 and "because" in problems[0]
+
+
+def test_check_evidence_on_a_missing_directory_does_not_report_success(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        obs_mod.check_evidence(tmp_path / "does_not_exist")
