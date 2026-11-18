@@ -45,8 +45,11 @@ declare `converged`, or append to any `lessons.md`.
    `run root` is for a single one-off command. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
-3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
-   `fidelity` against the row. Any False means stop. A replay also refuses a row whose `code.commit`
+3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<workspace>/<experiment>/<row>/`, then
+   `fidelity` against the row. `<workspace>` is the name of the dev workspace the command ran in, or the 12 hex
+   digits of the commit for `run root` and `run --commit`, so two workspaces replaying one row never overwrite
+   each other's trace. `pin.scratch_root()` returns `/tmp/simrl_analysis/<workspace>`, and `observe.py` uses it.
+   Any False means stop. A replay also refuses a row whose `code.commit`
    differs from the commit it is pinned to, and the error names the `workspace.py run --commit <sha>` that pins the
    right one.
 

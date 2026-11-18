@@ -21,7 +21,16 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 sys.path = [entry for entry in sys.path if entry not in ("", _SCRIPT_DIR)]
 
 ROOT = Path(__file__).resolve().parents[3]
-SCRATCH_ROOT = Path("/tmp/simrl_analysis")
+
+
+def _import_pin():
+    """Return the `pin` module of this tree, after putting the shared scripts directory on `sys.path`."""
+    shared = str(ROOT / "workflow" / "_shared" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import pin
+
+    return pin
 
 
 def _check_environment_home(blocking: list[str], report: dict) -> None:
@@ -40,9 +49,7 @@ def _check_environment_home(blocking: list[str], report: dict) -> None:
 
 def _check_srl_root(blocking: list[str], report: dict) -> None:
     """Confirm `srl` was imported from the tree this script belongs to."""
-    sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
-    import pin
-
+    pin = _import_pin()
     imported = pin.import_report()
     report.update(imported)
     problem = pin.check_import_root(ROOT, imported)
@@ -70,15 +77,16 @@ def _check_matplotlib_agg(blocking: list[str], report: dict) -> None:
 
 
 def _check_scratch_root(blocking: list[str], report: dict) -> None:
-    """Confirm the local scratch root for replay traces is writable."""
-    report["scratch_root"] = str(SCRATCH_ROOT)
+    """Confirm the local scratch root of this code root, where replay traces go, is writable."""
+    scratch_root = _import_pin().scratch_root()
+    report["scratch_root"] = str(scratch_root)
     try:
-        SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
-        probe = SCRATCH_ROOT / ".preflight_probe"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        probe = scratch_root / ".preflight_probe"
         probe.write_text("ok")
         probe.unlink()
     except OSError as exc:
-        blocking.append(f"Scratch root {SCRATCH_ROOT} is not writable: {exc}")
+        blocking.append(f"Scratch root {scratch_root} is not writable: {exc}")
 
 
 def main() -> int:

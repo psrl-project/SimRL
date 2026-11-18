@@ -235,11 +235,13 @@ probe 只能订阅这 12 个事件：`run_engine`、`publish_weights`、`finish_
 | 重放用的驱动脚本、一次性分析脚本 | `workflow/analysis/experiments/<名字>.py` | 不在 |
 | 诊断报告 | `workflow/analysis/reports/<日期>-<主题>.md` | 在 |
 | 诊断结果和图 | `outputs/analysis/<实验>/<行>/` | 不在 |
-| 重放写的原始日志 | `/tmp/simrl_analysis/<实验>/<行>/` | 不在，故意放本地盘 |
+| 重放写的原始日志 | `/tmp/simrl_analysis/<workspace>/<实验>/<行>/` | 不在，故意放本地盘 |
 | 学到的坑 | 追加到两份 `lessons.md` | 在 |
 | **沉淀下来的** reader | `srl/diagnosis/readers/` | 在 |
 | **沉淀下来的** probe | `srl/diagnosis/probes/` | 在 |
 | **沉淀下来的** figure | `srl/visualizer/figures/` | 在 |
+
+重放日志路径里的 `<workspace>`，是命令所在的 dev workspace 的名字；用 `run root` 或 `run --commit` 跑时，是提交 sha 的前 12 位十六进制数字（`pin.scratch_root()` 给出 `/tmp/simrl_analysis/<workspace>`）。所以两个 workspace 重放同一行，不会互相覆盖日志。
 
 分析脚本在运行时会自动加载 `experiments/readers/`、`probes/`、`figures/` 里的所有文件（`replay.py` 加载 probe，`diagnose.py` 加载 reader 和 figure），所以 agent 写好一个文件就能用，不用登记，也不用改别的文件。
 

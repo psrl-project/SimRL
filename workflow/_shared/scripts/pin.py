@@ -41,6 +41,8 @@ snapshot must skip it."""
 MAX_UNTRACKED_BYTES = 20_000_000
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
+SCRATCH_BASE = Path("/tmp/simrl_analysis")
+"""Local-disk directory that holds one scratch directory per code root."""
 _JOIN_HINT = "To replay an earlier run use workspace.py run --commit <sha>, where <sha> is the commit its rows record."
 _AUTHOR = "simrl-pin"
 _AUTHOR_EMAIL = "pin@simrl.invalid"
@@ -270,6 +272,17 @@ def code_root(default: Path) -> Path:
     """Return the pinned tree this process runs in when `pin` started it, otherwise `default`."""
     value = os.environ.get(ENV_ROOT)
     return Path(value) if value else Path(default)
+
+
+def scratch_root() -> Path:
+    """
+    Return the local-disk directory this process writes analysis replay traces to.
+
+    It is named after the code root, so two workspaces replaying the same row never overwrite each other. A dev
+    workspace gives its name, a replay workspace the 12 hex digits of its commit, and a process not started by `pin`
+    the name of the checkout it runs in.
+    """
+    return SCRATCH_BASE / code_root(ROOT).name
 
 
 def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:

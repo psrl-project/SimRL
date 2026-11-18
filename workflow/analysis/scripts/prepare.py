@@ -14,7 +14,7 @@ single run with no reference stays possible: pass only the primary entry point.
 
 Usage:
     python workflow/analysis/scripts/prepare.py --row outputs/validate/x/summary.json#kv0.6/base \\
-        --ref-bundle outputs/analysis/real_run_bundle --out /tmp/simrl_analysis/session1
+        --ref-bundle outputs/analysis/real_run_bundle --out /tmp/simrl_analysis/<workspace>/session1
 """
 
 from __future__ import annotations

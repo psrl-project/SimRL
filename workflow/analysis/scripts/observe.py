@@ -6,7 +6,7 @@ cost model or the phase reconstruction needs `run`. A reader that reads only str
 
 Every run records the row's `replay.spec` in `fidelity_<tag>.json`, so each replay can be shown to use the same
 spec. Evidence for a hypothesis should be cited from `outputs/analysis/`, which these write, not from the
-`/tmp` trace, which the next replay into the same directory overwrites.
+`/tmp` trace, which the next replay of the same row from the same workspace overwrites.
 
 Usage:
     python workflow/analysis/scripts/observe.py run --summary <summary.json> --row-id kv0.60/thunder_5s \\
@@ -31,7 +31,11 @@ sys.path = [entry for entry in sys.path if entry not in ("", str(Path(__file__).
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "workflow" / "analysis" / "scripts"
-TRACE_ROOT = Path("/tmp/simrl_analysis")
+_SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+
+import pin  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -50,7 +54,7 @@ def _names(text: str) -> list[str]:
 def _paths(summary: Path, row_id: str) -> tuple[Path, Path]:
     """Return the trace directory and the output directory of a row."""
     experiment, key = summary.parent.name, row_id.replace("/", "_")
-    return TRACE_ROOT / experiment / key, ROOT / "outputs" / "analysis" / experiment / key
+    return pin.scratch_root() / experiment / key, ROOT / "outputs" / "analysis" / experiment / key
 
 
 def _merge(path: Path, diagnosis: dict) -> None:

@@ -175,6 +175,29 @@ def test_the_code_root_is_the_pinned_tree_when_there_is_one_and_the_default_othe
     assert pin.code_root(tmp_path) == Path("/pinned")
 
 
+def test_the_scratch_root_is_one_directory_per_code_root(monkeypatch, tmp_path):
+    monkeypatch.delenv(pin.ENV_ROOT, raising=False)
+    assert pin.scratch_root() == Path("/tmp/simrl_analysis") / pin.ROOT.name
+    monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path / "alpha"))
+    assert pin.scratch_root() == Path("/tmp/simrl_analysis") / "alpha"
+
+
+def test_two_code_roots_never_share_a_scratch_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path / "alpha"))
+    first = pin.scratch_root()
+    monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path / "beta"))
+    assert pin.scratch_root() != first
+
+
+def test_a_process_launched_in_a_replay_workspace_scratches_under_the_twelve_digits_of_its_commit(tmp_path):
+    tree = tmp_path / "replays" / "0123456789ab"
+    tree.mkdir(parents=True)
+    code = f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import pin; print(pin.scratch_root())"
+    done = pin.launch(tree, "0123456789ab" + "0" * 28, [sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == str(pin.SCRATCH_BASE / "0123456789ab"), done.stdout
+
+
 def test_identity_reports_the_commit_and_file_of_the_imported_srl(monkeypatch):
     monkeypatch.setenv(pin.ENV_COMMIT, "abc123")
     assert pin.identity() == {"commit": "abc123", "srl_file": str(Path(srl.__file__).resolve())}

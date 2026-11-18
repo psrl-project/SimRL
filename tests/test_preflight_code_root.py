@@ -23,19 +23,24 @@ def env_home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _load(unit: str, scratch: Path):
+@pytest.fixture(autouse=True)
+def scratch_base(tmp_path, monkeypatch):
+    """Point the scratch base at a temporary directory, so a preflight never writes into the real `/tmp`."""
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    return pin.SCRATCH_BASE
+
+
+def _load(unit: str):
     path = ROOT / "workflow" / unit / "scripts" / "preflight.py"
     spec = importlib.util.spec_from_file_location(f"{unit}_preflight_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    if hasattr(module, "SCRATCH_ROOT"):
-        module.SCRATCH_ROOT = scratch
     return module
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_blocks_an_srl_from_outside_its_tree(unit, env_home, monkeypatch, capsys, tmp_path):
-    module = _load(unit, tmp_path / "scratch")
+def test_preflight_blocks_an_srl_from_outside_its_tree(unit, env_home, monkeypatch, capsys):
+    module = _load(unit)
     monkeypatch.setattr(pin, "import_report", lambda: ELSEWHERE)
     assert module.main() == 1
     report = json.loads(capsys.readouterr().out)
@@ -45,15 +50,28 @@ def test_preflight_blocks_an_srl_from_outside_its_tree(unit, env_home, monkeypat
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_passes_an_srl_from_its_own_tree(unit, env_home, capsys, tmp_path):
-    module = _load(unit, tmp_path / "scratch")
+def test_preflight_passes_an_srl_from_its_own_tree(unit, env_home, capsys):
+    module = _load(unit)
     assert module.main() == 0, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_blocks_a_session_whose_environment_home_is_not_set(unit, env_home, monkeypatch, capsys, tmp_path):
+def test_preflight_blocks_a_session_whose_environment_home_is_not_set(unit, env_home, monkeypatch, capsys):
     monkeypatch.delenv("SIMRL_ENV_HOME")
-    module = _load(unit, tmp_path / "scratch")
+    module = _load(unit)
     assert module.main() == 1
     report = json.loads(capsys.readouterr().out)
     assert any("SIMRL_ENV_HOME is not set" in message for message in report["blocking"]), report["blocking"]
+
+
+def test_the_analysis_preflight_checks_the_scratch_directory_of_its_code_root(
+    env_home, monkeypatch, capsys, scratch_base
+):
+    monkeypatch.setenv(pin.ENV_ROOT, str(env_home / "alpha"))
+    module = _load("analysis")
+    code = module.main()
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0, report["blocking"]
+    assert report["scratch_root"] == str(pin.scratch_root()) == str(scratch_base / "alpha"), report["scratch_root"]
+    assert (scratch_base / "alpha").is_dir(), "The preflight did not create the scratch directory it reported."
+    assert not (scratch_base / ".preflight_probe").exists(), "The probe was written outside the code root's directory."
