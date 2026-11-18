@@ -188,9 +188,11 @@ tests: different spans, a span on each arm of a pair, different breakpoints, dif
 | A validate row | `observe.py run` and `read` | a row replayed with probes and readers under the fidelity gate | a full replay |
 | Source | `srl/` | how a mechanism decides, which is where every hypothesis starts | your reading time |
 
-A zoom resumes from the newest breakpoint at or before its `t0` saved under `<bundle>/breakpoints/`,
-and leaves one at its own `t0`. A first zoom into a late span pays for the whole prefix. Later zooms
-near it are cheap.
+A zoom resumes from the newest breakpoint at or before its `t0` saved under `<bundle>/breakpoints/`.
+A breakpoint saved by an earlier zoom of this same requested `t0` also qualifies even when its own
+recorded time landed slightly after `t0`, which is what makes a repeat zoom of one span cheap. A
+zoom leaves one at its own `t0`. A first zoom into a late span pays for the whole prefix. Later
+zooms near it are cheap.
 
 A zoom lands exactly at its requested `t0` and `t1`, except in two cases that report a later time
 instead: a target that lands exactly on a training publish, and a target an instance's own clock

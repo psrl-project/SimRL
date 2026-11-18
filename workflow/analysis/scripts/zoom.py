@@ -301,9 +301,10 @@ def zoom(
         level: Telemetry level for the span, `standard` or `full`.
         readers: Registered reader names to run on the span, whose result goes to `diagnosis.json`.
         root: Repository root a `{script, spec}` config's `script` is relative to.
-        cache: When true, start from a saved breakpoint of this bundle's prefix at or
-            before the window start when one exists for the current code, and leave a
-            breakpoint at the window start behind for a later zoom to start from.
+        cache: When true, start from a saved breakpoint of this bundle's prefix at or before the
+            window start, or one saved by an earlier zoom of this same requested start even if its
+            own recorded time landed slightly after it, when one exists for the current code, and
+            leave a breakpoint at the window start behind for a later zoom to start from.
 
     Returns:
         dict: `bundle`, `t0` and `t1` (where the span actually started and ended, which is
