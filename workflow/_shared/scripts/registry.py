@@ -89,7 +89,16 @@ class Registry:
     entries: tuple[Entry, ...] = ()
 
 
-def _is_line(value: str) -> bool:
+def is_line(value: str) -> bool:
+    """
+    Return whether `value` is one line that `render` writes and `parse` reads back unchanged.
+
+    Args:
+        value (str): A name, a field value or a note.
+
+    Returns:
+        bool: True when `value` holds no line break of any kind and no padding. The empty string is a line.
+    """
     return not _BREAKS.intersection(value) and value == value.strip()
 
 
@@ -106,14 +115,14 @@ def _unwritable(entry: Entry) -> list[str]:
     """
     who = repr(entry.name)
     found = []
-    if not entry.name or not _is_line(entry.name):
+    if not entry.name or not is_line(entry.name):
         found.append(f"The name {entry.name!r} must be one non-empty line without padding.")
     for key in KEYS:
         value = getattr(entry, key)
-        if not _is_line(value):
+        if not is_line(value):
             found.append(f"The {key} of {who} is {value!r}, it must be one line without padding.")
     for note in entry.notes:
-        if not note or not _is_line(note):
+        if not note or not is_line(note):
             found.append(f"A note of {who} is {note!r}, it must be one non-empty line without padding.")
     if _BREAKS.difference("\n").intersection(entry.auto):
         found.append(f"The auto block of {who} has a line break other than a newline.")
