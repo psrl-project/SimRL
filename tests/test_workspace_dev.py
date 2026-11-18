@@ -1,0 +1,460 @@
+"""Dev workspaces: branches a person works on, made, listed, checked and annotated."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
+from pathlib import Path
+
+import pytest
+from git_fixtures import git, write
+from workspace_fixtures import at, head, linked, new, plant, repo, where  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import gitwt  # noqa: E402
+import registry  # noqa: E402
+import workspace_dev  # noqa: E402
+import workspace_placement  # noqa: E402
+import workspace_replay  # noqa: E402
+import workspace_store  # noqa: E402
+
+
+def test_new_from_root_makes_a_workspace_on_its_own_branch_at_the_head_of_root(repo):
+    created = workspace_dev.new_dev("alpha", source="root", why="try a new gate", root=repo, now=at(10))
+    path = where(repo, "alpha")
+    assert created.path.resolve() == path.resolve() and created.forked_at == head(repo)
+    assert git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() == "ws/alpha"
+    assert head(path) == head(repo)
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert (entry.parent, entry.status, entry.forked_at, entry.why) == ("root", "active", head(repo), "try a new gate")
+    assert entry.created == entry.last_used == "2026-11-18T10:00:00+00:00"
+    assert not registry.is_frozen(workspace_store.load(repo), "alpha")
+
+
+def test_a_new_workspace_holds_the_ignored_scripts_and_the_links_and_is_clean(repo):
+    plant(repo)
+    write(repo, "outputs/keep.txt", "shared\n")
+    new(repo, "alpha")
+    path = where(repo, "alpha")
+    assert (path / "workflow/validate/experiments/driver.py").read_text() == "print('driver')\n"
+    assert (path / "outputs").is_symlink()
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_a_child_forks_from_the_head_of_its_parent_takes_its_scripts_and_freezes_it(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "workflow/validate/experiments/mine.py", "mine = 1\n")
+    write(alpha, "srl/new.py", "x = 1\n")
+    git(alpha, "add", "srl/new.py")
+    git(alpha, "commit", "-q", "-m", "work")
+    new(repo, "beta", source="alpha", hour=11)
+    beta = where(repo, "beta")
+    assert (beta / "workflow/validate/experiments/mine.py").is_file()
+    assert (beta / "srl/new.py").is_file(), "The child did not start from the head of its parent."
+    reg = workspace_store.load(repo)
+    assert registry.get(reg, "beta").forked_at == head(alpha)
+    assert registry.get(reg, "alpha").frozen_head == head(alpha) and registry.is_frozen(reg, "alpha")
+
+
+def test_several_children_can_fork_from_the_same_parent(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    new(repo, "gamma", source="alpha")
+    assert [e.name for e in registry.children(workspace_store.load(repo), "alpha")] == ["beta", "gamma"]
+
+
+def test_a_parent_with_uncommitted_changes_is_refused_and_the_files_are_named(repo):
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/dirty.py", "x\n")
+    with pytest.raises(workspace_store.WorkspaceError, match="srl/dirty.py"):
+        new(repo, "beta", source="alpha")
+    assert not where(repo, "beta").exists() and registry.get(workspace_store.load(repo), "beta") is None
+
+
+def test_a_dirty_root_only_warns_and_its_changes_do_not_reach_the_child(repo):
+    write(repo, "srl/wip.py", "wip\n")
+    created = new(repo, "alpha")
+    assert any("uncommitted" in warning for warning in created.warnings)
+    assert not (where(repo, "alpha") / "srl/wip.py").exists()
+
+
+@pytest.mark.parametrize("name", ["Bad Name", "root", "replay", "-x", ""])
+def test_a_bad_name_is_refused(repo, name):
+    with pytest.raises(workspace_store.WorkspaceError):
+        new(repo, name)
+
+
+@pytest.mark.parametrize("why", ["", " padded", "two\nlines", "a\rb", "a b"])
+def test_a_reason_that_is_not_one_plain_line_is_refused_before_anything_is_built(repo, why):
+    with pytest.raises(workspace_store.WorkspaceError, match="reason"):
+        workspace_dev.new_dev("alpha", source="root", why=why, root=repo, now=at(10))
+    assert not where(repo, "alpha").exists()
+
+
+def test_a_registered_name_is_never_reused_closed_ones_included(repo):
+    closed = registry.Entry(
+        name="old",
+        parent="root",
+        branch="ws/old",
+        path=f"{registry.WORKSPACES_REL}/old",
+        status="merged",
+        created="2026-11-17T10:00:00+00:00",
+        last_used="2026-11-17T10:00:00+00:00",
+        forked_at="a" * 40,
+        why="done",
+        closed_at="2026-11-17T12:00:00+00:00",
+        result="b" * 40,
+    )
+    workspace_store.save(registry.Registry(entries=(closed,)), repo)
+    with pytest.raises(workspace_store.WorkspaceError, match="already registered"):
+        new(repo, "old")
+    with pytest.raises(workspace_store.WorkspaceError, match="no live workspace"):
+        new(repo, "fresh", source="old")
+
+
+def test_a_source_that_is_not_registered_is_refused(repo):
+    with pytest.raises(workspace_store.WorkspaceError, match="no live workspace"):
+        new(repo, "alpha", source="ghost")
+
+
+def test_the_limit_on_live_workspaces_stops_a_new_one_and_names_the_live_ones(repo):
+    workspace_store.save(registry.Registry(max_live=1), repo)
+    new(repo, "alpha")
+    with pytest.raises(workspace_dev.WorkspaceLimit, match="alpha"):
+        new(repo, "beta")
+    assert issubclass(workspace_dev.WorkspaceLimit, workspace_store.WorkspaceError)
+    assert not where(repo, "beta").exists()
+
+
+def test_a_failure_after_the_worktree_exists_leaves_nothing_behind(repo, monkeypatch):
+    def boom(source, dest):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(workspace_placement, "carry", boom)
+    with pytest.raises(RuntimeError, match="disk full"):
+        new(repo, "alpha")
+    assert not where(repo, "alpha").exists()
+    assert git(repo, "branch", "--list", "ws/alpha") == ""
+    assert "alpha" not in git(repo, "worktree", "list", "--porcelain")
+    assert workspace_store.load(repo) == registry.Registry()
+
+
+def _nothing_of(repo: Path, name: str) -> None:
+    """Assert that no directory, branch or registration of the workspace `name` is left."""
+    assert not where(repo, name).exists()
+    assert git(repo, "branch", "--list", f"ws/{name}") == ""
+    assert name not in git(repo, "worktree", "list", "--porcelain")
+
+
+@pytest.mark.parametrize("keeps_directory", [True, False], ids=["directory-kept", "directory-removed"])
+def test_a_failed_worktree_add_leaves_nothing_behind_and_the_name_can_be_made_again(
+    repo, monkeypatch, keeps_directory
+):
+    real = gitwt.add_worktree
+
+    def add_then_fail(root, tree, ref, **kwargs):
+        real(root, tree, ref, **kwargs)
+        if not keeps_directory:
+            git(root, "worktree", "remove", "--force", str(tree))
+        raise gitwt.GitError("The checkout failed.")
+
+    monkeypatch.setattr(gitwt, "add_worktree", add_then_fail)
+    with pytest.raises(gitwt.GitError, match="checkout failed"):
+        new(repo, "alpha")
+    _nothing_of(repo, "alpha")
+    assert workspace_store.load(repo) == registry.Registry()
+    monkeypatch.setattr(gitwt, "add_worktree", real)
+    new(repo, "alpha")
+    assert registry.get(workspace_store.load(repo), "alpha") is not None
+
+
+def test_a_branch_that_is_already_there_refuses_before_anything_is_built_and_names_the_way_out(repo):
+    git(repo, "branch", "ws/alpha")
+    with pytest.raises(workspace_store.WorkspaceError, match="already exists") as refused:
+        new(repo, "alpha")
+    message = str(refused.value)
+    assert "git branch -D ws/alpha" in message
+    assert f"git worktree remove --force --force {shlex.quote(str(where(repo, 'alpha')))}" in message
+    assert not where(repo, "alpha").exists() and workspace_store.load(repo) == registry.Registry()
+    assert git(repo, "branch", "--list", "ws/alpha").strip() == "ws/alpha", (
+        "A branch this call did not make was deleted."
+    )
+
+
+def test_a_directory_that_is_already_there_names_the_way_out(repo):
+    where(repo, "alpha").mkdir(parents=True)
+    with pytest.raises(workspace_store.WorkspaceError, match="already exists") as refused:
+        new(repo, "alpha")
+    assert "git worktree remove --force" in str(refused.value) and "git branch -D ws/alpha" in str(refused.value)
+    assert where(repo, "alpha").is_dir() and workspace_store.load(repo) == registry.Registry()
+
+
+def test_a_parent_that_moved_from_its_frozen_head_is_refused(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/sneaky.py", "x = 1\n")
+    git(alpha, "add", "srl/sneaky.py")
+    git(alpha, "commit", "-q", "-m", "sneaky")
+    with pytest.raises(workspace_store.WorkspaceError, match="frozen"):
+        new(repo, "gamma", source="alpha")
+    _nothing_of(repo, "gamma")
+
+
+def test_a_parent_whose_directory_is_gone_is_refused(repo):
+    new(repo, "alpha")
+    shutil.rmtree(where(repo, "alpha"))
+    with pytest.raises(workspace_store.WorkspaceError, match="gone"):
+        new(repo, "beta", source="alpha")
+    _nothing_of(repo, "beta")
+
+
+@pytest.mark.parametrize(
+    ("switch", "named"),
+    [(("switch", "-q", "-c", "elsewhere"), "elsewhere"), (("switch", "-q", "--detach"), "no branch")],
+    ids=["other-branch", "detached-head"],
+)
+def test_a_parent_that_is_not_on_its_registered_branch_is_refused_naming_both(repo, switch, named):
+    new(repo, "alpha")
+    git(where(repo, "alpha"), *switch)
+    with pytest.raises(workspace_store.WorkspaceError) as refused:
+        new(repo, "beta", source="alpha")
+    assert named in str(refused.value) and "ws/alpha" in str(refused.value)
+    _nothing_of(repo, "beta")
+
+
+def test_new_refuses_to_build_on_an_inconsistent_registry(repo):
+    entry = registry.Entry(
+        name="a",
+        parent="root",
+        branch="ws/a",
+        path=f"{registry.WORKSPACES_REL}/a",
+        status="active",
+        created="2026-11-18T10:00:00+00:00",
+        last_used="2026-11-18T10:00:00+00:00",
+        forked_at="a" * 40,
+        why="w",
+    )
+    path = workspace_store.registry_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(registry.render(registry.Registry(entries=(entry, entry))))
+    with pytest.raises(workspace_store.WorkspaceError, match="inconsistent"):
+        new(repo, "beta")
+
+
+def test_two_callers_making_the_same_name_get_one_workspace(repo):
+    def attempt(_):
+        try:
+            new(repo, "alpha")
+        except workspace_store.WorkspaceError as error:
+            return error
+        return None
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(attempt, range(4)))
+    assert sum(result is None for result in results) == 1, results
+    assert [e.name for e in workspace_store.load(repo).entries] == ["alpha"]
+
+
+def test_ls_lists_root_dev_and_replay_workspaces(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/new.py", "x = 1\n")
+    git(alpha, "add", "srl/new.py")
+    git(alpha, "commit", "-q", "-m", "work")
+    new(repo, "beta", source="alpha")
+    replay = workspace_replay.ensure_replay(head(repo), repo)
+    rows = {row["name"]: row for row in workspace_dev.describe(repo, now=at(12))}
+    assert rows["root"]["kind"] == "root"
+    assert rows["alpha"]["kind"] == "dev" and rows["alpha"]["frozen"] and rows["alpha"]["clean"]
+    assert rows["alpha"]["ahead"] == 1 and rows["alpha"]["idle_days"] == pytest.approx(2 / 24, abs=0.01)
+    assert rows["beta"]["parent"] == "alpha" and rows["beta"]["ahead"] == 0 and not rows["beta"]["frozen"]
+    assert rows[replay.name]["kind"] == "replay"
+
+
+def test_ls_reports_an_uncommitted_change_as_not_clean(repo):
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/dirty.py", "x\n")
+    assert not {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]["clean"]
+
+
+@pytest.mark.parametrize(
+    ("stamp", "idle"),
+    [("2026-11-18T10:00:00", pytest.approx(2 / 24, abs=0.01)), ("yesterday", None)],
+    ids=["no-zone-is-read-as-utc", "not-a-time-leaves-idleness-out"],
+)
+def test_ls_survives_a_hand_edited_last_used_that_a_check_would_report(repo, stamp, idle):
+    new(repo, "alpha")
+    path = workspace_store.registry_path(repo)
+    path.write_text(path.read_text().replace("- last_used: 2026-11-18T10:00:00+00:00", f"- last_used: {stamp}"))
+    row = {row["name"]: row for row in workspace_dev.describe(repo, now=at(12))}["alpha"]
+    assert row.get("idle_days") == idle and row["clean"]
+
+
+def test_ls_gives_a_workspace_whose_directory_is_gone_a_problem_and_the_table_shows_it(repo):
+    new(repo, "alpha")
+    shutil.rmtree(where(repo, "alpha"))
+    rows = workspace_dev.describe(repo)
+    row = {row["name"]: row for row in rows}["alpha"]
+    assert "missing" in row["problem"] and "clean" not in row
+    lines = workspace_dev.format_rows(rows).splitlines()
+    assert lines[0].split()[-1] == "problem" and len(lines) == len(rows) + 1
+    assert any(line.startswith("alpha") and "missing" in line for line in lines)
+
+
+def test_a_problem_of_several_lines_stays_one_line_of_the_table(repo):
+    rows = [{"name": "x", "kind": "dev", "problem": "git failed:\nfatal: bad\n"}]
+    lines = workspace_dev.format_rows(rows).splitlines()
+    assert len(lines) == 2 and lines[1].endswith("git failed: fatal: bad")
+
+
+def test_ls_rows_are_json_and_the_table_has_a_line_per_workspace(repo):
+    new(repo, "alpha")
+    rows = workspace_dev.describe(repo)
+    assert json.loads(json.dumps(rows)) == rows
+    text = workspace_dev.format_rows(rows)
+    assert len(text.splitlines()) == len(rows) + 1 and "alpha" in text and "why alpha" in text
+
+
+def test_check_has_nothing_to_say_about_a_healthy_registry(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    assert workspace_dev.check(repo)[0] == []
+
+
+def test_check_names_a_workspace_whose_directory_is_gone(repo):
+    new(repo, "alpha")
+    shutil.rmtree(where(repo, "alpha"))
+    problems, _ = workspace_dev.check(repo)
+    assert any("alpha" in problem and "missing" in problem for problem in problems), problems
+
+
+def test_check_names_a_worktree_under_the_workspaces_directory_that_is_not_registered(repo):
+    stray = where(repo, "stray")
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "-q", "--detach", str(stray))
+    problems, _ = workspace_dev.check(repo)
+    assert any("stray" in problem and "not registered" in problem for problem in problems), problems
+    clear = f"git worktree remove --force --force {shlex.quote(str(stray))}"
+    assert any(clear in p and "git branch -D ws/stray" in p for p in problems)
+
+
+def test_check_names_a_frozen_workspace_that_moved(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/sneaky.py", "x = 1\n")
+    git(alpha, "add", "srl/sneaky.py")
+    git(alpha, "commit", "-q", "-m", "sneaky")
+    problems, _ = workspace_dev.check(repo)
+    assert any("frozen" in problem and "alpha" in problem for problem in problems), problems
+
+
+def test_check_names_a_workspace_on_another_branch_than_the_registered_one(repo):
+    new(repo, "alpha")
+    git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
+    problems, _ = workspace_dev.check(repo)
+    assert any("alpha" in problem and "elsewhere" in problem for problem in problems), problems
+
+
+def test_check_names_a_workspace_whose_registered_branch_is_gone(repo):
+    new(repo, "alpha")
+    git(repo, "update-ref", "-d", "refs/heads/ws/alpha")
+    problems, _ = workspace_dev.check(repo)
+    assert any("alpha" in p and "ws/alpha" in p and "does not exist" in p for p in problems), problems
+
+
+def test_check_names_a_ws_branch_that_no_entry_owns_and_says_how_to_clear_it(repo):
+    git(repo, "branch", "ws/orphan")
+    problems, _ = workspace_dev.check(repo)
+    path = where(repo, "orphan")
+    assert any(
+        "ws/orphan" in p
+        and f"git worktree remove --force --force {shlex.quote(str(path))}" in p
+        and "git branch -D ws/orphan" in p
+        for p in problems
+    ), problems
+
+
+def test_check_leaves_the_branch_of_a_closed_entry_alone(repo):
+    closed = registry.Entry(
+        name="old",
+        parent="root",
+        branch="ws/old",
+        path=f"{registry.WORKSPACES_REL}/old",
+        status="merged",
+        created="2026-11-17T10:00:00+00:00",
+        last_used="2026-11-17T10:00:00+00:00",
+        forked_at="a" * 40,
+        why="done",
+        closed_at="2026-11-17T12:00:00+00:00",
+        result="b" * 40,
+    )
+    workspace_store.save(registry.Registry(entries=(closed,)), repo)
+    git(repo, "branch", "ws/old")
+    assert workspace_dev.check(repo)[0] == []
+
+
+def test_check_waits_for_a_new_that_is_still_building_and_then_finds_nothing_wrong(repo, monkeypatch):
+    inside, release = threading.Event(), threading.Event()
+    real_carry = workspace_placement.carry
+
+    def slow_carry(source, dest):
+        inside.set()
+        release.wait(20)
+        return real_carry(source, dest)
+
+    monkeypatch.setattr(workspace_placement, "carry", slow_carry)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            making = pool.submit(new, repo, "alpha")
+            assert inside.wait(20), "new never reached carry."
+            checking = pool.submit(workspace_dev.check, repo)
+            wait([checking], timeout=0.5)
+            assert not checking.done(), "check read the repository while a workspace was half built."
+        finally:
+            release.set()
+        making.result(20)
+        assert checking.result(20)[0] == []
+
+
+def test_check_lists_foreign_worktrees_and_leaves_them_registered(repo, tmp_path):
+    foreign = linked(repo, "foreign")
+    _, found = workspace_dev.check(repo)
+    assert foreign.resolve() in [path.resolve() for path in found]
+    assert str(foreign) in git(repo, "worktree", "list", "--porcelain")
+
+
+def test_note_appends_a_stamped_line_and_refuses_an_unknown_workspace(repo):
+    new(repo, "alpha")
+    workspace_dev.note("alpha", "moved the gate", root=repo, now=at(11))
+    assert registry.get(workspace_store.load(repo), "alpha").notes == ("2026-11-18T11:00:00+00:00 moved the gate",)
+    with pytest.raises(registry.RegistryError, match="ghost"):
+        workspace_dev.note("ghost", "x", root=repo, now=at(11))
+
+
+def test_new_ls_check_and_note_leave_the_registration_of_a_worktree_whose_directory_is_missing(repo, tmp_path):
+    ghost = linked(repo, "ghost")
+    shutil.rmtree(ghost)
+    new(repo, "alpha")
+    workspace_dev.describe(repo)
+    workspace_dev.check(repo)
+    workspace_dev.note("alpha", "x", root=repo, now=at(11))
+    assert str(ghost) in git(repo, "worktree", "list", "--porcelain"), (
+        "A registration this tool does not own was dropped."
+    )
+
+
+def test_the_recovery_message_forces_twice_quotes_the_path_and_forbids_prune():
+    message = workspace_dev._recovery(Path("/tmp/a b/alpha"), "ws/alpha")
+    assert f"git worktree remove --force --force {shlex.quote('/tmp/a b/alpha')}" in message, message
+    assert "git branch -D ws/alpha" in message
+    assert "Never run git worktree prune." in message
