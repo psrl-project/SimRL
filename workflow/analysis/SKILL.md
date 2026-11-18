@@ -91,8 +91,9 @@ call, written in each test it designs. Run each test as written.
    `readers_failed` is always present, a mapping of reader name to message that is empty when nothing
    failed. Any other reader that raises is recorded under its name, and the readers after it still run,
    so read `readers_ran`, `readers_skipped` and `readers_failed` together.
-   A scratch plugin file under `experiments/readers/` that fails to import fails every reader in that
-   zoom, built-in ones included. Check a reader a hypothesis depends on with a small head zoom first.
+   A scratch plugin file that fails to import is recorded in `scratch_load_error`, and every reader
+   whose own file imported cleanly still runs. Only a reader whose plugin file itself failed to
+   import, or whose own `read` raised, shows up in `readers_failed`.
 
 ## Deepening
 
