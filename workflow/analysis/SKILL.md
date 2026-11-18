@@ -36,25 +36,28 @@ declare `converged`, or append to any `lessons.md`.
 
 ## Steps
 
-1. Export `SIMRL_WORKSPACE`. Run every script of this unit that imports `srl` as
-   `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/<script>.py ...`,
+1. Export `SIMRL_ENV_HOME`. Run every script of this unit that imports `srl` as
+   `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/<script>.py ...`,
    where `<commit>` is the commit recorded under `code` in the rows or bundles under study, see step 3. The commit
    pins the drivers under `experiments/`, not the scratch plugins. A new run of your own needs a new commit: once
-   its driver is written, snap ONCE with `python workflow/_shared/scripts/codepin.py snap`, which prints it, run
-   every command of that comparison with that commit, and snap again only when you mean to change the code. `run --snap` is for a single
-   one-off command. Start with `preflight.py`. Stop on a non-zero exit.
+   its driver is written, snap ONCE with `python workflow/_shared/scripts/pin.py snap`, which prints it, run
+   every command of that comparison with that commit, and snap again only when you mean to change the code.
+   `run root` is for a single one-off command. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/select.py`'s `pick` to choose at most 6, and record each row's reason.
 3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
    `fidelity` against the row. Any False means stop. A replay also refuses a row whose `code.commit`
-   differs from the commit it is pinned to, and the error names the `codepin.py run --commit <sha>` that pins the
+   differs from the commit it is pinned to, and the error names the `workspace.py run --commit <sha>` that pins the
    right one.
 
    Replaying or zooming something that was already recorded, which includes `prepare.py --row`, always uses
    `--commit` with the commit it recorded. A snapshot of a changed tree is a different commit and a replay on it
    is refused, so a snapshot is for a new run only.
-   Scratch probes, readers and figures are read from the tool root (`--tools`, by default `--root`, recorded as
-   `SIMRL_TOOL_ROOT`), not from the pinned tree, so one written after the row was recorded still attaches.
+   Scratch probes, readers and figures are read from `workflow/analysis/experiments/` of the code root, the workspace
+   the command runs in. A run of an old commit happens in a replay workspace that is given the scratch plugins of the
+   main checkout each time, so a plugin written after the row was recorded still attaches. A dev workspace holds the
+   plugins it was given when `new` made it. They are not part of the snapshot, which keeps writing a plugin from
+   changing the code identity.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.
@@ -71,7 +74,7 @@ observation to cite.
    row with nothing to compare against passes none of these). This writes `session.json` naming
    each bundle's directory, from which its `brief.json` and `plots/instance_load.png` are found by
    convention, and `diff.json` when there are two bundles. `--row` and `--ref-row` replay the row through
-   `replay.run`, so run `prepare.py` under `python workflow/_shared/scripts/codepin.py run --commit <commit> --`,
+   `replay.run`, so run `prepare.py` under `python workflow/_shared/scripts/workspace.py run --commit <commit> --`,
    with the commit the row recorded in its `code`. A row and its reference row must have been recorded on that
    same commit.
 2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
@@ -101,7 +104,7 @@ different probe set, a cache gone stale). `zoom.py` caches a breakpoint of the p
 up to each window's start in `breakpoints/` inside the PARENT bundle's own directory, not under
 `outputs/analysis/`, so nothing that cleans up analysis outputs removes it.
 
-1. Run `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
+1. Run `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
    --bundle <session bundle> --window <index> --probe <name> --out <dir>`. `<commit>` is the commit in the
    bundle's `manifest.json` under `code`. `<index>` is the window index the observation gave in its `windows`
    field, and `<name>` is the probe the hypothesis needs (repeatable, omit it for readers only). Pass

@@ -24,15 +24,15 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRATCH_ROOT = Path("/tmp/simrl_analysis")
 
 
-def _check_workspace(blocking: list[str], report: dict) -> None:
-    """Confirm SIMRL_WORKSPACE is set and holds env/simrl.sh."""
-    value = os.environ.get("SIMRL_WORKSPACE")
+def _check_environment_home(blocking: list[str], report: dict) -> None:
+    """Confirm SIMRL_ENV_HOME is set and holds env/simrl.sh."""
+    value = os.environ.get("SIMRL_ENV_HOME")
     if not value:
-        blocking.append("SIMRL_WORKSPACE is not set. Export it to the workspace directory.")
+        blocking.append("SIMRL_ENV_HOME is not set. Export it to the directory that holds env/.")
         return
-    workspace = Path(value)
-    report["workspace"] = str(workspace)
-    env_script = workspace / "env" / "simrl.sh"
+    env_home = Path(value)
+    report["env_home"] = str(env_home)
+    env_script = env_home / "env" / "simrl.sh"
     report["env_script"] = str(env_script)
     if not env_script.is_file():
         blocking.append(f"Environment script not found: {env_script}")
@@ -87,7 +87,7 @@ def main() -> int:
     warnings: list[str] = []
     report: dict = {}
 
-    _check_workspace(blocking, report)
+    _check_environment_home(blocking, report)
     _check_srl_root(blocking, report)
     _check_diagnosis_import(blocking)
     _check_matplotlib_agg(blocking, report)

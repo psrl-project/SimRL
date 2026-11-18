@@ -20,8 +20,8 @@ meant to be built in.
 ## Run it
 
 ```bash
-source $SIMRL_WORKSPACE/env/simrl.sh
-export SIMRL_WORKSPACE=<the directory that holds env/>
+export SIMRL_ENV_HOME=<the directory that holds env/>
+source $SIMRL_ENV_HOME/env/simrl.sh
 
 python workflow/validate/experiments/smoke.py        # writes outputs/simulate/validate_smoke/summary.json
 

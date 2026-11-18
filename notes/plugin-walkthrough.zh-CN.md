@@ -5,7 +5,7 @@
 所有输出都是我运行下面这条命令得到的，你也可以自己跑：
 
 ```bash
-source $SIMRL_WORKSPACE/env/simrl.sh
+source $SIMRL_ENV_HOME/env/simrl.sh
 python examples/diagnosis/how_it_plugs_in.py
 ```
 

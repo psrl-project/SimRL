@@ -27,7 +27,7 @@ One of four things:
   `select.pick` chooses up to 6 rows when none are named.
 - `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--bundle <dir>` to
   `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep. `--row`
-  replays the row, so run it under `codepin.py run --commit <the commit the row recorded>`.
+  replays the row, so run it under `workspace.py run --commit <the commit the row recorded>`.
 - The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-bundle`)
   or `--expect <text or a file holding it>`, when the question is a comparison: how far a
   simulation is from a real run, or whether a new feature behaves as intended.
@@ -38,8 +38,8 @@ If you were given none of these, return the question instead of guessing.
 
 ## Before anything else
 
-Run `python workflow/_shared/scripts/codepin.py run --commit <commit> -- python workflow/analysis/scripts/preflight.py`
-with `SIMRL_WORKSPACE` exported, where `<commit>` is the commit the rows or bundles you were given recorded under
+Run `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/preflight.py`
+with `SIMRL_ENV_HOME` exported, where `<commit>` is the commit the rows or bundles you were given recorded under
 `code`. Run every later script that imports `srl` the same way, which includes a replay or zoom of something already
 recorded and `prepare.py --row`. If it exits non-zero, stop and report the blocking message.
 
@@ -47,7 +47,7 @@ Then record the starting state of the working tree, before you write anything:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.
 `tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 
-A new run of your own needs a new commit. Once its driver is written, snap once with `codepin.py snap`, reuse the
+A new run of your own needs a new commit. Once its driver is written, snap once with `python workflow/_shared/scripts/pin.py snap`, reuse the
 printed commit for every command of that comparison, and snap again only when you mean to change the code.
 
 ## Output

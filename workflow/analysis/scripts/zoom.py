@@ -229,7 +229,7 @@ def zoom(
         t1: Explicit window end, instead of `window`.
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
         root: Repository root a `{script, spec}` config's `script` is relative to. A process that `pin`
-            started looks it up in its pinned tree instead.
+            started looks it up in the workspace it runs in instead.
         cache: When true, start from a saved breakpoint of this bundle's prefix at or
             before the window start when one exists for the current code, and leave a
             breakpoint at the window start behind for a later zoom to start from.

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from git_fixtures import git
-from workspace_fixtures import _entry, linked, repo  # noqa: F401
+from git_fixtures import git, init_repo, write
+from workspace_fixtures import _entry, head, linked, new, repo  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import gitwt  # noqa: E402
+import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
@@ -107,3 +109,42 @@ def test_the_registry_lock_excludes_a_second_holder(repo):
             assert not held, "A second process could take the registry lock."
     with gitwt.file_lock(lock, blocking=False) as held:
         assert held, "The registry lock was not released."
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "workflow/_shared/workspaces/alpha",
+        "workflow/_shared/workspaces/replay/0123456789ab",
+        "workflow/_shared/workspaces/.runs/alpha.1.abcd.json",
+        "workflow/_shared/WORKSPACES.md",
+        "workflow/_shared/WORKSPACES.md.bak",
+        "workflow/_shared/WORKSPACES.md.123.tmp",
+        "workflow/_shared/.workspaces.lock",
+        "workflow/validate/experiments/.carry-123-driver.py",
+        "workflow/analysis/experiments/probes/.carry-123-p.py",
+        "outputs",
+        "third_party/vllm",
+        "examples/workload/trace.jsonl",
+    ],
+)
+def test_the_real_repository_ignores_what_workspace_builds_and_the_links_it_makes(path):
+    done = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT, capture_output=True, check=False)
+    assert done.returncode == 0, f"{path} is not ignored, so a snapshot or git add -A would take it."
+
+
+def test_a_snapshot_of_the_main_checkout_does_not_take_the_workspaces_inside_it(tmp_path):
+    main = init_repo(tmp_path / "main")
+    write(main, ".gitignore", (ROOT / ".gitignore").read_text())
+    write(main, "srl/__init__.py", 'WHO = "head"\n')
+    git(main, "add", "-A")
+    git(main, "commit", "-q", "-m", "init")
+    before = pin.snap(main)
+    workspace_replay.ensure_replay(head(main), main)
+    new(main, "alpha")
+    assert workspace_store.registry_path(main).exists()
+    assert (workspace_store.workspaces_dir(main) / "alpha" / ".git").is_file()
+    after = pin.snap(main)
+    assert after == before
+    taken = git(main, "ls-tree", "-r", "--name-only", after).splitlines()
+    assert not [path for path in taken if path.startswith("workflow/_shared")]

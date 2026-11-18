@@ -69,29 +69,30 @@ through uncaught.
 
 ## Workflow
 
-0. **Preflight.** Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/validate/scripts/preflight.py`
-   as a one-off command. It needs `SIMRL_WORKSPACE` and prints where `srl` was imported from, the binary hashes,
-   the git head, and uncommitted `srl/` files. It blocks when `srl` was imported from outside the tree the script
-   belongs to, and it does not check that a pin exists. A non-zero exit means stop. Quote its warnings in the
-   report. `tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
+0. **Preflight.** Run `python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/scripts/preflight.py`
+   as a one-off command, with `run <name>` for `run root` in a dev workspace. It needs `SIMRL_ENV_HOME` and prints
+   where `srl` was imported from, the binary hashes, the git head, and uncommitted `srl/` files. It blocks when `srl`
+   was imported from outside the tree the script belongs to, and it does not check that a pin exists. A non-zero
+   exit means stop. Quote its warnings in the report. `tier_check.py snapshot` and `check` stay bare, because they
+   must see the real working tree.
 1. **Stack the change.** Put the mechanism behind a flag with a default that reproduces the
    baseline exactly.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare
    the controls, the treatments, the workload points, and the gates. A matrix is a script, not a
    fixed table in the framework.
 3. **Pin the code once.** Only now do the change and the driver exist. Run
-   `python workflow/_shared/scripts/codepin.py snap`, which prints the commit of the working tree, and run the
-   smoke, the sweep and every arm as `python workflow/_shared/scripts/codepin.py run --commit <that commit> -- <command>`,
+   `python workflow/_shared/scripts/pin.py snap`, which prints the commit of the working tree, and run the
+   smoke, the sweep and every arm as `python workflow/_shared/scripts/workspace.py run --commit <that commit> -- <command>`,
    so all of them execute on the same clean tree. Any edit to `srl/` or to the driver after the snap needs a new
    snap and a rerun of every arm, because the earlier commit holds the old files and gate G5 would still pass on
-   rows that ran them. `run --snap` is for a single one-off command: two commands of one comparison that each
+   rows that ran them. `run root` is for a single one-off command: two commands of one comparison that each
    snapshot get two commits as soon as anything in the checkout changed between them, and gate G5 then fails
    after the compute is spent.
 4. **Smoke it.** Run one point first, on the commit of step 3. Confirm the control arm reproduces the baseline
    and the treatment arm differs. Read `reference/gates.md` before trusting anything.
 5. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
-   `codepin.py run --commit <commit> -- python workflow/validate/experiments/<name>.py`, and pass
-   `codepin.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
+   `workspace.py run --commit <commit> -- python workflow/validate/experiments/<name>.py`, and pass
+   `pin.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
 6. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
 7. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
    across points, the concurrency the treatment chose for itself, and every gate that failed.
@@ -132,8 +133,9 @@ and still had to be caught on four things. Each is a rule above for this reason.
 | `reference/simulate.md` | Exact `simulate.sh` invocation, env vars, output layout |
 | `reference/gates.md` | Gate definitions, thresholds, and why each exists |
 | `reference/report.md` | Report template and the fields every report must carry |
-| `scripts/preflight.py` | Session check: workspace, env script, binary hashes, dirty tree, and that `srl` was imported from the tree the script belongs to |
+| `scripts/preflight.py` | Session check: environment home, env script, binary hashes, dirty tree, and that `srl` was imported from the tree the script belongs to |
 | `scripts/parallel.py` | Run an independent-point grid across worker processes |
-| `workflow/_shared/scripts/codepin.py` | Pin a run to a commit and record which `srl` it imported |
+| `workflow/_shared/scripts/pin.py` | Snapshot the working tree into a commit and record which `srl` a process imported |
+| `workflow/_shared/scripts/workspace.py` | Run a command pinned to a workspace, the main checkout or a commit, and make, list and check dev workspaces |
 | `reference/reading-results.md` | Result fields, telemetry layout, reusable analysis entry points |
 | `experiments/smoke.py` | Smallest experiment that exercises both arms and every gate |

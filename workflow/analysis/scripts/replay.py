@@ -45,7 +45,7 @@ def run(
     Args:
         row (dict): A summary row carrying `replay`.
         root (Path): Repository root the driver's `script` is relative to. A process that `pin` started
-            looks it up in its pinned tree instead.
+            looks it up in the workspace it runs in instead.
         trace_dir (Path): Where the replay writes its streams. Use a local
             disk: the shared filesystem runs near its quota.
         probes (Sequence[str]): Registered probe names to attach, each writing `probe/<name>`.

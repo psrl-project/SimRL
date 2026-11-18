@@ -49,8 +49,8 @@ pytest tests/test_forecast_plan.py -q
 outside the checkout the tests live in. The environment's editable install maps `srl` to one fixed directory, so a
 bare `pytest` in any other checkout would otherwise test that directory. `tests/conftest.py` also sets a stand-in
 `SIMRL_CODE_COMMIT` of `test-commit` in every test process when none is set, so hand-built rows and manifests carry
-a commit, and a run under `codepin` keeps its real one. It also removes `SIMRL_CODE_ROOT` from every test, because
-replay and zoom read a row's driver from the pinned tree and the tests build their own workspaces.
+a commit, and a run under `workspace.py run` keeps its real one. It also removes `SIMRL_CODE_ROOT` from every test,
+because replay and zoom read a row's driver from the tree the process is pinned to and the tests build their own directories.
 
 Each of the nine console scripts can be smoke-tested with `--help`, which builds its parser
 without running a workflow:

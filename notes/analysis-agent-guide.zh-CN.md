@@ -291,8 +291,8 @@ python workflow/_shared/scripts/tier_check.py check --unit analysis --state-dir 
 ### 第一步：准备一个真实的 validate 结果
 
 ```bash
-export SIMRL_WORKSPACE=<放着 env/ 的那个目录>
-source $SIMRL_WORKSPACE/env/simrl.sh
+export SIMRL_ENV_HOME=<放着 env/ 的那个目录>
+source $SIMRL_ENV_HOME/env/simrl.sh
 python workflow/validate/experiments/smoke.py
 ```
 

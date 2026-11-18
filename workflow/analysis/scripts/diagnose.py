@@ -79,7 +79,7 @@ def assemble(
             None runs `DEFAULT_READERS`, which reproduce the fixed pipeline this script had before
             readers existed.
         plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
-            under the tool root.
+            under the code root, a workspace.
 
     Returns:
         dict: Every reader's sections, the cross-source checks, and a `readers` record of which
@@ -106,7 +106,7 @@ def build(
         trace_dir (Path): Directory holding the replay's telemetry streams.
         readers (Sequence[str] | None): Registered reader names to run. None runs the defaults.
         plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
-            under the tool root.
+            under the code root, a workspace.
 
     Returns:
         dict: See `assemble`.
@@ -138,7 +138,7 @@ def write(
             that is not high cost, which leaves out the per-phase gantt that does not finish on a
             run where requests stay resident for a long time. Name it to draw it anyway.
         plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
-            under the tool root.
+            under the code root, a workspace.
 
     Returns:
         dict: The diagnosis, with the row and reason attached.

@@ -6,17 +6,18 @@ production-shaped run. Both drive the same `Simulator`.
 ## Shell entry point
 
 ```bash
-export SIMRL_WORKSPACE=<workspace dir holding env/ and SimRL/>   # required, no default
-export SIMRL_KV_CACHE=$HOME/.cache/srl/kv_capacity.json           # measured cache, avoids re-probing
-source "$SIMRL_WORKSPACE/env/simrl.sh"
-cd "$SIMRL_WORKSPACE/SimRL"
+export SIMRL_ENV_HOME=<directory holding env/ and SimRL/>   # required, no default
+export SIMRL_KV_CACHE=$HOME/.cache/srl/kv_capacity.json     # measured cache, avoids re-probing
+source "$SIMRL_ENV_HOME/env/simrl.sh"
+cd "$SIMRL_ENV_HOME/SimRL"
 OUTPUT_DIR=outputs/simulate/<experiment>/<arm> \
-  python workflow/_shared/scripts/codepin.py run --snap -- bash examples/simulate/simulate.sh
+  python workflow/_shared/scripts/workspace.py run root -- bash examples/simulate/simulate.sh
 ```
 
-A run started without `codepin` records `commit: null` under `code` in its manifest, so it can never be replayed or zoomed.
-The arms of one comparison run on one commit: snap once with `codepin.py snap` and start each arm with
-`run --commit <that commit> --` instead of `run --snap --`.
+A run started without `workspace.py run` records `commit: null` under `code` in its manifest, so it can never be
+replayed or zoomed. The arms of one comparison run on one commit: take it once with
+`python workflow/_shared/scripts/pin.py snap` and start each arm with `workspace.py run --commit <that commit> --`
+instead of `run root --`. In a dev workspace, `run <name> --` takes the place of `run root --`.
 
 `simulate.sh` sources five files under `examples/simulate/conf/` and builds one Hydra override list.
 Every concern is an env var.

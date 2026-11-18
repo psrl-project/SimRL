@@ -15,10 +15,10 @@ ELSEWHERE = {"srl_file": "/elsewhere/srl/__init__.py", "editable_target": "/else
 
 
 @pytest.fixture
-def workspace(tmp_path, monkeypatch):
+def env_home(tmp_path, monkeypatch):
     (tmp_path / "env").mkdir()
     (tmp_path / "env" / "simrl.sh").write_text("")
-    monkeypatch.setenv("SIMRL_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("SIMRL_ENV_HOME", str(tmp_path))
     monkeypatch.setattr(sys, "path", list(sys.path))
     return tmp_path
 
@@ -34,7 +34,7 @@ def _load(unit: str, scratch: Path):
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypatch, capsys, tmp_path):
+def test_preflight_blocks_an_srl_from_outside_its_tree(unit, env_home, monkeypatch, capsys, tmp_path):
     module = _load(unit, tmp_path / "scratch")
     monkeypatch.setattr(pin, "import_report", lambda: ELSEWHERE)
     assert module.main() == 1
@@ -45,6 +45,15 @@ def test_preflight_blocks_an_srl_from_outside_its_tree(unit, workspace, monkeypa
 
 
 @pytest.mark.parametrize("unit", ["validate", "analysis"])
-def test_preflight_passes_an_srl_from_its_own_tree(unit, workspace, capsys, tmp_path):
+def test_preflight_passes_an_srl_from_its_own_tree(unit, env_home, capsys, tmp_path):
     module = _load(unit, tmp_path / "scratch")
     assert module.main() == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("unit", ["validate", "analysis"])
+def test_preflight_blocks_a_session_whose_environment_home_is_not_set(unit, env_home, monkeypatch, capsys, tmp_path):
+    monkeypatch.delenv("SIMRL_ENV_HOME")
+    module = _load(unit, tmp_path / "scratch")
+    assert module.main() == 1
+    report = json.loads(capsys.readouterr().out)
+    assert any("SIMRL_ENV_HOME is not set" in message for message in report["blocking"]), report["blocking"]

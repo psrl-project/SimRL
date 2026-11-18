@@ -40,20 +40,20 @@ class Arm:
         return out
 
 
-def workspace() -> Path:
-    """Return the workspace directory named by `SIMRL_WORKSPACE`.
+def environment_home() -> Path:
+    """Return the environment home named by `SIMRL_ENV_HOME`.
 
-    The workspace is the directory that holds `env/simrl.sh` next to the repository checkout.
+    The environment home is the directory that holds `env/simrl.sh` next to the repository checkout.
 
     Raises:
-        RuntimeError: When `SIMRL_WORKSPACE` is unset or is not a directory.
+        RuntimeError: When `SIMRL_ENV_HOME` is unset or is not a directory.
     """
-    value = os.environ.get("SIMRL_WORKSPACE")
+    value = os.environ.get("SIMRL_ENV_HOME")
     if not value:
-        raise RuntimeError("SIMRL_WORKSPACE is not set. Export it to the workspace directory.")
+        raise RuntimeError("SIMRL_ENV_HOME is not set. Export it to the directory that holds env/.")
     path = Path(value)
     if not path.is_dir():
-        raise RuntimeError(f"SIMRL_WORKSPACE={value!r} is not a directory.")
+        raise RuntimeError(f"SIMRL_ENV_HOME={value!r} is not a directory.")
     return path
 
 
@@ -61,10 +61,10 @@ def activate_environment() -> Path:
     """Return the environment script a subprocess should source.
 
     Raises:
-        RuntimeError: When `SIMRL_WORKSPACE` is unset or invalid.
-        FileNotFoundError: When `$SIMRL_WORKSPACE/env/simrl.sh` does not exist.
+        RuntimeError: When `SIMRL_ENV_HOME` is unset or invalid.
+        FileNotFoundError: When `$SIMRL_ENV_HOME/env/simrl.sh` does not exist.
     """
-    script = workspace() / "env" / "simrl.sh"
+    script = environment_home() / "env" / "simrl.sh"
     if not script.is_file():
         raise FileNotFoundError(f"Environment script not found: {script}")
     return script

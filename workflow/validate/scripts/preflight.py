@@ -36,7 +36,7 @@ def main() -> int:
     report: dict = {}
 
     try:
-        report["workspace"] = str(run_sim.workspace())
+        report["env_home"] = str(run_sim.environment_home())
         report["env_script"] = str(run_sim.activate_environment())
     except (RuntimeError, FileNotFoundError) as exc:
         blocking.append(str(exc))

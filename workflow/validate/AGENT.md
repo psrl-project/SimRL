@@ -19,18 +19,19 @@ points. If any is missing, return the question instead of guessing.
 
 ## Before anything else
 
-Run `python workflow/_shared/scripts/codepin.py run --snap -- python workflow/validate/scripts/preflight.py` as a
-one-off command with `SIMRL_WORKSPACE` exported. If it exits non-zero, stop and report the blocking message.
+Run `python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/scripts/preflight.py` as a
+one-off command with `SIMRL_ENV_HOME` exported. In a dev workspace write `run <name>` for `run root`. If it exits
+non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree, before you write anything:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.
 `tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 
 Pin the code only after the change in `srl/` and the experiment script exist: run
-`python workflow/_shared/scripts/codepin.py snap` once, which prints the commit of the working tree, and run the
-smoke, the sweep and every arm as `python workflow/_shared/scripts/codepin.py run --commit <that commit> -- <command>`
+`python workflow/_shared/scripts/pin.py snap` once, which prints the commit of the working tree, and run the
+smoke, the sweep and every arm as `python workflow/_shared/scripts/workspace.py run --commit <that commit> -- <command>`
 with that one commit, so all rows of the comparison name the code they ran on. Any edit to `srl/` or to the script
-after the snap needs a new snap and a rerun of every arm. `run --snap` is for a single one-off command.
+after the snap needs a new snap and a rerun of every arm. `run root` is for a single one-off command.
 
 ## Output
 
@@ -38,7 +39,7 @@ Fill `reference/report.md`. Return the gated table, the failed-gate list, and wh
 established. Do not return unprocessed run logs.
 
 Every row of `summary.json` must carry `row_id`, `replay` and `code`, built with
-`scripts/replayspec.attach` and `codepin.launched_identity()`. The analysis unit replays a row from those
+`scripts/replayspec.attach` and `pin.launched_identity()`. The analysis unit replays a row from those
 fields alone, so a row without them is a dead end. `build` must accept `output_dir` and, when given one, write full
 telemetry there without changing anything else about the run.
 

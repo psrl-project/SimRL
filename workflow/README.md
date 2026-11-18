@@ -14,82 +14,146 @@ Each subfolder is one validation unit that can be handed to a subagent and run e
 - `.claude/skills/<name>/SKILL.md` and `.claude/agents/<name>.md` are thin pointers to the unit's `SKILL.md`, because only those paths are discovered automatically. Keep the content in `workflow/` and never duplicate it.
 - Generated experiment scripts go in the unit's `experiments/`, which is gitignored.
 - Results go under `outputs/`, never into `workflow/`.
-- Paths come from the repository root (derived from the file location) or from `SIMRL_WORKSPACE`,
+- Paths come from the repository root (derived from the file location) or from `SIMRL_ENV_HOME`,
   the directory that holds `env/` next to the checkout. Never write an absolute path. A missing
   variable is an error, not a fallback.
 
 ## Code identity
 
-Every command that imports `srl` runs through `workflow/_shared/scripts/codepin.py`. Snap once, then run every
-command of one comparison on that commit:
+A result has to name the code that produced it, and a commit alone does not guarantee that. Three facts get in the way.
+The conda environment's editable install maps `srl` to one fixed directory, so where a script is started does not
+decide which `srl` it imports: that directory wins unless `PYTHONPATH`, `python -m` or `python -c` from the repository
+root, or `pytest` under this repository's `pythonpath` setting overrides it. A run reads code off disk for hours, so an
+edit in the middle changes the model under it. And the experiment drivers are gitignored, so no commit holds them. A run
+therefore needs a directory that holds exactly one state of the code, drivers included. That directory is a workspace:
+a git worktree with the code at one commit, the gitignored scripts a run needs, and links to the shared data.
 
-    python workflow/_shared/scripts/codepin.py snap
-    python workflow/_shared/scripts/codepin.py run --commit <that commit> -- <command>
+Every command that imports `srl` starts through `python workflow/_shared/scripts/workspace.py run`, in one of the three
+forms below. `run` prints `workspace: running on <commit>` to stderr, then starts the command with the workspace as
+its working directory and first on `PYTHONPATH`, `SIMRL_CODE_COMMIT` set to the commit and `SIMRL_CODE_ROOT` set to the
+workspace. `--root <checkout>` before the subcommand names any checkout of the repository. Workspaces always live in
+its main checkout.
 
-`snap` commits the working tree (tracked files, untracked files that are not ignored, and the gitignored experiment
-drivers) under `refs/simrl/code/<sha>` and prints the commit. `run --commit` builds a clean worktree for it under
-`workflow/_shared/trees/<sha12>` (gitignored) and starts the command there with that tree first on `PYTHONPATH`.
-Snap after the change in `srl/` and the experiment script are written, since the commit holds neither before that,
-and snap again only when you mean to change the code: an edit to either after the snap needs a new snap and a
-rerun of every arm. Two commands of one comparison that each snapshot get two commits
-as soon as anything in the checkout changed between them, such as a draft, a lessons file or another session's work,
-and gate G5 then fails after the compute is spent. `run --snap` snapshots and runs in one step, for a single one-off
-command. The conda environment's editable install maps `srl` to one fixed directory, which wins unless `PYTHONPATH`,
-`python -m` or `python -c` from the repository root, or `pytest` under this repository's `pythonpath` setting,
-overrides it.
+### The three ways to run
 
-`--root` names the checkout whose code is pinned. `--tools` names the checkout that supplies what is not code: the
-gitignored experiment drivers, which `snap` adds to the snapshot when `--root` has none at that path, and the
-scratch plugins of the analysis unit, which a pinned command reads (`SIMRL_TOOL_ROOT`). It defaults to `--root`.
-A development worktree is a fresh checkout without those ignored files, so pin it with
-`codepin.py --root <worktree> --tools <main checkout> snap`. A driver the worktree has itself wins, a driver its
-`HEAD` tracks is never taken from `--tools` (so a deleted one stays deleted), a driver is never taken where it would
-replace a file or a directory that git tracks or would add, and a `--tools` that is not a directory is an error.
+| Command | Runs in | Pinned to |
+|---|---|---|
+| `workspace.py run root -- <command>` | the replay workspace of a snapshot of the main checkout | that snapshot |
+| `workspace.py run <name> -- <command>` | the dev workspace `<name>`, where it stands | a snapshot of it taken before the command |
+| `workspace.py run --commit <sha> -- <command>` | the replay workspace of `<sha>` | `<sha>` |
 
-The command's working directory is the pinned tree. Results go under `outputs/` (linked to the shared one) or to an
-absolute path outside the tree, because a relative `--out` writes into the tree and the next launch of that commit
-reports the files git does not ignore and refuses to run. Files git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
-written into a tree are neither reported by the next launch nor kept by `gc`, so results belong under `outputs/` or
-at an absolute path outside the tree. Use paths relative to the tree for scripts and for `simulate.sh`, never an
-absolute path into your own checkout. A process that calls `launched_identity()` refuses when `srl`, `codepin`,
-`gitwt` or the main script come from outside the pinned tree. A main script counts as outside when it lies in the
-checkout you started from (`--root`) or in the tools checkout (`--tools`), so an installed `pytest` is fine. A process
-that writes a manifest refuses when `srl` does. A `validate` driver calls `launched_identity()` itself, as `smoke.py`
-does, because `replayspec.attach` only requires the identity it returns. A plain script that does none of this is not
-stopped, so always use paths relative to the tree.
+Give exactly one of `root`, a name and `--commit`. A replay workspace is a detached checkout of one commit at
+`workflow/_shared/workspaces/replay/<sha12>`, built the first time and reused after. Each use links the shared data
+into it again and copies in the gitignored scripts of the main checkout that the commit does not track, so a scratch
+plugin written after a row was recorded still attaches to a replay of it. A script the commit tracks is never replaced.
+The main checkout cannot be held still while a command reads it, so `run root` always takes a snapshot first and runs
+the copy.
 
-These are the limits of the pin:
+`python workflow/_shared/scripts/pin.py snap` takes that snapshot on its own and prints the commit. It commits the
+working tree: tracked files, untracked files that are not ignored, and the gitignored drivers
+`workflow/validate/experiments/*.py` and `workflow/analysis/experiments/*.py`. The commit has HEAD as its parent and a
+fixed author and date, so equal content gives an equal commit, and it is kept under `refs/simrl/code/<sha>`, which lets
+a row be replayed after its workspace is gone. The scratch plugins under `experiments/{probes,readers,figures}/` are
+not in it, so writing a probe does not change the code identity.
 
-- A pinned tree that git cannot read, because its `.git` file is dangling or deleted or its registration is gone, is
-  rebuilt and loses whatever it held.
-- A tree locked by hand with `git worktree lock` is treated as a killed build and rebuilt.
-- The per-commit lock is an `flock`. It excludes processes on one machine, and whether it excludes across machines on
-  the shared filesystem is not verified, so do not build the same commit from two machines at once.
-- A driver that is a symlink is snapshotted as a symlink, so a symlinked driver, borrowed or not, still points outside
-  the pinned tree and runs code from there. When the driver calls `launched_identity()`, the guard refuses it only if
-  the link points into the checkout you started from (`--root`) or the tools checkout (`--tools`), because the main
-  file resolves through the link. A link to anywhere else is not stopped, and the run's code is then outside the
-  commit. A driver that never calls it is not stopped either.
-- `--tools` is read by `snap` and `run` only. `materialize`, `gc` and `identity` ignore it, and it is checked only for
-  being a directory.
-- Hydra `--multirun` writes `multirun/` into the working directory, which is the tree, so under `codepin` pass
-  `hydra.sweep.dir=outputs/<name>`.
+Snap after the change in `srl/` and the experiment script are written, since the commit holds neither before that, and
+snap again only when you mean to change the code: an edit to either after the snap needs a new snap and a rerun of every
+arm. Two commands of one comparison that each take their own snapshot, as `run root` does, get two commits as soon as
+anything in the checkout changed between them, such as a draft, a lessons file or another session's work, and gate G5
+then fails after the compute is spent. So take the commit once with `pin.py snap` and start every command of the
+comparison as `workspace.py run --commit <that commit> -- <command>`. `run root` is for a single one-off command.
 
-A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
-zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
-commits and the trees both live in the shared repository, so a row can be replayed from any machine that
-mounts this checkout. Scratch plugins of the analysis unit are read from the tool root (`--tools`, by default
-`--root`), not from the pinned tree, and are not part of the snapshot. The `code` of a converted real run (`verl` or
-`psrl`) names the commit of the process that converted it, not of the run, and nothing checks it.
+The working directory of the command is the workspace. Results go under `outputs/`, which is linked to the main
+checkout's `outputs/`, or to an absolute path outside the workspace. Use paths relative to the workspace for scripts and for
+`simulate.sh`, never an absolute path into your own checkout. Hydra `--multirun` writes `multirun/` into the working
+directory, so pass `hydra.sweep.dir=outputs/<name>`.
 
-Trees are about 60 MB each and are not removed automatically. Run
-`python workflow/_shared/scripts/codepin.py gc --older-than-days N` now and then. It removes trees not launched
-recently, skips a tree another process is building or that holds changes, and never removes a commit's ref. It
-protects a tree a command is running in only by the age of its `.used-` marker, so N must exceed the longest run
-and `--older-than-days 0` is unsafe while anything runs on that trees directory. It stops at the first tree it
-cannot remove and names it. A tree that holds nothing you need is removed with `git worktree remove --force <tree>`,
-never with `git worktree prune`, which deregisters every worktree whose directory is missing on the machine
-running it, including those of other machines.
+A process that calls `pin.launched_identity()` refuses when `srl`, its engine, `pin.py` or `gitwt.py` come from outside
+the workspace, or when its main script lies in another checkout of the repository, so an installed `pytest` is fine. A
+process that writes a manifest refuses when `srl` does. A `validate` driver calls `launched_identity()` itself, as
+`smoke.py` does, because `replayspec.attach` only requires the identity it returns. A plain script that does none of
+this is not stopped, so always use paths relative to the workspace. A `validate` row records `code` (the `commit`), a
+run bundle's manifest records the same, and a replay or zoom refuses a row or bundle recorded on a commit other than the
+one the process is pinned to. The commits live in the shared repository, so a row can be replayed from any machine that
+mounts this checkout. The `code` of a converted real run (`verl` or `psrl`) names the commit of the process that
+converted it, not of the run, and nothing checks it.
+
+### Dev workspaces
+
+A dev workspace has its own branch and a registry entry, and stays until a person agrees to remove it. The commands:
+
+- `workspace.py new <name> --from <root|parent> --why "<one line>"` makes `workflow/_shared/workspaces/<name>` on a new
+  branch `ws/<name>` at the head of its parent, registers it in `WORKSPACES.md` and prints its path. The name is
+  lowercase letters, digits and hyphens starting with a letter or digit, is not `root` or `replay`, and is never reused,
+  closed workspaces included. A parent that is a workspace must be on its own branch, hold no uncommitted changes and
+  sit where `new` froze it. From root, `new` warns when the main checkout holds uncommitted paths, which the new
+  workspace does not get. At most `max_live` workspaces are live, 8 unless the header of `WORKSPACES.md` says
+  otherwise.
+- `workspace.py ls [--json]` lists root, the registered workspaces with their parent, status, whether they are clean,
+  how many commits they are ahead and how long they have been idle, and the replay workspaces.
+- `workspace.py check` compares the registry with git and the disk, repairs nothing, and exits 1 when it found a
+  problem. Each problem is a sentence. A worktree or a branch that no registry entry owns comes with the commands that
+  clear it. It also counts the other worktrees of the repository, which it never touches.
+- `workspace.py note <name> "<text>"` appends a stamped line to what the workspace changed relative to its parent.
+- `workspace.py gc --older-than-days N` removes the replay workspaces not run for N days and prints their paths. It
+  never touches a dev workspace and never removes a commit's ref.
+
+A dev workspace holds its branch `ws/<name>`, the gitignored scripts of its parent copied when `new` made it
+(`workflow/validate/experiments/*.py`, `workflow/analysis/experiments/*.py` and the `probes/`, `readers/` and
+`figures/` scripts under the latter), and links to the main checkout's `outputs/`, `third_party/*` and
+`examples/workload/*.jsonl`. `run <name>` takes a snapshot of it, runs the command in it where it stands, and takes a
+second snapshot afterwards. When the two differ, `run` names up to five of the changed paths on stderr and exits 70
+whatever the command returned, because the results are not tied to the commit it announced. Scratch plugins are read
+from `workflow/analysis/experiments/` of the workspace the command runs in, so a plugin for a dev workspace is written
+in that workspace.
+
+For now there is no command that removes a dev workspace. After the user has agreed, remove one by hand with
+`git worktree remove --force --force <path>` and then `git branch -D ws/<name>`. Its registry entry stays, so `check`
+keeps naming it and it counts toward `max_live`. Never run `git worktree prune`, which deregisters every worktree whose
+directory is missing on the machine running it, including those of other machines.
+
+### Exit codes
+
+`workspace.py` exits 0 on success and 2 on a usage error. `new` exits 3 when the limit of live workspaces is reached.
+`check` exits 1 when it found a problem. Every command exits 1 when a workspace, the registry or git fails. `run` also
+exits with:
+
+- the exit code of the command, or `128 + n` when the command died of signal `n`;
+- 70 when the dev workspace changed during the run;
+- 127 when the command is not found and 126 when it cannot be executed;
+- 1 when a step after the command ran fails, such as recording the run or taking the second snapshot, and the message
+  then says what the command returned.
+
+### Limits
+
+- The check after a run detects an edit made during the run. It does not prevent it, and it cannot see an edit that was
+  made and reverted inside one run. It applies to a dev workspace only.
+- A command in a replay workspace that writes a file git does not ignore makes the next `run` of that commit stop
+  with exit 1, naming the file, and `gc` keeps that workspace. A file git ignores (`*.jsonl`, `*.png`, `*.log`,
+  `logs/`) written into any workspace is neither reported nor protected from `gc`, so results belong under `outputs/` or
+  at an absolute path outside the workspace.
+- Dev workspaces share `outputs/`. Experiment names, not workspace names, key results, so two workspaces that write the
+  same experiment name overwrite each other.
+- `gc` protects a replay workspace a command is running in only by the age of its `.used-` marker, so N must exceed the
+  longest run, and `--older-than-days 0` is unsafe while anything runs. `gc` stops at the first workspace it cannot
+  remove and names it.
+- The registry is not in git. `WORKSPACES.md.bak` holds the version before the last write, and `check` says what the
+  registry and the disk disagree on. A registry that cannot be read is an error that names the file and the backup.
+- The lock on the registry and the per-commit lock of a replay workspace are `flock`s. They exclude processes on one
+  machine, and whether they exclude across machines on the shared filesystem is not verified, so do not operate the
+  registry, or build the same replay workspace, from two machines at once.
+- A `kill -9` between creating a worktree and saving the registry entry leaves a worktree and a branch that no entry
+  owns. `new` refuses the same name until they are cleared, and `check` names both with the commands that clear them:
+  `git worktree remove --force --force <path>` when a worktree is registered there, then `git branch -D ws/<name>`.
+- A driver that is a symlink is snapshotted as a symlink and so points outside the workspace. When it calls
+  `launched_identity()`, the guard refuses it only if the link points into another checkout of the repository. A link
+  to anywhere else is not stopped, and the run's code is then outside the commit.
+
+### Environment
+
+A command needs the conda environment as well as a workspace. `SIMRL_ENV_HOME` names the directory that holds
+`env/simrl.sh`, one level above the checkout, and the preflights and `validate/scripts/run_sim.py` read it to source the
+environment. Export it before the first command. A missing or wrong value is an error, never a fallback.
 
 ## Handoffs
 
