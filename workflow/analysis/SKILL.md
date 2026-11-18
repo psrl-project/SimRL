@@ -32,8 +32,9 @@ specifies, and writes the evidence files. The mechanical steps have a pass or fa
 the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permission check,
 `scripts/prepare.py`, `replay.run` and `fidelity`, `diagnose.write`, `observe.py`, `zoom.py`,
 `observations.py check` and `check-evidence`, and `hypotheses.py decide`. A Haiku run may stop on a
-`cap` or `invalid` result. It may not add, conclude, correct or synthesize anything in the tree, give a
-confidence, declare `converged`, or append to any `lessons.md`.
+`cap` or `invalid` result. It may not add, conclude, correct or synthesize anything in the tree, run
+`close-question` or `accept-unresolved`, give a confidence, declare `converged`, or append to any
+`lessons.md`.
 
 ## Steps
 

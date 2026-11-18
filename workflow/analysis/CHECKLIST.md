@@ -52,6 +52,8 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Every root question cites an observation that exists and is not `source: figure`
 - [ ] Every question had at least two hypotheses before any was concluded, one of them deflationary
 - [ ] Every test was run as written, and has `evidence/<H>/<T>.md` or a dropped reason
+- [ ] A closed question or an accepted-unresolved hypothesis carries a real, specific reason, and
+      was done by the hypothesis agent, not a delegated run
 - [ ] `observations.py check-evidence` printed nothing
 - [ ] The readers and probes under `srl/diagnosis/` were checked before a new one was written
 - [ ] Each replay or zoom with a probe attached passed its fidelity compare, or the hypothesis is `invalid`
