@@ -234,8 +234,8 @@ def zoom(
             before the window start when one exists for the current code, and leave a
             breakpoint at the window start behind for a later zoom to start from.
         plugin_dir: Where scratch plugins live. Probes are loaded from its `probes/` subdirectory.
-            None means `workflow/analysis/experiments/` under the tool root, the checkout `codepin`
-            was started in.
+            None means `workflow/analysis/experiments/` under the tool root, the checkout given to codepin
+            as --tools.
 
     Returns:
         dict: `bundle`, `t0`, `t1`, `version` (None for an explicit `t0`/`t1` window),

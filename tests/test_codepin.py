@@ -712,3 +712,84 @@ def test_identity_refuses_a_process_whose_srl_is_not_from_the_pinned_root(tmp_pa
         check=False,
     )
     assert done.returncode == 1 and "outside" in done.stderr, done.stderr
+
+
+@pytest.fixture
+def dev(repo, tmp_path):
+    """A linked worktree of `repo`, which has none of the ignored drivers `repo` holds."""
+    path = tmp_path / "dev"
+    git(repo, "worktree", "add", "-q", "-b", "dev", str(path))
+    return path
+
+
+def test_snap_takes_the_ignored_drivers_of_the_tools_checkout_that_the_code_root_lacks(repo, dev):
+    write(repo, "workflow/validate/experiments/driver.py", "y = 2\n")
+    write(dev, "srl/new.py", "x = 1\n")
+    files = _files(dev, codepin.snap(dev, tools=repo))
+    assert {"workflow/validate/experiments/driver.py", "srl/new.py"} <= files, f"Missing files: {files!r}."
+    assert "workflow/validate/experiments/driver.py" not in _files(dev, codepin.snap(dev)), (
+        "Without --tools the snapshot took a driver from another checkout."
+    )
+
+
+def test_a_driver_the_code_root_has_wins_over_the_one_in_the_tools_checkout(repo, dev):
+    write(repo, "workflow/validate/experiments/driver.py", "from tools\n")
+    write(dev, "workflow/validate/experiments/driver.py", "from root\n")
+    commit = codepin.snap(dev, tools=repo)
+    assert git(dev, "show", f"{commit}:workflow/validate/experiments/driver.py") == "from root\n"
+
+
+def test_a_tracked_driver_the_code_root_deleted_is_not_brought_back_from_the_tools_checkout(repo, dev):
+    (dev / "workflow" / "validate" / "experiments" / "smoke.py").unlink()
+    files = _files(dev, codepin.snap(dev, tools=repo))
+    assert "workflow/validate/experiments/smoke.py" not in files, "A deletion in the code root was undone."
+
+
+def test_a_driver_taken_from_the_tools_checkout_keeps_its_mode(repo, dev):
+    write(repo, "workflow/validate/experiments/run.py", "y = 2\n")
+    (repo / "workflow" / "validate" / "experiments" / "run.py").chmod(0o755)
+    commit = codepin.snap(dev, tools=repo)
+    listed = git(dev, "ls-tree", commit, "workflow/validate/experiments/run.py")
+    assert listed.startswith("100755 "), f"The executable bit was lost: {listed!r}."
+
+
+def test_scratch_plugins_of_the_tools_checkout_stay_out_of_the_snapshot(repo, dev):
+    before = codepin.snap(dev, tools=repo)
+    write(repo, "workflow/analysis/experiments/probes/scratch_probe.py", "x = 1\n")
+    write(repo, "workflow/analysis/experiments/readers/scratch_reader.py", "x = 1\n")
+    assert codepin.snap(dev, tools=repo) == before, "A scratch plugin changed the code identity of the run."
+
+
+def test_a_tools_directory_that_does_not_exist_is_refused(repo, tmp_path):
+    with pytest.raises(codepin.CodePinError, match="does not exist"):
+        codepin.snap(repo, tools=tmp_path / "missing")
+
+
+def test_launch_records_the_tools_checkout_as_the_tool_root(repo, dev, trees):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    show = [sys.executable, "-c", "import os; print(os.environ['SIMRL_TOOL_ROOT'])"]
+    done = codepin.launch(commit, show, root=dev, trees=trees, tools=repo, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()) == repo.resolve(), f"Unexpected tool root: {done.stdout!r}."
+
+
+def test_launch_refuses_a_tools_directory_that_does_not_exist(repo, trees, tmp_path):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    with pytest.raises(codepin.CodePinError, match="does not exist"):
+        codepin.launch(commit, ["true"], root=repo, trees=trees, tools=tmp_path / "missing")
+
+
+def test_the_tools_option_reaches_snap_and_run(repo, dev, trees, capfd):
+    write(repo, "workflow/validate/experiments/driver.py", "print('borrowed driver')\n")
+    command = [sys.executable, "workflow/validate/experiments/driver.py"]
+    options = ["--root", str(dev), "--trees", str(trees), "--tools", str(repo)]
+    assert codepin.main([*options, "run", "--snap", "--", *command]) == 0
+    assert "borrowed driver" in capfd.readouterr().out, (
+        "The driver of the tools checkout did not reach the pinned tree."
+    )
+
+
+def test_a_missing_tools_directory_is_a_message_and_exit_1_from_the_command_line(repo, trees, tmp_path, capsys):
+    options = ["--root", str(repo), "--trees", str(trees), "--tools", str(tmp_path / "missing")]
+    assert codepin.main([*options, "snap"]) == 1
+    assert "does not exist" in capsys.readouterr().err

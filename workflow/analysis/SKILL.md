@@ -53,7 +53,7 @@ declare `converged`, or append to any `lessons.md`.
    Replaying or zooming something that was already recorded, which includes `prepare.py --row`, always uses
    `--commit` with the commit it recorded. A snapshot of a changed tree is a different commit and a replay on it
    is refused, so a snapshot is for a new run only.
-   Scratch probes, readers and figures are read from the checkout `codepin` was started in (the tool root,
+   Scratch probes, readers and figures are read from the tool root (`--tools`, by default `--root`, recorded as
    `SIMRL_TOOL_ROOT`), not from the pinned tree, so one written after the row was recorded still attaches.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of

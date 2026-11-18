@@ -38,6 +38,14 @@ command. The conda environment's editable install maps `srl` to one fixed direct
 `python -m` or `python -c` from the repository root, or `pytest` under this repository's `pythonpath` setting,
 overrides it.
 
+`--root` names the checkout whose code is pinned. `--tools` names the checkout that supplies what is not code: the
+gitignored experiment drivers, which `snap` adds to the snapshot when `--root` has none at that path, and the
+scratch plugins of the analysis unit, which a pinned command reads (`SIMRL_TOOL_ROOT`). It defaults to `--root`.
+A development worktree is a fresh checkout without those ignored files, so pin it with
+`codepin.py --root <worktree> --tools <main checkout> snap`. A driver the worktree has itself wins, a driver its
+`HEAD` tracks is never taken from `--tools` (so a deleted one stays deleted), and a `--tools` that is not a
+directory is an error.
+
 The command's working directory is the pinned tree. Results go under `outputs/` (linked to the shared one) or to an
 absolute path outside the tree, because a relative `--out` writes into the tree and the next launch of that commit
 reports the files git does not ignore and refuses to run. Files git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
@@ -62,8 +70,8 @@ These are the limits of the pin:
 A `validate` row records `code` (the `commit`), a run bundle's manifest records the same, and a replay or
 zoom refuses a row or bundle recorded on a commit other than the one the process is pinned to. The
 commits and the trees both live in the shared repository, so a row can be replayed from any machine that
-mounts this checkout. Scratch plugins of the analysis unit are read from the checkout `codepin` was started
-in, not from the pinned tree, and are not part of the snapshot. The `code` of a converted real run (`verl` or
+mounts this checkout. Scratch plugins of the analysis unit are read from the tool root (`--tools`, by default
+`--root`), not from the pinned tree, and are not part of the snapshot. The `code` of a converted real run (`verl` or
 `psrl`) names the commit of the process that converted it, not of the run, and nothing checks it.
 
 Trees are about 60 MB each and are not removed automatically. Run

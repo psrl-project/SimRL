@@ -64,12 +64,39 @@ def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
     return sorted({path.relative_to(root).as_posix() for path in paths})
 
 
+def _tools_dir(root: Path, tools: Path | None) -> Path:
+    """
+    Return the checkout that supplies the drivers and scratch plugins, as an absolute path.
+
+    Raises:
+        CodePinError: When it is not a directory, since a missing one would drop the drivers without a word.
+    """
+    chosen = Path(root if tools is None else tools).resolve()
+    if not chosen.is_dir():
+        raise CodePinError(
+            f"The tools directory {chosen} does not exist, "
+            "so the drivers and scratch plugins it should supply are missing."
+        )
+    return chosen
+
+
+def _force_add(root: Path, source: Path, paths: Sequence[str], env: Mapping[str, str]) -> None:
+    """Add the ignored files `paths` of the checkout `source` to the index in `env` of the repository at `root`."""
+    if not paths:
+        return
+    args = ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"]
+    if source.resolve() != root.resolve():
+        args = ["--work-tree", str(source.resolve()), *args]
+    gitwt.run_git(root, args, env, "\0".join(paths) + "\0")
+
+
 def working_tree(
     root: Path,
     *,
     index_file: Path | None = None,
     object_dir: Path | None = None,
     overlay: Sequence[str] = (),
+    tools: Path | None = None,
 ) -> str:
     """
     Return the tree hash of the working tree at `root`: tracked files plus untracked files that are not ignored.
@@ -81,11 +108,17 @@ def working_tree(
         object_dir (Path | None): Where new objects go, so the repository's own object store is left alone.
             None writes into the store.
         overlay (Sequence[str]): Globs of ignored files to include anyway, relative to `root`.
+        tools (Path | None): A second checkout to take overlay files from when `root` has none at that path and
+            its `HEAD` does not track it. None means `root`, so nothing is borrowed.
 
     Returns:
         str: The tree hash.
+
+    Raises:
+        CodePinError: When `tools` is not a directory.
     """
     root = Path(root)
+    tools = _tools_dir(root, tools)
     with contextlib.ExitStack() as stack:
         if index_file is None:
             index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="codepin-index-"))) / "index"
@@ -94,11 +127,13 @@ def working_tree(
         env = gitwt.git_env(root, index_file=index_file, object_dir=object_dir)
         # An empty index would drop a tracked file that also matches `.gitignore`.
         gitwt.run_git(root, ["read-tree", "HEAD"], env)
+        committed = set(gitwt.run_git(root, ["ls-files", "-z"], env).split("\0"))
         gitwt.run_git(root, ["add", "-A"], env)
-        forced = _overlay_paths(root, overlay)
-        if forced:
-            names = "\0".join(forced) + "\0"
-            gitwt.run_git(root, ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], env, names)
+        own = _overlay_paths(root, overlay)
+        _force_add(root, root, own, env)
+        if tools != root.resolve():
+            skip = committed | set(own)
+            _force_add(root, tools, [path for path in _overlay_paths(tools, overlay) if path not in skip], env)
         return gitwt.run_git(root, ["write-tree"], env).strip()
 
 
@@ -117,7 +152,7 @@ def _refuse_large_untracked(root: Path) -> None:
         raise CodePinError(f"Untracked files too large for a code snapshot: {', '.join(big)}. Move or ignore them.")
 
 
-def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
+def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY, tools: Path | None = None) -> str:
     """
     Commit the working tree at `root` and keep the commit alive under `refs/simrl/code/<sha>`.
 
@@ -127,17 +162,19 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
     Args:
         root (Path): Repository root.
         overlay (Sequence[str]): Globs of ignored files to include, by default the experiment drivers.
+        tools (Path | None): The checkout the overlay files are taken from when `root` has none at that path, see
+            `working_tree`. None means `root`.
 
     Returns:
         str: The full commit sha.
 
     Raises:
-        CodePinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`.
+        CodePinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`, or `tools` is not a directory.
         GitError: When git fails.
     """
     root = Path(root)
     _refuse_large_untracked(root)
-    tree = working_tree(root, overlay=overlay)
+    tree = working_tree(root, overlay=overlay, tools=tools)
     head = gitwt.run_git(root, ["rev-parse", "HEAD"]).strip()
     if tree == gitwt.run_git(root, ["rev-parse", "HEAD^{tree}"]).strip():
         commit = head
@@ -272,6 +309,7 @@ def launch(
     *,
     root: Path = ROOT,
     trees: Path | None = None,
+    tools: Path | None = None,
     **run_kwargs,
 ) -> subprocess.CompletedProcess:
     """
@@ -280,8 +318,10 @@ def launch(
     Args:
         commit (str): A commit of the repository at `root`.
         argv (Sequence[str]): The command.
-        root (Path): Repository root. The command finds its scratch plugins there, see `tool_root`.
+        root (Path): Repository root, the checkout whose code is pinned.
         trees (Path | None): Directory the trees are built in. None means `trees_root(root)`.
+        tools (Path | None): The checkout that holds the scratch plugins of the analysis unit, recorded as
+            SIMRL_TOOL_ROOT. None means root.
         **run_kwargs: Passed to `subprocess.run`. An `env` mapping is merged over the parent's environment.
 
     Returns:
@@ -289,13 +329,14 @@ def launch(
     """
     root = Path(root)
     trees = _trees_dir(root, trees)
+    tools = _tools_dir(root, tools)
     commit = resolve_commit(root, commit)
     tree = materialize(commit, root, trees)
     env = {**os.environ, **(run_kwargs.pop("env", None) or {})}
     env["PYTHONPATH"] = os.pathsep.join([str(tree), *filter(None, [env.get("PYTHONPATH")])])
     env[ENV_COMMIT] = commit
     env[ENV_ROOT] = str(tree)
-    env[ENV_TOOLS] = str(root.resolve())
+    env[ENV_TOOLS] = str(tools)
     return subprocess.run(list(argv), cwd=tree, env=env, check=False, **run_kwargs)
 
 
@@ -399,9 +440,10 @@ def code_root(default: Path) -> Path:
 
 def tool_root() -> Path:
     """
-    Return the checkout `codepin` was started in, which holds the scratch plugins of the analysis unit.
+    Return the checkout that holds the scratch plugins of the analysis unit.
 
-    A process that `codepin` did not start has no `SIMRL_TOOL_ROOT`, so it gets the checkout holding `codepin.py`.
+    `launch` records it as `SIMRL_TOOL_ROOT`. A process that `codepin` did not start has no `SIMRL_TOOL_ROOT`, so it
+    gets the checkout holding `codepin.py`.
     """
     value = os.environ.get(ENV_TOOLS)
     return Path(value) if value else ROOT
@@ -474,8 +516,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         cut = raw.index("--")
         raw, command = raw[:cut], raw[cut + 1 :]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", type=Path, default=ROOT, help="Repository to snapshot and build trees from.")
+    parser.add_argument(
+        "--root", type=Path, default=ROOT, help="Repository whose code is snapshotted and whose trees are built."
+    )
     parser.add_argument("--trees", type=Path, default=None, help="Directory the pinned trees are built in.")
+    parser.add_argument(
+        "--tools",
+        type=Path,
+        default=None,
+        help="Checkout that supplies the ignored experiment drivers and the scratch plugins. Default: --root.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("snap", help="Snapshot the working tree and print the commit.")
     run = sub.add_parser("run", help="Run the command after -- on a pinned tree.")
@@ -491,7 +541,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "snap":
-            print(snap(args.root))
+            print(snap(args.root, tools=args.tools))
         elif args.command == "materialize":
             print(materialize(args.commit, args.root, args.trees))
         elif args.command == "identity":
@@ -502,10 +552,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             if not command:
                 parser.error("run needs a command after --.")
-            commit = snap(args.root) if args.snap else resolve_commit(args.root, args.commit)
+            commit = snap(args.root, tools=args.tools) if args.snap else resolve_commit(args.root, args.commit)
             print(f"codepin: running on {commit}", file=sys.stderr)
             try:
-                code = launch(commit, command, root=args.root, trees=args.trees).returncode
+                code = launch(commit, command, root=args.root, trees=args.trees, tools=args.tools).returncode
             except FileNotFoundError as error:
                 print(f"Cannot start the command: {error}.", file=sys.stderr)
                 return 127
