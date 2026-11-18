@@ -281,8 +281,22 @@ def scratch_root() -> Path:
     It is named after the code root, so two workspaces replaying the same row never overwrite each other. A dev
     workspace gives its name, a replay workspace the 12 hex digits of its commit, and a process not started by `pin`
     the name of the checkout it runs in.
+
+    Returns:
+        Path: `SCRATCH_BASE` joined with the directory name of the resolved code root.
+
+    Raises:
+        PinError: When the code root has no directory name, such as `/`, so its scratch directory would be
+            `SCRATCH_BASE` itself and shared by every code root.
     """
-    return SCRATCH_BASE / code_root(ROOT).name
+    root = code_root(ROOT)
+    name = root.resolve().name
+    if not name:
+        raise PinError(
+            f"The code root {str(root)!r} has no directory name, so it has no scratch directory of its own. "
+            f"{ENV_ROOT} is {os.environ.get(ENV_ROOT)!r}."
+        )
+    return SCRATCH_BASE / name
 
 
 def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:

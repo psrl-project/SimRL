@@ -189,6 +189,20 @@ def test_two_code_roots_never_share_a_scratch_directory(monkeypatch, tmp_path):
     assert pin.scratch_root() != first
 
 
+@pytest.mark.parametrize("value", ["/", "/..", "/./"])
+def test_a_code_root_without_a_directory_name_has_no_scratch_directory(monkeypatch, value):
+    monkeypatch.setenv(pin.ENV_ROOT, value)
+    with pytest.raises(pin.PinError) as raised:
+        pin.scratch_root()
+    assert pin.ENV_ROOT in str(raised.value) and repr(value) in str(raised.value), str(raised.value)
+
+
+@pytest.mark.parametrize("suffix", ["/", "/.", "//"])
+def test_a_code_root_written_with_a_trailing_separator_scratches_under_its_name(monkeypatch, tmp_path, suffix):
+    monkeypatch.setenv(pin.ENV_ROOT, f"{tmp_path / 'alpha'}{suffix}")
+    assert pin.scratch_root() == pin.SCRATCH_BASE / "alpha"
+
+
 def test_a_process_launched_in_a_replay_workspace_scratches_under_the_twelve_digits_of_its_commit(tmp_path):
     tree = tmp_path / "replays" / "0123456789ab"
     tree.mkdir(parents=True)

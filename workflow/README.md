@@ -94,7 +94,8 @@ A dev workspace has its own branch and a registry entry, and stays until a perso
 
 - `workspace.py new <name> --from <root|parent> --why "<one line>"` makes `workflow/_shared/workspaces/<name>` on a new
   branch `ws/<name>` at the head of its parent, registers it in `WORKSPACES.md` and prints its path. The name is
-  lowercase letters, digits and hyphens starting with a letter or digit, is not `root` or `replay`, and is never reused,
+  lowercase letters, digits and hyphens starting with a letter or digit, is not `root` or `replay`, is not exactly 12
+  hex digits (`[0-9a-f]{12}` names the replay workspace of a commit), and is never reused,
   closed workspaces included. A parent that is a workspace must be on its own branch, hold no uncommitted changes and
   sit where `new` froze it. From root, `new` warns when the main checkout holds uncommitted paths, which the new
   workspace does not get. At most `max_live` workspaces are live, 8 unless the header of `WORKSPACES.md` says

@@ -200,6 +200,7 @@ def test_a_healthy_registry_has_no_problems():
         (reg(entry("root")), "The name 'root' is reserved."),
         (reg(entry("replay")), "The name 'replay' is reserved."),
         (reg(entry("-leading")), "must be lowercase letters, digits and hyphens"),
+        (reg(entry("abcdef012345")), "reserved for the replay workspaces of commits"),
         (reg(entry("a", parent="nope")), "The parent 'nope' of 'a' is not registered."),
         (reg(entry("a", parent="a")), "'a' is its own parent."),
         (
@@ -255,6 +256,17 @@ def test_name_problem_accepts_lowercase_words_joined_by_hyphens():
     assert registry.name_problem("fast-admission-2") is None
     assert registry.name_problem("root") is not None
     assert registry.name_problem("") is not None
+
+
+@pytest.mark.parametrize("name", ["abcdef012345", "012345678901"])
+def test_a_name_of_twelve_hex_digits_is_reserved_for_replay_workspaces_and_says_the_pattern(name):
+    problem = registry.name_problem(name)
+    assert problem is not None and "[0-9a-f]{12}" in problem and "replay workspaces of commits" in problem, problem
+
+
+@pytest.mark.parametrize("name", ["abcdef01234", "abcdef0123456", "abcdef012345-x", "abcdef01234g", "x-abcdef012345"])
+def test_a_name_that_only_resembles_twelve_hex_digits_is_accepted(name):
+    assert registry.name_problem(name) is None
 
 
 def test_root_is_never_frozen_whatever_hangs_under_it():

@@ -241,7 +241,7 @@ probe 只能订阅这 12 个事件：`run_engine`、`publish_weights`、`finish_
 | **沉淀下来的** probe | `srl/diagnosis/probes/` | 在 |
 | **沉淀下来的** figure | `srl/visualizer/figures/` | 在 |
 
-重放日志路径里的 `<workspace>`，是命令所在的 dev workspace 的名字；用 `run root` 或 `run --commit` 跑时，是提交 sha 的前 12 位十六进制数字（`pin.scratch_root()` 给出 `/tmp/simrl_analysis/<workspace>`）。所以两个 workspace 重放同一行，不会互相覆盖日志。
+重放日志路径里的 `<workspace>`，是命令所在的 dev workspace 的名字；用 `run root` 或 `run --commit` 跑时，是提交 sha 的前 12 位十六进制数字（`pin.scratch_root()` 给出 `/tmp/simrl_analysis/<workspace>`）。所以两个 workspace 重放同一行，不会互相覆盖日志。`observe.py run` 会打印它写日志的目录，`observe.py read` 只在自己这个 workspace 的目录里找日志，所以要在同一个 dev workspace、或同一个 commit（`workspace.py run --commit <sha>`）里跑；换了别的 workspace，它会退出码 2 并且什么都不创建，尽管 `outputs/` 里的保真记录是共享的。
 
 分析脚本在运行时会自动加载 `experiments/readers/`、`probes/`、`figures/` 里的所有文件（`replay.py` 加载 probe，`diagnose.py` 加载 reader 和 figure），所以 agent 写好一个文件就能用，不用登记，也不用改别的文件。
 

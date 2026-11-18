@@ -172,7 +172,11 @@ after it was written. A `cap` is a result: report what it left open, and do not 
 readers and probes the repository already has, with the streams each needs and the question each answers. If
 one fits, use it by name instead of writing another. The agentic and session scheduler readers there are not
 default, so pass them as `readers=[...]`. To replay a row with probes and run only the readers you name, or to
-run readers on a trace that has already passed the gate, use `scripts/observe.py`.
+run readers on a trace that has already passed the gate, use `scripts/observe.py`. `observe.py run` prints the
+trace directory it wrote. `observe.py read` finds the trace only in the scratch directory of its own code root, so
+run it in the same dev workspace, or on the same commit (`workspace.py run --commit <sha>`), as the `run` that wrote
+the trace. In any other workspace it exits 2 and creates nothing, even though the gate record in `outputs/` is
+shared.
 
 What you write is scratch, like `validate`'s experiment scripts. You never write into `srl/`. The
 scripts load everything in those directories, so there is nothing to register by hand. Whether a

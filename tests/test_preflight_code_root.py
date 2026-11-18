@@ -74,4 +74,4 @@ def test_the_analysis_preflight_checks_the_scratch_directory_of_its_code_root(
     assert code == 0, report["blocking"]
     assert report["scratch_root"] == str(pin.scratch_root()) == str(scratch_base / "alpha"), report["scratch_root"]
     assert (scratch_base / "alpha").is_dir(), "The preflight did not create the scratch directory it reported."
-    assert not (scratch_base / ".preflight_probe").exists(), "The probe was written outside the code root's directory."
+    assert not (scratch_base / "alpha" / ".preflight_probe").exists(), "The preflight left its probe file behind."

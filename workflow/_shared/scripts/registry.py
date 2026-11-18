@@ -29,6 +29,7 @@ KEYS = (
     "why",
 )
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+_COMMIT_PREFIX = re.compile(r"[0-9a-f]{12}")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _FIELD = re.compile(r"- ([a-z_]+):(?: (.*))?")
 _MAX_LIVE = re.compile(r"max_live: ([0-9]+)")
@@ -240,6 +241,11 @@ def name_problem(name: str) -> str | None:
         return f"The name {name!r} is reserved."
     if _NAME.fullmatch(name) is None:
         return f"The name {name!r} must be lowercase letters, digits and hyphens, starting with a letter or digit."
+    if _COMMIT_PREFIX.fullmatch(name):
+        return (
+            f"The name {name!r} is reserved for the replay workspaces of commits, "
+            f"which are named by 12 hex digits matching {_COMMIT_PREFIX.pattern}."
+        )
     return None
 
 

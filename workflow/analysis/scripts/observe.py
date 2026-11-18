@@ -85,6 +85,7 @@ def run(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     sim, result, n_instances = replay.run(row, ROOT, trace_dir, probes=probes, allow_silent_probes=args.allow_silent)
     wall = time.perf_counter() - started
+    print(f"[{args.row_id}] trace written to {trace_dir}", flush=True)
     checks = replay.fidelity(row, collect.measure(sim, result, n_instances))
     ok = all(check[1] for check in checks)
     print(f"[{args.row_id}] replay {wall:.1f}s fidelity_ok={ok}", flush=True)
@@ -112,7 +113,16 @@ def run(args: argparse.Namespace) -> int:
 
 
 def read(args: argparse.Namespace) -> int:
-    """Run readers on the trace of a replay that passed its gate. Returns 2 when there is no such replay."""
+    """
+    Run readers on the trace of a replay that passed its gate.
+
+    The gate record lives in `outputs/`, which every workspace shares, but the trace lives in the scratch directory
+    of the code root that replayed it. Nothing is created or merged unless that trace directory exists.
+
+    Returns:
+        int: 0 after the readers ran, 2 when there is no passing replay or its trace is not in this code root's
+            scratch directory.
+    """
     diagnose = _load("observe_diagnose", SCRIPTS / "diagnose.py")
     from srl.diagnosis.readers import ReaderContext, run_readers
     from srl.telemetry.store import JsonlStore
@@ -122,6 +132,14 @@ def read(args: argparse.Namespace) -> int:
     gate = json.loads(gate_path.read_text()) if gate_path.is_file() else None
     if gate is None or not gate["ok"]:
         print(f"No passing fidelity record at {gate_path}, so the trace in {trace_dir} is not known to match the row.")
+        return 2
+    if not trace_dir.is_dir():
+        print(
+            f"The trace directory {trace_dir} does not exist, so there is no trace to read. "
+            f"This code root scratches under the workspace name {pin.scratch_root().name!r}, and a trace is only "
+            "found by the workspace that wrote it. Run read in the same dev workspace, or on the same commit with "
+            "workspace.py run --commit <sha>, as the run that wrote the trace."
+        )
         return 2
     diagnose.load_scratch()
     ctx = ReaderContext(
