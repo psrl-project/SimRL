@@ -31,10 +31,12 @@ KEYS = (
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _FIELD = re.compile(r"- ([a-z_]+):(?: (.*))?")
-_MAX_LIVE = re.compile(r"max_live: (\d+)")
+_MAX_LIVE = re.compile(r"max_live: ([0-9]+)")
 _NOTES = "### Changes relative to the parent"
 _AUTO = "<!-- auto -->"
 _HEADING = "# Workspaces"
+# Every boundary that `str.splitlines` knows, and `\r`, which a default text-mode read turns into a newline.
+_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
 class RegistryError(ValueError):
@@ -87,10 +89,38 @@ class Registry:
     entries: tuple[Entry, ...] = ()
 
 
-def _one_line(value: str, what: str, *, required: bool = False) -> str:
-    if "\n" in value or value != value.strip() or (required and not value):
-        raise RegistryError(f"The {what} {value!r} must be one line without padding.")
-    return value
+def _is_line(value: str) -> bool:
+    return not _BREAKS.intersection(value) and value == value.strip()
+
+
+def _unwritable(entry: Entry) -> list[str]:
+    """
+    Return why `render` could not write `entry` so that `parse` reads it back equal.
+
+    Args:
+        entry (Entry): The entry to check.
+
+    Returns:
+        list[str]: One message per value that is not one unpadded line, per note that is empty, and per problem in
+            the auto block. Empty when the entry can be written.
+    """
+    who = repr(entry.name)
+    found = []
+    if not entry.name or not _is_line(entry.name):
+        found.append(f"The name {entry.name!r} must be one non-empty line without padding.")
+    for key in KEYS:
+        value = getattr(entry, key)
+        if not _is_line(value):
+            found.append(f"The {key} of {who} is {value!r}, it must be one line without padding.")
+    for note in entry.notes:
+        if not note or not _is_line(note):
+            found.append(f"A note of {who} is {note!r}, it must be one non-empty line without padding.")
+    if _BREAKS.difference("\n").intersection(entry.auto):
+        found.append(f"The auto block of {who} has a line break other than a newline.")
+    lines = entry.auto.split("\n")
+    if any(line.startswith("## ") or line == _AUTO for line in lines) or entry.auto != entry.auto.strip("\n"):
+        found.append(f"The auto block of {who} would be read back as something else.")
+    return found
 
 
 def render(reg: Registry) -> str:
@@ -101,22 +131,23 @@ def render(reg: Registry) -> str:
         reg (Registry): The registry to write.
 
     Returns:
-        str: The text of `WORKSPACES.md`, which `parse` reads back into an equal registry.
+        str: The text of `WORKSPACES.md`, which `parse` reads back into an equal registry, also after a default
+            text-mode read.
 
     Raises:
-        RegistryError: When a value could not be read back, such as one with a newline in it.
+        RegistryError: When a value could not be read back, such as one with a line break in it.
     """
+    unwritable = [message for entry in reg.entries for message in _unwritable(entry)]
+    if unwritable:
+        raise RegistryError(" ".join(unwritable))
     lines = [_HEADING, f"max_live: {reg.max_live}"]
     for entry in reg.entries:
-        lines += ["", f"## {_one_line(entry.name, 'name', required=True)}"]
-        lines += [f"- {key}: {_one_line(getattr(entry, key), key)}".rstrip() for key in KEYS]
+        lines += ["", f"## {entry.name}"]
+        lines += [f"- {key}: {getattr(entry, key)}".rstrip() for key in KEYS]
         lines += ["", _NOTES]
-        lines += [f"- {_one_line(note, 'note', required=True)}" for note in entry.notes]
+        lines += [f"- {note}" for note in entry.notes]
         lines.append(_AUTO)
-        auto = entry.auto.split("\n") if entry.auto else []
-        if any(line.startswith("## ") or line == _AUTO for line in auto) or entry.auto != entry.auto.strip("\n"):
-            raise RegistryError(f"The auto block of {entry.name!r} would be read back as something else.")
-        lines += auto
+        lines += entry.auto.split("\n") if entry.auto else []
     return "\n".join(lines) + "\n"
 
 
@@ -187,7 +218,15 @@ def _entry(block: dict) -> Entry:
 
 
 def name_problem(name: str) -> str | None:
-    """Return why `name` cannot name a dev workspace, or None."""
+    """
+    Return why `name` cannot name a dev workspace.
+
+    Args:
+        name (str): The candidate name.
+
+    Returns:
+        str | None: The reason, or None when `name` is acceptable.
+    """
     if name in RESERVED:
         return f"The name {name!r} is reserved."
     if _NAME.fullmatch(name) is None:
@@ -196,27 +235,72 @@ def name_problem(name: str) -> str | None:
 
 
 def get(reg: Registry, name: str) -> Entry | None:
-    """Return the entry called `name`, or None."""
+    """
+    Return the entry called `name`.
+
+    Args:
+        reg (Registry): The registry to look in.
+        name (str): The name of the entry.
+
+    Returns:
+        Entry | None: The entry, or None when no entry has that name.
+    """
     return next((entry for entry in reg.entries if entry.name == name), None)
 
 
 def live(reg: Registry) -> list[Entry]:
-    """Return the active entries."""
+    """
+    Return the active entries.
+
+    Args:
+        reg (Registry): The registry to look in.
+
+    Returns:
+        list[Entry]: The entries whose status is `active`, in registry order.
+    """
     return [entry for entry in reg.entries if entry.status == "active"]
 
 
 def children(reg: Registry, name: str, *, live_only: bool = True) -> list[Entry]:
-    """Return the entries whose parent is `name`, only the active ones unless `live_only` is false."""
+    """
+    Return the entries whose parent is `name`.
+
+    Args:
+        reg (Registry): The registry to look in.
+        name (str): The name of the parent, which may be `ROOT`.
+        live_only (bool): Whether to leave out the entries that are not active.
+
+    Returns:
+        list[Entry]: The children in registry order.
+    """
     return [e for e in reg.entries if e.parent == name and (e.status == "active" or not live_only)]
 
 
 def is_frozen(reg: Registry, name: str) -> bool:
-    """Return whether `name` has a live child, which freezes it."""
-    return bool(children(reg, name))
+    """
+    Return whether `name` has a live child, which freezes it.
+
+    Args:
+        reg (Registry): The registry to look in.
+        name (str): The name of the entry. `ROOT` is never frozen, whatever hangs under it.
+
+    Returns:
+        bool: True when `name` is not `ROOT` and has at least one active child.
+    """
+    return name != ROOT and bool(children(reg, name))
 
 
 def problems(reg: Registry) -> list[str]:
-    """Return every broken invariant of `reg`, empty when it is consistent."""
+    """
+    Return every broken invariant of `reg`.
+
+    Args:
+        reg (Registry): The registry to check.
+
+    Returns:
+        list[str]: One message per broken invariant. When it is empty, `render` accepts `reg` and `parse` reads the
+            text back into an equal registry.
+    """
     found = []
     if reg.max_live < 1:
         found.append(f"max_live is {reg.max_live}, it must be at least 1.")
@@ -232,6 +316,7 @@ def problems(reg: Registry) -> list[str]:
 def _entry_problems(reg: Registry, entry: Entry) -> list[str]:
     who = repr(entry.name)
     found = [problem] if (problem := name_problem(entry.name)) else []
+    found += _unwritable(entry)
     if entry.branch != f"ws/{entry.name}":
         found.append(f"The branch of {who} is {entry.branch!r}, it must be 'ws/{entry.name}'.")
     if entry.path != f"{WORKSPACES_REL}/{entry.name}":
@@ -245,6 +330,10 @@ def _entry_problems(reg: Registry, entry: Entry) -> list[str]:
             found.append(f"The {key} of {who} is {value!r}, it must be an ISO time.")
     if not _SHA.fullmatch(entry.forked_at):
         found.append(f"The forked_at of {who} is {entry.forked_at!r}, it must be a full sha.")
+    for key in ("frozen_head", "result"):
+        value = getattr(entry, key)
+        if value and not _SHA.fullmatch(value):
+            found.append(f"The {key} of {who} is {value!r}, it must be empty or a full sha.")
     if not entry.why:
         found.append(f"The why of {who} is empty.")
     for key in ("created", "last_used"):
@@ -334,13 +423,42 @@ def adding(reg: Registry, entry: Entry) -> Registry:
 
 
 def touched(reg: Registry, name: str, when: str) -> Registry:
-    """Return `reg` with the `last_used` of `name` set to `when`."""
+    """
+    Return `reg` with the `last_used` of `name` set to `when`.
+
+    Args:
+        reg (Registry): The registry to change.
+        name (str): The name of the entry to touch.
+        when (str): The ISO time of the use.
+
+    Returns:
+        Registry: A new registry that has no problems.
+
+    Raises:
+        RegistryError: When `name` is not registered or `when` is not an ISO time.
+    """
     return _replacing(reg, name, last_used=when)
 
 
 def noted(reg: Registry, name: str, text: str, when: str) -> Registry:
-    """Return `reg` with the note `text` stamped `when` appended to `name`."""
+    """
+    Return `reg` with the note `text` stamped `when` appended to `name`.
+
+    Args:
+        reg (Registry): The registry to change.
+        name (str): The name of the entry to annotate.
+        text (str): The note, which must be one non-empty line without padding.
+        when (str): The ISO time that starts the note.
+
+    Returns:
+        Registry: A new registry that has no problems.
+
+    Raises:
+        RegistryError: When `name` is not registered, `when` is not an ISO time, or the note could not be written.
+    """
     entry = get(reg, name)
     if entry is None:
         raise RegistryError(f"No workspace is registered under the name {name!r}.")
-    return _replacing(reg, name, notes=(*entry.notes, _one_line(f"{when} {text}", "note", required=True)))
+    if not _is_time(when):
+        raise RegistryError(f"The time {when!r} of a note must be an ISO time.")
+    return _replacing(reg, name, notes=(*entry.notes, f"{when} {text}"))
