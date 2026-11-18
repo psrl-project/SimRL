@@ -56,7 +56,7 @@ def run(
             is an error, because a probe that never fired proves nothing about itself.
         plugin_dir (Path | None): Where scratch plugins live. Probes are loaded from its `probes/`
             subdirectory. None means `workflow/analysis/experiments/` under the tool root, the checkout
-            given to codepin as --tools.
+            given to codepin as --tools (by default --root).
 
     Returns:
         tuple: The finished simulator, its `SimResult`, and the instance count.

@@ -92,6 +92,18 @@ def test_a_clean_tree_snaps_to_head(repo):
     assert codepin.snap(repo) == git(repo, "rev-parse", "HEAD").strip()
 
 
+def test_a_tracked_file_whose_name_is_not_utf8_does_not_stop_a_snapshot(repo):
+    odd = os.fsencode(repo) + b"/srl/odd-\xff.py"
+    try:
+        with open(odd, "wb") as handle:
+            handle.write(b"x = 1\n")
+    except OSError:
+        pytest.skip("The filesystem refuses a file name that is not UTF-8.")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "odd name")
+    assert codepin.snap(repo) == git(repo, "rev-parse", "HEAD").strip()
+
+
 def test_a_snapshot_has_head_as_its_parent(repo):
     write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
     commit = codepin.snap(repo)
@@ -722,6 +734,14 @@ def dev(repo, tmp_path):
     return path
 
 
+@pytest.fixture
+def nested_dev(repo):
+    """A linked worktree of `repo` created inside it, as the worktrees of this repository are."""
+    path = repo / ".claude" / "worktrees" / "dev"
+    git(repo, "worktree", "add", "-q", "-b", "nested", str(path))
+    return path
+
+
 def test_snap_takes_the_ignored_drivers_of_the_tools_checkout_that_the_code_root_lacks(repo, dev):
     write(repo, "workflow/validate/experiments/driver.py", "y = 2\n")
     write(dev, "srl/new.py", "x = 1\n")
@@ -753,6 +773,31 @@ def test_a_driver_taken_from_the_tools_checkout_keeps_its_mode(repo, dev):
     assert listed.startswith("100755 "), f"The executable bit was lost: {listed!r}."
 
 
+def test_snap_takes_the_drivers_of_the_tools_checkout_when_the_code_root_is_nested_inside_it(repo, nested_dev):
+    write(repo, "workflow/validate/experiments/driver.py", "y = 2\n")
+    files = _files(nested_dev, codepin.snap(nested_dev, tools=repo))
+    assert "workflow/validate/experiments/driver.py" in files, f"The nested code root got no driver: {files!r}."
+
+
+def test_a_driver_taken_from_the_checkout_around_the_code_root_keeps_its_mode(repo, nested_dev):
+    write(repo, "workflow/validate/experiments/run.py", "y = 2\n")
+    (repo / "workflow" / "validate" / "experiments" / "run.py").chmod(0o755)
+    commit = codepin.snap(nested_dev, tools=repo)
+    listed = git(nested_dev, "ls-tree", commit, "workflow/validate/experiments/run.py")
+    assert listed.startswith("100755 "), f"The executable bit was lost: {listed!r}."
+
+
+def test_a_tracked_path_under_a_driver_name_is_not_replaced_by_a_driver_file_of_the_tools_checkout(repo, dev):
+    kept = "workflow/validate/experiments/exe.py/keep.txt"
+    write(dev, kept, "tracked\n")
+    git(dev, "add", "-f", kept)
+    git(dev, "commit", "-q", "-m", "a directory named like a driver")
+    write(repo, "workflow/validate/experiments/exe.py", "y = 2\n")
+    files = _files(dev, codepin.snap(dev, tools=repo))
+    assert kept in files, f"The tracked file under the driver name vanished: {sorted(files)!r}."
+    assert "workflow/validate/experiments/exe.py" not in files, "A file replaced the tracked directory."
+
+
 def test_scratch_plugins_of_the_tools_checkout_stay_out_of_the_snapshot(repo, dev):
     before = codepin.snap(dev, tools=repo)
     write(repo, "workflow/analysis/experiments/probes/scratch_probe.py", "x = 1\n")
@@ -777,15 +822,18 @@ def test_launch_refuses_a_tools_directory_that_does_not_exist(repo, trees, tmp_p
     commit = git(repo, "rev-parse", "HEAD").strip()
     with pytest.raises(codepin.CodePinError, match="does not exist"):
         codepin.launch(commit, ["true"], root=repo, trees=trees, tools=tmp_path / "missing")
+    assert not (trees / commit[:12]).exists(), "A tree was built before the tools directory was checked."
 
 
 def test_the_tools_option_reaches_snap_and_run(repo, dev, trees, capfd):
-    write(repo, "workflow/validate/experiments/driver.py", "print('borrowed driver')\n")
+    driver = "import os\nprint('borrowed driver')\nprint(os.environ['SIMRL_TOOL_ROOT'])\n"
+    write(repo, "workflow/validate/experiments/driver.py", driver)
     command = [sys.executable, "workflow/validate/experiments/driver.py"]
     options = ["--root", str(dev), "--trees", str(trees), "--tools", str(repo)]
     assert codepin.main([*options, "run", "--snap", "--", *command]) == 0
-    assert "borrowed driver" in capfd.readouterr().out, (
-        "The driver of the tools checkout did not reach the pinned tree."
+    printed = capfd.readouterr().out.splitlines()
+    assert printed == ["borrowed driver", str(repo.resolve())], (
+        f"The tools checkout did not reach the pinned tree and the tool root: {printed!r}."
     )
 
 

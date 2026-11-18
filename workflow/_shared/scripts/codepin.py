@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -86,7 +86,10 @@ def _force_add(root: Path, source: Path, paths: Sequence[str], env: Mapping[str,
         return
     args = ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"]
     if source.resolve() != root.resolve():
+        # Git runs in `root`, which may lie inside `source`, so a plain path would be read from the directory it
+        # runs in. The top of the explicit work tree anchors each path wherever the two checkouts are.
         args = ["--work-tree", str(source.resolve()), *args]
+        paths = [f":(top,literal){path}" for path in paths]
     gitwt.run_git(root, args, env, "\0".join(paths) + "\0")
 
 
@@ -109,7 +112,7 @@ def working_tree(
             None writes into the store.
         overlay (Sequence[str]): Globs of ignored files to include anyway, relative to `root`.
         tools (Path | None): A second checkout to take overlay files from when `root` has none at that path and
-            its `HEAD` does not track it. None means `root`, so nothing is borrowed.
+            its `HEAD` tracks neither the path nor anything under it. None means `root`, so nothing is borrowed.
 
     Returns:
         str: The tree hash.
@@ -127,12 +130,18 @@ def working_tree(
         env = gitwt.git_env(root, index_file=index_file, object_dir=object_dir)
         # An empty index would drop a tracked file that also matches `.gitignore`.
         gitwt.run_git(root, ["read-tree", "HEAD"], env)
-        committed = set(gitwt.run_git(root, ["ls-files", "-z"], env).split("\0"))
+        borrowing = tools != root.resolve()
+        committed: set[str] = set()
+        if borrowing:
+            # Read before `add -A`, while the index still holds exactly what `HEAD` tracks.
+            committed = set(filter(None, gitwt.run_git(root, ["ls-files", "-z"], env).split("\0")))
         gitwt.run_git(root, ["add", "-A"], env)
         own = _overlay_paths(root, overlay)
         _force_add(root, root, own, env)
-        if tools != root.resolve():
-            skip = committed | set(own)
+        if borrowing:
+            # A borrowed file at the path of a tracked directory would replace the directory, so that path is skipped.
+            directories = {parent.as_posix() for path in committed for parent in PurePosixPath(path).parents}
+            skip = committed | directories | set(own)
             _force_add(root, tools, [path for path in _overlay_paths(tools, overlay) if path not in skip], env)
         return gitwt.run_git(root, ["write-tree"], env).strip()
 
