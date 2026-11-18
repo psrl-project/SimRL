@@ -43,19 +43,20 @@ gitignored experiment drivers, which `snap` adds to the snapshot when `--root` h
 scratch plugins of the analysis unit, which a pinned command reads (`SIMRL_TOOL_ROOT`). It defaults to `--root`.
 A development worktree is a fresh checkout without those ignored files, so pin it with
 `codepin.py --root <worktree> --tools <main checkout> snap`. A driver the worktree has itself wins, a driver its
-`HEAD` tracks is never taken from `--tools` (so a deleted one stays deleted), and a `--tools` that is not a
-directory is an error.
+`HEAD` tracks is never taken from `--tools` (so a deleted one stays deleted), a driver is never taken where it would
+replace a file or a directory of the worktree, and a `--tools` that is not a directory is an error.
 
 The command's working directory is the pinned tree. Results go under `outputs/` (linked to the shared one) or to an
 absolute path outside the tree, because a relative `--out` writes into the tree and the next launch of that commit
 reports the files git does not ignore and refuses to run. Files git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
 written into a tree are neither reported by the next launch nor kept by `gc`, so results belong under `outputs/` or
 at an absolute path outside the tree. Use paths relative to the tree for scripts and for `simulate.sh`, never an
-absolute path into your own checkout. A process that calls `launched_identity()` refuses when `srl`, `codepin` or
-the main script come from your checkout and not from the pinned tree, and a process that writes a manifest refuses
-when `srl` does. A `validate` driver calls `launched_identity()` itself, as `smoke.py` does, because
-`replayspec.attach` only requires the identity it returns. A plain script that does none of this is not stopped,
-so always use paths relative to the tree.
+absolute path into your own checkout. A process that calls `launched_identity()` refuses when `srl`, `codepin`,
+`gitwt` or the main script come from outside the pinned tree. A main script counts as outside when it lies in the
+checkout you started from (`--root`) or in the tools checkout (`--tools`), so an installed `pytest` is fine. A process
+that writes a manifest refuses when `srl` does. A `validate` driver calls `launched_identity()` itself, as `smoke.py`
+does, because `replayspec.attach` only requires the identity it returns. A plain script that does none of this is not
+stopped, so always use paths relative to the tree.
 
 These are the limits of the pin:
 
@@ -64,6 +65,11 @@ These are the limits of the pin:
 - A tree locked by hand with `git worktree lock` is treated as a killed build and rebuilt.
 - The per-commit lock is an `flock`. It excludes processes on one machine, and whether it excludes across machines on
   the shared filesystem is not verified, so do not build the same commit from two machines at once.
+- A driver that is a symlink is snapshotted as a symlink, so a symlinked driver, borrowed or not, still points outside
+  the pinned tree and runs code from there. `launched_identity()` catches it when the driver calls it, because the
+  main file resolves through the link. A driver that never calls it is not stopped.
+- `--tools` is read by `snap` and `run` only. `materialize`, `gc` and `identity` ignore it, and it is checked only for
+  being a directory.
 - Hydra `--multirun` writes `multirun/` into the working directory, which is the tree, so under `codepin` pass
   `hydra.sweep.dir=outputs/<name>`.
 

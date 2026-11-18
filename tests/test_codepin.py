@@ -498,11 +498,19 @@ def _pin_to_this_checkout(monkeypatch) -> None:
     monkeypatch.setenv(codepin.ENV_COMMIT, "abc123")
     monkeypatch.setenv(codepin.ENV_ROOT, str(ROOT))
     monkeypatch.setenv(codepin.ENV_TOOLS, str(ROOT))
+    monkeypatch.delenv(codepin.ENV_SOURCE, raising=False)
 
 
 def test_launched_identity_refuses_a_codepin_that_is_not_the_one_of_the_pinned_tree(monkeypatch, tmp_path):
     _pin_to_this_checkout(monkeypatch)
     monkeypatch.setattr(codepin, "__file__", str(tmp_path / "checkout" / "codepin.py"))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.launched_identity()
+
+
+def test_launched_identity_refuses_a_gitwt_that_is_not_the_one_of_the_pinned_tree(monkeypatch, tmp_path):
+    _pin_to_this_checkout(monkeypatch)
+    monkeypatch.setattr(gitwt, "__file__", str(tmp_path / "checkout" / "gitwt.py"))
     with pytest.raises(codepin.CodePinError, match="outside"):
         codepin.launched_identity()
 
@@ -516,10 +524,41 @@ def test_launched_identity_refuses_a_main_script_of_the_tool_root_that_is_outsid
         codepin.launched_identity()
 
 
+def test_launched_identity_refuses_a_main_script_of_the_source_checkout_when_the_tools_are_elsewhere(
+    monkeypatch, tmp_path
+):
+    _pin_to_this_checkout(monkeypatch)
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path / "main"))
+    monkeypatch.setenv(codepin.ENV_SOURCE, str(tmp_path / "dev"))
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__file__=str(tmp_path / "dev" / "drv.py")))
+    with pytest.raises(codepin.CodePinError, match="outside"):
+        codepin.launched_identity()
+
+
+def test_launched_identity_watches_only_the_tool_root_when_no_source_checkout_is_recorded(monkeypatch, tmp_path):
+    _pin_to_this_checkout(monkeypatch)
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path / "main"))
+    monkeypatch.setitem(sys.modules, "__main__", types.SimpleNamespace(__file__=str(tmp_path / "dev" / "drv.py")))
+    assert codepin.launched_identity()["commit"] == "abc123"
+
+
 @pytest.mark.parametrize("main", ["inside", "elsewhere", "none"])
 def test_launched_identity_accepts_a_main_script_that_is_in_the_tree_or_not_ours(monkeypatch, tmp_path, main):
     _pin_to_this_checkout(monkeypatch)
     monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path / "checkout"))
+    files = {"inside": str(ROOT / "drv.py"), "elsewhere": str(tmp_path / "site-packages" / "pytest" / "__main__.py")}
+    stub = types.SimpleNamespace(**({"__file__": files[main]} if main in files else {}))
+    monkeypatch.setitem(sys.modules, "__main__", stub)
+    assert codepin.launched_identity()["commit"] == "abc123"
+
+
+@pytest.mark.parametrize("main", ["inside", "elsewhere", "none"])
+def test_launched_identity_accepts_the_same_main_scripts_when_a_source_checkout_is_recorded(
+    monkeypatch, tmp_path, main
+):
+    _pin_to_this_checkout(monkeypatch)
+    monkeypatch.setenv(codepin.ENV_TOOLS, str(tmp_path / "main"))
+    monkeypatch.setenv(codepin.ENV_SOURCE, str(tmp_path / "dev"))
     files = {"inside": str(ROOT / "drv.py"), "elsewhere": str(tmp_path / "site-packages" / "pytest" / "__main__.py")}
     stub = types.SimpleNamespace(**({"__file__": files[main]} if main in files else {}))
     monkeypatch.setitem(sys.modules, "__main__", stub)
@@ -806,8 +845,25 @@ def test_scratch_plugins_of_the_tools_checkout_stay_out_of_the_snapshot(repo, de
 
 
 def test_a_tools_directory_that_does_not_exist_is_refused(repo, tmp_path):
-    with pytest.raises(codepin.CodePinError, match="does not exist"):
+    with pytest.raises(codepin.CodePinError, match="is not a directory"):
         codepin.snap(repo, tools=tmp_path / "missing")
+
+
+def test_a_tools_path_that_is_a_file_is_refused(repo, tmp_path):
+    write(tmp_path, "tools.txt", "not a checkout\n")
+    with pytest.raises(codepin.CodePinError, match="is not a directory"):
+        codepin.snap(repo, tools=tmp_path / "tools.txt")
+
+
+def test_a_missing_code_root_is_not_blamed_on_the_tools_directory(tmp_path):
+    with pytest.raises(gitwt.GitError, match="could not run") as refused:
+        codepin.working_tree(tmp_path / "missing")
+    assert "tools directory" not in str(refused.value)
+
+
+def test_a_missing_code_root_is_a_message_and_exit_1_from_the_command_line(tmp_path, capsys):
+    assert codepin.main(["--root", str(tmp_path / "missing"), "snap"]) == 1
+    assert "could not run" in capsys.readouterr().err
 
 
 def test_launch_records_the_tools_checkout_as_the_tool_root(repo, dev, trees):
@@ -818,9 +874,17 @@ def test_launch_records_the_tools_checkout_as_the_tool_root(repo, dev, trees):
     assert Path(done.stdout.strip()) == repo.resolve(), f"Unexpected tool root: {done.stdout!r}."
 
 
+def test_launch_records_the_checkout_whose_code_is_pinned_as_the_source(repo, dev, trees):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    show = [sys.executable, "-c", "import os; print(os.environ['SIMRL_CODE_SOURCE'])"]
+    done = codepin.launch(commit, show, root=dev, trees=trees, tools=repo, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()) == dev.resolve(), f"The source is not the code root: {done.stdout!r}."
+
+
 def test_launch_refuses_a_tools_directory_that_does_not_exist(repo, trees, tmp_path):
     commit = git(repo, "rev-parse", "HEAD").strip()
-    with pytest.raises(codepin.CodePinError, match="does not exist"):
+    with pytest.raises(codepin.CodePinError, match="is not a directory"):
         codepin.launch(commit, ["true"], root=repo, trees=trees, tools=tmp_path / "missing")
     assert not (trees / commit[:12]).exists(), "A tree was built before the tools directory was checked."
 
@@ -840,4 +904,82 @@ def test_the_tools_option_reaches_snap_and_run(repo, dev, trees, capfd):
 def test_a_missing_tools_directory_is_a_message_and_exit_1_from_the_command_line(repo, trees, tmp_path, capsys):
     options = ["--root", str(repo), "--trees", str(trees), "--tools", str(tmp_path / "missing")]
     assert codepin.main([*options, "snap"]) == 1
-    assert "does not exist" in capsys.readouterr().err
+    assert "is not a directory" in capsys.readouterr().err
+
+
+def _write_odd_file(checkout: Path, rel: bytes) -> str:
+    """Write a file whose name holds the byte 0xff in `checkout` and return the name as Python reads it."""
+    try:
+        path = os.fsencode(checkout) + b"/" + rel
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b"x = 1\n")
+    except OSError:
+        pytest.skip("The filesystem refuses a file name that is not UTF-8.")
+    return os.fsdecode(rel)
+
+
+def _listed(checkout: Path, commit: str) -> set[str]:
+    return set(gitwt.run_git(checkout, ["ls-tree", "-r", "-z", "--name-only", commit]).split("\0")) - {""}
+
+
+def test_a_tracked_file_whose_name_is_not_utf8_does_not_stop_a_snapshot_that_borrows_drivers(repo, dev):
+    odd = _write_odd_file(dev, b"srl/odd-\xff.py")
+    git(dev, "add", "-A")
+    git(dev, "commit", "-q", "-m", "odd name")
+    write(repo, "workflow/validate/experiments/driver.py", "y = 2\n")
+    files = _listed(dev, codepin.snap(dev, tools=repo))
+    assert odd in files and "workflow/validate/experiments/driver.py" in files, f"Missing files: {files!r}."
+
+
+@pytest.mark.parametrize("owner", ["code root", "tools checkout"])
+def test_a_driver_whose_name_is_not_utf8_is_snapshotted(repo, dev, owner):
+    holder = dev if owner == "code root" else repo
+    odd = _write_odd_file(holder, b"workflow/validate/experiments/odd-\xff.py")
+    files = _listed(dev, codepin.snap(dev, tools=None if holder == dev else repo))
+    assert odd in files, f"The driver with a name that is not UTF-8 is missing: {files!r}."
+
+
+def test_the_sequence_of_git_commands_without_a_tools_checkout_is_the_four_it_always_was(repo, monkeypatch):
+    write(repo, "workflow/validate/experiments/driver.py", "y = 2\n")
+    seen = []
+    real_git = gitwt.run_git
+
+    def spy(root, args, env=None, stdin=None):
+        seen.append(list(args[:2]))
+        return real_git(root, args, env, stdin)
+
+    monkeypatch.setattr(gitwt, "run_git", spy)
+    codepin.working_tree(repo, overlay=codepin.OVERLAY)
+    assert seen == [["read-tree", "HEAD"], ["add", "-A"], ["add", "-f"], ["write-tree"]], seen
+
+
+def test_a_driver_is_not_borrowed_into_a_path_whose_parent_is_a_tracked_file(repo, dev):
+    write(dev, "workflow/analysis/experiments", "a file where the tools checkout has a directory\n")
+    git(dev, "add", "-A")
+    git(dev, "commit", "-q", "-m", "a file named like the drivers directory")
+    write(repo, "workflow/analysis/experiments/driver.py", "y = 2\n")
+    commit = codepin.snap(dev, tools=repo)
+    assert (
+        git(dev, "show", f"{commit}:workflow/analysis/experiments")
+        == "a file where the tools checkout has a directory\n"
+    )
+    assert "workflow/analysis/experiments/driver.py" not in _files(dev, commit)
+
+
+def test_a_driver_is_not_borrowed_into_a_path_the_code_root_holds_as_a_directory(repo, dev):
+    with open(dev / ".gitignore", "a") as handle:
+        handle.write("!workflow/validate/experiments/exe.py\n")
+    write(dev, "workflow/validate/experiments/exe.py/inner.txt", "the code root's own file\n")
+    write(repo, "workflow/validate/experiments/exe.py", "y = 2\n")
+    commit = codepin.snap(dev, tools=repo)
+    files = _files(dev, commit)
+    assert "workflow/validate/experiments/exe.py/inner.txt" in files, f"The root's file vanished: {sorted(files)!r}."
+    assert "workflow/validate/experiments/exe.py" not in files, "A borrowed file replaced the root's directory."
+
+
+def test_no_module_of_the_shared_scripts_directory_is_named_like_a_standard_library_module():
+    clashing = [path.name for path in SCRIPTS.glob("*.py") if path.stem in sys.stdlib_module_names]
+    assert not clashing, (
+        f"codepin puts this directory first on sys.path, so these shadow the standard library: {clashing}."
+    )

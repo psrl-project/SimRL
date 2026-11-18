@@ -94,7 +94,7 @@ def test_the_main_checkout_is_listed_first_and_every_linked_worktree_follows(rep
     assert by_path[repo.resolve()].branch == git(repo, "branch", "--show-current").strip()
     assert by_path[linked.resolve()].branch == "feature" and by_path[detached.resolve()].branch is None
     assert all(entry.head == _head(repo) for entry in listed)
-    assert not any(entry.locked for entry in listed)
+    assert not any(entry.locked or entry.bare or entry.prunable is not None for entry in listed)
 
 
 def test_a_locked_worktree_is_listed_as_locked_with_or_without_a_reason(repo, tmp_path):
@@ -261,3 +261,71 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     gitwt.changes(tree)
     gitwt.remove_worktree(repo, tree)
     assert seen and not [args for args in seen if "prune" in args], f"A call passed prune: {seen!r}."
+
+
+def _odd_file(repo: Path, tail: bytes = b"") -> str:
+    """Create an untracked file whose name holds the byte 0xff in `repo` and return the name as Python reads it."""
+    name = b"odd-\xff" + tail
+    try:
+        with open(os.fsencode(repo) + b"/" + name, "wb") as handle:
+            handle.write(b"x\n")
+    except OSError:
+        pytest.skip("The filesystem refuses a file name that is not UTF-8.")
+    return os.fsdecode(name)
+
+
+def test_run_git_returns_a_file_name_that_is_not_utf8_unharmed(repo):
+    name = _odd_file(repo)
+    listed = gitwt.run_git(repo, ["ls-files", "-z", "--others"]).split("\0")
+    assert name in listed, f"The name did not survive the pipe: {listed!r}."
+
+
+def test_run_git_sends_a_file_name_that_is_not_utf8_through_stdin(repo):
+    name = _odd_file(repo)
+    gitwt.run_git(repo, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], stdin=name + "\0")
+    assert name in gitwt.run_git(repo, ["ls-files", "-z"]).split("\0"), "The name sent on stdin was not the file."
+
+
+def test_run_git_in_a_directory_that_is_missing_raises_git_error(tmp_path):
+    with pytest.raises(gitwt.GitError, match="could not run"):
+        gitwt.run_git(tmp_path / "missing", ["status"])
+
+
+def test_a_bare_repository_is_listed_as_bare_and_has_no_main_checkout(tmp_path):
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "init", "-q", "--bare", str(bare))
+    listed = gitwt.list_worktrees(bare)
+    assert [(entry.path.resolve(), entry.bare) for entry in listed] == [(bare.resolve(), True)]
+    with pytest.raises(gitwt.GitError, match="bare repository"):
+        gitwt.main_checkout(bare)
+
+
+def test_a_worktree_whose_directory_is_gone_is_listed_as_prunable_and_the_others_are_not(repo, tmp_path):
+    gone, kept = tmp_path / "gone", tmp_path / "kept"
+    git(repo, "worktree", "add", "-q", "--detach", str(gone))
+    git(repo, "worktree", "add", "-q", "--detach", str(kept))
+    shutil.rmtree(gone)
+    by_path = {entry.path.resolve(): entry for entry in gitwt.list_worktrees(repo)}
+    assert by_path[gone.resolve()].prunable is not None, "A worktree with no directory was not reported."
+    assert by_path[kept.resolve()].prunable is None and by_path[repo.resolve()].prunable is None
+    assert str(gone) in _registered(repo), "Listing a prunable worktree dropped its registration."
+
+
+def test_a_prunable_line_gives_its_reason_or_an_empty_string(monkeypatch, tmp_path):
+    listing = (
+        f"worktree {tmp_path}\nHEAD abc\nbranch refs/heads/main\n\n"
+        f"worktree {tmp_path}/x\nHEAD abc\ndetached\nprunable\n\n"
+        f"worktree {tmp_path}/y\nHEAD abc\ndetached\nprunable gitdir file points to non-existent location\n"
+    )
+    monkeypatch.setattr(gitwt, "run_git", lambda root, args, env=None, stdin=None: listing)
+    listed = gitwt.list_worktrees(tmp_path)
+    assert [entry.prunable for entry in listed] == [None, "", "gitdir file points to non-existent location"]
+    assert [entry.bare for entry in listed] == [False, False, False]
+
+
+def test_remove_worktree_raises_for_a_broken_symlink_and_leaves_the_link(repo, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(gitwt.GitError, match="could not be removed"):
+        gitwt.remove_worktree(repo, link)
+    assert link.is_symlink(), "The link was deleted."

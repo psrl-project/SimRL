@@ -45,6 +45,8 @@ MAX_UNTRACKED_BYTES = 20_000_000
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
 ENV_TOOLS = "SIMRL_TOOL_ROOT"
+ENV_SOURCE = "SIMRL_CODE_SOURCE"
+"""The checkout whose code was pinned, which `launch` records so that a main script started from it is noticed."""
 _JOIN_HINT = "To join an earlier snapshot use run --commit <sha>, where codepin.py snap prints the sha."
 _AUTHOR = "simrl-codepin"
 _AUTHOR_EMAIL = "codepin@simrl.invalid"
@@ -68,13 +70,18 @@ def _tools_dir(root: Path, tools: Path | None) -> Path:
     """
     Return the checkout that supplies the drivers and scratch plugins, as an absolute path.
 
+    `root` itself is not checked, since the first git command run there says what is wrong with it.
+
     Raises:
-        CodePinError: When it is not a directory, since a missing one would drop the drivers without a word.
+        CodePinError: When `tools` is given and is not a directory, since a missing one would drop the drivers
+            without a word.
     """
-    chosen = Path(root if tools is None else tools).resolve()
+    if tools is None:
+        return Path(root).resolve()
+    chosen = Path(tools).resolve()
     if not chosen.is_dir():
         raise CodePinError(
-            f"The tools directory {chosen} does not exist, "
+            f"The tools directory {chosen} is not a directory, "
             "so the drivers and scratch plugins it should supply are missing."
         )
     return chosen
@@ -91,6 +98,29 @@ def _force_add(root: Path, source: Path, paths: Sequence[str], env: Mapping[str,
         args = ["--work-tree", str(source.resolve()), *args]
         paths = [f":(top,literal){path}" for path in paths]
     gitwt.run_git(root, args, env, "\0".join(paths) + "\0")
+
+
+def _tracked(root: Path, env: Mapping[str, str]) -> set[str]:
+    """Return the paths the index in `env` holds."""
+    return set(filter(None, gitwt.run_git(root, ["ls-files", "-z"], env).split("\0")))
+
+
+def _borrowable(paths: Sequence[str], taken: set[str]) -> list[str]:
+    """
+    Return the `paths` that a borrowed file may take without displacing anything in `taken`.
+
+    A path is refused when it is taken itself, which lets the code root win and keeps a deletion in it a deletion.
+    It is refused when a taken path lies under it, since a file would replace that directory, and when a parent of
+    it is a taken file, since a directory would replace that file.
+    """
+    directories = {parent.as_posix() for path in taken for parent in PurePosixPath(path).parents} - {"."}
+    return [
+        path
+        for path in paths
+        if path not in taken
+        and path not in directories
+        and not any(parent.as_posix() in taken for parent in PurePosixPath(path).parents)
+    ]
 
 
 def working_tree(
@@ -111,8 +141,9 @@ def working_tree(
         object_dir (Path | None): Where new objects go, so the repository's own object store is left alone.
             None writes into the store.
         overlay (Sequence[str]): Globs of ignored files to include anyway, relative to `root`.
-        tools (Path | None): A second checkout to take overlay files from when `root` has none at that path and
-            its `HEAD` tracks neither the path nor anything under it. None means `root`, so nothing is borrowed.
+        tools (Path | None): A second checkout to take overlay files from. A file is taken only when it displaces
+            nothing of `root`: `root` has no file at that path, neither its `HEAD` nor its working tree holds that
+            path or anything under it, and no parent of it is a file there. None means `root`, so nothing is borrowed.
 
     Returns:
         str: The tree hash.
@@ -131,18 +162,12 @@ def working_tree(
         # An empty index would drop a tracked file that also matches `.gitignore`.
         gitwt.run_git(root, ["read-tree", "HEAD"], env)
         borrowing = tools != root.resolve()
-        committed: set[str] = set()
-        if borrowing:
-            # Read before `add -A`, while the index still holds exactly what `HEAD` tracks.
-            committed = set(filter(None, gitwt.run_git(root, ["ls-files", "-z"], env).split("\0")))
+        # What `HEAD` tracks is listed before `add -A` drops a file the working tree deleted, which stays deleted.
+        committed = _tracked(root, env) if borrowing else set()
         gitwt.run_git(root, ["add", "-A"], env)
-        own = _overlay_paths(root, overlay)
-        _force_add(root, root, own, env)
+        _force_add(root, root, _overlay_paths(root, overlay), env)
         if borrowing:
-            # A borrowed file at the path of a tracked directory would replace the directory, so that path is skipped.
-            directories = {parent.as_posix() for path in committed for parent in PurePosixPath(path).parents}
-            skip = committed | directories | set(own)
-            _force_add(root, tools, [path for path in _overlay_paths(tools, overlay) if path not in skip], env)
+            _force_add(root, tools, _borrowable(_overlay_paths(tools, overlay), committed | _tracked(root, env)), env)
         return gitwt.run_git(root, ["write-tree"], env).strip()
 
 
@@ -327,7 +352,7 @@ def launch(
     Args:
         commit (str): A commit of the repository at `root`.
         argv (Sequence[str]): The command.
-        root (Path): Repository root, the checkout whose code is pinned.
+        root (Path): Repository root, the checkout whose code is pinned, recorded as SIMRL_CODE_SOURCE.
         trees (Path | None): Directory the trees are built in. None means `trees_root(root)`.
         tools (Path | None): The checkout that holds the scratch plugins of the analysis unit, recorded as
             SIMRL_TOOL_ROOT. None means root.
@@ -346,6 +371,7 @@ def launch(
     env[ENV_COMMIT] = commit
     env[ENV_ROOT] = str(tree)
     env[ENV_TOOLS] = str(tools)
+    env[ENV_SOURCE] = str(root.resolve())
     return subprocess.run(list(argv), cwd=tree, env=env, check=False, **run_kwargs)
 
 
@@ -412,8 +438,9 @@ def launched_identity() -> dict[str, str | None]:
     """
     Return `identity()` after checking that `codepin` started this process and its code came from the pinned tree.
 
-    The code checked is `srl`, its engine, this file, and the main script when that is a file of the tool root.
-    A main script outside the tool root, such as an installed `pytest`, and a process with no main file are fine.
+    The code checked is `srl`, its engine, this file, `gitwt`, and the main script when that is a file of the tool
+    root or of the source checkout. A main script of neither, such as an installed `pytest`, and a process with no
+    main file are fine. A process whose environment records no source checkout watches the tool root only.
 
     Raises:
         CodePinError: When the process was not started by `launch`, or any of that code came from outside the
@@ -426,12 +453,14 @@ def launched_identity() -> dict[str, str | None]:
             "Start it with python workflow/_shared/scripts/codepin.py run --snap -- <command>. " + _JOIN_HINT
         )
     tree = Path(root).resolve()
-    loaded = [_srl_file(), _engine_file(), str(Path(__file__).resolve())]
+    loaded = [_srl_file(), _engine_file(), str(Path(__file__).resolve()), str(Path(gitwt.__file__).resolve())]
     outside = [path for path in loaded if path and not Path(path).is_relative_to(tree)]
     main_file = getattr(sys.modules.get("__main__"), "__file__", None)
     if main_file:
         main = Path(main_file).resolve()
-        if main.is_relative_to(tool_root().resolve()) and not main.is_relative_to(tree):
+        source = os.environ.get(ENV_SOURCE)
+        watched = [tool_root().resolve(), *([Path(source).resolve()] if source else [])]
+        if any(main.is_relative_to(checkout) for checkout in watched) and not main.is_relative_to(tree):
             outside.append(str(main))
     if outside:
         raise CodePinError(
