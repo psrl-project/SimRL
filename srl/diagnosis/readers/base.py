@@ -43,7 +43,8 @@ class ReaderContext:
     use, not when the context is. A reader that only reads a stream never pays for it, and a run that
     wrote no `instance_detail` can still be read by every reader that does not need it. Building it
     runs the cross-source checks, and it fails if any does not pass, so a reader never sees a
-    reconstruction known to be wrong.
+    reconstruction known to be wrong. A failure is cached too, so a second reader that needs the
+    reconstruction sees the same failure immediately rather than paying to rebuild it.
     """
 
     def __init__(
@@ -61,16 +62,25 @@ class ReaderContext:
         self.staleness_horizon = staleness_horizon
         self.cfg = cfg
         self._reconstruction: tuple[dict[int, RequestTimeline], list[StepWait], list[Check]] | None = None
+        self._reconstruction_error: Exception | None = None
 
     def _reconstruct(self) -> tuple[dict[int, RequestTimeline], list[StepWait], list[Check]]:
+        if self._reconstruction_error is not None:
+            raise self._reconstruction_error
         if self._reconstruction is None:
             if not any(stream.startswith("instance_detail") for stream in self.store.list_streams()):
-                raise MissingTelemetry(
+                error = MissingTelemetry(
                     "Phase reconstruction reads instance_detail/*, but this run wrote none. "
                     "Replay at telemetry.level=full."
                 )
-            timelines, checks = request_phases(self.store)
-            _raise_if_failed(checks)
+                self._reconstruction_error = error
+                raise error
+            try:
+                timelines, checks = request_phases(self.store)
+                _raise_if_failed(checks)
+            except Exception as error:
+                self._reconstruction_error = error
+                raise
             self._reconstruction = (timelines, steps(self.store, timelines), checks)
         return self._reconstruction
 
