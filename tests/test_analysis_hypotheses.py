@@ -344,6 +344,15 @@ def test_accept_unresolved_rejects_an_open_hypothesis(tree_dir):
         hyp.accept_unresolved(nodes, "H1", "reason")
 
 
+def test_accept_unresolved_rejects_an_invalid_hypothesis(tree_dir):
+    nodes = _pair(tree_dir)
+    evidence = _write_evidence(tree_dir, "H1", ["T1"])
+    nodes = hyp.conclude(nodes, "H1", status="confirmed", confidence=0.9, observed="o",
+                         evidence=evidence, tree_dir=tree_dir, fidelity_ok=False)
+    with pytest.raises(ValueError, match="not weak"):
+        hyp.accept_unresolved(nodes, "H1", "reason")
+
+
 def test_accept_unresolved_rejects_a_strong_hypothesis(tree_dir):
     nodes = _done(_pair(tree_dir), tree_dir, "H1")
     with pytest.raises(ValueError, match="not weak"):
