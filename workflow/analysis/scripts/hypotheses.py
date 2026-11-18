@@ -751,6 +751,22 @@ def _split(items: list[str], first: str, second: str) -> list[dict[str, str]]:
     return [dict(zip((first, second), [*item.split("::", 1), ""])) for item in items]
 
 
+def _dropped(items: list[str]) -> dict[str, str]:
+    """`<test id>::<reason>` items, as a dict.
+
+    Raises:
+        ValueError: The same test id was given more than once, named in the message, rather than
+            a dict comprehension silently keeping only the last reason and discarding the rest.
+    """
+    result: dict[str, str] = {}
+    for parsed in _split(items, "test", "reason"):
+        test_id = parsed["test"]
+        if test_id in result:
+            raise ValueError(f"--drop-test was given twice for {test_id!r}.")
+        result[test_id] = parsed["reason"]
+    return result
+
+
 def _observations(path: Path | None) -> list[dict[str, Any]]:
     return [] if path is None else json.loads(path.read_text())["observations"]
 
@@ -849,7 +865,7 @@ def main(argv: list[str] | None = None) -> int:
             tree_dir=args.file.parent,
             evidence=_split(args.evidence, "pointer", "note"),
             tools=_tools(args.tool),
-            dropped={d["test"]: d["reason"] for d in _split(args.drop_test, "test", "reason")},
+            dropped=_dropped(args.drop_test),
             fidelity_ok=not args.fidelity_failed,
             replayable=not args.not_replayable,
         )

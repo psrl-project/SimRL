@@ -541,3 +541,22 @@ def test_the_cli_builds_a_tree_and_decide_exits_by_kind(tree_dir, capsys):
     capsys.readouterr()
     assert run(["decide", "--file", str(file)]) == 1
     assert json.loads(capsys.readouterr().out)["kind"] == "converged"
+
+
+def test_the_cli_rejects_a_repeated_drop_test_id(tree_dir):
+    obs = tree_dir / "observations.json"
+    obs.write_text(json.dumps({"observations": OBS}))
+    file = tree_dir / "hypotheses.json"
+    mech = _mech(tree_dir)
+    run = hyp.main
+    assert run(["add-question", "--file", str(file), "--text", "t", "--motivation", "m",
+                "--observation", "O1", "--observations-file", str(obs)]) == 0
+    for claim in ("a", "b"):
+        assert run(["add-hypothesis", "--file", str(file), "--parent", "Q1", "--claim", claim,
+                    "--prediction", "p", "--refutes-if", "r", "--mechanism", mech, "--test", "t1"]) == 0
+    assert run(["add-test", "--file", str(file), "--id", "H1", "--test", "t2"]) == 0
+    _write_evidence(tree_dir, "H1", ["T1"])
+    with pytest.raises(ValueError, match="T2"):
+        run(["conclude", "--file", str(file), "--id", "H1", "--status", "confirmed", "--confidence", "0.9",
+             "--observed", "o", "--evidence", f"{tree_dir / 'evidence' / 'H1' / 'T1.md'}#all::n",
+             "--drop-test", "T2::first reason", "--drop-test", "T2::second reason"])
