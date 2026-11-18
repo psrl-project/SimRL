@@ -48,6 +48,10 @@ The caller names:
    them and the tool only checks that the file exists. When a question's hypotheses are all concluded
    and none is confirmed at or above 0.8, it stays `unanswered`. If you judge that no further competing
    hypothesis would resolve it, run `close-question` with a reason, so it stops blocking `converged`.
+   Likewise, a hypothesis concluded `inconclusive`, or `confirmed`/`refuted` below 0.8, blocks
+   `converged` on its own, forever, since `conclude` never revisits it. If you judge that no further
+   evidence would move it past 0.8, run `accept-unresolved` with a reason, so it stops blocking
+   `converged`.
 4. Run `python workflow/analysis/scripts/hypotheses.py decide --file <dir>/hypotheses.json`.
    It exits 1 whenever it says stop, and that is not an error. Read `kind` from the JSON it prints.
 5. When `decide` says `converged`, or `cap`, write the conclusion (see below). When `decide` says
@@ -216,6 +220,7 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `conclude --id H3 --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> [--tool probe:<name>] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]` | judge it |
 | `erratum --id H3 --text ...` | correct a concluded hypothesis |
 | `close-question --id Q6 --reason ...` | close a genuinely unanswered question so it stops blocking convergence, only after judging no further hypothesis would resolve it |
+| `accept-unresolved --id H24 --reason ...` | accept a concluded, weak hypothesis as permanently unresolved so it stops blocking convergence, only after judging no further evidence would move it past 0.8 |
 | `decide` | whether to continue, and who may stop |
 | `synthesize --summary ... --answer "Q1::..." --rests-on H1 --unresolved H4 --confidence 0.8 --verdict "O1::explained" --observations-file <observations.json>` | the conclusion |
 | `render` | the tree as an outline |

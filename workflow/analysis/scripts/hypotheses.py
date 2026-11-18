@@ -7,10 +7,10 @@ be appended while it is still open. A concluded hypothesis may get narrower chil
 question cites an observation. A question's status is derived from its hypotheses and never set.
 
 Confidence is in a hypothesis's *conclusion*, so a refuted claim held at 0.9 counts as understood. The
-tree may stop when nothing is open, every hypothesis is confirmed or refuted at `THRESHOLD`, and every
-question is answered or has been explicitly closed as unresolved by `close_question`. The conclusion is
-written once, answers every root question by id, and is never more confident than the weakest
-hypothesis it rests on.
+tree may stop when nothing is open, every hypothesis is confirmed or refuted at `THRESHOLD` or has been
+explicitly accepted as unresolved by `accept_unresolved`, and every question is answered or has been
+explicitly closed as unresolved by `close_question`. The conclusion is written once, answers every root
+question by id, and is never more confident than the weakest hypothesis it rests on.
 
 Usage:
     python workflow/analysis/scripts/hypotheses.py add-question --file <hypotheses.json> --text ... \\
@@ -23,6 +23,8 @@ Usage:
         [--tool probe:name] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]
     python workflow/analysis/scripts/hypotheses.py erratum --file <hypotheses.json> --id H1 --text ...
     python workflow/analysis/scripts/hypotheses.py close-question --file <hypotheses.json> --id Q6 \\
+        --reason ...
+    python workflow/analysis/scripts/hypotheses.py accept-unresolved --file <hypotheses.json> --id H24 \\
         --reason ...
     python workflow/analysis/scripts/hypotheses.py decide --file <hypotheses.json>
     python workflow/analysis/scripts/hypotheses.py synthesize --file <hypotheses.json> --summary ... \\
@@ -72,7 +74,9 @@ class Question:
 @dataclass(frozen=True)
 class Hypothesis:
     """One competing answer to its parent question. `claim`, `prediction`, `refutes_if`, `mechanism`
-    and `parent` never change after `add_hypothesis`, and `tests` only grows while the node is open."""
+    and `parent` never change after `add_hypothesis`, and `tests` only grows while the node is open.
+    `accepted_unresolved` is set only by `accept_unresolved`, never by `conclude`, and records why the
+    hypothesis agent judged no further evidence would move this hypothesis past `THRESHOLD`."""
 
     id: str
     parent: str
@@ -89,6 +93,7 @@ class Hypothesis:
     dropped: tuple[dict[str, str], ...] = ()
     capped: bool = False
     errata: tuple[str, ...] = ()
+    accepted_unresolved: str | None = None
 
 
 Node = Question | Hypothesis
@@ -509,6 +514,33 @@ def _weak(node: Hypothesis) -> bool:
     return node.status not in ("open", "invalid") and (node.status == "inconclusive" or node.confidence < THRESHOLD)
 
 
+def accept_unresolved(nodes: list[Node], hypothesis_id: str, reason: str) -> list[Node]:
+    """
+    Explicitly accept a concluded, weak hypothesis as permanently unresolved, so it no longer
+    blocks `converged`.
+
+    Only the hypothesis agent calls this, and only after judging that no further evidence would
+    move this hypothesis to or past `THRESHOLD`. Its status and confidence stay exactly as
+    concluded, so `synthesize` still requires it in `unresolved`. This only removes it from what
+    `decide` requires before `converged`.
+
+    Raises:
+        ValueError: The node is a question, it is not weak (open, invalid, or already at or above
+            `THRESHOLD`), it is already accepted, or the reason is empty.
+    """
+    node = _find(nodes, hypothesis_id)
+    if not isinstance(node, Hypothesis):
+        raise ValueError(f"Node {hypothesis_id} is a question, which has no confidence to accept as weak.")
+    if not _weak(node):
+        raise ValueError(f"Hypothesis {hypothesis_id} is not weak, so there is nothing to accept.")
+    if node.accepted_unresolved is not None:
+        raise ValueError(f"Hypothesis {hypothesis_id} is already accepted: {node.accepted_unresolved!r}.")
+    if not reason.strip():
+        raise ValueError("Accepting a hypothesis as unresolved needs a non-empty reason.")
+    accepted = replace(node, accepted_unresolved=reason)
+    return [accepted if item.id == hypothesis_id else item for item in nodes]
+
+
 def synthesize(
     nodes: list[Node],
     *,
@@ -607,11 +639,11 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
 
     Returns:
         Decision: `kind` is "invalid" when a replay failed the fidelity gate, "converged" when nothing is
-            open, no hypothesis is weak and every question is answered or has been explicitly closed as
-            unresolved, "cap" when nothing more can be added and the tree has not converged, and
-            "continue" otherwise. `invalid` and `cap` are mechanical. `converged` is a judgment that
-            belongs to the hypothesis agent. `conclusion` is "missing", "stale" when the tree changed
-            under it, or "current".
+            open, no hypothesis is weak and unaccepted, and every question is answered or has been
+            explicitly closed as unresolved, "cap" when nothing more can be added and the tree has not
+            converged, and "continue" otherwise. `invalid` and `cap` are mechanical. `converged` is a
+            judgment that belongs to the hypothesis agent. `conclusion` is "missing", "stale" when the
+            tree changed under it, or "current".
     """
     hypotheses = _hypotheses(nodes)
     questions = _questions(nodes)
@@ -620,7 +652,9 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
         *(node.id for node in hypotheses if node.status == "open"),
         *(qid for qid, s in status.items() if s == "open"),
     )
-    low = tuple(node.id for node in hypotheses if _weak(node))
+    low = tuple(
+        node.id for node in hypotheses if _weak(node) and not node.accepted_unresolved
+    )
     unanswered = tuple(
         qid for qid, s in status.items() if s == "unanswered" and not _find(nodes, qid).closed_unanswered
     )
@@ -641,8 +675,8 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
     if hypotheses and not open_ids and not low and not unanswered:
         return Decision(
             False,
-            f"All {len(hypotheses)} hypotheses are concluded at or above {THRESHOLD} and every question is "
-            "answered or closed as unresolved.",
+            f"All {len(hypotheses)} hypotheses are concluded at or above {THRESHOLD} or accepted as "
+            "unresolved, and every question is answered or closed as unresolved.",
             "converged",
             conclusion=state,
         )
@@ -687,9 +721,11 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
                 score = "-" if node.confidence is None else f"{node.confidence:.2f}"
                 flag = " (capped: no evidence)" if node.capped else ""
                 note = f" [{len(node.errata)} erratum]" if node.errata else ""
+                accepted = f" [accepted: {node.accepted_unresolved}]" if node.accepted_unresolved else ""
                 tests = ",".join(test["id"] for test in node.tests)
                 lines.append(
-                    f"{pad}{node.id} {node.status} {score}{flag}{note} [{node.mechanism}] ({tests}): {node.claim}"
+                    f"{pad}{node.id} {node.status} {score}{flag}{note}{accepted} [{node.mechanism}] "
+                    f"({tests}): {node.claim}"
                 )
             walk(node.id, level + 1)
 
@@ -724,8 +760,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     names = (
-        "add-question", "add-hypothesis", "add-test", "conclude", "erratum", "close-question", "decide",
-        "synthesize", "render",
+        "add-question", "add-hypothesis", "add-test", "conclude", "erratum", "close-question",
+        "accept-unresolved", "decide", "synthesize", "render",
     )
     for name in names:
         sub.add_parser(name).add_argument("--file", type=Path, required=True)
@@ -758,6 +794,9 @@ def main(argv: list[str] | None = None) -> int:
     shutter = sub.choices["close-question"]
     shutter.add_argument("--id", required=True)
     shutter.add_argument("--reason", required=True)
+    accepter = sub.choices["accept-unresolved"]
+    accepter.add_argument("--id", required=True)
+    accepter.add_argument("--reason", required=True)
     closer = sub.choices["synthesize"]
     closer.add_argument("--summary", required=True)
     closer.add_argument("--answer", action="append", default=[], help="<root question id>::<answer>, repeatable")
@@ -824,6 +863,11 @@ def main(argv: list[str] | None = None) -> int:
         nodes = close_question(nodes, args.id, args.reason)
         save(args.file, nodes, conclusion)
         print(_find(nodes, args.id).closed_unanswered)
+        return 0
+    if args.command == "accept-unresolved":
+        nodes = accept_unresolved(nodes, args.id, args.reason)
+        save(args.file, nodes, conclusion)
+        print(_find(nodes, args.id).accepted_unresolved)
         return 0
     if args.command == "synthesize":
         conclusion = synthesize(

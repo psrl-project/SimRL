@@ -315,6 +315,95 @@ def test_decide_does_not_implicitly_close_an_unanswered_question(tree_dir):
     assert hyp._find(nodes, "Q1").closed_unanswered is None
 
 
+def _weak_but_resolved(tree_dir, status="inconclusive", confidence=0.5):
+    """A root question Q1 with H1 confirmed strong and H2 concluded weak, so Q1 is answered but H2
+    alone keeps the tree from converging, the same structural gap close_question fixed for questions,
+    now at the hypothesis level."""
+    nodes = _done(_pair(tree_dir), tree_dir, "H1")
+    return _done(nodes, tree_dir, "H2", status=status, confidence=confidence)
+
+
+def test_accept_unresolved_succeeds_on_an_inconclusive_hypothesis(tree_dir):
+    nodes = _weak_but_resolved(tree_dir, status="inconclusive", confidence=0.5)
+    accepted = hyp.accept_unresolved(nodes, "H2", "no further test would move this past the bar")
+    assert hyp._find(accepted, "H2").accepted_unresolved == "no further test would move this past the bar"
+
+
+def test_accept_unresolved_succeeds_on_refuted_or_confirmed_below_threshold(tree_dir):
+    refuted = _weak_but_resolved(tree_dir, status="refuted", confidence=0.5)
+    accepted = hyp.accept_unresolved(refuted, "H2", "reason")
+    assert hyp._find(accepted, "H2").accepted_unresolved == "reason"
+    confirmed = _weak_but_resolved(tree_dir, status="confirmed", confidence=0.5)
+    accepted = hyp.accept_unresolved(confirmed, "H2", "reason")
+    assert hyp._find(accepted, "H2").accepted_unresolved == "reason"
+
+
+def test_accept_unresolved_rejects_an_open_hypothesis(tree_dir):
+    nodes = _pair(tree_dir)
+    with pytest.raises(ValueError, match="not weak"):
+        hyp.accept_unresolved(nodes, "H1", "reason")
+
+
+def test_accept_unresolved_rejects_a_strong_hypothesis(tree_dir):
+    nodes = _done(_pair(tree_dir), tree_dir, "H1")
+    with pytest.raises(ValueError, match="not weak"):
+        hyp.accept_unresolved(nodes, "H1", "reason")
+
+
+def test_accept_unresolved_rejects_a_question_id(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    with pytest.raises(ValueError, match="is a question"):
+        hyp.accept_unresolved(nodes, "Q1", "reason")
+
+
+def test_accept_unresolved_cannot_be_called_twice(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    accepted = hyp.accept_unresolved(nodes, "H2", "first reason")
+    with pytest.raises(ValueError, match="already accepted"):
+        hyp.accept_unresolved(accepted, "H2", "second reason")
+
+
+def test_accept_unresolved_needs_a_non_empty_reason(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    with pytest.raises(ValueError, match="reason"):
+        hyp.accept_unresolved(nodes, "H2", "")
+    with pytest.raises(ValueError, match="reason"):
+        hyp.accept_unresolved(nodes, "H2", "   ")
+
+
+def test_accepting_a_weak_hypothesis_unblocks_converged(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    decision = hyp.decide(nodes)
+    assert decision.kind == "continue"
+    accepted = hyp.accept_unresolved(nodes, "H2", "no further test would move this past the bar")
+    assert hyp.decide(accepted).kind == "converged"
+
+
+def test_decide_still_blocks_on_an_unaccepted_weak_hypothesis(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    decision = hyp.decide(nodes)
+    assert decision.kind in ("continue", "cap")
+    assert decision.kind != "converged"
+
+
+def test_render_shows_the_accepted_reason_only_when_accepted(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    unaccepted_line = hyp.render(nodes).splitlines()[2]
+    assert "[accepted:" not in unaccepted_line
+    accepted = hyp.accept_unresolved(nodes, "H2", "no further test would move this past the bar")
+    accepted_line = hyp.render(accepted).splitlines()[2]
+    assert "[accepted: no further test would move this past the bar]" in accepted_line
+
+
+def test_synthesize_still_requires_an_accepted_weak_hypothesis_in_unresolved(tree_dir):
+    nodes = _weak_but_resolved(tree_dir)
+    accepted = hyp.accept_unresolved(nodes, "H2", "reason")
+    with pytest.raises(ValueError, match="unresolved"):
+        _synth(accepted)
+    conclusion = _synth(accepted, rests_on=["H1"], unresolved=["H2"])
+    assert conclusion.unresolved == ("H2",)
+
+
 def test_a_refuted_hypothesis_held_firmly_counts_as_understood(tree_dir):
     nodes = _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted", confidence=0.9)
     assert hyp.decide(nodes).kind == "converged"
