@@ -142,8 +142,9 @@ def working_tree(
             None writes into the store.
         overlay (Sequence[str]): Globs of ignored files to include anyway, relative to `root`.
         tools (Path | None): A second checkout to take overlay files from. A file is taken only when it displaces
-            nothing of `root`: `root` has no file at that path, neither its `HEAD` nor its working tree holds that
-            path or anything under it, and no parent of it is a file there. None means `root`, so nothing is borrowed.
+            nothing of `root`: `root` has no file at that path, its index holds neither that path nor anything under
+            it, and no parent of it is a file there. The index holds what `HEAD` tracks, what `add -A` stages and the
+            overlay files of `root`. None means `root`, so nothing is borrowed.
 
     Returns:
         str: The tree hash.
@@ -320,7 +321,7 @@ def materialize(commit: str, root: Path = ROOT, trees: Path | None = None) -> Pa
     trees.mkdir(parents=True, exist_ok=True)
     tree = trees / commit[:12]
     with gitwt.file_lock(trees / f".lock-{commit[:12]}"):
-        if tree.exists() and (gitwt.head_of(tree) != commit or gitwt.is_locked(root, tree)):
+        if (tree.exists() or tree.is_symlink()) and (gitwt.head_of(tree) != commit or gitwt.is_locked(root, tree)):
             gitwt.remove_worktree(root, tree)
         if not tree.exists():
             gitwt.add_worktree(root, tree, commit)

@@ -211,13 +211,17 @@ def remove_worktree(root: Path, tree: Path) -> None:
     Remove the worktree at `tree` and its registration, and no other registration.
 
     A double force also removes a locked worktree and one that holds changes. It also removes a directory git never
-    registered, because a killed `git worktree add` leaves one, and a symlink is never followed. The caller must own
-    the path and have decided that nothing in it is wanted.
+    registered, because a killed `git worktree add` leaves one. A symlink is refused and never followed, since git
+    would resolve it and remove the worktree it points to. The caller must own the path and have decided that
+    nothing in it is wanted.
 
     Raises:
-        GitError: When the directory, or a symlink in its place, is still there afterwards.
+        GitError: When `tree` is a symlink, or when the directory, or a symlink that was left in its place, is still
+            there afterwards.
     """
     tree = Path(tree)
+    if tree.is_symlink():
+        raise GitError(f"The worktree {tree} is a symlink, so it could not be removed.")
     try:
         run_git(Path(root), ["worktree", "remove", "-f", "-f", str(tree)])
     except GitError:

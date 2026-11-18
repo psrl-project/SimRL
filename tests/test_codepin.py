@@ -275,6 +275,44 @@ def test_materialize_and_gc_leave_the_registration_of_a_worktree_whose_directory
     assert str(ghost) in _registered(repo), "gc dropped a registration it does not own."
 
 
+def _link_tree_to_a_worktree_at_an_older_commit(repo: Path, trees: Path, tmp_path: Path) -> tuple[str, Path, Path]:
+    """Link the tree path of a new commit to a registered worktree of the first commit, which holds a result."""
+    older = git(repo, "rev-parse", "HEAD").strip()
+    borrowed = tmp_path / "borrowed"
+    git(repo, "worktree", "add", "-q", "--detach", str(borrowed), older)
+    write(borrowed, "outputs/result.jsonl", "kept\n")
+    write(repo, "srl/__init__.py", 'WHO = "second"\n')
+    git(repo, "commit", "-q", "-am", "second")
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    trees.mkdir(parents=True)
+    link = trees / commit[:12]
+    link.symlink_to(borrowed)
+    return commit, link, borrowed
+
+
+def test_materialize_refuses_a_tree_that_is_a_symlink_to_another_worktree_and_leaves_that_worktree(
+    repo, trees, tmp_path
+):
+    commit, link, borrowed = _link_tree_to_a_worktree_at_an_older_commit(repo, trees, tmp_path)
+    with pytest.raises(gitwt.GitError, match="symlink"):
+        codepin.materialize(commit, repo, trees)
+    assert link.is_symlink(), "The link was deleted."
+    result = borrowed / "outputs" / "result.jsonl"
+    assert result.read_text() == "kept\n", "A worktree the tree linked to lost a file."
+    assert str(borrowed) in _registered(repo), "A worktree the tree linked to lost its registration."
+
+
+def test_materialize_names_a_broken_symlink_instead_of_failing_in_git(repo, trees):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    trees.mkdir(parents=True)
+    link = trees / commit[:12]
+    link.symlink_to(trees / "nowhere")
+    with pytest.raises(gitwt.GitError, match="symlink") as refused:
+        codepin.materialize(commit, repo, trees)
+    assert "already exists" not in str(refused.value), f"Git failed in place of the symlink check: {refused.value}."
+    assert link.is_symlink() and not link.exists(), "The link was changed."
+
+
 def test_gc_skips_a_tree_whose_lock_is_held(repo, trees):
     commit = codepin.snap(repo)
     codepin.materialize(commit, repo, trees)
@@ -880,6 +918,17 @@ def test_launch_records_the_checkout_whose_code_is_pinned_as_the_source(repo, de
     done = codepin.launch(commit, show, root=dev, trees=trees, tools=repo, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert Path(done.stdout.strip()) == dev.resolve(), f"The source is not the code root: {done.stdout!r}."
+
+
+def test_launch_records_the_source_as_an_absolute_path_for_a_relative_root(repo, trees, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    show = [sys.executable, "-c", "import os; print(os.environ['SIMRL_CODE_SOURCE'])"]
+    done = codepin.launch(commit, show, root=Path("repo"), trees=trees, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    recorded = Path(done.stdout.strip())
+    assert recorded.is_absolute(), f"The source is relative, and the child runs in the pinned tree: {done.stdout!r}."
+    assert recorded == repo.resolve(), f"The source is not the code root: {done.stdout!r}."
 
 
 def test_launch_refuses_a_tools_directory_that_does_not_exist(repo, trees, tmp_path):

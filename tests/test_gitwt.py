@@ -329,3 +329,15 @@ def test_remove_worktree_raises_for_a_broken_symlink_and_leaves_the_link(repo, t
     with pytest.raises(gitwt.GitError, match="could not be removed"):
         gitwt.remove_worktree(repo, link)
     assert link.is_symlink(), "The link was deleted."
+
+
+def test_remove_worktree_refuses_a_symlink_to_another_worktree_and_leaves_that_worktree(repo, tmp_path):
+    target, link = tmp_path / "target", tmp_path / "link"
+    gitwt.add_worktree(repo, target, _head(repo))
+    write(target, "outputs/result.jsonl", "kept\n")
+    link.symlink_to(target)
+    with pytest.raises(gitwt.GitError, match="symlink"):
+        gitwt.remove_worktree(repo, link)
+    assert link.is_symlink(), "The link was deleted."
+    assert (target / "outputs" / "result.jsonl").read_text() == "kept\n", "The target worktree lost its files."
+    assert str(target) in _registered(repo), "The target worktree lost its registration."

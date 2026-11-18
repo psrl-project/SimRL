@@ -44,7 +44,7 @@ scratch plugins of the analysis unit, which a pinned command reads (`SIMRL_TOOL_
 A development worktree is a fresh checkout without those ignored files, so pin it with
 `codepin.py --root <worktree> --tools <main checkout> snap`. A driver the worktree has itself wins, a driver its
 `HEAD` tracks is never taken from `--tools` (so a deleted one stays deleted), a driver is never taken where it would
-replace a file or a directory of the worktree, and a `--tools` that is not a directory is an error.
+replace a file or a directory that git tracks or would add, and a `--tools` that is not a directory is an error.
 
 The command's working directory is the pinned tree. Results go under `outputs/` (linked to the shared one) or to an
 absolute path outside the tree, because a relative `--out` writes into the tree and the next launch of that commit
@@ -66,8 +66,10 @@ These are the limits of the pin:
 - The per-commit lock is an `flock`. It excludes processes on one machine, and whether it excludes across machines on
   the shared filesystem is not verified, so do not build the same commit from two machines at once.
 - A driver that is a symlink is snapshotted as a symlink, so a symlinked driver, borrowed or not, still points outside
-  the pinned tree and runs code from there. `launched_identity()` catches it when the driver calls it, because the
-  main file resolves through the link. A driver that never calls it is not stopped.
+  the pinned tree and runs code from there. When the driver calls `launched_identity()`, the guard refuses it only if
+  the link points into the checkout you started from (`--root`) or the tools checkout (`--tools`), because the main
+  file resolves through the link. A link to anywhere else is not stopped, and the run's code is then outside the
+  commit. A driver that never calls it is not stopped either.
 - `--tools` is read by `snap` and `run` only. `materialize`, `gc` and `identity` ignore it, and it is checked only for
   being a directory.
 - Hydra `--multirun` writes `multirun/` into the working directory, which is the tree, so under `codepin` pass
