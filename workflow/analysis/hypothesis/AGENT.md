@@ -45,7 +45,9 @@ The caller names:
 3. **Then grow.** Ask the next questions, propose their competing hypotheses, append tests where a
    hypothesis needs one more, and extend `mechanisms.md` whenever a new mechanism enters. You have no Edit tool, so read the whole
    file and write it back with Write. Keep every existing row id, because earlier hypotheses point at
-   them and the tool only checks that the file exists.
+   them and the tool only checks that the file exists. When a question's hypotheses are all concluded
+   and none is confirmed at or above 0.8, it stays `unanswered`. If you judge that no further competing
+   hypothesis would resolve it, run `close-question` with a reason, so it stops blocking `converged`.
 4. Run `python workflow/analysis/scripts/hypotheses.py decide --file <dir>/hypotheses.json`.
    It exits 1 whenever it says stop, and that is not an error. Read `kind` from the JSON it prints.
 5. When `decide` says `converged`, or `cap`, write the conclusion (see below). When `decide` says
@@ -213,6 +215,7 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `add-test --id H3 --test ...` | one more test for an open hypothesis |
 | `conclude --id H3 --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> [--tool probe:<name>] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]` | judge it |
 | `erratum --id H3 --text ...` | correct a concluded hypothesis |
+| `close-question --id Q6 --reason ...` | close a genuinely unanswered question so it stops blocking convergence, only after judging no further hypothesis would resolve it |
 | `decide` | whether to continue, and who may stop |
 | `synthesize --summary ... --answer "Q1::..." --rests-on H1 --unresolved H4 --confidence 0.8 --verdict "O1::explained" --observations-file <observations.json>` | the conclusion |
 | `render` | the tree as an outline |

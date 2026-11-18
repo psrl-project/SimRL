@@ -126,7 +126,7 @@ corrected with an `erratum`.
 |---|---|---|
 | `invalid` | A hypothesis's replay or zoom failed its fidelity compare | Anyone |
 | `cap` | Nothing can be added and the tree has not converged | Anyone |
-| `converged` | Nothing open, no hypothesis below 0.8 or inconclusive, every question answered | The hypothesis agent only |
+| `converged` | Nothing open, no hypothesis below 0.8 or inconclusive, every question answered or explicitly closed as unresolved | The hypothesis agent only |
 
 | The signal you want to measure is | Use | Write the file in |
 |---|---|---|

@@ -237,6 +237,84 @@ def test_converged_needs_every_question_answered(tree_dir):
     assert hyp.decide(nodes).kind == "converged"
 
 
+def _unanswerable(tree_dir):
+    """A root question Q1 whose only two hypotheses are both refuted firmly, which keeps them off
+    `below_threshold`, yet `question_status` still reports Q1 as unanswered because neither one was
+    confirmed, so Q1 can never become answered no matter what further hypothesis is added under it."""
+    nodes = _pair(tree_dir)
+    nodes = _done(nodes, tree_dir, "H1", status="refuted", confidence=0.9)
+    nodes = _done(nodes, tree_dir, "H2", status="refuted", confidence=0.9)
+    return nodes
+
+
+def test_close_question_succeeds_on_a_genuinely_unanswered_question(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    assert hyp.question_status(nodes, "Q1") == "unanswered"
+    closed = hyp.close_question(nodes, "Q1", "no remaining hypothesis would clear the bar")
+    assert hyp._find(closed, "Q1").closed_unanswered == "no remaining hypothesis would clear the bar"
+    assert hyp.question_status(closed, "Q1") == "unanswered"
+
+
+def test_close_question_rejects_an_open_question(tree_dir):
+    nodes = _pair(tree_dir)
+    with pytest.raises(ValueError, match="not unanswered"):
+        hyp.close_question(nodes, "Q1", "reason")
+
+
+def test_close_question_rejects_an_answered_question(tree_dir):
+    nodes = _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted")
+    assert hyp.question_status(nodes, "Q1") == "answered"
+    with pytest.raises(ValueError, match="not unanswered"):
+        hyp.close_question(nodes, "Q1", "reason")
+
+
+def test_close_question_rejects_a_hypothesis_id(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    with pytest.raises(ValueError, match="is a hypothesis"):
+        hyp.close_question(nodes, "H1", "reason")
+
+
+def test_close_question_cannot_be_called_twice(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    closed = hyp.close_question(nodes, "Q1", "first reason")
+    with pytest.raises(ValueError, match="already closed"):
+        hyp.close_question(closed, "Q1", "second reason")
+
+
+def test_close_question_needs_a_non_empty_reason(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    with pytest.raises(ValueError, match="reason"):
+        hyp.close_question(nodes, "Q1", "")
+    with pytest.raises(ValueError, match="reason"):
+        hyp.close_question(nodes, "Q1", "   ")
+
+
+def test_closing_an_unanswerable_question_unblocks_converged(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    decision = hyp.decide(nodes)
+    assert decision.kind == "continue"
+    assert decision.unanswered == ("Q1",)
+    closed = hyp.close_question(nodes, "Q1", "no remaining hypothesis would clear the bar")
+    assert hyp.decide(closed).kind == "converged"
+
+
+def test_render_shows_the_closed_reason_only_when_closed(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    unclosed_line = hyp.render(nodes).splitlines()[0]
+    assert "[closed:" not in unclosed_line
+    closed = hyp.close_question(nodes, "Q1", "no remaining hypothesis would clear the bar")
+    closed_line = hyp.render(closed).splitlines()[0]
+    assert "[closed: no remaining hypothesis would clear the bar]" in closed_line
+
+
+def test_decide_does_not_implicitly_close_an_unanswered_question(tree_dir):
+    nodes = _unanswerable(tree_dir)
+    decision = hyp.decide(nodes)
+    assert decision.kind in ("continue", "cap")
+    assert decision.kind != "converged"
+    assert hyp._find(nodes, "Q1").closed_unanswered is None
+
+
 def test_a_refuted_hypothesis_held_firmly_counts_as_understood(tree_dir):
     nodes = _done(_done(_pair(tree_dir), tree_dir, "H1"), tree_dir, "H2", status="refuted", confidence=0.9)
     assert hyp.decide(nodes).kind == "converged"

@@ -8,8 +8,9 @@ question cites an observation. A question's status is derived from its hypothese
 
 Confidence is in a hypothesis's *conclusion*, so a refuted claim held at 0.9 counts as understood. The
 tree may stop when nothing is open, every hypothesis is confirmed or refuted at `THRESHOLD`, and every
-question is answered. The conclusion is written once, answers every root question by id, and is never
-more confident than the weakest hypothesis it rests on.
+question is answered or has been explicitly closed as unresolved by `close_question`. The conclusion is
+written once, answers every root question by id, and is never more confident than the weakest
+hypothesis it rests on.
 
 Usage:
     python workflow/analysis/scripts/hypotheses.py add-question --file <hypotheses.json> --text ... \\
@@ -21,6 +22,8 @@ Usage:
         --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> \\
         [--tool probe:name] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]
     python workflow/analysis/scripts/hypotheses.py erratum --file <hypotheses.json> --id H1 --text ...
+    python workflow/analysis/scripts/hypotheses.py close-question --file <hypotheses.json> --id Q6 \\
+        --reason ...
     python workflow/analysis/scripts/hypotheses.py decide --file <hypotheses.json>
     python workflow/analysis/scripts/hypotheses.py synthesize --file <hypotheses.json> --summary ... \\
         --answer "Q1::<answer>" --rests-on H1 --unresolved H4 --confidence 0.8 \\
@@ -54,13 +57,16 @@ _TUPLE_FIELDS = ("tests", "evidence", "tools", "dropped", "errata")
 @dataclass(frozen=True)
 class Question:
     """Why something happened. Frozen at `add_question`. A root's `observation` names the
-    `observations.json` entry it asks about. A child's `parent` is the hypothesis it goes deeper under."""
+    `observations.json` entry it asks about. A child's `parent` is the hypothesis it goes deeper under.
+    `closed_unanswered` is set only by `close_question`, never by `add_question`, and records why the
+    hypothesis agent judged no further hypothesis would resolve the question."""
 
     id: str
     text: str
     motivation: str
     observation: str | None = None
     parent: str | None = None
+    closed_unanswered: str | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +209,31 @@ def question_status(nodes: list[Node], question_id: str) -> str:
     if any(node.status == "confirmed" and node.confidence >= THRESHOLD for node in answers):
         return "answered"
     return "unanswered"
+
+
+def close_question(nodes: list[Node], question_id: str, reason: str) -> list[Node]:
+    """
+    Explicitly accept a question as unresolved, so it no longer blocks `converged`.
+
+    Only the hypothesis agent calls this, and only after judging that no further hypothesis
+    would resolve the question. The question's status stays `unanswered`, this only removes it
+    from what `decide` requires before `converged`.
+
+    Raises:
+        ValueError: The node is a hypothesis, its question is not `unanswered`, it is already
+            closed, or the reason is empty.
+    """
+    node = _find(nodes, question_id)
+    if not isinstance(node, Question):
+        raise ValueError(f"Node {question_id} is a hypothesis, which cannot be closed as a question.")
+    if question_status(nodes, question_id) != "unanswered":
+        raise ValueError(f"Question {question_id} is not unanswered, so there is nothing to close.")
+    if node.closed_unanswered is not None:
+        raise ValueError(f"Question {question_id} is already closed: {node.closed_unanswered!r}.")
+    if not reason.strip():
+        raise ValueError("Closing a question needs a non-empty reason.")
+    closed = replace(node, closed_unanswered=reason)
+    return [closed if item.id == question_id else item for item in nodes]
 
 
 def root_observation(nodes: list[Node], node_id: str) -> str:
@@ -576,10 +607,11 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
 
     Returns:
         Decision: `kind` is "invalid" when a replay failed the fidelity gate, "converged" when nothing is
-            open, no hypothesis is weak and every question is answered, "cap" when nothing more can be
-            added and the tree has not converged, and "continue" otherwise. `invalid` and `cap` are
-            mechanical. `converged` is a judgment that belongs to the hypothesis agent. `conclusion` is
-            "missing", "stale" when the tree changed under it, or "current".
+            open, no hypothesis is weak and every question is answered or has been explicitly closed as
+            unresolved, "cap" when nothing more can be added and the tree has not converged, and
+            "continue" otherwise. `invalid` and `cap` are mechanical. `converged` is a judgment that
+            belongs to the hypothesis agent. `conclusion` is "missing", "stale" when the tree changed
+            under it, or "current".
     """
     hypotheses = _hypotheses(nodes)
     questions = _questions(nodes)
@@ -589,7 +621,9 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
         *(qid for qid, s in status.items() if s == "open"),
     )
     low = tuple(node.id for node in hypotheses if _weak(node))
-    unanswered = tuple(qid for qid, s in status.items() if s == "unanswered")
+    unanswered = tuple(
+        qid for qid, s in status.items() if s == "unanswered" and not _find(nodes, qid).closed_unanswered
+    )
     broken = [node.id for node in hypotheses if node.status == "invalid"]
     if conclusion is None:
         state = "missing"
@@ -607,7 +641,8 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
     if hypotheses and not open_ids and not low and not unanswered:
         return Decision(
             False,
-            f"All {len(hypotheses)} hypotheses are concluded at or above {THRESHOLD} and every question is answered.",
+            f"All {len(hypotheses)} hypotheses are concluded at or above {THRESHOLD} and every question is "
+            "answered or closed as unresolved.",
             "converged",
             conclusion=state,
         )
@@ -645,7 +680,9 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
             pad = "  " * level
             if isinstance(node, Question):
                 tag = f" <- {node.observation}" if node.observation else ""
-                lines.append(f"{pad}{node.id}{tag} {question_status(nodes, node.id)}: {node.text}")
+                status = question_status(nodes, node.id)
+                closed = f" [closed: {node.closed_unanswered}]" if node.closed_unanswered else ""
+                lines.append(f"{pad}{node.id}{tag} {status}{closed}: {node.text}")
             else:
                 score = "-" if node.confidence is None else f"{node.confidence:.2f}"
                 flag = " (capped: no evidence)" if node.capped else ""
@@ -686,7 +723,10 @@ def main(argv: list[str] | None = None) -> int:
     """Run one subcommand on a tree file. `decide` exits 0 to continue and 1 to stop."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    names = ("add-question", "add-hypothesis", "add-test", "conclude", "erratum", "decide", "synthesize", "render")
+    names = (
+        "add-question", "add-hypothesis", "add-test", "conclude", "erratum", "close-question", "decide",
+        "synthesize", "render",
+    )
     for name in names:
         sub.add_parser(name).add_argument("--file", type=Path, required=True)
     asker = sub.choices["add-question"]
@@ -715,6 +755,9 @@ def main(argv: list[str] | None = None) -> int:
     fixer = sub.choices["erratum"]
     fixer.add_argument("--id", required=True)
     fixer.add_argument("--text", required=True)
+    shutter = sub.choices["close-question"]
+    shutter.add_argument("--id", required=True)
+    shutter.add_argument("--reason", required=True)
     closer = sub.choices["synthesize"]
     closer.add_argument("--summary", required=True)
     closer.add_argument("--answer", action="append", default=[], help="<root question id>::<answer>, repeatable")
@@ -776,6 +819,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "erratum":
         save(args.file, erratum(nodes, args.id, args.text), conclusion)
+        return 0
+    if args.command == "close-question":
+        nodes = close_question(nodes, args.id, args.reason)
+        save(args.file, nodes, conclusion)
+        print(_find(nodes, args.id).closed_unanswered)
         return 0
     if args.command == "synthesize":
         conclusion = synthesize(
