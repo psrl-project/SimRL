@@ -56,8 +56,12 @@ The caller names:
    It exits 1 whenever it says stop, and that is not an error. Read `kind` from the JSON it prints.
 5. When `decide` says `converged`, or `cap`, write the conclusion (see below). When `decide` says
    `invalid`, a zoom or replay behind some hypothesis failed its fidelity compare. Do not synthesize.
-   Write the round file naming those hypotheses and what the evidence says failed, ask the caller to
-   redo or drop those tests, and return `invalid`.
+   No command in this tool can un-stick an `invalid` hypothesis: `conclude` refuses to rewrite an
+   already-concluded node, `accept-unresolved` refuses one too, and `synthesize` never completes
+   while any node is `invalid`. Treat it as a hard stop for a human to decide, for example
+   discarding this analysis and starting a corrected one, or an upstream fix to `hypotheses.py`
+   itself, not a loop to retry within the current tree. Write the round file naming those
+   hypotheses and what the evidence says failed, and return `invalid`.
 6. Write `<dir>/rounds/round_<k>.md`, where `k` is one more than the last round file.
 7. Return the round file's path, the tests the caller should now run, one line each as `H<n>/T<m>:
    <the test text>`, and `decide`'s `kind`. Nothing else.
