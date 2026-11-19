@@ -153,3 +153,14 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   `workflow/_shared/scripts/workspace.py run --commit <commit> --`, with one commit from
   `workflow/_shared/scripts/pin.py snap` per comparison, and check `srl.__file__` before trusting a result from a
   worktree. Do not reinstall the package to fix it, which repoints every concurrent session.
+- 2026-11-19: `srl-profile kernels holdout --fraction 1.0`'s leave-one-out MRE can get WORSE after
+  deliberately adding grid points to bracket a known hard discontinuity (e.g. a GPU
+  occupancy/wave-count step) tightly on both sides. Holding out either of the two
+  now-adjacent-in-log2-space points leaves the OTHER one as its only close neighbor, and that
+  neighbor sits on the wrong side of the real step -- the leave-one-out test is adversarial
+  specifically for a point whose closest neighbor is a deliberate same-axis bracket across a
+  discontinuity. This does not mean real queries got worse. Check directly instead: call
+  `table.grid(slice_key, sol_fn).utility(coords)` (not `evaluate_holdout`) at off-grid integers on
+  both sides of the boundary and confirm each lands near its own regime's measured cluster, not
+  blended across it. Trust that direct check over the holdout gate number for any grid that
+  intentionally brackets a known step.

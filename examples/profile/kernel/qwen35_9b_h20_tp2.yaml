@@ -23,7 +23,19 @@ gemm:
   token_counts: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 12288, 16384, 32768]
 
 attention:
-  batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64]
+  # Decode attention (FA3) runs batch_size * num_key_value_heads CTAs; H20 has 78 SMs, so
+  # occupancy steps to a new wave every time that product crosses a multiple of 78. At this
+  # TP's num_key_value_heads=2, that lands at batch 40, 79, 118 -- confirmed by a CUDA kernel
+  # trace: per-replay event timing at batch=32/39 clusters tightly at ~26.5-26.9us and at
+  # batch=40/48 clusters tightly at ~40.4-40.5us with zero overlap (CV 0.04-0.065 throughout,
+  # mean=median at every shape -- not noise), and the same three kernels fire at every shape
+  # with only FlashAttnFwd's own per-call duration roughly doubling (17.5us->30.8us) right at
+  # the predicted crossing. The original coarse grid (1,2,4,8,16,32,48,64) straddled every
+  # boundary without ever landing a point on either side, so the interpolator blended across a
+  # hard discontinuity it had no way to see (this is the direct cause of the worst holdout
+  # point measured on this table, (num_heads=8, batch_size=32, step=128), 62.3% error). Added
+  # points bracket each boundary from both sides.
+  batch_sizes: [1, 2, 4, 8, 16, 32, 39, 40, 48, 64, 78, 79, 117, 118, 128]
   context_seq_lens: [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
   generation_steps: [0, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 49152]
   block_size: 16

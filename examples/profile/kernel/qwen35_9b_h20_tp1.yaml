@@ -28,7 +28,16 @@ gemm:
   token_counts: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256, 512, 1024, 2048, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536]
 
 attention:
-  batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64]
+  # Decode attention (FA3) runs batch_size * num_key_value_heads CTAs; H20 has 78 SMs, so
+  # occupancy steps to a new wave every time that product crosses a multiple of 78. At this
+  # TP's num_key_value_heads=4, that lands at batch 20, 40, 59, 79, 98, 118 (confirmed by a CUDA
+  # kernel trace at the analogous TP2 boundary: the main FlashAttnFwd kernel's own per-call
+  # duration roughly doubles exactly at the predicted crossing, with zero change in which
+  # kernels fire -- a real GPU step, not measurement noise). The original coarse grid
+  # (1,2,4,8,16,32,48,64) straddled every one of these without ever landing a point on either
+  # side, so the interpolator blended across a hard discontinuity it had no way to see. Added
+  # points bracket each boundary from both sides.
+  batch_sizes: [1, 2, 4, 8, 16, 19, 20, 32, 39, 40, 48, 58, 59, 64, 78, 79, 97, 98, 117, 118, 128]
   context_seq_lens: [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
   generation_steps: [0, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 49152]
   block_size: 16

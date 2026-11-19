@@ -6,6 +6,17 @@ Removing a point that is no longer bracketed turns the query into a frontier hol
 which measures a different mechanism entirely: the hold is designed to be
 conservative, not accurate. Scoring holds would flatter or damn the interpolator
 for the wrong reason.
+
+A second, distinct way this score can mislead: if two measured points are deliberately
+placed immediately adjacent in log2 coordinate space to bracket a known hard discontinuity
+(e.g. a GPU occupancy/wave-count step), holding out either one leaves the other as its only
+close neighbor -- and that neighbor sits on the wrong side of the real step. The leave-one-out
+MRE for that pair gets WORSE from adding the bracket, even though real (non-held-out) queries
+at off-grid points near the same boundary now resolve correctly to their own regime, because a
+real query is never artificially deprived of the point it would naturally snap closest to.
+Confirm an accuracy regression through this function directly against off-grid coordinates
+(`table.grid(slice_key, sol_fn).utility(coords)`) before trusting this score alone on a grid
+that intentionally brackets a known step.
 """
 
 from __future__ import annotations
