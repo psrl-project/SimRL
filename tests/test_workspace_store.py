@@ -148,3 +148,21 @@ def test_a_snapshot_of_the_main_checkout_does_not_take_the_workspaces_inside_it(
     assert after == before
     taken = git(main, "ls-tree", "-r", "--name-only", after).splitlines()
     assert not [path for path in taken if path.startswith("workflow/_shared")]
+
+
+def test_a_workspaces_directory_that_is_a_symbolic_link_is_ignored_and_not_snapshotted(tmp_path):
+    main = init_repo(tmp_path / "main")
+    write(main, ".gitignore", (ROOT / ".gitignore").read_text())
+    write(main, "srl/__init__.py", 'WHO = "head"\n')
+    git(main, "add", "-A")
+    git(main, "commit", "-q", "-m", "init")
+    before = pin.snap(main)
+    write(tmp_path / "elsewhere", "alpha/notes.txt", "kept on another disk\n")
+    shared = main / "workflow" / "_shared"
+    shared.mkdir(parents=True)
+    (shared / "workspaces").symlink_to(tmp_path / "elsewhere")
+    done = subprocess.run(
+        ["git", "check-ignore", "-q", "workflow/_shared/workspaces"], cwd=main, capture_output=True, check=False
+    )
+    assert done.returncode == 0, "A symbolic link in place of the workspaces directory is not ignored."
+    assert pin.snap(main) == before

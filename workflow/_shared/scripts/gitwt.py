@@ -188,7 +188,25 @@ def changes(tree: Path) -> list[str]:
     return run_git(Path(tree), ["status", "--porcelain"]).splitlines()
 
 
-def add_worktree(root: Path, tree: Path, ref: str, *, branch: str | None = None) -> None:
+def create_branch(root: Path, branch: str, ref: str) -> None:
+    """
+    Create the branch `branch` at `ref`, and refuse one that already exists.
+
+    The refusal is atomic, so a caller whose call returned made the branch and owns it, and a caller whose call raised
+    for an existing branch changed nothing of it.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        branch (str): The new branch name.
+        ref (str): The commit the branch starts at.
+
+    Raises:
+        GitError: When git refuses, for example because `branch` already exists.
+    """
+    run_git(Path(root), ["branch", branch, ref])
+
+
+def add_worktree(root: Path, tree: Path, ref: str, *, detach: bool = True) -> None:
     """
     Check `ref` out into a new worktree at `tree`.
 
@@ -196,13 +214,13 @@ def add_worktree(root: Path, tree: Path, ref: str, *, branch: str | None = None)
         root (Path): Any checkout of the repository.
         tree (Path): Where the worktree goes. A registration of `tree` whose directory is missing is overwritten,
             locked or not, so the caller must own the path. A directory that is present is never overwritten.
-        ref (str): The commit or branch to check out.
-        branch (str | None): A new branch to create at `ref` and check out. None checks `ref` out detached.
+        ref (str): The commit to check out detached, or the existing branch to check out when `detach` is false.
+        detach (bool): Whether to check `ref` out detached. False checks out the branch `ref`, which must exist.
 
     Raises:
-        GitError: When git refuses, for example because `branch` already exists.
+        GitError: When git refuses.
     """
-    where = ["-b", branch] if branch else ["--detach"]
+    where = ["--detach"] if detach else []
     run_git(Path(root), ["worktree", "add", "-f", "-f", *where, "-q", str(tree), ref])
 
 

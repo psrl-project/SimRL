@@ -8,6 +8,7 @@ import shutil
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -141,10 +142,12 @@ def test_a_source_that_is_not_registered_is_refused(repo):
 def test_the_limit_on_live_workspaces_stops_a_new_one_and_names_the_live_ones(repo):
     workspace_store.save(registry.Registry(max_live=1), repo)
     new(repo, "alpha")
-    with pytest.raises(workspace_dev.WorkspaceLimit, match="alpha"):
+    with pytest.raises(workspace_dev.WorkspaceLimit, match="alpha") as refused:
         new(repo, "beta")
     assert issubclass(workspace_dev.WorkspaceLimit, workspace_store.WorkspaceError)
     assert not where(repo, "beta").exists()
+    way_out = 'Close one by hand as the README section "Removing a workspace by hand" describes, '
+    assert way_out + "or raise max_live in WORKSPACES.md." in str(refused.value)
 
 
 def test_a_failure_after_the_worktree_exists_leaves_nothing_behind(repo, monkeypatch):
@@ -208,6 +211,54 @@ def test_a_directory_that_is_already_there_names_the_way_out(repo):
         new(repo, "alpha")
     assert "git worktree remove --force" in str(refused.value) and "git branch -D ws/alpha" in str(refused.value)
     assert where(repo, "alpha").is_dir() and workspace_store.load(repo) == registry.Registry()
+
+
+def test_a_symbolic_link_at_the_path_is_never_offered_to_git_worktree_remove(repo):
+    new(repo, "alpha")
+    link = where(repo, "beta")
+    link.symlink_to(where(repo, "alpha"))
+    with pytest.raises(workspace_store.WorkspaceError, match="already exists") as refused:
+        new(repo, "beta")
+    message = str(refused.value)
+    assert "symbolic link" in message and f"rm {shlex.quote(str(link))}" in message, message
+    assert "git worktree remove" not in message, message
+    assert link.is_symlink() and gitwt.is_linked_worktree(where(repo, "alpha"))
+    assert str(where(repo, "alpha").resolve()) in git(repo, "worktree", "list", "--porcelain")
+    assert [e.name for e in workspace_store.load(repo).entries] == ["alpha"]
+    assert git(repo, "branch", "--list", "ws/beta") == ""
+
+
+def test_a_dangling_symbolic_link_at_the_path_is_offered_rm_and_nothing_else(repo):
+    link = where(repo, "beta")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(link.parent / "nowhere")
+    with pytest.raises(workspace_store.WorkspaceError, match="already exists") as refused:
+        new(repo, "beta")
+    assert f"rm {shlex.quote(str(link))}" in str(refused.value) and "git worktree remove" not in str(refused.value)
+    assert link.is_symlink()
+
+
+def test_a_branch_that_is_already_there_beside_a_link_at_the_path_names_rm_for_the_link(repo):
+    new(repo, "alpha")
+    link = where(repo, "beta")
+    link.symlink_to(where(repo, "alpha"))
+    git(repo, "branch", "ws/beta")
+    with pytest.raises(workspace_store.WorkspaceError, match="already exists") as refused:
+        new(repo, "beta")
+    message = str(refused.value)
+    assert f"rm {shlex.quote(str(link))}" in message and "git branch -D ws/beta" in message, message
+    assert "git worktree remove" not in message, message
+
+
+def test_a_branch_made_between_the_check_and_the_add_is_never_deleted_by_the_failed_new(repo, monkeypatch):
+    git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+    person = git(repo, "rev-parse", "HEAD~1").strip()
+    git(repo, "branch", "ws/alpha", person)
+    monkeypatch.setattr(workspace_dev, "_ws_branches", lambda main: set())
+    with pytest.raises(gitwt.GitError, match="ws/alpha"):
+        new(repo, "alpha")
+    assert git(repo, "rev-parse", "refs/heads/ws/alpha").strip() == person, "A branch this call did not make moved."
+    assert not where(repo, "alpha").exists() and workspace_store.load(repo) == registry.Registry()
 
 
 def test_a_parent_that_moved_from_its_frozen_head_is_refused(repo):
@@ -397,7 +448,42 @@ def test_check_names_a_ws_branch_that_no_entry_owns_and_says_how_to_clear_it(rep
     ), problems
 
 
-def test_check_leaves_the_branch_of_a_closed_entry_alone(repo):
+def test_check_never_offers_a_link_at_the_path_of_a_leftover_branch_to_git_worktree_remove(repo):
+    new(repo, "alpha")
+    link = where(repo, "beta")
+    link.symlink_to(where(repo, "alpha"))
+    git(repo, "branch", "ws/beta")
+    problems, _ = workspace_dev.check(repo)
+    assert len(problems) == 1, problems
+    assert f"rm {shlex.quote(str(link))}" in problems[0] and "ws/beta" in problems[0], problems
+    assert "git worktree remove" not in problems[0], problems
+    assert gitwt.is_linked_worktree(where(repo, "alpha"))
+
+
+def test_check_never_offers_a_listed_worktree_path_that_is_a_link_to_git_worktree_remove(repo):
+    stray = where(repo, "stray")
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "-q", "--detach", str(stray))
+    moved = stray.with_name("stray.real")
+    stray.rename(moved)
+    stray.symlink_to(moved)
+    problems, _ = workspace_dev.check(repo)
+    mine = [p for p in problems if "stray" in p]
+    assert mine, problems
+    assert all("git worktree remove" not in p for p in mine), mine
+    assert any(f"rm {shlex.quote(str(stray))}" in p for p in mine), mine
+
+
+def _close_by_hand(repo: Path, name: str) -> None:
+    """Close the entry `name` in the registry as a person editing WORKSPACES.md does, leaving the disk alone."""
+    reg = workspace_store.load(repo)
+    stamp = "2026-11-18T12:00:00+00:00"
+    closed = replace(registry.get(reg, name), status="discarded", closed_at=stamp, result=head(repo))
+    entries = tuple(closed if entry.name == name else entry for entry in reg.entries)
+    workspace_store.save(replace(reg, entries=entries), repo)
+
+
+def test_check_reports_the_branch_of_a_closed_entry_as_a_leftover(repo):
     closed = registry.Entry(
         name="old",
         parent="root",
@@ -412,7 +498,23 @@ def test_check_leaves_the_branch_of_a_closed_entry_alone(repo):
         result="b" * 40,
     )
     workspace_store.save(registry.Registry(entries=(closed,)), repo)
+    assert workspace_dev.check(repo)[0] == []
     git(repo, "branch", "ws/old")
+    problems, _ = workspace_dev.check(repo)
+    assert any("ws/old" in p and "git branch -D ws/old" in p for p in problems), problems
+
+
+def test_an_entry_closed_by_hand_does_not_hide_its_worktree_and_branch_from_check(repo):
+    new(repo, "alpha")
+    _close_by_hand(repo, "alpha")
+    path = where(repo, "alpha")
+    problems, _ = workspace_dev.check(repo)
+    clear = f"git worktree remove --force --force {shlex.quote(str(path))}"
+    assert any(str(path) in p and "not registered" in p and clear in p for p in problems), problems
+    assert any("'ws/alpha'" in p and "belongs to no registered workspace" in p for p in problems), problems
+    git(repo, "worktree", "remove", "--force", "--force", str(path))
+    assert any("'ws/alpha'" in p for p in workspace_dev.check(repo)[0])
+    git(repo, "branch", "-D", "ws/alpha")
     assert workspace_dev.check(repo)[0] == []
 
 
@@ -471,3 +573,23 @@ def test_the_recovery_message_forces_twice_quotes_the_path_and_forbids_prune():
     assert f"git worktree remove --force --force {shlex.quote('/tmp/a b/alpha')}" in message, message
     assert "git branch -D ws/alpha" in message
     assert "Never run git worktree prune." in message
+
+
+def test_the_recovery_message_for_a_link_names_rm_and_never_git_worktree_remove(tmp_path):
+    target = tmp_path / "a b" / "alpha"
+    target.mkdir(parents=True)
+    link = target.with_name("beta")
+    link.symlink_to(target)
+    message = workspace_dev._recovery(link, "ws/beta")
+    assert "symbolic link" in message and f"rm {shlex.quote(str(link))}" in message, message
+    assert "points to" in message and "git worktree remove" not in message, message
+    assert "git branch -D ws/beta" in message and "Never run git worktree prune." in message, message
+
+
+def test_the_recovery_message_for_a_real_directory_keeps_the_double_force_text(tmp_path):
+    directory = tmp_path / "a b" / "alpha"
+    directory.mkdir(parents=True)
+    message = workspace_dev._recovery(directory, "ws/alpha")
+    assert f"git worktree remove --force --force {shlex.quote(str(directory))}" in message, message
+    assert "git branch -D ws/alpha" in message and "Never run git worktree prune." in message, message
+    assert "symbolic link" not in message and "rm " not in message, message

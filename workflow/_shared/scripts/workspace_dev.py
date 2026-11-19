@@ -73,10 +73,25 @@ def _recovery(path: Path, branch: str) -> str:
     Return how to clear the leftovers of a dev workspace that was never registered, or that is no longer.
 
     The worktree is removed with `--force` twice, because a worktree that a killed `git worktree add` left locked is
-    removed by nothing less.
+    removed by nothing less. A symbolic link at `path` is removed with `rm` alone, because git resolves the link and
+    would act on the directory it points to, which is another workspace.
+
+    Args:
+        path (Path): Where the workspace directory is or was.
+        branch (str): The branch of the workspace, such as `ws/alpha`.
+
+    Returns:
+        str: The commands to run, quoted for a shell.
     """
+    quoted = shlex.quote(str(path))
+    if path.is_symlink():
+        return (
+            f"The path {path} is a symbolic link, and a git command that removes a worktree there would act on the "
+            f"directory the link points to. To clear it, run rm {quoted}, which removes the link and nothing else, "
+            f"then git branch -D {branch} when that branch is a leftover. Never run git worktree prune."
+        )
     return (
-        f"To clear it, run git worktree remove --force --force {shlex.quote(str(path))} "
+        f"To clear it, run git worktree remove --force --force {quoted} "
         f"when a worktree is registered there, then git branch -D {branch}. Never run git worktree prune."
     )
 
@@ -119,7 +134,7 @@ def _fork_source(reg: registry.Registry, main: Path, source: str) -> tuple[Path,
 
 
 def _undo_new(main: Path, path: Path, branch: str) -> None:
-    """Remove the worktree and the branch of a workspace whose creation failed."""
+    """Remove the worktree and the branch of a workspace whose creation failed. The caller made the branch."""
     try:
         gitwt.remove_worktree(main, path)
     finally:
@@ -132,8 +147,9 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
     Make a dev workspace on a new branch `ws/<name>` forked from `source`, and register it.
 
     The new workspace gets the ignored scripts of `source` and links to the shared data. Its parent is frozen at the
-    fork point. A branch `ws/<name>` or a directory that is already there is refused before anything is made, so a
-    failure while making the workspace removes only what this call made and leaves the registry as it was.
+    fork point. A branch `ws/<name>` or a directory that is already there is refused before anything is made, and a
+    branch that appears after that check is refused by git, so a failure while making the workspace removes only what
+    this call made and leaves the registry as it was.
 
     Args:
         name (str): The new name, unused by any registered workspace, closed ones included.
@@ -174,7 +190,8 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
             names = ", ".join(entry.name for entry in living)
             raise WorkspaceLimit(
                 f"{len(living)} workspaces are live and max_live is {reg.max_live}: {names}. "
-                "Merge or discard one first."
+                'Close one by hand as the README section "Removing a workspace by hand" describes, '
+                "or raise max_live in WORKSPACES.md."
             )
         parent_tree, warnings = _fork_source(reg, main, source)
         forked_at = _head(parent_tree)
@@ -184,8 +201,9 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
             raise workspace_store.WorkspaceError(f"The branch {branch!r} already exists. {_recovery(path, branch)}")
         if path.exists() or path.is_symlink():
             raise workspace_store.WorkspaceError(f"{path} already exists. {_recovery(path, branch)}")
+        gitwt.create_branch(main, branch, forked_at)
         try:
-            gitwt.add_worktree(main, path, forked_at, branch=branch)
+            gitwt.add_worktree(main, path, branch, detach=False)
             workspace_placement.link_shared(main, path)
             workspace_placement.carry(parent_tree, path)
             entry = registry.Entry(
@@ -317,21 +335,26 @@ def _live_problems(
 def _stray_problems(
     main: Path, reg: registry.Registry, listed: dict[Path, gitwt.Worktree], branches: set[str]
 ) -> tuple[list[str], list[Path]]:
-    """Return the leftovers no registry entry owns, and the worktrees of the repository that are not workspaces."""
+    """
+    Return the leftovers no live registry entry owns, and the worktrees of the repository that are not workspaces.
+
+    A closed entry owns neither its path nor its branch, since a closed workspace has neither left.
+    """
     base = (main / registry.WORKSPACES_REL).resolve()
-    owned = {(main / entry.path).resolve() for entry in reg.entries}
+    live = [entry for entry in reg.entries if entry.status == "active"]
+    owned = {(main / entry.path).resolve() for entry in live}
     found, foreign = [], []
-    for path in listed:
+    for path, tree in listed.items():
         if path == main.resolve() or path in owned:
             continue
         if path.parent == base:
             found.append(
-                f"The worktree {path} is under the workspaces directory but not registered. "
-                + _recovery(path, f"ws/{path.name}")
+                f"The worktree {tree.path} is under the workspaces directory but not registered. "
+                + _recovery(tree.path, f"ws/{tree.path.name}")
             )
         elif path.parent != base / REPLAY:
             foreign.append(path)
-    for branch in sorted(branches - {f"ws/{entry.name}" for entry in reg.entries}):
+    for branch in sorted(branches - {f"ws/{entry.name}" for entry in live}):
         found.append(
             f"The branch {branch!r} belongs to no registered workspace. "
             + _recovery(base / branch.removeprefix("ws/"), branch)

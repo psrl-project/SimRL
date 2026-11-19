@@ -170,17 +170,26 @@ def test_add_worktree_detached_checks_the_commit_out(repo, tmp_path):
     assert [entry.branch for entry in gitwt.list_worktrees(repo) if entry.path.resolve() == tree.resolve()] == [None]
 
 
-def test_add_worktree_with_a_branch_creates_it_at_the_ref(repo, tmp_path):
+def test_add_worktree_can_check_an_existing_branch_out(repo, tmp_path):
     tree = tmp_path / "tree"
-    gitwt.add_worktree(repo, tree, _head(repo), branch="wt/x")
+    git(repo, "branch", "wt/x")
+    gitwt.add_worktree(repo, tree, "wt/x", detach=False)
     assert [entry.branch for entry in gitwt.list_worktrees(repo) if entry.path.resolve() == tree.resolve()] == ["wt/x"]
+
+
+def test_create_branch_makes_the_branch_at_the_ref_and_nothing_else(repo):
+    gitwt.create_branch(repo, "wt/x", _head(repo))
     assert git(repo, "rev-parse", "wt/x").strip() == _head(repo)
+    assert [entry.branch for entry in gitwt.list_worktrees(repo)] == [git(repo, "branch", "--show-current").strip()]
 
 
-def test_add_worktree_refuses_a_branch_that_exists(repo, tmp_path):
+def test_create_branch_refuses_a_branch_that_exists_and_leaves_it_where_it_was(repo):
     git(repo, "branch", "taken")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+    before = git(repo, "rev-parse", "taken").strip()
     with pytest.raises(gitwt.GitError, match="taken"):
-        gitwt.add_worktree(repo, tmp_path / "tree", _head(repo), branch="taken")
+        gitwt.create_branch(repo, "taken", _head(repo))
+    assert git(repo, "rev-parse", "taken").strip() == before
 
 
 def test_add_worktree_replaces_a_locked_registration_whose_directory_is_gone(repo, tmp_path):
@@ -253,7 +262,8 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
 
     monkeypatch.setattr(gitwt, "run_git", spy)
     tree = tmp_path / "tree"
-    gitwt.add_worktree(repo, tree, _head(repo), branch="wt/y")
+    gitwt.create_branch(repo, "wt/y", _head(repo))
+    gitwt.add_worktree(repo, tree, "wt/y", detach=False)
     gitwt.list_worktrees(repo)
     gitwt.main_checkout(tree)
     gitwt.is_locked(repo, tree)
