@@ -1,4 +1,4 @@
-"""Shared fixtures and helpers for the workspace test modules."""
+"""Shared helpers for the workspace test modules. Their fixtures are in conftest.py."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
-from git_fixtures import git, init_repo, write
+from git_fixtures import git, write
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -48,18 +47,6 @@ SCRIPTS_IGNORED = {
 }
 
 
-@pytest.fixture
-def repo(tmp_path):
-    root = init_repo(tmp_path / "repo")
-    write(root, ".gitignore", GITIGNORE)
-    write(root, "srl/__init__.py", 'WHO = "head"\n')
-    write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
-    write(root, "third_party/pins.json", "{}\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "init")
-    return root
-
-
 OLD_GITIGNORE = """\
 __pycache__/
 workflow/_shared/workspaces/
@@ -92,26 +79,6 @@ def _old_commit(root: Path, old_rules: str) -> tuple[Path, str]:
     write(root, "third_party/vllm/setup.py", "an ignored checkout\n")
     write(root, "examples/workload/trace.jsonl", "{}\n")
     return root, old
-
-
-@pytest.fixture
-def old_commit(tmp_path):
-    """
-    A repository and a commit of it that predates the ignore rules for what `carry` and `link_shared` place.
-
-    The main checkout has the full rules and holds the scripts and the data, as the real one does.
-    """
-    return _old_commit(init_repo(tmp_path / "repo"), OLD_GITIGNORE)
-
-
-@pytest.fixture
-def bare_old_commit(tmp_path):
-    """
-    Like `old_commit`, but the commit predates every ignore rule, the ones for the experiment drivers included.
-
-    A driver written into a workspace of that commit therefore shows in `git status` as untracked.
-    """
-    return _old_commit(init_repo(tmp_path / "repo"), BARE_GITIGNORE)
 
 
 def linked(repo: Path, name: str, commit: str = "HEAD") -> Path:

@@ -53,11 +53,6 @@ select = ["E", "F", "W", "I"]
 [tool.ruff.lint.isort]
 known-first-party = ["srl"]
 
-[tool.ruff.lint.per-file-ignores]
-# These import pytest fixtures such as `repo` from workspace_fixtures.py and use the same name as a test
-# parameter, which pyflakes reads as a redefinition rather than the standard pytest fixture idiom.
-"tests/test_workspace*.py" = ["F811"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import (  # noqa: F401
+from workspace_fixtures import (
     _aged,
     _quota,
     _registry_fails,
@@ -18,7 +18,6 @@ from workspace_fixtures import (  # noqa: F401
     head,
     linked,
     new,
-    repo,
     where,
 )
 

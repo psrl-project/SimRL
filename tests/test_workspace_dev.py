@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import SCRIPTS_IGNORED, at, head, linked, new, plant, repo, where  # noqa: F401
+from workspace_fixtures import SCRIPTS_IGNORED, at, head, linked, new, plant, where
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"

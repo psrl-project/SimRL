@@ -466,7 +466,7 @@ def check_import_root(root: Path, imported: Mapping[str, str | None] | None = No
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one subcommand and return the process exit code."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=ROOT, help="Any checkout of the repository.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("snap", help="Snapshot the working tree and print the commit.")

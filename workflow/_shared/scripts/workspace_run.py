@@ -171,7 +171,12 @@ def live_runs(name: str, root: Path = ROOT) -> list[dict]:
 def _run_in_place(
     main: Path, name: str, argv: Sequence[str], announce: Callable[[str], None] | None, now: datetime | None
 ) -> RunResult:
-    """Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first."""
+    """
+    Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first.
+
+    The shared data the workspace lacks, such as an `outputs` directory the main checkout made after the workspace
+    was, is linked before the snapshot, so a command that writes there writes into the main checkout.
+    """
     with _reported("preparing the run"):
         entry = registry.get(workspace_store.load(main), name)
         if entry is None or entry.status != "active":
@@ -179,6 +184,7 @@ def _run_in_place(
         tree = main / entry.path
         if not gitwt.is_linked_worktree(tree):
             raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
+        workspace_placement.link_shared(main, tree)
         before = pin.snap(tree)
         if announce is not None:
             announce(before)
@@ -227,10 +233,11 @@ def run(
     """
     Run `argv` pinned to the code of a workspace, of the main checkout, or of a commit.
 
-    A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, with a marker in
-    `runs_dir` for the duration. The registry lock is not held while the command runs. A second snapshot after the
-    command tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a
-    command that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
+    A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, after `link_shared`
+    gave it the links it lacks, with a marker in `runs_dir` for the duration. The registry lock is not held while
+    the command runs. A second snapshot after the command tells whether the workspace held still, which means its
+    content is unchanged, not that its HEAD is: a command that only commits what the workspace held changed nothing,
+    and an edit the command reverts is not seen.
     The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean and holding the
     drivers of that commit alone. After the command, whatever `git status` shows there beyond what the plugins and
     `link_shared` place is reported as changed, and so is any experiment driver that differs from the commit. Any

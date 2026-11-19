@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
-from workspace_fixtures import _entry, head, linked, new, repo  # noqa: F401
+from workspace_fixtures import _entry, head, linked, new
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -74,6 +75,32 @@ def test_a_text_that_cannot_be_encoded_touches_nothing(repo):
     assert sorted(p.name for p in workspace_store.registry_path(repo).parent.glob("WORKSPACES.md*")) == [
         "WORKSPACES.md"
     ]
+
+
+def test_a_backup_copy_that_fails_midway_keeps_the_previous_backup_and_the_registry(repo, monkeypatch):
+    workspace_store.save(registry.Registry(entries=(_entry("alpha"),)), repo)
+    second = registry.Registry(entries=(_entry("alpha"), _entry("beta")))
+    workspace_store.save(second, repo)
+    path = workspace_store.registry_path(repo)
+    backup = path.with_name("WORKSPACES.md.bak")
+    kept_backup, kept_registry = backup.read_bytes(), path.read_bytes()
+
+    def half_copy(source, destination, *args, **kwargs):
+        Path(destination).write_bytes(Path(source).read_bytes()[:10])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(workspace_store.shutil, "copyfile", half_copy)
+    with pytest.raises(OSError) as raised:
+        workspace_store.save(registry.Registry(entries=(_entry("alpha"), _entry("beta"), _entry("gamma"))), repo)
+    assert raised.value.errno == errno.ENOSPC
+    assert backup.read_bytes() == kept_backup
+    assert registry.parse(backup.read_text()) == registry.Registry(entries=(_entry("alpha"),))
+    assert path.read_bytes() == kept_registry
+    assert workspace_store.load(repo) == second
+    assert sorted(entry.name for entry in path.parent.glob("WORKSPACES.md*")) == ["WORKSPACES.md", "WORKSPACES.md.bak"]
+    assert [
+        entry.name for entry in path.parent.iterdir() if entry.name.endswith(".tmp") or ".bak." in entry.name
+    ] == []
 
 
 def test_saving_does_not_leave_the_registry_looking_like_a_change(repo):

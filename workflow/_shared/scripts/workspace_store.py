@@ -128,6 +128,8 @@ def save(reg: registry.Registry, root: Path = ROOT) -> None:
     Raises:
         RegistryError: When `reg` breaks an invariant. The file is left as it was.
         UnicodeEncodeError: When a text cannot be written as UTF-8, such as a lone surrogate. Nothing is touched.
+        OSError: When the backup or the registry cannot be written, such as on a full disk. A backup that fails to
+            copy leaves the previous backup and the registry as they were.
         GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
     """
     found = registry.problems(reg)
@@ -137,10 +139,31 @@ def save(reg: registry.Registry, root: Path = ROOT) -> None:
     path = registry_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        shutil.copyfile(path, path.with_name(f"{path.name}.bak"))
+        _keep_backup(path)
     staged = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     staged.write_bytes(data)
     os.replace(staged, path)
+
+
+def _keep_backup(path: Path) -> None:
+    """
+    Make `<path>.bak` a copy of `path` that appears whole or not at all.
+
+    Args:
+        path (Path): The registry file, which exists.
+
+    Raises:
+        OSError: When the copy fails, such as on a full disk. The previous backup is left as it was and no staging
+            file stays behind.
+    """
+    backup = path.with_name(f"{path.name}.bak")
+    staged = path.with_name(f"{backup.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copyfile(path, staged)
+        os.replace(staged, backup)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
 
 
 def iso(now: datetime | None) -> str:

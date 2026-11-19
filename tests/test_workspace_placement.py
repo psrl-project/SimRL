@@ -10,15 +10,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
-from workspace_fixtures import (  # noqa: F401
-    GITIGNORE,
-    SCRIPTS_IGNORED,
-    bare_old_commit,
-    linked,
-    old_commit,
-    plant,
-    repo,
-)
+from workspace_fixtures import GITIGNORE, SCRIPTS_IGNORED, linked, plant
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"

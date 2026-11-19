@@ -457,6 +457,15 @@ def test_the_snap_command_prints_the_sha_of_the_snapshot(repo, capsys):
     assert printed == pin.snap(repo) and printed != git(repo, "rev-parse", "HEAD").strip()
 
 
+def test_the_command_line_refuses_an_abbreviated_option(repo, capsys):
+    with pytest.raises(SystemExit) as refused:
+        pin.main(["--ro", str(repo), "snap"])
+    assert refused.value.code == 2
+    assert capsys.readouterr().out == ""
+    assert pin.main(["--root", str(repo), "snap"]) == 0
+    assert capsys.readouterr().out.strip() == pin.snap(repo)
+
+
 def test_a_missing_code_root_is_a_message_and_exit_1_from_the_command_line(tmp_path, capsys):
     assert pin.main(["--root", str(tmp_path / "missing"), "snap"]) == 1
     assert "could not run" in capsys.readouterr().err

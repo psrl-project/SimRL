@@ -15,18 +15,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import (  # noqa: F401
-    SCRIPTS_IGNORED,
-    _save_fails,
-    at,
-    bare_old_commit,
-    linked,
-    new,
-    old_commit,
-    plant,
-    repo,
-    where,
-)
+from workspace_fixtures import SCRIPTS_IGNORED, _save_fails, at, linked, new, plant, where
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -182,6 +171,20 @@ def test_a_command_that_writes_under_outputs_leaves_the_workspace_as_it_was(repo
     script = "open('outputs/row.json', 'w').write('{}')"
     done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
     assert done.changed == () and (repo / "outputs" / "row.json").is_file()
+
+
+def test_a_dev_workspace_made_before_outputs_existed_gets_the_link_when_it_runs(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert not (tree / "outputs").exists()
+    (repo / "outputs").mkdir()
+    script = (
+        "import os, sys; os.makedirs('outputs', exist_ok=True); open('outputs/x.txt', 'w').write('x'); sys.exit(3)"
+    )
+    done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
+    assert (tree / "outputs").is_symlink() and (tree / "outputs").resolve() == (repo / "outputs").resolve()
+    assert (repo / "outputs" / "x.txt").read_text() == "x"
+    assert done.changed == () and done.returncode == 3
 
 
 def test_a_live_run_leaves_a_marker_for_its_duration_and_none_after(repo, capfd):
