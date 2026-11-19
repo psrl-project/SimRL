@@ -38,12 +38,39 @@ the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permis
 
 ## Steps
 
-1. Export `SIMRL_WORKSPACE` and run `python workflow/analysis/scripts/preflight.py`. Stop on a
-   non-zero exit.
+1. Export `SIMRL_ENV_HOME`. Run every script of this unit that imports `srl` as
+   `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/<script>.py ...`,
+   where `<commit>` is the commit recorded under `code` in the rows or bundles under study, see step 3. The commit
+   pins the drivers under `experiments/`, not the scratch plugins. A new run of your own needs a new commit: once
+   its driver is written, snap ONCE with `python workflow/_shared/scripts/pin.py snap`, which prints it, run
+   every command of that comparison with that commit, and snap again only when you mean to change the code.
+   `run root` is for a single one-off command. Start with `preflight.py`. Stop on a non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/pick_rows.py`'s `pick` to choose at most 6, and record each row's reason.
-3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<experiment>/<row>/`, then
-   `fidelity` against the row. Any False means stop.
+3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<workspace>/<experiment>/<row>/`, then
+   `fidelity` against the row. `<workspace>` is the name of the dev workspace the command ran in, or the 12 hex
+   digits of the commit for `run root` and `run --commit`, so two workspaces replaying one row never overwrite
+   each other's trace. `pin.scratch_root()` returns `/tmp/simrl_analysis/<workspace>`, and `observe.py` uses it.
+   Any False means stop. A replay also refuses a row whose `code.commit`
+   differs from the commit it is pinned to, and the error names the `workspace.py run --commit <sha>` that pins the
+   right one.
+
+   Replaying or zooming something that was already recorded, which includes `prepare.py --row`, always uses
+   `--commit` with the commit it recorded. A snapshot of a changed tree is a different commit and a replay on it
+   is refused, so a snapshot is for a new run only.
+   Scratch probes, readers and figures are read from `workflow/analysis/experiments/` of the code root, the workspace
+   the command runs in. A run of an old commit happens in a replay workspace that is given the scratch plugins of the
+   main checkout each time, so a plugin written after the row was recorded still attaches. That copy adds new
+   plugins and updates changed ones and never deletes, so a plugin removed from the main checkout stays in a replay
+   workspace that already holds it and is still loaded there. The experiment drivers come from the commit alone and
+   are never refreshed this way: a replay workspace holds exactly the drivers of its own commit, and a replay whose
+   drivers differ from the commit is refused, naming the paths and the `git worktree remove --force` command that
+   clears it. A driver written to the main checkout after the commit is unavailable in that commit's replay. Run it
+   with `run root`, since its snapshot holds whatever the main checkout currently has. A dev workspace holds the
+   plugins it was given when `new` made it. They are not part of the snapshot, which keeps writing a plugin from
+   changing the code identity. A diagnosis is therefore not reproducible from the commit alone: the plugin files are
+   not in it and their version is not recorded. The exact command of an evidence file names the probes and readers it
+   attached, so keep their content beside that file too.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.
@@ -59,7 +86,10 @@ observation to cite.
    `--ref-row`/`--ref-script`/`--ref-bundle`/`--expect` for what it is compared against (a sweep
    row with nothing to compare against passes none of these). This writes `session.json` naming
    each bundle's directory, from which its `brief.json` and `plots/instance_load.png` are found by
-   convention, and `diff.json` when there are two bundles.
+   convention, and `diff.json` when there are two bundles. `--row` and `--ref-row` replay the row through
+   `replay.run`, so run `prepare.py` under `python workflow/_shared/scripts/workspace.py run --commit <commit> --`,
+   with the commit the row recorded in its `code`. A row and its reference row must have been recorded on that
+   same commit.
 2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
    Sonnet or above. It writes `observations.json`: at most 10 observations, each backed by
    pointers into a brief or the diff, or marked `source: figure` when only the PNG shows it so
@@ -77,8 +107,10 @@ is rewritten with real pointers.
 level of the hypothesis agent's choosing. Which spans to zoom, how long and how often is that agent's
 call, written in each test it designs. Run each test as written.
 
-1. `python workflow/analysis/scripts/zoom.py --bundle <bundle> (--window <i> | --t0 <s> --t1 <s>)
-   [--probe <name> ...] [--reader <name> ...] [--level standard|full] --out <dir>`. A zoom resumes from
+1. `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
+   --bundle <bundle> (--window <i> | --t0 <s> --t1 <s>) [--probe <name> ...] [--reader <name> ...]
+   [--level standard|full] --out <dir>`, where `<commit>` is the commit in the bundle's `manifest.json` under
+   `code`. A zoom refuses a bundle recorded on another commit than the one it is pinned to. A zoom resumes from
    the newest breakpoint at or before its start under `breakpoints/` inside the PARENT bundle's own
    directory, and leaves one at its own start, so later zooms nearby are cheap. Nothing that cleans up
    `outputs/analysis/` removes them. A zoom lands exactly at its requested bounds, except in two cases
@@ -152,7 +184,11 @@ corrected with an `erratum`.
 readers and probes the repository already has, with the streams each needs and the question each answers. If
 one fits, use it by name instead of writing another. The agentic and session scheduler readers there are not
 default, so pass them as `readers=[...]`. To replay a row with probes and run only the readers you name, or to
-run readers on a trace that has already passed the gate, use `scripts/observe.py`.
+run readers on a trace that has already passed the gate, use `scripts/observe.py`. `observe.py run` prints the
+trace directory it wrote. `observe.py read` finds the trace only in the scratch directory of its own code root, so
+run it in the same dev workspace, or on the same commit (`workspace.py run --commit <sha>`), as the `run` that wrote
+the trace. In any other workspace it exits 2 and creates nothing, even though the gate record in `outputs/` is
+shared.
 
 What you write is scratch, like `validate`'s experiment scripts. You never write into `srl/`. The
 scripts load everything in those directories, so there is nothing to register by hand. Whether a

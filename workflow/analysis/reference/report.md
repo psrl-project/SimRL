@@ -8,7 +8,7 @@ reference's form, or the written expectation verbatim.
 
 ## 2. Session
 
-Git head. Binary md5. Preflight result. Replay wall time per row.
+Git head. The pinned commit (`code.commit` of each replayed row or bundle). Preflight result. Replay wall time per row.
 
 ## 3. Fidelity
 

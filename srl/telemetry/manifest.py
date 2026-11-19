@@ -7,6 +7,7 @@ both write one, so every tool downstream reads one kind of directory.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from .store import JsonlStore
 
 SCHEMA = 1
 SOURCES = ("sim", "verl", "psrl")
+CODE_COMMIT_ENV = "SIMRL_CODE_COMMIT"
+CODE_ROOT_ENV = "SIMRL_CODE_ROOT"
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -32,6 +35,23 @@ def git_state() -> dict | None:
     except (OSError, subprocess.CalledProcessError):
         return None
     return {"head": head, "dirty": bool(dirty)}
+
+
+def code_state() -> dict:
+    """
+    The commit `pin` pinned this process to, or None when it was not started by `pin`.
+
+    Raises:
+        RuntimeError: When the process is pinned to a commit and a tree, and this `srl` is not under that tree.
+    """
+    commit, root = os.environ.get(CODE_COMMIT_ENV), os.environ.get(CODE_ROOT_ENV)
+    here = Path(__file__).resolve()
+    if commit and root and not here.is_relative_to(Path(root).resolve()):
+        raise RuntimeError(
+            f"This process is pinned to commit {commit[:12]} under {root} but srl was imported from "
+            f"{here.parents[1]}, so its results would carry a commit they did not run on."
+        )
+    return {"commit": commit}
 
 
 def _line_counts(logs: Path) -> dict[str, int]:
@@ -77,6 +97,7 @@ def write_manifest(
         "streams": _line_counts(Path(bundle_dir) / "logs"),
         "config": config,
         "git": git_state(),
+        "code": code_state(),
         "n_instances": n_instances,
         "span_s": span_s,
         "gated": gated,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,13 @@ from srl.diagnosis.readers import (
 from srl.telemetry.store import JsonlStore
 from srl.visualizer.diagnosis import DiagnosisPlotter
 
-SCRATCH = Path(__file__).resolve().parents[1] / "experiments"
+_SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+
+import pin  # noqa: E402
+
+SCRATCH = pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
 """Where the analysis agent's scratch readers and figures live, in `readers/` and `figures/`."""
 
 
@@ -71,7 +78,8 @@ def assemble(
         readers (Sequence[str] | None): Registered reader names to run, in order.
             None runs `DEFAULT_READERS`, which reproduce the fixed pipeline this script had before
             readers existed.
-        plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`.
+        plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
+            under the code root, a workspace.
 
     Returns:
         dict: Every reader's sections, the cross-source checks, and a `readers` record of which
@@ -97,7 +105,8 @@ def build(
         sim: The finished `Simulator`, still holding its cost models.
         trace_dir (Path): Directory holding the replay's telemetry streams.
         readers (Sequence[str] | None): Registered reader names to run. None runs the defaults.
-        plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`.
+        plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
+            under the code root, a workspace.
 
     Returns:
         dict: See `assemble`.
@@ -128,7 +137,8 @@ def write(
         figures (Sequence[str] | None): Registered figure names to draw. None draws every figure
             that is not high cost, which leaves out the per-phase gantt that does not finish on a
             run where requests stay resident for a long time. Name it to draw it anyway.
-        plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`.
+        plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
+            under the code root, a workspace.
 
     Returns:
         dict: The diagnosis, with the row and reason attached.

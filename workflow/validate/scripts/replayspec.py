@@ -63,27 +63,32 @@ def attach(
     script: Path,
     specs: dict[str, dict[str, Any]],
     root: Path,
+    code: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """
-    Add `row_id` and `replay` to every row.
+    Add `row_id`, `replay` and `code` to every row.
 
     Args:
         rows (list[dict]): Rows carrying at least `point` and `arm`.
         script (Path): The driver that built them.
         specs (dict): `build` spec per row id.
         root (Path): Repository root.
+        code (dict): The identity of the code that produced the rows, from `pin.launched_identity()`.
 
     Returns:
-        list[dict]: New rows, each with `row_id` and `replay` added.
+        list[dict]: New rows, each with `row_id`, `replay` and `code` added.
 
     Raises:
         KeyError: When a row has no spec, since an unreplayable row cannot be
             diagnosed later and silently dropping it would hide that.
+        ValueError: When `code` carries no commit, so no replay could be checked against it.
     """
+    if not code or not code.get("commit"):
+        raise ValueError(f"Rows need the identity from pin.launched_identity, got {code!r}.")
     out = []
     for row in rows:
         key = row_id(row["point"], row["arm"])
         if key not in specs:
             raise KeyError(f"No replay spec for row {key}.")
-        out.append({**row, "row_id": key, "replay": replay_field(script, specs[key], root)})
+        out.append({**row, "row_id": key, "replay": replay_field(script, specs[key], root), "code": dict(code)})
     return out

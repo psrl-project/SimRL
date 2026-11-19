@@ -5,8 +5,8 @@
 所有输出都是我运行下面这条命令得到的，你也可以自己跑：
 
 ```bash
-source $SIMRL_WORKSPACE/env/simrl.sh
-python examples/diagnosis/how_it_plugs_in.py
+source $SIMRL_ENV_HOME/env/simrl.sh
+python workflow/_shared/scripts/workspace.py run root -- python examples/diagnosis/how_it_plugs_in.py
 ```
 
 这个脚本会建一个很小的真实仿真，把一个 probe 文件和两个 reader 文件写进一个临时目录，每做一步就打印程序里发生了什么变化。它有一个测试盯着（`tests/test_diagnosis_examples.py`），文档和代码对不上时测试会失败。

@@ -4,7 +4,7 @@ Every check is deterministic and read-only. Exit code is non-zero when a blockin
 an agent can gate on it.
 
 Usage:
-    python workflow/analysis/scripts/preflight.py
+    python workflow/_shared/scripts/workspace.py run root -- python workflow/analysis/scripts/preflight.py
 """
 
 from __future__ import annotations
@@ -14,21 +14,41 @@ import os
 import sys
 from pathlib import Path
 
-SCRATCH_ROOT = Path("/tmp/simrl_analysis")
+ROOT = Path(__file__).resolve().parents[3]
 
 
-def _check_workspace(blocking: list[str], report: dict) -> None:
-    """Confirm SIMRL_WORKSPACE is set and holds env/simrl.sh."""
-    value = os.environ.get("SIMRL_WORKSPACE")
+def _import_pin():
+    """Return the `pin` module of this tree, after putting the shared scripts directory on `sys.path`."""
+    shared = str(ROOT / "workflow" / "_shared" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import pin
+
+    return pin
+
+
+def _check_environment_home(blocking: list[str], report: dict) -> None:
+    """Confirm SIMRL_ENV_HOME is set and holds env/simrl.sh."""
+    value = os.environ.get("SIMRL_ENV_HOME")
     if not value:
-        blocking.append("SIMRL_WORKSPACE is not set. Export it to the workspace directory.")
+        blocking.append("SIMRL_ENV_HOME is not set. Export it to the directory that holds env/.")
         return
-    workspace = Path(value)
-    report["workspace"] = str(workspace)
-    env_script = workspace / "env" / "simrl.sh"
+    env_home = Path(value)
+    report["env_home"] = str(env_home)
+    env_script = env_home / "env" / "simrl.sh"
     report["env_script"] = str(env_script)
     if not env_script.is_file():
         blocking.append(f"Environment script not found: {env_script}")
+
+
+def _check_srl_root(blocking: list[str], report: dict) -> None:
+    """Confirm `srl` was imported from the tree this script belongs to."""
+    pin = _import_pin()
+    imported = pin.import_report()
+    report.update(imported)
+    problem = pin.check_import_root(ROOT, imported)
+    if problem:
+        blocking.append(problem)
 
 
 def _check_diagnosis_import(blocking: list[str]) -> None:
@@ -51,15 +71,16 @@ def _check_matplotlib_agg(blocking: list[str], report: dict) -> None:
 
 
 def _check_scratch_root(blocking: list[str], report: dict) -> None:
-    """Confirm the local scratch root for replay traces is writable."""
-    report["scratch_root"] = str(SCRATCH_ROOT)
+    """Confirm the local scratch root of this code root, where replay traces go, is writable."""
+    scratch_root = _import_pin().scratch_root()
+    report["scratch_root"] = str(scratch_root)
     try:
-        SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
-        probe = SCRATCH_ROOT / ".preflight_probe"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        probe = scratch_root / ".preflight_probe"
         probe.write_text("ok")
         probe.unlink()
     except OSError as exc:
-        blocking.append(f"Scratch root {SCRATCH_ROOT} is not writable: {exc}")
+        blocking.append(f"Scratch root {scratch_root} is not writable: {exc}")
 
 
 def main() -> int:
@@ -68,7 +89,8 @@ def main() -> int:
     warnings: list[str] = []
     report: dict = {}
 
-    _check_workspace(blocking, report)
+    _check_environment_home(blocking, report)
+    _check_srl_root(blocking, report)
     _check_diagnosis_import(blocking)
     _check_matplotlib_agg(blocking, report)
     _check_scratch_root(blocking, report)

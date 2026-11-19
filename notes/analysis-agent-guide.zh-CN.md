@@ -123,7 +123,8 @@ probe 或者看比 brief 更细的遥测时，先用 `workflow/analysis/scripts/
 跑一遍：
 
 ```bash
-python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
+python workflow/_shared/scripts/workspace.py run --commit <bundle 的 manifest.json 里 code 记的 commit> -- \
+    python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
     --probe <假设需要的 probe 名字> [--reader <名字>] [--level standard|full] --out <目录>
 ```
 
@@ -235,11 +236,13 @@ probe 只能订阅这 12 个事件：`run_engine`、`publish_weights`、`finish_
 | 重放用的驱动脚本、一次性分析脚本 | `workflow/analysis/experiments/<名字>.py` | 不在 |
 | 诊断报告 | `workflow/analysis/reports/<日期>-<主题>.md` | 在 |
 | 诊断结果和图 | `outputs/analysis/<实验>/<行>/` | 不在 |
-| 重放写的原始日志 | `/tmp/simrl_analysis/<实验>/<行>/` | 不在，故意放本地盘 |
+| 重放写的原始日志 | `/tmp/simrl_analysis/<workspace>/<实验>/<行>/` | 不在，故意放本地盘 |
 | 学到的坑 | 追加到两份 `lessons.md` | 在 |
 | **沉淀下来的** reader | `srl/diagnosis/readers/` | 在 |
 | **沉淀下来的** probe | `srl/diagnosis/probes/` | 在 |
 | **沉淀下来的** figure | `srl/visualizer/figures/` | 在 |
+
+重放日志路径里的 `<workspace>`，是命令所在的 dev workspace 的名字；用 `run root` 或 `run --commit` 跑时，是提交 sha 的前 12 位十六进制数字（`pin.scratch_root()` 给出 `/tmp/simrl_analysis/<workspace>`）。所以两个 workspace 重放同一行，不会互相覆盖日志。`observe.py run` 会打印它写日志的目录，`observe.py read` 只在自己这个 workspace 的目录里找日志，所以要在同一个 dev workspace、或同一个 commit（`workspace.py run --commit <sha>`）里跑；换了别的 workspace，它会退出码 2 并且什么都不创建，尽管 `outputs/` 里的保真记录是共享的。
 
 分析脚本在运行时会自动加载 `experiments/readers/`、`probes/`、`figures/` 里的所有文件（`replay.py` 加载 probe，`diagnose.py` 加载 reader 和 figure），所以 agent 写好一个文件就能用，不用登记，也不用改别的文件。
 
@@ -292,9 +295,10 @@ python workflow/_shared/scripts/tier_check.py check --unit analysis --state-dir 
 ### 第一步：准备一个真实的 validate 结果
 
 ```bash
-export SIMRL_WORKSPACE=<放着 env/ 的那个目录>
-source $SIMRL_WORKSPACE/env/simrl.sh
-python workflow/validate/experiments/smoke.py
+export SIMRL_ENV_HOME=<放着 env/ 的那个目录>
+source $SIMRL_ENV_HOME/env/simrl.sh
+# 在主 checkout 里跑。run 会打印 "workspace: running on <commit>"，这就是每一行 code 里记的 commit
+python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
 ```
 
 它会跑一个 control 和一个 treatment，各 12 个训练步。实际结果：
@@ -357,7 +361,7 @@ cp examples/diagnosis/ready_backlog_probe.py workflow/analysis/experiments/probe
 ### 第四步：运行
 
 ```bash
-python examples/diagnosis/run_example.py \
+python workflow/_shared/scripts/workspace.py run --commit <上一步的 commit> -- python examples/diagnosis/run_example.py \
     --summary outputs/simulate/validate_smoke/summary.json \
     --out /tmp/diagnosis_example \
     --readers train_wait solo_finish --probes ready_backlog

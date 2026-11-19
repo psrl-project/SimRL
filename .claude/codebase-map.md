@@ -291,7 +291,19 @@ workflow/                    # Agent-oriented workflow units
 ├── README.md                 # Conventions, the validate/analysis handoff contract
 ├── validate/                  # Decide whether a change improves end-to-end performance (renamed
 │                               #   from workflow/validate_performance/)
-└── analysis/                  # Diagnose where a finished run's span went (new unit)
+├── analysis/                  # Diagnose where a finished run's span went (new unit)
+└── _shared/                   # Lessons, permissions, and the scripts every unit shares
+    └── scripts/
+        ├── tier_check.py          # What a unit changed since a snapshot of the working tree
+        ├── pin.py                 # Code identity: snap, launch, launched_identity, code_root
+        ├── registry.py            # WORKSPACES.md: parse, render, invariants. Never runs git
+        ├── gitwt.py               # git worktree mechanics: run git, file_lock, add and remove worktrees
+        ├── workspace_store.py     # Where workspaces live, registry load and save under the registry lock
+        ├── workspace_placement.py # What a workspace gets from the main checkout: carry, link_shared
+        ├── workspace_replay.py    # Replay workspaces of old commits: ensure_replay, gc_replays
+        ├── workspace_run.py       # run: a command pinned to a dev workspace, root or a commit, live-run markers
+        ├── workspace_dev.py       # Dev workspaces: new_dev, describe, check, note
+        └── workspace.py           # The command line: new, ls, check, note, run, gc
 scripts/                     # Standalone analysis scripts
 examples/                    # profile/, regress/, simulate/, analysis/, visualize/, workload/ configs and arms
 tests/                       # Flat. Prefixes group them (kernel_, engine_, training_, workload_, rollout_,
@@ -565,6 +577,13 @@ an external dependency on the real psrl package's staleness internals rather tha
 `srl` itself. `srl.diagnosis.cadence` is not on the import path of `simulator` or `cli.main`, but
 `srl.forecast.lanes` is, reached through `component.rollout.router.strategies`, so importing either
 entry point pulls that psrl dependency in.
+
+The workflow scripts under `workflow/_shared/scripts/` import in one direction. `gitwt.py` and `registry.py`
+import nothing of the family, `pin.py` imports `gitwt.py`. `workspace_store.py` imports `gitwt.py` and
+`registry.py`, `workspace_placement.py` imports `gitwt.py` and `pin.py`, `workspace_replay.py` imports both of them,
+`workspace_run.py` and `workspace_dev.py` import `workspace_replay.py`, and `workspace.py` imports the whole family:
+`pin.py`, `registry.py`, `gitwt.py`, `workspace_dev.py`, `workspace_run.py`, `workspace_replay.py` and
+`workspace_store.py`. No module imports `workspace.py`.
 
 ## Naming Notes
 

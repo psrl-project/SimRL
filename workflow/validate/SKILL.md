@@ -18,7 +18,7 @@ These are the only fixed rules. Everything else, including how you slice the exp
    Never substitute an analytic estimate, a microbenchmark, a single-instance timing, or a partial
    replay.
 2. **Baselines are re-run, not remembered.** Every comparison arm is produced in the same session
-   with the same workload, the same model, the same TP, and the same binary. A number from an old
+   with the same workload, the same model, the same TP, and the same code. A number from an old
    results file is a hint, not a baseline.
 3. **Same consumed work.** A speedup counts only if the arm consumed the same work as the
    baseline. Check `consumed_groups == batch_size * n_versions` and
@@ -57,11 +57,11 @@ worker count is deliberately conservative, not `os.cpu_count()` -- see the modul
 the same way a serial loop writes it after every point.
 
 **Model split, to control cost.** Writing the experiment script (step 2) and reading the gated
-result to write the report (step 6) are the steps that need judgment -- which arms, which workload
+result to write the report (step 7) are the steps that need judgment: which arms, which workload
 shape, which failure is a real gate miss versus an unwired flag, what the report's "Not
 established" section should say. Do those at the caller's own model (Sonnet or above). The
-mechanical middle -- smoke it, run the sweep, check `gates.py`, write `results.json` and plots
-(steps 3-5) -- is comparatively rote once the script exists, and is the part worth delegating to
+mechanical middle (pin the code, smoke it, run the sweep, check `gates.py`, write `results.json` and plots, steps
+3-6) is comparatively rote once the script exists, and is the part worth delegating to
 the `validate` subagent with an explicit `model: "haiku"` override on that `Agent` call. Do not
 delegate script-authoring or report-writing to a Haiku-backed call: that is where a wrong workload
 shape, a silently-dropped failing point, or an overclaimed "Not established" section would slip
@@ -69,19 +69,35 @@ through uncaught.
 
 ## Workflow
 
-0. **Preflight.** `python workflow/validate/scripts/preflight.py`. It needs
-   `SIMRL_WORKSPACE` and prints the binary hashes, the git head, and uncommitted `srl/` files. A
-   non-zero exit means stop. Quote its warnings in the report.
+0. **Preflight.** Run `python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/scripts/preflight.py`
+   as a one-off command, with `run <name>` for `run root` in a dev workspace. It needs `SIMRL_ENV_HOME` and prints
+   where `srl` was imported from, the binary hashes, the git head, and uncommitted `srl/` files. Under `run <name>`
+   the uncommitted files are those of that dev workspace. Under `run root` and `run --commit` the script sees a
+   replay workspace, which is clean by construction, so that list is empty and the git head is the snapshot's:
+   read `git status` of the main checkout for what is uncommitted there. It blocks when `srl` was imported from
+   outside the tree the script belongs to, and it does not check that a pin exists. A non-zero exit means stop. Quote
+   its warnings in the report. `tier_check.py snapshot` and `check` stay bare, because they must see the real working
+   tree.
 1. **Stack the change.** Put the mechanism behind a flag with a default that reproduces the
    baseline exactly.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare
    the controls, the treatments, the workload points, and the gates. A matrix is a script, not a
    fixed table in the framework.
-3. **Smoke it.** Run one point first. Confirm the control arm reproduces the baseline and the
-   treatment arm differs. Read `reference/gates.md` before trusting anything.
-4. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`.
-5. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
-6. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
+3. **Pin the code once.** Only now do the change and the driver exist. Run
+   `python workflow/_shared/scripts/pin.py snap`, which prints the commit of the working tree, and run the
+   smoke, the sweep and every arm as `python workflow/_shared/scripts/workspace.py run --commit <that commit> -- <command>`,
+   so all of them execute on the same clean tree. Any edit to `srl/` or to the driver after the snap needs a new
+   snap and a rerun of every arm, because the earlier commit holds the old files and gate G5 would still pass on
+   rows that ran them. `run root` is for a single one-off command: two commands of one comparison that each
+   snapshot get two commits as soon as anything in the checkout changed between them, and gate G5 then fails
+   after the compute is spent.
+4. **Smoke it.** Run one point first, on the commit of step 3. Confirm the control arm reproduces the baseline
+   and the treatment arm differs. Read `reference/gates.md` before trusting anything.
+5. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
+   `workspace.py run --commit <commit> -- python workflow/validate/experiments/<name>.py`, and pass
+   `pin.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
+6. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
+7. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
    across points, the concurrency the treatment chose for itself, and every gate that failed.
 
 ## Red flags
@@ -89,7 +105,7 @@ through uncaught.
 Stop and re-check when you catch yourself:
 
 - Quoting a speedup whose `consumed_groups` or `tokens_per_group` you did not check.
-- Comparing against a baseline from another session, another binary, or another workload.
+- Comparing against a baseline from another session, another commit, or another workload.
 - Explaining a failing gate instead of dropping the point.
 - Treating a treatment arm that matches the control exactly as evidence of "no effect".
 - Using a microbenchmark, an analytic model, or a single instance to argue an end-to-end result.
@@ -120,7 +136,9 @@ and still had to be caught on four things. Each is a rule above for this reason.
 | `reference/simulate.md` | Exact `simulate.sh` invocation, env vars, output layout |
 | `reference/gates.md` | Gate definitions, thresholds, and why each exists |
 | `reference/report.md` | Report template and the fields every report must carry |
-| `scripts/preflight.py` | Session check: workspace, env script, binary hashes, dirty tree |
+| `scripts/preflight.py` | Session check: environment home, env script, binary hashes, dirty tree, and that `srl` was imported from the tree the script belongs to |
 | `scripts/parallel.py` | Run an independent-point grid across worker processes |
+| `workflow/_shared/scripts/pin.py` | Snapshot the working tree into a commit and record which `srl` a process imported |
+| `workflow/_shared/scripts/workspace.py` | Run a command pinned to a workspace, the main checkout or a commit, and make, list and check dev workspaces |
 | `reference/reading-results.md` | Result fields, telemetry layout, reusable analysis entry points |
 | `experiments/smoke.py` | Smallest experiment that exercises both arms and every gate |

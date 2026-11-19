@@ -9,6 +9,7 @@ from pathlib import Path
 import matplotlib
 import pytest
 from diagnosis_run_fixtures import run_mixed_verl
+from pin_fixtures import pin
 from test_replay_probes import DRIVER, _fidelity, _row, replay
 
 matplotlib.use("Agg")
@@ -189,5 +190,13 @@ def test_a_scratch_probe_replays_to_the_same_row(tmp_path):
     assert rows and all(r["event"] == "publish_weights" for r in rows), f"Unexpected records: {rows!r}."
 
 
-def test_the_default_scratch_location_is_workflow_analysis_experiments():
-    assert diagnose.SCRATCH == ROOT / "workflow" / "analysis" / "experiments", diagnose.SCRATCH
+def test_the_default_scratch_location_is_workflow_analysis_experiments(monkeypatch):
+    monkeypatch.delenv(pin.ENV_ROOT, raising=False)
+    fresh = _load("diagnose_scratch_default", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+    assert fresh.SCRATCH == pin.ROOT / "workflow" / "analysis" / "experiments", fresh.SCRATCH
+
+
+def test_the_default_scratch_location_follows_the_code_root(tmp_path, monkeypatch):
+    monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path))
+    started_in_tmp = _load("diagnose_scratch_code_root", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
+    assert started_in_tmp.SCRATCH == tmp_path / "workflow" / "analysis" / "experiments", started_in_tmp.SCRATCH

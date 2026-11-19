@@ -70,7 +70,7 @@ def test_a_row_without_a_replay_field_is_refused():
         _load().pick(summary, control_arm="control", limit=6)
 
 
-@pytest.mark.parametrize("script", ["zoom.py", "prepare.py", "observe.py", "preflight.py", "hypotheses.py"])
+@pytest.mark.parametrize("script", ["zoom.py", "prepare.py", "observe.py", "hypotheses.py"])
 def test_a_workflow_script_runs_directly(script):
     """Running a script by path puts its directory first on sys.path, so no sibling may shadow a stdlib module."""
     result = subprocess.run(

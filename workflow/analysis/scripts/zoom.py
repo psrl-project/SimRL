@@ -4,15 +4,16 @@ An analysis agent picks one training window out of a coarse simulated bundle's b
 script rebuilds the run the bundle came from, fast-forwards it silently to the window's start,
 switches on telemetry at the chosen level there (full by default), and runs it to the window's end.
 The result is a small bundle whose `train` rows for that window must equal the parent's, which the
-existing brief/diff/hypothesis tooling reads exactly like any other bundle. Readers named with `--reader` run on the
-span's own streams and write `diagnosis.json` beside its brief.
+existing brief/diff/hypothesis tooling reads exactly like any other bundle. Readers named with `--reader`
+run on the span's own streams and write `diagnosis.json` beside its brief.
 
 Two kinds of parent config are rebuilt: a `{script, spec}` row (as `prepare.py --row` writes),
 rebuilt through the driver the row names, and a resolved Hydra config (as a CLI run writes),
 rebuilt through `srl.cli.main.build_simulator`.
 
-Usage:
-    python workflow/analysis/scripts/zoom.py --bundle outputs/analysis/session1/bundle \\
+Usage, where `<commit>` is the commit the bundle's `manifest.json` records under `code`:
+    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+        python workflow/analysis/scripts/zoom.py --bundle outputs/analysis/session1/bundle \\
         --window 3 --probe session_hung --out /tmp/simrl_zoom/z3
 """
 
@@ -41,6 +42,12 @@ from srl.telemetry.store import JsonlStore
 from srl.visualizer.plots import SimPlotter
 
 ROOT = Path(__file__).resolve().parents[3]
+_SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+
+import pin  # noqa: E402
+
 _RESOLVED_BACKENDS = tuple(name for name in BACKENDS if name != "auto")
 
 
@@ -63,7 +70,7 @@ def _load(name: str, path: Path):
 
 def _rebuild_from_script(config: dict, root: Path) -> Simulator:
     """Build an unstarted simulator from a `{script, spec}` row config, at level off."""
-    script = root / config["script"]
+    script = pin.code_root(root) / config["script"]
     driver = _load(f"zoom_driver_{abs(hash(script))}", script)
     tmp_dir = Path(tempfile.mkdtemp(prefix="zoom_rebuild_"))
     try:
@@ -206,7 +213,7 @@ def _start_from_cache(bundle: Path, t0: float) -> tuple[Simulator | None, Path |
         return None, None, None
 
 
-def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: Path) -> dict:
+def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], plugin_dir: Path) -> dict:
     """Run `readers` on the zoom's own streams while `sim` is still in memory, and write `diagnosis.json`.
 
     Each reader runs alone, in order, so one reader's exception never stops the others or discards the
@@ -214,10 +221,10 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
     span that starts mid-run holds requests whose timelines began before it, so a reader that needs the
     phase reconstruction can fail its cross-source checks there. That failure is recorded, never hidden.
 
-    Loading the scratch plugins under `workflow/analysis/experiments/` and loading the readers that
-    do not depend on it are two separate concerns. A scratch plugin that fails to import is recorded
-    once, in `scratch_load_error`, but does not by itself fail a reader whose own registration did not
-    depend on the broken file: a reader named in `readers` whose plugin file was among the failures is
+    Loading the scratch plugins from `plugin_dir` and loading the readers that do not depend on it
+    are two separate concerns. A scratch plugin that fails to import is recorded once, in
+    `scratch_load_error`, but does not by itself fail a reader whose own registration did not depend
+    on the broken file: a reader named in `readers` whose plugin file was among the failures is
     simply absent from the registry, which the per-reader lookup already turns into a `KeyError` that
     `readers_failed` records like any other reader exception.
 
@@ -239,7 +246,7 @@ def _run_readers(sim: Simulator, bundle: Path, readers: tuple[str, ...], root: P
 
     scratch_error: str | None = None
     try:
-        diagnose.load_scratch(root / "workflow" / "analysis" / "experiments")
+        diagnose.load_scratch(plugin_dir)
     except Exception as error:
         scratch_error = f"{type(error).__name__}: {error}"
 
@@ -287,6 +294,7 @@ def zoom(
     readers: tuple[str, ...] = (),
     root: Path = ROOT,
     cache: bool = True,
+    plugin_dir: Path | None = None,
 ) -> dict:
     """
     Rerun one window of `bundle` alone, at telemetry `level`, into `out`.
@@ -300,11 +308,15 @@ def zoom(
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
         level: Telemetry level for the span, `standard` or `full`.
         readers: Registered reader names to run on the span, whose result goes to `diagnosis.json`.
-        root: Repository root a `{script, spec}` config's `script` is relative to.
+        root: Repository root a `{script, spec}` config's `script` is relative to. A process that `pin`
+            started looks it up in the workspace it runs in instead.
         cache: When true, start from a saved breakpoint of this bundle's prefix at or before the
             window start, or one saved by an earlier zoom of this same requested start even if its
             own recorded time landed slightly after it, when one exists for the current code, and
             leave a breakpoint at the window start behind for a later zoom to start from.
+        plugin_dir: Where scratch plugins live. Probes are loaded from its `probes/` subdirectory and
+            readers from its `readers/` subdirectory. None means `workflow/analysis/experiments/` under
+            the code root, a workspace.
 
     Returns:
         dict: `bundle`, `t0` and `t1` (where the span actually started and ended, which is
@@ -317,9 +329,8 @@ def zoom(
             `scratch_load_error`).
             `failed` is always a dict of reader name to `ExceptionType: message` for each reader
             that raised, empty when none did. `scratch_load_error` is `ExceptionType: message` when
-            loading the scratch plugins under `workflow/analysis/experiments/` failed, else `None`;
-            it never by itself fails a reader that does not depend on the broken scratch file. A
-            reader failing never fails the zoom.
+            loading the scratch plugins from `plugin_dir` failed, else `None`; it never by itself fails
+            a reader that does not depend on the broken scratch file. A reader failing never fails the zoom.
 
     Raises:
         NotZoomable: `bundle`'s manifest has a source other than `sim`, or no config.
@@ -328,6 +339,8 @@ def zoom(
             requested end.
         IndexError: `window` is outside the bundle's brief.
         ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
+        CodeMismatch: When the bundle carries no code identity, or was recorded on a different commit than this
+            process is pinned to.
     """
     check_level(level)
     if level == "off":
@@ -350,6 +363,7 @@ def zoom(
             f"{bundle} is not zoomable: source={manifest['source']!r}, "
             f"config={'present' if has_config else 'missing'}."
         )
+    pin.require_same_code(manifest.get("code"), f"The bundle {bundle}")
     requested_t0, requested_t1, version = _resolve_window(bundle, window, t0, t1)
 
     from_breakpoint = None
@@ -374,6 +388,7 @@ def zoom(
     # a reader of `out` never sees a half-written bundle (an old manifest beside new, diverged
     # logs) and a diverged or otherwise failed attempt leaves `out` exactly as it was before.
     tmp = out.parent / f"{out.name}.tmp-{uuid.uuid4().hex}"
+    scratch = plugin_dir or pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
     committed = False
     try:
         store = JsonlStore(tmp / "logs", overwrite=True)
@@ -384,7 +399,6 @@ def zoom(
             from srl._discovery import import_plugin_files
             from srl.telemetry.probe import attach_probes, build_probe
 
-            scratch = root / "workflow" / "analysis" / "experiments"
             import_plugin_files(scratch / "probes", "analysis_scratch.probes")
             attach_probes(sim, [build_probe(name) for name in probes])
 
@@ -397,10 +411,9 @@ def zoom(
             _compare_train_rows(mine, theirs)
         except ZoomDivergence as err:
             raise ZoomDivergence(
-                f"{err} from_breakpoint="
-                f"{str(from_breakpoint) if from_breakpoint is not None else None!r}."
+                f"{err} from_breakpoint={str(from_breakpoint) if from_breakpoint is not None else None!r}."
             ) from err
-        reader_outcome = _run_readers(sim, tmp, readers, root) if readers else None
+        reader_outcome = _run_readers(sim, tmp, readers, scratch) if readers else None
 
         write_manifest(
             tmp,

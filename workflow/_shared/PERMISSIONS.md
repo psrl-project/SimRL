@@ -151,7 +151,7 @@ git objects and never writes `.git/objects`. A non-empty `blocking` list means e
 
 ## What the checker cannot see
 
-- Files matched by `.gitignore`, which includes the generated `workflow/*/experiments/*.py`. A
+- Untracked files matched by `.gitignore`, which includes the generated `workflow/*/experiments/*.py`. A
   hidden driver is not a tier 2 change by diff. Whatever restricts what such a file may do has to
   live in the library it calls.
 - Whether a scratch plugin is harmless. Its directory is gitignored, so the checker does not see it

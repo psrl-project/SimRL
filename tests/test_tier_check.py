@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from git_fixtures import git as _git
+from git_fixtures import init_repo
+from git_fixtures import write as _write
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,23 +37,9 @@ def _load():
 tc = _load()
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
-
-
-def _write(repo: Path, rel: str, text: str) -> None:
-    path = repo / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-
-
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / "repo"
-    root.mkdir()
-    _git(root, "init", "-q")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "t")
+    root = init_repo(tmp_path / "repo")
     _write(root, "srl/simulator/simulator.py", SIMULATOR)
     _write(root, "srl/telemetry/writer.py", WRITER)
     _write(root, "srl/policy/base.py", "x = 1\n")
@@ -89,6 +77,12 @@ def test_files_dirty_before_the_snapshot_are_not_charged_to_the_unit(repo, tmp_p
     _write(repo, "srl/policy/base.py", "x = 2\n")
     report = _run(repo, tmp_path, "validate", lambda r: None)
     assert report["blocking"] == [], f"Pre-existing dirt was charged: {report['blocking']!r}."
+
+
+def test_a_tracked_file_that_matches_an_ignore_rule_is_still_seen(repo, tmp_path):
+    _write(repo, ".gitignore", "srl/policy/base.py\n")
+    report = _run(repo, tmp_path, "analysis", lambda r: _write(r, "srl/policy/base.py", "x = 2\n"))
+    assert "srl/policy/base.py" in _paths(report, 2), f"The edit to an ignored tracked file went unseen: {report!r}."
 
 
 def test_validate_may_not_touch_srl(repo, tmp_path):

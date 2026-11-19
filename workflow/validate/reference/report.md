@@ -9,7 +9,7 @@ One sentence on what was tested, the flag that enables it, and the control it is
 ## 2. Session
 
 - git head and the uncommitted `srl/` files, from `scripts/preflight.py`.
-- Binary md5 before and after the sweep.
+- The commit every row carries (`code.commit`), and the result of the same-code gate.
 - `SIMRL_KV_CACHE` value, and any preflight warning.
 
 ## 3. Gated results

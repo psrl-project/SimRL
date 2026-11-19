@@ -12,9 +12,10 @@ A bundle this produces or is pointed at always ends up with brief.json and plots
 even if it had neither before: an already-complete bundle is only ever added to, never rebuilt. A
 single run with no reference stays possible: pass only the primary entry point.
 
-Usage:
-    python workflow/analysis/scripts/prepare.py --row outputs/validate/x/summary.json#kv0.6/base \\
-        --ref-bundle outputs/analysis/real_run_bundle --out /tmp/simrl_analysis/session1
+Usage, where `<commit>` is the commit the row recorded under `code`:
+    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+        python workflow/analysis/scripts/prepare.py --row outputs/validate/x/summary.json#kv0.6/base \\
+        --ref-bundle outputs/analysis/real_run_bundle --out /tmp/simrl_analysis/<workspace>/session1
 """
 
 from __future__ import annotations

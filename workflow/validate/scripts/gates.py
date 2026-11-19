@@ -16,7 +16,7 @@ PASS, FAIL = "pass", "fail"
 
 @dataclass(frozen=True)
 class Gate:
-    """One named pass/fail check on a single arm result."""
+    """One named pass/fail check on one result or on a set of rows."""
 
     name: str
     ok: bool
@@ -64,13 +64,21 @@ def gate_differs(result: Mapping[str, Any], control: Mapping[str, Any], keys: Se
     return Gate("treatment_differs", ok, f"identical_on={same or 'none'}")
 
 
-def gate_same_binary(before: Mapping[str, str], after: Mapping[str, str]) -> Gate:
-    """Check no simulator extension was rebuilt while the sweep ran."""
-    if before == after:
-        return Gate("same_binary", True, f"{len(before)} extensions unchanged")
-    changed = sorted(set(before) | set(after))
-    changed = [name for name in changed if before.get(name) != after.get(name)]
-    return Gate("same_binary", False, f"changed={changed}")
+def gate_same_code(rows: Sequence[Mapping[str, Any]]) -> Gate:
+    """Check every row ran on the same commit of the code."""
+    if not rows:
+        return Gate("same_code", False, "no rows")
+    by_commit: dict[str | None, list[str]] = {}
+    for row in rows:
+        found = (_get(row, "code") or {}).get("commit") or None
+        by_commit.setdefault(found, []).append(str(_get(row, "row_id", "?")))
+    if None in by_commit:
+        return Gate("same_code", False, f"no code identity on {sorted(by_commit[None])}")
+    if len(by_commit) == 1:
+        (only,) = by_commit
+        return Gate("same_code", True, f"commit {only[:12]} on {len(rows)} rows")
+    spread = {key[:12]: sorted(ids) for key, ids in by_commit.items()}
+    return Gate("same_code", False, f"{len(by_commit)} different commits: {spread}")
 
 
 SOFT_KEYS = ("span", "consumed_tokens", "mean_concurrency", "peak_concurrency")

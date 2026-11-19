@@ -23,8 +23,11 @@ def _load(name: str):
 
 zoom_mod = _load("zoom")
 
+from pin_fixtures import pin  # noqa: E402
 from test_analysis_prepare import _args, _row_summary, prepare_mod  # noqa: E402
+from test_analysis_scratch_plugins import PROBE, _write  # noqa: E402
 
+from srl.telemetry import probe as probe_module  # noqa: E402
 from srl.telemetry.manifest import write_manifest  # noqa: E402
 
 
@@ -117,7 +120,7 @@ def test_a_diverged_continuation_is_refused_and_not_written(tmp_path, monkeypatc
 
 
 def test_a_bundle_with_no_config_is_not_zoomable(tmp_path):
-    bundle = bundle_without_config(tmp_path)   # a manifest whose config is None
+    bundle = bundle_without_config(tmp_path)  # a manifest whose config is None
     with pytest.raises(zoom_mod.NotZoomable):
         zoom_mod.zoom(bundle, tmp_path / "z", window=0, root=tmp_path)
 
@@ -148,6 +151,45 @@ def test_a_probe_writes_records_inside_the_zoom_only(tmp_path):
     assert path.is_file() and path.read_text().strip(), "The probe wrote nothing in the window."
     parent_probe = parent / "logs" / "probe" / "session_hung.jsonl"
     assert not parent_probe.exists(), "The probe wrote into the parent bundle, not only the zoom."
+
+
+@pytest.fixture
+def isolated_probes(monkeypatch):
+    """A probe registry of its own, and no scratch probe module left in `sys.modules` for the next test."""
+    import srl.diagnosis.probes  # noqa: F401  (the promoted probes register into the real registry first)
+
+    monkeypatch.setattr(probe_module, "PROBE_REGISTRY", dict(probe_module.PROBE_REGISTRY))
+    yield
+    for name in [name for name in sys.modules if name.startswith("analysis_scratch.")]:
+        del sys.modules[name]
+
+
+def test_a_scratch_probe_is_loaded_from_the_code_root_by_a_zoom(tmp_path, monkeypatch, isolated_probes):
+    parent = parent_bundle(tmp_path)
+    code_root = tmp_path / "tools"
+    _write(code_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
+    # `pin.ROOT`, not the SIMRL_CODE_ROOT env var: setting the env var would also arm
+    # `require_same_code`'s `launched_identity` check, which this bare test process cannot pass.
+    monkeypatch.setattr(pin, "ROOT", code_root)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path)
+    path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
+    assert path.is_file() and path.read_text().strip(), "The probe on the code root wrote nothing in the window."
+    assert out["fidelity"] == "ok", "The scratch probe changed the zoomed window."
+
+
+def test_an_explicit_plugin_dir_wins_over_the_code_root(tmp_path, monkeypatch, isolated_probes):
+    parent = parent_bundle(tmp_path)
+    code_root = tmp_path / "tools"
+    homes = {"code_root": code_root / "workflow" / "analysis" / "experiments", "plugin_dir": tmp_path / "plugins"}
+    for origin, home in homes.items():
+        _write(home, "probes", "scratch_probe", PROBE.replace("emit(inflight=", f"emit(origin={origin!r}, inflight="))
+    monkeypatch.setattr(pin, "ROOT", code_root)
+    out = zoom_mod.zoom(
+        parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path, plugin_dir=homes["plugin_dir"]
+    )
+    path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
+    origins = {json.loads(line)["origin"] for line in path.read_text().splitlines()}
+    assert origins == {"plugin_dir"}, f"The probe did not come from the plugin directory: {origins!r}."
 
 
 def test_a_first_zoom_leaves_a_breakpoint_at_its_window_start(tmp_path):
@@ -358,8 +400,7 @@ def test_a_breakpoint_saved_during_a_diverged_window_is_still_reused_cleanly(tmp
     second = zoom_mod.zoom(parent, tmp_path / "z2", window=2, root=tmp_path)
     assert second["fidelity"] == "ok"
     assert second["from_breakpoint"] == str(bp_path), (
-        "The second, unmonkeypatched attempt did not reuse the breakpoint the first, diverged "
-        "attempt left behind."
+        "The second, unmonkeypatched attempt did not reuse the breakpoint the first, diverged attempt left behind."
     )
     assert len(list((parent / "breakpoints").iterdir())) == 1, (
         "No duplicate breakpoint should have been saved for the same window start."
@@ -428,7 +469,7 @@ def test_a_zoom_at_level_off_is_refused(tmp_path):
         zoom_mod.zoom(parent, tmp_path / "z", window=1, level="off", root=tmp_path)
 
 
-STEP_COUNTER = '''
+STEP_COUNTER = """
 from srl.diagnosis.readers import Reader, register_reader
 
 
@@ -439,7 +480,7 @@ class StepCount(Reader):
 
     def read(self, ctx):
         return {"zoom_test_step_count": sum(1 for _ in ctx.store.iter("rollout_step"))}
-'''
+"""
 
 
 def test_a_reader_runs_on_the_zoom_and_writes_its_diagnosis(tmp_path):
@@ -447,7 +488,14 @@ def test_a_reader_runs_on_the_zoom_and_writes_its_diagnosis(tmp_path):
     readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
     readers_dir.mkdir(parents=True, exist_ok=True)
     (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
-    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("zoom_test_step_count",), root=tmp_path)
+    out = zoom_mod.zoom(
+        parent,
+        tmp_path / "z",
+        window=1,
+        readers=("zoom_test_step_count",),
+        root=tmp_path,
+        plugin_dir=readers_dir.parent,
+    )
     bundle = Path(out["bundle"])
     diagnosis = json.loads((bundle / "diagnosis.json").read_text())
     rows = (bundle / "logs" / "rollout_step.jsonl").read_text().splitlines()
@@ -474,7 +522,7 @@ def test_a_failed_cross_source_check_is_recorded_not_hidden(tmp_path, monkeypatc
     assert "disagrees" in diagnosis["readers_failed"]["attribution"] and diagnosis["requested"] == ["attribution"]
 
 
-TIMELINE_READER = '''
+TIMELINE_READER = """
 from srl.diagnosis.readers import Reader, register_reader
 
 
@@ -485,7 +533,7 @@ class Timelines(Reader):
 
     def read(self, ctx):
         return {"zoom_test_timelines": len(ctx.timelines)}
-'''
+"""
 
 
 def test_a_reader_that_builds_the_reconstruction_leaves_its_checks_in_the_diagnosis(tmp_path):
@@ -493,14 +541,21 @@ def test_a_reader_that_builds_the_reconstruction_leaves_its_checks_in_the_diagno
     readers_dir = tmp_path / "workflow" / "analysis" / "experiments" / "readers"
     readers_dir.mkdir(parents=True, exist_ok=True)
     (readers_dir / "zoom_test_timelines.py").write_text(TIMELINE_READER)
-    out = zoom_mod.zoom(parent, tmp_path / "z", window=0, readers=("zoom_test_timelines",), root=tmp_path)
+    out = zoom_mod.zoom(
+        parent,
+        tmp_path / "z",
+        window=0,
+        readers=("zoom_test_timelines",),
+        root=tmp_path,
+        plugin_dir=readers_dir.parent,
+    )
     assert out["readers"]["failed"] == {}
     diagnosis = json.loads((Path(out["bundle"]) / "diagnosis.json").read_text())
     assert diagnosis["readers_ran"] == ["zoom_test_timelines"]
     assert diagnosis["checks"]
 
 
-BROKEN_READER = '''
+BROKEN_READER = """
 from srl.diagnosis.readers import Reader, register_reader
 
 
@@ -511,7 +566,7 @@ class Broken(Reader):
 
     def read(self, ctx):
         raise KeyError("session_tick")
-'''
+"""
 
 
 def test_a_reader_that_raises_leaves_the_zoom_ok_and_the_other_readers_running(tmp_path):
@@ -521,7 +576,7 @@ def test_a_reader_that_raises_leaves_the_zoom_ok_and_the_other_readers_running(t
     (readers_dir / "zoom_test_broken.py").write_text(BROKEN_READER)
     (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
     names = ("zoom_test_broken", "zoom_test_step_count")
-    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path, plugin_dir=readers_dir.parent)
     assert out["fidelity"] == "ok"
     message = "KeyError: 'session_tick'"
     assert out["readers"] == {
@@ -554,7 +609,7 @@ def test_a_scratch_file_broken_on_import_does_not_fail_an_unrelated_reader(tmp_p
     (readers_dir / "zoom_test_broken_import.py").write_text(BROKEN_ON_IMPORT_READER)
     (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
     names = ("zoom_test_broken_import", "zoom_test_step_count")
-    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path)
+    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=names, root=tmp_path, plugin_dir=readers_dir.parent)
     assert out["fidelity"] == "ok"
     assert out["readers"]["ran"] == ["zoom_test_step_count"]
     assert out["readers"]["failed"].keys() == {"zoom_test_broken_import"}
@@ -575,7 +630,14 @@ def test_naming_only_the_working_reader_still_reports_the_broken_scratch_file(tm
     readers_dir.mkdir(parents=True, exist_ok=True)
     (readers_dir / "zoom_test_broken_import.py").write_text(BROKEN_ON_IMPORT_READER)
     (readers_dir / "zoom_test_step_count.py").write_text(STEP_COUNTER)
-    out = zoom_mod.zoom(parent, tmp_path / "z", window=1, readers=("zoom_test_step_count",), root=tmp_path)
+    out = zoom_mod.zoom(
+        parent,
+        tmp_path / "z",
+        window=1,
+        readers=("zoom_test_step_count",),
+        root=tmp_path,
+        plugin_dir=readers_dir.parent,
+    )
     assert out["fidelity"] == "ok"
     assert out["readers"]["ran"] == ["zoom_test_step_count"]
     assert out["readers"]["failed"] == {}

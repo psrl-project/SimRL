@@ -4,7 +4,7 @@ Every check is deterministic and read-only. Exit code is non-zero when a blockin
 an agent can gate on it. Warnings do not block but must be quoted in the final report.
 
 Usage:
-    python workflow/validate/scripts/preflight.py
+    python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/scripts/preflight.py
 """
 
 from __future__ import annotations
@@ -16,7 +16,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "_shared" / "scripts"))
 
+import pin  # noqa: E402
 import run_sim  # noqa: E402
 
 
@@ -34,13 +36,19 @@ def main() -> int:
     report: dict = {}
 
     try:
-        report["workspace"] = str(run_sim.workspace())
+        report["env_home"] = str(run_sim.environment_home())
         report["env_script"] = str(run_sim.activate_environment())
     except (RuntimeError, FileNotFoundError) as exc:
         blocking.append(str(exc))
 
     if not run_sim.SIMULATE.is_file():
         blocking.append(f"simulate.sh not found: {run_sim.SIMULATE}")
+
+    imported = pin.import_report()
+    report.update(imported)
+    problem = pin.check_import_root(run_sim.ROOT, imported)
+    if problem:
+        blocking.append(problem)
 
     md5 = run_sim.binary_md5()
     report["binary_md5"] = md5

@@ -5,7 +5,7 @@ harness, measures each arm with `collect.measure`, attaches the replay field eac
 prints the gate verdicts.
 
 Usage:
-    python workflow/validate/experiments/smoke.py
+    python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
 sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
 
 import collect  # noqa: E402
 import gates  # noqa: E402
+import pin  # noqa: E402
 import replayspec  # noqa: E402
 
 CAP = 24
@@ -85,6 +87,7 @@ def build(spec: dict, output_dir: Path | None = None):
 
 
 def main() -> int:
+    code = pin.launched_identity()
     rows = []
     specs = {}
     for arm, arm_spec in ARMS.items():
@@ -95,7 +98,7 @@ def main() -> int:
         specs[replayspec.row_id(POINT["name"], arm)] = spec
 
     rows = collect.compare_rows(rows, "control")
-    rows = replayspec.attach(rows, Path(__file__), specs, ROOT)
+    rows = replayspec.attach(rows, Path(__file__), specs, ROOT, code)
     control = next(row for row in rows if row["arm"] == "control")
     broken = [
         gate
@@ -132,10 +135,12 @@ def main() -> int:
         for gate in found:
             print(f"  [{'PASS' if gate.ok else 'FAIL'}] {gate.name}: {gate.detail}")
 
+    same_code = gates.gate_same_code(rows)
+    print(f"[{'PASS' if same_code.ok else 'FAIL'}] {same_code.name}: {same_code.detail}")
     summary = gates.summarize(verdicts)
     (out_dir / "summary.json").write_text(json.dumps({"rows": rows, "summary": summary}, indent=1))
     print(json.dumps(summary, indent=1))
-    return 0 if summary["n_gated"] == len(verdicts) else 1
+    return 0 if summary["n_gated"] == len(verdicts) and same_code.ok else 1
 
 
 if __name__ == "__main__":

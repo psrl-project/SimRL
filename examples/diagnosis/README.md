@@ -20,16 +20,18 @@ meant to be built in.
 ## Run it
 
 ```bash
-source $SIMRL_WORKSPACE/env/simrl.sh
-export SIMRL_WORKSPACE=<the directory that holds env/>
+export SIMRL_ENV_HOME=<the directory that holds env/>
+source $SIMRL_ENV_HOME/env/simrl.sh
 
-python workflow/validate/experiments/smoke.py        # writes outputs/simulate/validate_smoke/summary.json
+# From the main checkout. `run` prints "workspace: running on <commit>", the commit the rows record under `code`.
+python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
+# writes outputs/simulate/validate_smoke/summary.json
 
 mkdir -p workflow/analysis/experiments/readers workflow/analysis/experiments/probes
 cp examples/diagnosis/train_wait_reader.py examples/diagnosis/solo_finish_reader.py workflow/analysis/experiments/readers/
 cp examples/diagnosis/ready_backlog_probe.py workflow/analysis/experiments/probes/
 
-python examples/diagnosis/run_example.py \
+python workflow/_shared/scripts/workspace.py run --commit <that commit> -- python examples/diagnosis/run_example.py \
     --summary outputs/simulate/validate_smoke/summary.json \
     --out /tmp/diagnosis_example \
     --readers train_wait solo_finish --probes ready_backlog

@@ -1,10 +1,19 @@
 """A bundle says what produced it and what it holds."""
 
 import json
+from pathlib import Path
 
 import pytest
 
-from srl.telemetry.manifest import SCHEMA, read_manifest, write_manifest
+import srl
+from srl.telemetry.manifest import (
+    CODE_COMMIT_ENV,
+    CODE_ROOT_ENV,
+    SCHEMA,
+    code_state,
+    read_manifest,
+    write_manifest,
+)
 from srl.telemetry.store import JsonlStore
 
 
@@ -48,3 +57,57 @@ def test_an_unknown_source_is_refused(tmp_path):
 def test_reading_a_directory_without_a_manifest_names_it(tmp_path):
     with pytest.raises(FileNotFoundError, match=str(tmp_path)):
         read_manifest(tmp_path)
+
+
+def test_the_manifest_records_the_commit_the_run_was_pinned_to(tmp_path, monkeypatch):
+    monkeypatch.setenv(CODE_COMMIT_ENV, "abc123")
+    bundle = _bundle(tmp_path)
+    write_manifest(bundle, source="sim", level="full", config=None, n_instances=1, span_s=1.0, gated=None)
+    assert read_manifest(bundle)["code"] == {"commit": "abc123"}
+
+
+def test_a_manifest_outside_a_pinned_run_has_no_commit(tmp_path, monkeypatch):
+    monkeypatch.delenv(CODE_COMMIT_ENV, raising=False)
+    bundle = _bundle(tmp_path)
+    write_manifest(bundle, source="sim", level="full", config=None, n_instances=1, span_s=1.0, gated=None)
+    assert read_manifest(bundle)["code"]["commit"] is None
+
+
+def test_a_pinned_process_whose_srl_is_outside_its_tree_cannot_stamp_a_commit(tmp_path, monkeypatch):
+    monkeypatch.setenv(CODE_COMMIT_ENV, "abc123def4567890")
+    monkeypatch.setenv(CODE_ROOT_ENV, str(tmp_path / "pinned"))
+    with pytest.raises(RuntimeError, match="abc123def456 under .*pinned but srl was imported from"):
+        code_state()
+    with pytest.raises(RuntimeError, match="did not run on"):
+        write_manifest(
+            _bundle(tmp_path / "bundle"),
+            source="sim",
+            level="full",
+            config=None,
+            n_instances=1,
+            span_s=1.0,
+            gated=None,
+        )
+
+
+def test_a_pinned_process_whose_srl_is_inside_its_tree_stamps_the_commit(monkeypatch):
+    monkeypatch.setenv(CODE_COMMIT_ENV, "abc123")
+    monkeypatch.setenv(CODE_ROOT_ENV, str(Path(srl.__file__).resolve().parents[1]))
+    assert code_state() == {"commit": "abc123"}
+
+
+def test_a_process_with_no_pinned_tree_stamps_the_commit_it_is_given(monkeypatch):
+    monkeypatch.setenv(CODE_COMMIT_ENV, "abc123")
+    monkeypatch.delenv(CODE_ROOT_ENV, raising=False)
+    assert code_state() == {"commit": "abc123"}
+
+
+def test_a_simulation_in_a_pinned_process_with_foreign_srl_fails_before_it_starts(tmp_path, monkeypatch):
+    from omegaconf import OmegaConf
+
+    from srl.cli.main import run_simulate
+
+    monkeypatch.setenv(CODE_COMMIT_ENV, "abc123def4567890")
+    monkeypatch.setenv(CODE_ROOT_ENV, str(tmp_path / "pinned"))
+    with pytest.raises(RuntimeError, match="did not run on"):
+        run_simulate(OmegaConf.create({}))

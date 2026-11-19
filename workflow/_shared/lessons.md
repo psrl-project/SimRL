@@ -42,8 +42,8 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   (`srl/cost/training/fixed.py`). To isolate a pure-rollout span (no training/sync tax) use a
   negligible positive epsilon (e.g. `1e-6`), not `0.0`. `FixedSyncCost` has no such floor and
   accepts `0.0` directly.
-- 2026-10-26: `preflight.py`'s `run_sim.workspace()`/`activate_environment()` expect
-  `SIMRL_WORKSPACE` to point at the directory that HOLDS `env/simrl.sh` (one level above this
+- 2026-10-26: `preflight.py`'s `run_sim.environment_home()`/`activate_environment()` expect
+  `SIMRL_ENV_HOME` to point at the directory that HOLDS `env/simrl.sh` (one level above this
   repo checkout), not at the repo root itself. Pointing it at the repo root raises
   `Environment script not found` as a blocking error even though the real env script
   (`/.../lhy/env/simrl.sh`, outside the repo) sourced fine in the same shell.
@@ -145,3 +145,11 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   worker count is deliberately conservative (not core count), see its module docstring. Related to
   the `ProcessPoolExecutor` import race recorded above -- more simultaneous worker starts make that
   race more likely.
+- 2026-11-17: The conda environment's editable install maps `srl` to one fixed directory, and its import hook
+  runs after `sys.path`. A script started by path, from any directory, and an in-process
+  `validate` driver import that directory whatever checkout the caller is in. Only `PYTHONPATH=<tree>`,
+  `python -m` or `python -c` from the repository root, or `pytest` under this repository's `pythonpath`
+  setting, change it. Run workflow commands through
+  `workflow/_shared/scripts/workspace.py run --commit <commit> --`, with one commit from
+  `workflow/_shared/scripts/pin.py snap` per comparison, and check `srl.__file__` before trusting a result from a
+  worktree. Do not reinstall the package to fix it, which repoints every concurrent session.
