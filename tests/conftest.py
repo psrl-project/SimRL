@@ -36,6 +36,8 @@ def unpinned_tree(monkeypatch):
     monkeypatch.delenv("SIMRL_CODE_ROOT", raising=False)
 
 
+ANALYSIS_PREPARE = ROOT / "workflow" / "analysis" / "scripts" / "prepare.py"
+
 _PREPARE_SIDE_MODULE_CACHE: dict[str, object] = {}
 
 
@@ -100,18 +102,23 @@ def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
 def _prepare_sides_in_process(monkeypatch):
     """Redirect every loaded copy of `prepare.py`'s `subprocess.run` to run in this process.
 
-    More than one copy of `prepare.py` can be loaded under a different module name in the same
-    test session (each file that exercises it loads its own, by path, under a name distinct from
-    any other test's copy), so this patches every module whose file is `prepare.py`, wherever it
-    is in `sys.modules` by the time a test runs. Each module's own `subprocess` name binding is
-    replaced with a stand-in, rather than patching `subprocess.run` itself, which is the same
-    module object everywhere and would also redirect unrelated calls (such as
+    More than one copy of `workflow/analysis/scripts/prepare.py` can be loaded under a different
+    module name in the same test session (each file that exercises it loads its own, by path,
+    under a name distinct from any other test's copy), so this patches every module whose file
+    resolves to that one script, wherever it is in `sys.modules` by the time a test runs. Matching
+    on the resolved path rather than the bare filename matters: `prepare.py` is also the filename
+    of unrelated modules elsewhere in the repo (e.g. `srl/profiler/adapters/vllm/prepare.py`),
+    which make their own real `subprocess.run` calls (such as `nvidia-smi` probes) that this
+    stand-in cannot handle; matching by name alone would silently hijack those too, for the rest
+    of the session, once any test imports one of them. Each matching module's own `subprocess`
+    name binding is replaced with a stand-in, rather than patching `subprocess.run` itself, which
+    is the same module object everywhere and would also redirect unrelated calls (such as
     `srl.telemetry.manifest.git_state`'s own `subprocess.run`).
     """
     stand_in = types.SimpleNamespace(run=_fake_prepare_subprocess_run)
     for module in list(sys.modules.values()):
         file = getattr(module, "__file__", None)
-        if file and Path(file).name == "prepare.py" and hasattr(module, "subprocess"):
+        if file and Path(file).resolve() == ANALYSIS_PREPARE and hasattr(module, "subprocess"):
             monkeypatch.setattr(module, "subprocess", stand_in)
     yield
 

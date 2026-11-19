@@ -231,6 +231,45 @@ def test_prepare_passes_each_sides_own_out_directly_to_prepare_side(tmp_path, mo
     assert session["ref_bundle"] == str(out / "ref_bundle")
 
 
+def test_run_side_passes_prepare_side_and_diff_briefs_by_a_path_relative_to_root(tmp_path, monkeypatch):
+    """Regression: the commands built for `prepare_side.py` and `diff_briefs.py` must each name
+    the script by a path relative to the repo root, not this checkout's own absolute path to it.
+    `pin.launch` runs that command with `cwd` set to the pinned replay tree, so a relative path
+    resolves inside that tree; an absolute path built from this checkout would instead load the
+    script (and the `pin`/`gitwt` modules it imports, whose own sys.path setup is file-relative)
+    from here, outside the pinned tree, which `pin.launched_identity` refuses. This uses its own
+    explicit, narrow monkeypatch of `subprocess.run`, independent of the autouse
+    `_prepare_sides_in_process` fixture, because that fixture resolves the script by path
+    regardless of `cwd` and so would not notice a regression back to an absolute path.
+    """
+
+    captured = []
+
+    def fake_run(argv, **kwargs):
+        cut = argv.index("--")
+        command = argv[cut + 1 :]
+        captured.append(command[1])
+        if "--out" in command:
+            out_dir = Path(command[command.index("--out") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "side.json").write_text(
+                json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "commit": None})
+            )
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(prepare_mod, "subprocess", types.SimpleNamespace(run=fake_run))
+    bundle_dir = _make_bundle(tmp_path, "a")
+    prepare_mod.prepare(_args(output=bundle_dir, ref_output=bundle_dir, out=tmp_path / "session"))
+
+    assert len(captured) == 3, f"expected subject, ref and diff subprocess calls, got {captured!r}"
+    for script_arg in captured:
+        assert not Path(script_arg).is_absolute(), (
+            f"the orchestrator must pass a script path relative to root, got {script_arg!r}"
+        )
+    assert captured[0] == captured[1] == str(Path("workflow", "analysis", "scripts", "prepare_side.py"))
+    assert captured[2] == str(Path("workflow", "analysis", "scripts", "diff_briefs.py"))
+
+
 def test_a_row_side_pins_itself_to_the_commit_it_recorded(tmp_path):
     summary_path = _row_summary(tmp_path)
     assert prepare_mod._target(None, f"{summary_path}#r1") == ["--commit", this_code()["commit"]]
