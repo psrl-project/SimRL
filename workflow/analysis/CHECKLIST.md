@@ -9,6 +9,9 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] The input `summary.json` exists and every row carries `row_id`, `replay` and `code`
 - [ ] Row selection recorded, with one reason per row, at most 6 rows
 - [ ] Traces go to `/tmp/simrl_analysis/<workspace>/`, a local disk, not the shared filesystem
+- [ ] `session.json` carries a `question`, and it is the question the user actually asked
+- [ ] Each side's `workspace` and `commit` are recorded, and each named workspace was confirmed
+      with the user before the run
 
 ## Preparing and observing (every run, including a single sweep row)
 
@@ -18,6 +21,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] `observations.py check` printed nothing against every bundle `session.json` names
 - [ ] At most 10 observations, every id unique, no statement contains a causal word
 - [ ] A `source: figure` observation has no pointers yet and is not cited by any root question
+- [ ] At least two observations are marked `unasked: true`
 
 ## Zooming (each one runs a test the hypothesis agent designed)
 
@@ -27,6 +31,18 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] `diagnosis.json`'s `readers_failed`, when non-empty, is reported as it is and no tolerance was widened
 - [ ] `scratch_load_error` is `None`, or named and reported if not
 - [ ] The evidence file records the command, `from_breakpoint` and the zoom's `streams` line counts
+- [ ] A zoom ran against the commit its own side recorded, never the other side's
+
+## Standalone experiments (each one runs a `tool: new experiment` test)
+
+- [ ] The test's evidence states why zoom, probe and reader on the existing bundle(s) could not
+      answer it
+- [ ] The script ran under `timeout 600`, and the evidence file records the exit code
+- [ ] An exit code of 124 is reported as a kill in the evidence file, with the last progress-log line
+      reached, and either used as partial evidence or followed by a faster redesign -- never a silent
+      unchanged rerun
+- [ ] `<out_dir>/progress.log` exists and has more than one line before the run's end
+- [ ] No number from a standalone script is reported anywhere as a validated speedup
 
 ## Per row
 
@@ -54,6 +70,8 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Every test was run as written, and has `evidence/<H>/<T>.md` or a dropped reason
 - [ ] Independent tests that need different scratch files were dispatched in parallel, not queued one
       at a time, unless one depends on another's output
+- [ ] A `tool: new experiment` test was only used after zoom, probe and reader on an existing bundle
+      were ruled out, and a new narrowly-scoped probe was considered before `level: full`
 - [ ] A closed question or an accepted-unresolved hypothesis carries a real, specific reason, and
       was done by the hypothesis agent, not a delegated run
 - [ ] `observations.py check-evidence` printed nothing

@@ -11,9 +11,20 @@ deepening off Haiku.
 ## What you are given
 
 The path to a `session.json` written by `workflow/analysis/scripts/prepare.py`:
-`{"bundle": <dir>, "bundle_replayable": bool, "ref_bundle": <dir or null>,
-"ref_bundle_replayable": bool or null, "diff": <path to diff.json or null>,
-"expect": <path to expect.txt or null>}`.
+`{"question": str, "bundle": <dir>, "bundle_replayable": bool, "bundle_script": <path or null>,
+"bundle_workspace": str, "bundle_commit": str, "ref_bundle": <dir or null>,
+"ref_bundle_replayable": bool or null, "ref_bundle_script": <path or null>,
+"ref_bundle_workspace": str or null, "ref_bundle_commit": str or null,
+"diff": <path to diff.json or null>, "expect": <path to expect.txt or null>}`.
+
+The question the analysis was started to answer, from `session.json`'s `question`. Use it to
+decide where to spend your ten observations. It is framing, not an instruction: you never
+explain why, you never use a causal word, and every statement still carries its pointers.
+
+At least two of your observations must be about something the question did not ask about, each
+marked `unasked: true`. A question-blind observer catches what nobody thought to ask; you are
+given the question instead, so this is what is left of that. Report a surprise even when it has
+nothing to do with what was asked.
 
 `bundle_replayable: true` means the bundle's manifest carries a config `zoom.py` can rebuild a
 simulator from, so any window named in an observation about this bundle can be zoomed into. A
@@ -47,6 +58,8 @@ Compare what the figure(s) show against what the brief, the diff, or the expecta
 - `kind` is one of `anomaly` (unexpected on its own), `gap` (the bundle and the reference bundle
   disagree), `expectation_unmet` or `expectation_met` (against `expect.txt`). Use `gap` only when
   `diff.json` exists. Use `expectation_unmet`/`expectation_met` only when `expect.txt` exists.
+- `unasked` is `true` on an observation about something `question` did not ask about, omitted
+  otherwise. At least two of your ten observations must carry it.
 - `numbers` is a list of `"<doc>#<json-pointer>"` strings, `<doc>` one of `brief`, `ref_brief`,
   `diff`. Open the file and follow the pointer yourself before writing it down. Do not guess a
   path that looks plausible.

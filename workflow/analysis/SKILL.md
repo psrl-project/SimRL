@@ -82,14 +82,47 @@ Every run, comparison or sweep row alike, starts before any hypothesis, with `sc
 a single sweep row needs this step too, with no reference, so that its one root question has an
 observation to cite.
 
-1. Build the bundle(s): `--row`/`--script`/`--bundle` for the run under study, optionally
-   `--ref-row`/`--ref-script`/`--ref-bundle`/`--expect` for what it is compared against (a sweep
-   row with nothing to compare against passes none of these). This writes `session.json` naming
-   each bundle's directory, from which its `brief.json` and `plots/instance_load.png` are found by
-   convention, and `diff.json` when there are two bundles. `--row` and `--ref-row` replay the row through
-   `replay.run`, so run `prepare.py` under `python workflow/_shared/scripts/workspace.py run --commit <commit> --`,
-   with the commit the row recorded in its `code`. A row and its reference row must have been recorded on that
-   same commit.
+1. Build the bundle(s) with `python workflow/analysis/scripts/prepare.py`, run directly, never
+   wrapped in `workspace.py run`: it runs unpinned and pins each side itself, in that side's own
+   `workspace.py run` subprocess. The subject side needs at least one of four facets, each mirrored
+   for the optional reference side with a `--ref-` prefix:
+
+   - `--row <summary.json>#<row_id>` replays the row through `replay.run`, full telemetry, pinned
+     to the commit the row recorded under `code`
+   - `--script <path.sh> [--override ...]` runs once, `output_dir` and `telemetry.level=full`
+     injected through `EXTRA_OVERRIDES`, in `--workspace <name>` or `root`
+   - `--output <dir> [--bundle-source verl|psrl]` an existing bundle, used as is; a raw verl/psrl
+     directory with no `manifest.json` is converted first
+
+   `--output` wins when a side is given more than one facet: the output is the evidence, the
+   script is still read (for its config, and as the baseline for a `tool: new experiment` test) but
+   never re-run wholesale. The top-level `--question` is required, recorded in `session.json` and
+   given to both subagents, and `--expect` is optional and free-standing (literal text, or a path
+   to a file) -- neither is grouped with a side.
+
+   Each side is pinned independently, in its own subprocess: a `--row` side pins itself to the
+   commit that row recorded; any other side runs in `--workspace <name>`, or `root` by default.
+   Nothing compares the two sides' commits, so a subject and its reference may legitimately be
+   built from two different codebases. `pin.require_same_code` still runs, but only within a side,
+   checking that side's own row against that side's own commit -- there is no cross-side check. This
+   is the asymmetry with `validate`: `analysis` is forbidden from claiming a speedup (non-negotiable
+   #1), so explaining a difference across two codebases cannot smuggle in an unguarded performance
+   comparison the way a validated speedup would; in `validate` itself, G5 `gate_same_code` still
+   refuses two snapshots on one side, unchanged.
+
+   This writes `session.json` naming `question`; each side's bundle directory, script, and
+   workspace/commit (`bundle`/`bundle_script`/`bundle_workspace`/`bundle_commit`, mirrored as
+   `ref_bundle`/`ref_bundle_script`/`ref_bundle_workspace`/`ref_bundle_commit`, each `None` when
+   there is no reference side); whether each bundle is replayable (`bundle_replayable`/
+   `ref_bundle_replayable`); `diff.json` when there is a reference side; and `expect`. A bundle's
+   `brief.json` and `plots/instance_load.png` are found under its directory by convention.
+
+   **Naming a workspace.** When a side names `--workspace <name>`, get that name by describing the
+   workspace to the user in words, matching the description against
+   `python workflow/_shared/scripts/workspace.py ls --json` (every dev workspace, its one-line
+   `why`, and its notes), confirming the match back to the user, and only then passing the exact
+   `--workspace <name>`. Replay workspaces never appear in this protocol surface: they are created,
+   named from a commit sha, and garbage-collected automatically, so the user never types one.
 2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
    Sonnet or above. It writes `observations.json`: at most 10 observations, each backed by
    pointers into a brief or the diff, or marked `source: figure` when only the PNG shows it so
@@ -151,7 +184,18 @@ hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/
    stream, most often): this work is invisible to `git log` otherwise, and was the largest single cost
    in a prior analysis of this kind. Tests that need different, unrelated readers or probes and do not
    write the same scratch file may be run in parallel; do this by default rather than queuing them one
-   at a time. Write one evidence file per test,
+   at a time.
+
+   A test that specifies `tool: new experiment <name>` is written to
+   `workflow/analysis/experiments/standalone/<name>.py` (progress-log convention in that directory's
+   README) and run wall-clock capped at 10 minutes:
+   `timeout 600 python workflow/analysis/experiments/standalone/<name>.py ...`. Exit code 124 means
+   `timeout` killed it. The evidence file records the command, the exit code, and the last flushed
+   line of `<out_dir>/progress.log` reached before the kill. On a kill, ask the hypothesis agent
+   whether that partial log already answers the test, or whether the script needs a narrower, faster
+   redesign and a retry -- never silently rerun a killed script unchanged.
+
+   Write one evidence file per test,
    `evidence/<H>/<T>.md`: the exact command, the output bundle, its fidelity, `from_breakpoint`,
    `scratch_load_error`, its `streams` line counts, and then the numbers the test asked for, each
    with a `<file>#<where>` pointer. Numbers and pointers only, never an explanation. Run `python

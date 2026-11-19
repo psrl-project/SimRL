@@ -27,11 +27,16 @@ The caller names:
 
 - `<dir>`, the analysis directory. It holds, or will hold, `hypotheses.json`, `mechanisms.md`,
   `rounds/`, and `evidence/`.
-- The `session.json` from `workflow/analysis/scripts/prepare.py`, which names each bundle and its
-  reference, and says whether each is replayable.
+- The `session.json` from `workflow/analysis/scripts/prepare.py`. It records the question
+  (`question`) as a field, not only as prose in the dispatch; names each bundle and its reference
+  (`bundle`/`ref_bundle`); says whether each is replayable; and records each side's own workspace
+  and commit (`bundle_workspace`/`bundle_commit`, `ref_bundle_workspace`/`ref_bundle_commit`). The
+  two sides may be different codebases, so a mechanism cited for one side's behavior must be read
+  in that side's own workspace or commit, not the other side's and not your own working copy.
 - `observations.json` from the observer.
-- The starting point in the user's own words. Often it is only a finding: "change X made Y better",
-  "worse", or "no different". Sometimes it is a question.
+- The starting point in the user's own words, beyond `session.json`'s `question` itself. Often it
+  is only a finding: "change X made Y better", "worse", or "no different". Sometimes it is a
+  further question.
 - From round 2 on, which evidence files are new.
 
 ## Every round
@@ -74,7 +79,10 @@ changed nothing, ask which mechanism should have helped and what absorbed it. If
 what was lost. A root question cites the observation it is about.
 
 **D2 Mechanisms before hypotheses.** Before any hypothesis, read the source of every mechanism the
-change and its baseline touch, under `srl/`. Write each one into `mechanisms.md` in this shape:
+change and its baseline touch, under `srl/`. When the two sides are different codebases
+(`session.json`'s `bundle_workspace`/`bundle_commit` differ from `ref_bundle_workspace`/
+`ref_bundle_commit`), read each side's mechanism from that side's own workspace or commit, not the
+other side's and not your own working copy. Write each one into `mechanisms.md` in this shape:
 
 ```
 ## <row id>: <mechanism name>
@@ -130,6 +138,14 @@ new one, check both `srl/diagnosis/readers/README.md` / `srl/diagnosis/probes/RE
 emptied between analyses -- an earlier analysis may have already written what this test needs). Use an
 existing one by name when it fits. The caller writes a genuinely new one under
 `workflow/analysis/experiments/`.
+
+A test that needs a config field changed says so: `tool: new experiment <name> | changes:
+<field(s)> vs baseline: <what stays equal> | measures: <quantity, with the stream, brief or figure
+it comes from> | compare: <what each sibling hypothesis predicts> | why zoom/probe/reader can't:
+<one sentence naming the frozen field> | progress log: incremental, per
+workflow/analysis/experiments/README.md's standalone/ row`. The "why zoom/probe/reader can't"
+clause is required, the same way "why this level" is required for `full`: justify reaching past
+every cheaper tool before asking for this one.
 
 **D8 Judge only against the frozen prediction.** A prediction is frozen when its hypothesis is added. If
 the evidence answers some other question, say so, conclude this hypothesis on what it predicted, and add
@@ -190,8 +206,15 @@ tests: different spans, a span on each arm of a pair, different breakpoints, dif
 | Any span, two arms | the same zoom on each bundle of the pair | a like-for-like comparison of one span | two zooms, same cost rule per arm |
 | Existing instruments | readers and probes in `srl/diagnosis/readers/README.md` and `srl/diagnosis/probes/README.md` | what their tables say | a reader is cheap. A probe needs a zoom |
 | New instruments | a spec you write, implemented by the caller under `workflow/analysis/experiments/` | anything no existing instrument records | the caller's time |
+| A config field no bundle holds changed | a freely-designed standalone script, written by the caller under `workflow/analysis/experiments/standalone/`, running its own fresh `simulate` | whether changing that field moves the mechanism the way a hypothesis predicts, when every existing bundle is frozen on the field as it stands | a fresh run, wall-clock capped at 10 minutes and killed past it (`workflow/analysis/SKILL.md`'s Deepening step 2) -- ask for this only when no zoom, probe or reader on an existing bundle could ever answer it, because none of them can change a config field |
 | A validate row | `observe.py run` and `read` | a row replayed with probes and readers under the fidelity gate | a full replay |
 | Source | `srl/` | how a mechanism decides, which is where every hypothesis starts | your reading time |
+
+A standalone script is not a `validate` run. It may report whatever numbers distinguish the
+hypotheses it was written for, span or throughput included, but nothing it produces is a validated
+speedup -- that is still `validate`'s job (`SKILL.md`'s non-negotiable #1). Keep it narrow: no
+`full`-level-equivalent telemetry (`instance_detail`, turn-level `request` rows), and no design
+slower than the question needs.
 
 A zoom resumes from the newest breakpoint at or before its `t0` saved under `<bundle>/breakpoints/`.
 A breakpoint saved by an earlier zoom of this same requested `t0` also qualifies even when its own
@@ -210,6 +233,12 @@ of a span can miss one step per instance.
 through and the less likely anything can be read out of them. A whole-run zoom at full telemetry is far
 more than anyone can read row by row, and it buries the few rows that answer the question. So:
 
+- Work from free to expensive: a `brief.json`/`diff.json` reading first; then an existing reader or
+  probe on a `standard` zoom; then a new, narrowly-scoped probe (one `HOOKS` event, a few fields) --
+  almost always cheaper than `full` and usually enough; only then `--level full`, and only when no
+  probe's fixed hook event can see the signal; a new standalone script last of all, only when the
+  question needs a config field changed, which no zoom, probe or reader on a frozen bundle can ever
+  do.
 - Before asking for a span, estimate its size: the parent manifest's `streams` counts, divided by the
   parent's span, times the span you want. After a zoom, check the zoom manifest's counts.
 - A span too large to read row by row is read through its brief, its readers and its probe summaries
