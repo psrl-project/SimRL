@@ -10,18 +10,51 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
-from workspace_fixtures import GITIGNORE, SCRIPTS_IGNORED, linked, plant, repo  # noqa: F401
+from workspace_fixtures import (  # noqa: F401
+    GITIGNORE,
+    SCRIPTS_IGNORED,
+    bare_old_commit,
+    linked,
+    old_commit,
+    plant,
+    repo,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import pin  # noqa: E402
 import workspace_placement  # noqa: E402
 
 
 def leftovers(checkout: Path) -> list[str]:
     """Return the staging files `carry` left anywhere in `checkout`."""
     return sorted(path.relative_to(checkout).as_posix() for path in checkout.rglob(".carry-*"))
+
+
+PLUGINS = [
+    "workflow/analysis/experiments/probes/p.py",
+    "workflow/analysis/experiments/readers/r.py",
+    "workflow/analysis/experiments/figures/f.py",
+]
+DRIVERS = ["workflow/validate/experiments/driver.py", "workflow/analysis/experiments/run_row.py"]
+
+
+def test_carry_is_the_drivers_followed_by_the_plugins():
+    assert workspace_placement.DRIVERS == pin.OVERLAY
+    assert workspace_placement.PLUGINS == (
+        "workflow/analysis/experiments/probes/*.py",
+        "workflow/analysis/experiments/readers/*.py",
+        "workflow/analysis/experiments/figures/*.py",
+    )
+    assert workspace_placement.CARRY == (
+        "workflow/validate/experiments/*.py",
+        "workflow/analysis/experiments/*.py",
+        "workflow/analysis/experiments/probes/*.py",
+        "workflow/analysis/experiments/readers/*.py",
+        "workflow/analysis/experiments/figures/*.py",
+    )
 
 
 def test_carry_copies_the_ignored_scripts_the_new_checkout_lacks(repo, tmp_path):
@@ -40,6 +73,22 @@ def test_carry_keeps_the_mode_of_a_script(repo, tmp_path):
     tree = linked(repo, "tree")
     workspace_placement.carry(repo, tree)
     assert stat.S_IMODE((tree / "workflow/validate/experiments/driver.py").stat().st_mode) == 0o755
+
+
+def test_carry_given_the_plugin_globs_copies_the_plugins_and_no_driver(repo):
+    plant(repo)
+    tree = linked(repo, "tree")
+    assert workspace_placement.carry(repo, tree, workspace_placement.PLUGINS) == sorted(PLUGINS)
+    for rel in DRIVERS:
+        assert not (tree / rel).exists(), f"{rel} is a driver and was carried by the plugin globs."
+
+
+def test_carry_given_the_driver_globs_copies_the_drivers_and_no_plugin(repo):
+    plant(repo)
+    tree = linked(repo, "tree")
+    assert workspace_placement.carry(repo, tree, workspace_placement.DRIVERS) == sorted(DRIVERS)
+    for rel in PLUGINS:
+        assert not (tree / rel).exists(), f"{rel} is a plugin and was carried by the driver globs."
 
 
 def test_carry_takes_only_the_scripts_the_globs_name(repo, tmp_path):
@@ -253,3 +302,55 @@ def test_unplaced_paths_names_a_path_that_has_a_space_and_one_that_is_not_utf_8(
     write(tree, "srl/with space.py", "x = 1\n")
     (tree / odd).write_text("x = 1\n")
     assert sorted(workspace_placement.unplaced_paths(tree)) == sorted([odd, "srl/with space.py"])
+
+
+# --- unplaced_changes: which entries a workspace kind explains ---
+
+
+def test_a_driver_left_untracked_is_a_change_for_a_replay_workspace_and_not_for_a_dev_workspace(bare_old_commit):
+    repo, old = bare_old_commit
+    tree = linked(repo, "tree", old)
+    driver = "workflow/validate/experiments/stray.py"
+    write(tree, driver, "x = 1\n")
+    write(tree, PLUGINS[0], "p = 1\n")
+    assert workspace_placement.unplaced_paths(tree, workspace_placement.REPLAY_PLACED) == [driver]
+    assert workspace_placement.unplaced_changes(tree, workspace_placement.REPLAY_PLACED) == [f"?? {driver}"]
+    assert workspace_placement.unplaced_paths(tree) == [], (
+        "A dev workspace gets its drivers and plugins from its parent."
+    )
+
+
+def test_a_link_is_placed_only_while_it_is_a_symlink_in_the_tree(old_commit):
+    repo, old = old_commit
+    tree = linked(repo, "tree", old)
+    placed = workspace_placement.REPLAY_PLACED
+    workspace_placement.link_shared(repo, tree)
+    assert workspace_placement.unplaced_paths(tree, placed) == []
+    (tree / "outputs").unlink()
+    write(tree, "outputs", "a result\n")
+    (tree / "examples/workload/trace.jsonl").unlink()
+    write(tree, "examples/workload/trace.jsonl", "{}\n")
+    assert sorted(workspace_placement.unplaced_paths(tree, placed)) == ["examples/workload/trace.jsonl", "outputs"]
+    assert sorted(workspace_placement.unplaced_paths(tree)) == ["examples/workload/trace.jsonl", "outputs"]
+
+
+def test_a_plugin_is_placed_as_the_regular_file_carry_copied(old_commit):
+    repo, old = old_commit
+    tree = linked(repo, "tree", old)
+    workspace_placement.carry(repo, tree, workspace_placement.PLUGINS)
+    assert workspace_placement.unplaced_paths(tree, workspace_placement.REPLAY_PLACED) == []
+    assert sorted(workspace_placement.unplaced_paths(tree, workspace_placement.LINKS)) == sorted(PLUGINS)
+
+
+def test_is_placed_matches_a_path_level_by_level_against_the_patterns_it_is_given(old_commit):
+    repo, old = old_commit
+    tree = linked(repo, "tree", old)
+    link = tree / "outputs"
+    link.symlink_to(repo / "outputs")
+    assert workspace_placement.is_placed(tree, "outputs", workspace_placement.LINKS)
+    assert not workspace_placement.is_placed(tree, "outputs", workspace_placement.PLUGINS)
+    assert not workspace_placement.is_placed(tree, "sub/outputs", workspace_placement.LINKS)
+    assert workspace_placement.is_placed(tree, PLUGINS[0], workspace_placement.PLUGINS)
+    assert not workspace_placement.is_placed(
+        tree, "workflow/analysis/experiments/probes/sub/p.py", workspace_placement.PLUGINS
+    )

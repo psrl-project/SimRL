@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from git_fixtures import write
+from git_fixtures import git, write
 from workspace_fixtures import (  # noqa: F401
     _aged,
     _quota,
@@ -190,6 +190,24 @@ def test_a_replay_run_that_left_a_file_exits_70_whatever_the_command_returned_an
     code = _cli(repo, "run", *which, "--", sys.executable, "-c", script)
     err = capsys.readouterr().err
     assert code == workspace_run.EXIT_CHANGED and "stray.txt" in err and "workspace: running on" in err, err
+
+
+@pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])
+def test_a_replay_run_that_wrote_an_ignored_driver_exits_70_and_names_it(repo, capsys, which):
+    rel = "workflow/validate/experiments/evil.py"
+    code = _cli(repo, "run", *which, "--", sys.executable, "-c", f"open({rel!r}, 'w').write('x = 1\\n')")
+    err = capsys.readouterr().err
+    assert code == workspace_run.EXIT_CHANGED and rel in err and "workspace: running on" in err, err
+
+
+def test_a_driver_written_to_main_after_a_commit_does_not_run_on_that_commit(repo, capsys, tmp_path):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    rel = "workflow/validate/experiments/late.py"
+    ran = tmp_path / "ran"
+    write(repo, rel, f"open({str(ran)!r}, 'w').write('ran')\n")
+    code = _cli(repo, "run", "--commit", commit, "--", sys.executable, rel)
+    assert not ran.exists(), "A driver that is not in the commit ran on it."
+    assert code != 0 and f"workspace: running on {commit}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])

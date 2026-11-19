@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import at, head, linked, new, plant, repo, where  # noqa: F401
+from workspace_fixtures import SCRIPTS_IGNORED, at, head, linked, new, plant, repo, where  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -46,6 +46,19 @@ def test_a_new_workspace_holds_the_ignored_scripts_and_the_links_and_is_clean(re
     assert (path / "workflow/validate/experiments/driver.py").read_text() == "print('driver')\n"
     assert (path / "outputs").is_symlink()
     assert git(path, "status", "--porcelain") == ""
+
+
+def test_a_new_workspace_gets_every_driver_and_every_plugin_of_its_parent(repo):
+    plant(repo)
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "workflow/validate/experiments/mine.py", "mine = 1\n")
+    new(repo, "beta", source="alpha", hour=11)
+    for rel, text in SCRIPTS_IGNORED.items():
+        assert (where(repo, "alpha") / rel).read_text() == text, f"{rel} did not reach a child of the main checkout."
+    assert (where(repo, "beta") / "workflow/validate/experiments/mine.py").read_text() == "mine = 1\n"
+    for rel, text in SCRIPTS_IGNORED.items():
+        assert (where(repo, "beta") / rel).read_text() == text, f"{rel} did not reach a child of a dev workspace."
 
 
 def test_a_child_forks_from_the_head_of_its_parent_takes_its_scripts_and_freezes_it(repo):

@@ -69,15 +69,15 @@ workflow/analysis/experiments/*.py
 """
 
 
-@pytest.fixture
-def old_commit(tmp_path):
-    """
-    A repository and a commit of it that predates the ignore rules for what `carry` and `link_shared` place.
+BARE_GITIGNORE = """\
+__pycache__/
+workflow/_shared/workspaces/
+"""
 
-    The main checkout has the full rules and holds the scripts and the data, as the real one does.
-    """
-    root = init_repo(tmp_path / "repo")
-    write(root, ".gitignore", OLD_GITIGNORE)
+
+def _old_commit(root: Path, old_rules: str) -> tuple[Path, str]:
+    """Build `root` with a first commit under the ignore rules `old_rules` and a second under the full rules."""
+    write(root, ".gitignore", old_rules)
     write(root, "srl/__init__.py", 'WHO = "old"\n')
     write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
     write(root, "third_party/pins.json", "{}\n")
@@ -92,6 +92,26 @@ def old_commit(tmp_path):
     write(root, "third_party/vllm/setup.py", "an ignored checkout\n")
     write(root, "examples/workload/trace.jsonl", "{}\n")
     return root, old
+
+
+@pytest.fixture
+def old_commit(tmp_path):
+    """
+    A repository and a commit of it that predates the ignore rules for what `carry` and `link_shared` place.
+
+    The main checkout has the full rules and holds the scripts and the data, as the real one does.
+    """
+    return _old_commit(init_repo(tmp_path / "repo"), OLD_GITIGNORE)
+
+
+@pytest.fixture
+def bare_old_commit(tmp_path):
+    """
+    Like `old_commit`, but the commit predates every ignore rule, the ones for the experiment drivers included.
+
+    A driver written into a workspace of that commit therefore shows in `git status` as untracked.
+    """
+    return _old_commit(init_repo(tmp_path / "repo"), BARE_GITIGNORE)
 
 
 def linked(repo: Path, name: str, commit: str = "HEAD") -> Path:

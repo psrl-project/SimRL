@@ -45,8 +45,9 @@ class RunResult:
             between the snapshot before the command and the one after it, and held still means the content is
             unchanged, not that its HEAD is: a command that only commits what the workspace held leaves it held
             still. For a replay workspace these are the files git reports as modified, deleted or new, leaving out
-            what `carry` and `link_shared` place. An edit that the same command reverts is not seen, and neither
-            is a file that git ignores.
+            what `carry` and `link_shared` place, and the experiment drivers that differ from the commit, which git
+            ignores. They are sorted. An edit that the same command reverts is not seen, and neither is any other
+            file that git ignores.
     """
 
     returncode: int
@@ -230,9 +231,10 @@ def run(
     `runs_dir` for the duration. The registry lock is not held while the command runs. A second snapshot after the
     command tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a
     command that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
-    The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean. After the
-    command, whatever `git status` shows there beyond what `carry` and `link_shared` place is reported as changed,
-    and a file git ignores is not seen.
+    The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean and holding the
+    drivers of that commit alone. After the command, whatever `git status` shows there beyond what the plugins and
+    `link_shared` place is reported as changed, and so is any experiment driver that differs from the commit. Any
+    other file that git ignores is not seen.
 
     Args:
         target (str | None): `root` to run the main checkout's current state, which cannot be held still and so runs
@@ -271,5 +273,6 @@ def run(
             announce(sha)
     returncode = pin.launch(tree, sha, argv).returncode
     with _reported("checking whether the workspace held still", returncode):
-        changed = tuple(workspace_placement.unplaced_paths(tree))
+        shown = workspace_placement.unplaced_paths(tree, workspace_placement.REPLAY_PLACED)
+        changed = tuple(sorted({*shown, *pin.overlay_deviations(tree, sha)}))
     return RunResult(returncode, sha, changed)

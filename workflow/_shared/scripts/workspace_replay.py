@@ -1,13 +1,15 @@
 """Replay workspaces: detached checkouts of past commits, built on demand and removed by age.
 
-A replay workspace holds one commit cleanly, refreshed with the shared data and scripts of the main checkout on
-every use. `ensure_replay` builds or reuses one. `gc_replays` removes the ones not run for a while, leaving any
-that hold a result `carry` and `link_shared` do not explain.
+A replay workspace is exactly the commit it is named after, because a result row records that commit. Its drivers
+come from the commit alone. It is refreshed with the shared data and the scratch plugins of the main checkout on every
+use. `ensure_replay` builds or reuses one. `gc_replays` removes the ones not run for a while, leaving any that hold a
+result `carry` and `link_shared` do not explain, or a driver that differs from the commit.
 """
 
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -56,7 +58,8 @@ def is_own_replay(replays: Path, entry: Path) -> bool:
 
 def _holds_changes(main: Path, tree: Path) -> bool:
     """
-    Return whether `tree` holds a change that `carry` and `link_shared` do not explain.
+    Return whether `tree` holds a change that `carry` and `link_shared` do not explain, or a driver that differs
+    from the commit at its HEAD.
 
     A directory git cannot read as a worktree holds none, and neither does a locked one, which is a build that
     was killed, whose files are all missing.
@@ -64,7 +67,11 @@ def _holds_changes(main: Path, tree: Path) -> bool:
     if not gitwt.is_linked_worktree(tree) or gitwt.is_locked(main, tree):
         return False
     try:
-        return bool(workspace_placement.unplaced_changes(tree))
+        commit = gitwt.head_of(tree)
+        if commit is None:
+            return False
+        unexplained = workspace_placement.unplaced_changes(tree, workspace_placement.REPLAY_PLACED)
+        return bool(unexplained or pin.overlay_deviations(tree, commit))
     except gitwt.GitError:
         return False
 
@@ -75,9 +82,10 @@ def ensure_replay(commit: str, root: Path = ROOT) -> Path:
     locked by a build that was killed.
 
     The registration of any other worktree is left alone, so a worktree whose directory is missing on this machine
-    stays registered. The shared data is linked in and the scratch scripts of the main checkout are refreshed on
-    every call. A command only starts after the build finished and git dropped its lock, so a locked workspace
-    never holds results.
+    stays registered. The shared data is linked in and the scratch plugins of the main checkout are refreshed on
+    every call. The drivers are not: the workspace holds the drivers of `commit` and no others, because a result
+    row records that commit. A command only starts after the build finished and git dropped its lock, so a locked
+    workspace never holds results.
 
     Args:
         commit (str): A commit of the repository.
@@ -87,7 +95,8 @@ def ensure_replay(commit: str, root: Path = ROOT) -> Path:
         Path: The workspace, `<replays_dir>/<first 12 of the sha>`.
 
     Raises:
-        WorkspaceError: When the workspace holds changes, such as files a command wrote into it. It is kept so that
+        WorkspaceError: When the workspace holds changes, such as files a command wrote into it, or experiment
+            drivers that differ from `commit`, which git does not show because it ignores them. It is kept so that
             nothing a run produced is deleted.
         GitError: When `commit` is unknown or git cannot build the workspace.
     """
@@ -102,8 +111,17 @@ def ensure_replay(commit: str, root: Path = ROOT) -> Path:
         if not tree.exists():
             gitwt.add_worktree(main, tree, commit)
         workspace_placement.link_shared(main, tree)
-        workspace_placement.carry(main, tree)
-        changed = workspace_placement.unplaced_changes(tree)
+        workspace_placement.carry(main, tree, workspace_placement.PLUGINS)
+        drivers = pin.overlay_deviations(tree, commit)
+        if drivers:
+            raise workspace_store.WorkspaceError(
+                f"The replay workspace {tree} holds experiment drivers that differ from the commit: "
+                f"{', '.join(drivers[:5])}. It is not {commit[:12]}, and a result produced in it would be recorded "
+                f"against code it did not use. It is kept so that nothing a run wrote is deleted. Remove it with "
+                f"git worktree remove --force {shlex.quote(str(tree))}, never git worktree prune, and run again: "
+                "it is rebuilt from the commit."
+            )
+        changed = workspace_placement.unplaced_changes(tree, workspace_placement.REPLAY_PLACED)
         if changed:
             raise workspace_store.WorkspaceError(
                 f"The replay workspace {tree} holds changes: {', '.join(changed[:5])}. "
@@ -127,9 +145,9 @@ def gc_replays(older_than_days: float, root: Path = ROOT) -> list[Path]:
 
     Only entries `ensure_replay` built are considered, see `is_own_replay`. Every other entry of the directory is
     skipped without a word. A workspace is skipped when another process holds its lock, when it was run again
-    before gc held the lock, or when it holds changes that `carry` and `link_shared` do not explain, so a result a
-    run wrote there is kept. Output that git ignores is not protected. No registration but the removed workspaces'
-    own is touched.
+    before gc held the lock, or when it holds changes that `carry` and `link_shared` do not explain or a driver that
+    differs from its commit, so a result a run wrote there is kept. Other output that git ignores is not protected.
+    No registration but the removed workspaces' own is touched.
 
     Args:
         older_than_days (float): The age in days of the last run, or of the build when it never ran, from which a

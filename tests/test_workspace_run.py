@@ -15,7 +15,18 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import _save_fails, at, linked, new, old_commit, plant, repo, where  # noqa: F401
+from workspace_fixtures import (  # noqa: F401
+    SCRIPTS_IGNORED,
+    _save_fails,
+    at,
+    bare_old_commit,
+    linked,
+    new,
+    old_commit,
+    plant,
+    repo,
+    where,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -28,6 +39,10 @@ import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
+
+LATE = "workflow/validate/experiments/late.py"
+EVIL = "workflow/validate/experiments/evil.py"
+DRIVERS = ["workflow/validate/experiments/driver.py", "workflow/analysis/experiments/run_row.py"]
 
 
 def test_run_root_from_a_linked_worktree_runs_the_snapshot_of_the_main_checkout(repo, capfd):
@@ -453,10 +468,124 @@ def test_the_next_run_of_a_replay_workspace_that_holds_a_stray_file_is_refused(r
 
 @REPLAYS
 def test_a_failure_of_the_check_after_a_replay_run_says_the_command_ran_and_what_it_returned(repo, monkeypatch, how):
-    def broken(tree):
+    def broken(*args):
         raise gitwt.GitError("git exploded")
 
     monkeypatch.setattr(workspace_placement, "unplaced_paths", broken)
     with pytest.raises(workspace_store.WorkspaceError, match="The command ran and exited with 3, but ") as refused:
         _run_replay(repo, how, "import sys; sys.exit(3)")
     assert "git exploded" in str(refused.value) and isinstance(refused.value.__cause__, gitwt.GitError)
+
+
+@REPLAYS
+def test_a_failure_to_compare_the_drivers_after_a_replay_run_says_the_command_ran_and_what_it_returned(
+    repo, monkeypatch, how
+):
+    def broken(*args):
+        raise gitwt.GitError("git exploded")
+
+    real = pin.overlay_deviations
+    calls = []
+
+    def after_the_build(*args):
+        calls.append(args)
+        return real(*args) if len(calls) == 1 else broken()
+
+    monkeypatch.setattr(pin, "overlay_deviations", after_the_build)
+    with pytest.raises(workspace_store.WorkspaceError, match="The command ran and exited with 3, but ") as refused:
+        _run_replay(repo, how, "import sys; sys.exit(3)")
+    assert "git exploded" in str(refused.value) and isinstance(refused.value.__cause__, gitwt.GitError)
+    assert len(calls) == 2, "The drivers were compared once in the build and once after the command."
+
+
+# --- a replay workspace is the commit it is named after, so a run neither gets nor leaves a driver ---
+
+
+def test_run_commit_does_not_run_a_driver_that_only_the_main_checkout_holds(repo, tmp_path):
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    ran = tmp_path / "ran"
+    write(repo, LATE, f"open({str(ran)!r}, 'w').write('ran')\n")
+    done = workspace_run.run(None, [sys.executable, LATE], commit=commit, root=repo)
+    assert not ran.exists(), "A driver that is not in the commit ran on it."
+    assert done.returncode != 0 and done.commit == commit and done.changed == ()
+
+
+def test_run_root_of_a_main_checkout_that_holds_drivers_snapshots_replays_and_accepts_them(repo):
+    plant(repo)
+    first = workspace_run.run("root", [sys.executable, "-c", "pass"], root=repo)
+    tracked = git(repo, "ls-tree", "-r", "--name-only", first.commit).split()
+    tree = workspace_replay.replays_dir(repo) / first.commit[:12]
+    for rel in DRIVERS:
+        assert rel in tracked, f"The snapshot does not hold {rel}."
+        assert (tree / rel).read_text() == SCRIPTS_IGNORED[rel], f"The replay does not hold {rel}."
+    assert pin.overlay_deviations(tree, first.commit) == []
+    second = workspace_run.run("root", [sys.executable, "-c", "pass"], root=repo)
+    assert second.commit == first.commit and second.changed == () and first.changed == ()
+
+
+@REPLAYS
+def test_a_command_that_writes_an_ignored_driver_into_a_replay_workspace_is_reported(repo, how):
+    done = _run_replay(repo, how, f"open({EVIL!r}, 'w').write('x = 1\\n')")
+    assert done.changed == (EVIL,)
+
+
+@REPLAYS
+def test_the_next_run_of_a_replay_workspace_that_holds_an_ignored_driver_is_refused(repo, how):
+    done = _run_replay(repo, how, f"open({EVIL!r}, 'w').write('x = 1\\n')")
+    tree = workspace_replay.replays_dir(repo) / done.commit[:12]
+    with pytest.raises(workspace_store.WorkspaceError, match="experiment drivers") as refused:
+        _run_replay(repo, how, "pass")
+    assert EVIL in str(refused.value) and f"git worktree remove --force {tree}" in str(refused.value)
+    assert (tree / EVIL).is_file()
+
+
+def test_gc_keeps_the_replay_workspace_a_run_left_an_ignored_driver_in(repo):
+    done = _run_replay(repo, "commit", f"open({EVIL!r}, 'w').write('x = 1\\n')")
+    tree = workspace_replay.replays_dir(repo) / done.commit[:12]
+    old = time.time() - 10 * 86400
+    os.utime(workspace_replay.replays_dir(repo) / f".used-{done.commit[:12]}", (old, old))
+    assert workspace_replay.gc_replays(0.0, repo) == []
+    assert (tree / EVIL).is_file()
+
+
+@REPLAYS
+def test_a_command_that_edits_a_driver_the_commit_holds_is_reported(repo, how):
+    plant(repo)
+    if how == "commit":
+        git(repo, "add", "-f", DRIVERS[0])
+        git(repo, "commit", "-q", "-m", "track the driver")
+    done = _run_replay(repo, how, f"open({DRIVERS[0]!r}, 'a').write('# edited\\n')")
+    assert done.changed == (DRIVERS[0],)
+
+
+def test_the_changes_of_a_replay_run_are_the_sorted_union_without_repeats(bare_old_commit):
+    repo, old = bare_old_commit
+    script = (
+        f"open({EVIL!r}, 'w').write('x = 1\\n'); open('stray.txt', 'w').write('x'); "
+        "open('srl/__init__.py', 'a').write('#')"
+    )
+    done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
+    assert done.changed == tuple(sorted({"srl/__init__.py", "stray.txt", EVIL}))
+
+
+def test_a_driver_left_untracked_in_the_replay_of_a_commit_with_no_ignore_rule_is_reported(bare_old_commit):
+    repo, old = bare_old_commit
+    assert workspace_run.run(None, [sys.executable, "-c", "pass"], commit=old, root=repo).changed == ()
+    done = workspace_run.run(
+        None, [sys.executable, "-c", f"open({EVIL!r}, 'w').write('x = 1\\n')"], commit=old, root=repo
+    )
+    assert done.changed == (EVIL,)
+
+
+def test_a_command_that_writes_a_regular_file_at_outputs_of_a_replay_workspace_is_reported(old_commit):
+    repo, old = old_commit
+    shutil.rmtree(repo / "outputs")
+    done = workspace_run.run(None, [sys.executable, "-c", "open('outputs', 'w').write('x')"], commit=old, root=repo)
+    assert done.changed == ("outputs",)
+
+
+def test_a_command_that_writes_through_the_outputs_link_of_a_replay_workspace_reports_nothing(old_commit):
+    repo, old = old_commit
+    script = "open('outputs/row.json', 'w').write('{}')"
+    done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
+    assert done.changed == () and (repo / "outputs" / "row.json").is_file()
