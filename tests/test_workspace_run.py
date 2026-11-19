@@ -28,6 +28,7 @@ import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 
 LATE = "workflow/validate/experiments/late.py"
 EVIL = "workflow/validate/experiments/evil.py"
@@ -256,6 +257,53 @@ def test_a_run_updates_last_used(repo):
     new(repo, "alpha", hour=10)
     workspace_run.run("alpha", [sys.executable, "-c", "pass"], root=repo, now=at(15))
     assert registry.get(workspace_store.load(repo), "alpha").last_used == "2026-11-18T15:00:00+00:00"
+
+
+def test_a_run_that_commits_shows_it_in_the_auto_block_afterward(repo):
+    new(repo, "alpha")
+    script = "import subprocess; subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'from the run'], check=True)"
+    workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.auto.startswith("1 commit since the fork") and "from the run" in entry.auto
+
+
+def test_the_auto_refresh_of_a_run_happens_inside_the_locked_write_that_records_last_used(repo, monkeypatch):
+    new(repo, "alpha")
+    lock = workspace_store.registry_path(repo).with_name(".workspaces.lock")
+
+    def lock_is_held() -> bool:
+        with gitwt.file_lock(lock, blocking=False) as free:
+            return not free
+
+    held = []
+    real_summary, real_save = workspace_summary.summary, workspace_store.save
+
+    def summary(*args, **kwargs):
+        held.append(("summary", lock_is_held()))
+        return real_summary(*args, **kwargs)
+
+    def save(*args):
+        held.append(("save", lock_is_held()))
+        return real_save(*args)
+
+    monkeypatch.setattr(workspace_summary, "summary", summary)
+    monkeypatch.setattr(workspace_store, "save", save)
+    workspace_run.run("alpha", [sys.executable, "-c", "pass"], root=repo)
+    assert held == [("summary", True), ("save", True)]
+
+
+def test_a_failing_summary_after_a_run_is_reported_with_the_commands_exit_code_kept(repo, monkeypatch):
+    new(repo, "alpha")
+
+    def boom(*args, **kwargs):
+        raise gitwt.GitError("summary exploded")
+
+    monkeypatch.setattr(workspace_summary, "summary", boom)
+    with pytest.raises(workspace_store.WorkspaceError, match="exited with 7") as refused:
+        workspace_run.run("alpha", [sys.executable, "-c", "import sys; sys.exit(7)"], root=repo)
+    assert "summary exploded" in str(refused.value)
+    assert isinstance(refused.value.__cause__, gitwt.GitError)
+    assert list(workspace_run.runs_dir(repo).glob("alpha.*")) == []
 
 
 def test_a_run_whose_after_snapshot_fails_still_updates_last_used_and_leaves_no_marker(repo, monkeypatch):

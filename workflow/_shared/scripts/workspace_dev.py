@@ -2,7 +2,8 @@
 
 A dev workspace has a branch and an entry in the registry, forked from the main checkout or from another live
 workspace at its head. `new_dev` makes one, `describe` and `format_rows` list them, `check` compares the registry
-with git and the disk, and `note` records what a workspace changed relative to its parent.
+with git and the disk, `note` records what a workspace changed relative to its parent, and `refresh` recomputes the
+auto block of one workspace or every active one.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import registry  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 from workspace_replay import REPLAY  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
@@ -217,7 +219,8 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
                 forked_at=forked_at,
                 why=why,
             )
-            workspace_store.save(registry.adding(reg, entry), main)
+            text = workspace_summary.render_auto(workspace_summary.summary(path, forked_at))
+            workspace_store.save(registry.refreshed(registry.adding(reg, entry), name, text), main)
         except BaseException:
             _undo_new(main, path, branch)
             raise
@@ -396,6 +399,10 @@ def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None
     """
     Append a stamped line to what the workspace `name` changed relative to its parent.
 
+    The auto block is refreshed in the same registry write when the workspace is active and its directory is a
+    worktree, since only then can it be read from git. A closed workspace, or an active one whose directory is
+    missing, gets the note with its auto block left as it was.
+
     Args:
         name (str): A registered workspace.
         text (str): One non-empty line without padding.
@@ -404,8 +411,56 @@ def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None
 
     Raises:
         RegistryError: When `name` is not registered or `text` is not one line, or the registry file cannot be read.
-        GitError: When git cannot list the worktrees of `root`.
+        GitError: When git fails while refreshing the auto block.
     """
     main = gitwt.main_checkout(root)
     with workspace_store.registry_lock(main):
-        workspace_store.save(registry.noted(workspace_store.load(main), name, text, workspace_store.iso(now)), main)
+        reg = workspace_store.load(main)
+        entry = registry.get(reg, name)
+        reg = registry.noted(reg, name, text, workspace_store.iso(now))
+        if entry is not None and entry.status == "active" and gitwt.is_linked_worktree(main / entry.path):
+            summarized = workspace_summary.summary(main / entry.path, entry.forked_at)
+            reg = registry.refreshed(reg, name, workspace_summary.render_auto(summarized))
+        workspace_store.save(reg, main)
+
+
+def refresh(name: str | None = None, *, root: Path = ROOT) -> list[str]:
+    """
+    Recompute the auto block of one workspace, or of every active one, and save the result in one registry write.
+
+    A workspace whose directory is missing is skipped silently, since its auto block cannot be read from git. An
+    unknown or closed name is refused: there is nothing to read for it, and silently skipping it like a missing
+    directory would hide a typo.
+
+    Args:
+        name (str | None): The workspace to refresh, or None to refresh every active one.
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        list[str]: The names actually refreshed, in registry order.
+
+    Raises:
+        WorkspaceError: When `name` is given and names no active workspace.
+        RegistryError: When the registry file cannot be read.
+        GitError: When git fails while reading the auto block of a workspace whose directory is present.
+    """
+    main = gitwt.main_checkout(root)
+    with workspace_store.registry_lock(main):
+        reg = workspace_store.load(main)
+        if name is None:
+            targets = registry.live(reg)
+        else:
+            entry = registry.get(reg, name)
+            if entry is None or entry.status != "active":
+                raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r} to refresh.")
+            targets = [entry]
+        done = []
+        for entry in targets:
+            tree = main / entry.path
+            if not gitwt.is_linked_worktree(tree):
+                continue
+            text = workspace_summary.render_auto(workspace_summary.summary(tree, entry.forked_at))
+            reg = registry.refreshed(reg, entry.name, text)
+            done.append(entry.name)
+        workspace_store.save(reg, main)
+    return done

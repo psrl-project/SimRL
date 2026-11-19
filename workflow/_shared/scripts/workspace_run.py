@@ -27,6 +27,7 @@ import registry  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
 EXIT_CHANGED = 70
@@ -297,9 +298,9 @@ def _run_in_place(
         with _reported("recording the run", returncode):
             try:
                 with workspace_store.registry_lock(main):
-                    workspace_store.save(
-                        registry.touched(workspace_store.load(main), name, workspace_store.iso(now)), main
-                    )
+                    reg = registry.touched(workspace_store.load(main), name, workspace_store.iso(now))
+                    text = workspace_summary.render_auto(workspace_summary.summary(tree, entry.forked_at))
+                    workspace_store.save(registry.refreshed(reg, name, text), main)
             finally:
                 marker.unlink(missing_ok=True)
     except workspace_store.WorkspaceError as error:
@@ -329,9 +330,10 @@ def run(
 
     A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, after `link_shared`
     gave it the links it lacks, with a marker in `runs_dir` for the duration. The registry lock is not held while
-    the command runs. A second snapshot after the command tells whether the workspace held still, which means its
-    content is unchanged, not that its HEAD is: a command that only commits what the workspace held changed nothing,
-    and an edit the command reverts is not seen.
+    the command runs. Recording the run, which sets `last_used` and refreshes the auto block of the registry
+    entry, happens in the one registry write made under that lock afterward. A second snapshot after the command
+    tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a command
+    that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
     The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean and holding the
     drivers of that commit alone. After the command, whatever `git status` shows there beyond what the plugins and
     `link_shared` place is reported as changed, and so is any experiment driver that differs from the commit. Any

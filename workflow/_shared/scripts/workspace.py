@@ -45,6 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     noter = sub.add_parser("note", help="Add a line to what a workspace changed relative to its parent.")
     noter.add_argument("name")
     noter.add_argument("text")
+    refresher = sub.add_parser("refresh", help="Recompute the auto block of a workspace, or of every active one.")
+    refresher.add_argument("name", nargs="?", help="A live workspace, or every active one when left out.")
     runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
     runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
     runner.add_argument("--commit", help="Run an existing commit instead.")
@@ -155,6 +157,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1 if problems else 0
         if args.command == "note":
             workspace_dev.note(args.name, args.text, root=args.root)
+            return 0
+        if args.command == "refresh":
+            for refreshed_name in workspace_dev.refresh(args.name, root=args.root):
+                print(refreshed_name)
             return 0
         if args.command == "gc":
             for path in workspace_replay.gc_replays(args.older_than_days, args.root):
