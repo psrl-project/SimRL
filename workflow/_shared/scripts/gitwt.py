@@ -207,10 +207,13 @@ def changes(tree: Path) -> list[str]:
     """
     Return the `git status --porcelain` lines of `tree`, empty when it is clean.
 
+    The status is read without the optional locks, so git does not rewrite the index of `tree` to refresh its stat
+    data.
+
     Raises:
         GitError: When git cannot read `tree` as a working tree.
     """
-    return run_git(Path(tree), ["status", "--porcelain"]).splitlines()
+    return run_git(Path(tree), ["--no-optional-locks", "status", "--porcelain"]).splitlines()
 
 
 def create_branch(root: Path, branch: str, ref: str) -> None:

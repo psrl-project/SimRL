@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -25,3 +26,15 @@ def init_repo(root: Path) -> Path:
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "t")
     return root
+
+
+def stale_stat(path: Path) -> None:
+    """Move the mtime of `path` and keep its bytes, so the stat data git cached for it no longer matches."""
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+
+
+def index_state(tree: Path) -> tuple[bytes, int]:
+    """Return the bytes and the mtime in nanoseconds of the git index of the working tree `tree`."""
+    index = Path(git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
+    return index.read_bytes(), index.stat().st_mtime_ns

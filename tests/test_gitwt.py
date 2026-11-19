@@ -6,11 +6,12 @@ import ast
 import os
 import shutil
 import sys
+import time
 import types
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, init_repo, write
+from git_fixtures import git, index_state, init_repo, stale_stat, write
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
@@ -176,6 +177,16 @@ def test_changes_lists_modified_and_untracked_files_and_is_empty_when_clean(repo
     assert sorted(gitwt.changes(repo)) == [" M a.txt", "?? b.txt"]
 
 
+def test_changes_reads_the_status_without_refreshing_the_index(repo):
+    stale_stat(repo / "a.txt")
+    before = index_state(repo)
+    time.sleep(0.05)
+    assert gitwt.changes(repo) == []
+    assert index_state(repo) == before, "changes rewrote the index to refresh its stat data."
+    git(repo, "status", "--porcelain")
+    assert index_state(repo) != before, "The setup left the stat data fresh, so the check above proves nothing."
+
+
 def test_changes_refuses_a_directory_that_is_not_a_working_tree(tmp_path):
     (tmp_path / "plain").mkdir()
     with pytest.raises(gitwt.GitError):
@@ -315,7 +326,7 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
         "add_worktree": ["worktree", "add", "-f", "-f", "-q", str(tree), "wt/y"],
         "list_worktrees": ["worktree", "list", "--porcelain"],
         "head_of": ["rev-parse", "HEAD"],
-        "changes": ["status", "--porcelain"],
+        "changes": ["--no-optional-locks", "status", "--porcelain"],
         "create_branch": ["branch", "--end-of-options", "wt/y", head],
         "is_ancestor": ["merge-base", "--is-ancestor", "--end-of-options", "wt/y", "HEAD"],
         "for_each_ref_containing": ["for-each-ref", "--format=%(refname)", f"--contains={head}", "refs/heads"],
