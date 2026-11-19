@@ -120,12 +120,16 @@ probes: <names or none> | readers: <names or none>
 extract: <the exact quantity, and the stream or brief pointer it comes from>
 compare: <with what, and what each sibling hypothesis predicts here>
 why this span: <one sentence>
+why this level: <required when level is full -- see "Tools, and how far to look">
 ```
 
 A test that needs a new instrument says so: `tool: new probe <name> | records: <fields> | fires on:
-<event>`, or `tool: new reader <name> | reads: <streams> | computes: <quantity>`. The caller writes it
-under `workflow/analysis/experiments/`. Check `srl/diagnosis/readers/README.md` and
-`srl/diagnosis/probes/README.md` first and use an existing one by name when it fits.
+<event>`, or `tool: new reader <name> | reads: <streams> | computes: <quantity>`. Before specifying a
+new one, check both `srl/diagnosis/readers/README.md` / `srl/diagnosis/probes/README.md` (promoted) and
+`workflow/analysis/experiments/{readers,probes}/` in this checkout (scratch, gitignored but not
+emptied between analyses -- an earlier analysis may have already written what this test needs). Use an
+existing one by name when it fits. The caller writes a genuinely new one under
+`workflow/analysis/experiments/`.
 
 **D8 Judge only against the frozen prediction.** A prediction is frozen when its hypothesis is added. If
 the evidence answers some other question, say so, conclude this hypothesis on what it predicted, and add
@@ -181,8 +185,9 @@ tests: different spans, a span on each arm of a pair, different breakpoints, dif
 | Whole run | `brief.json`: five sections as band-constant segments, plus ten fixed bins per window. Rollout is cut by KV band, waiting and phase, router by queue>0 or =0, and agent, training and buffer by their own bands | where in the run something changes, per window and per instance | free, already built |
 | Whole run, two arms | `diff.json`: per-band time and per-band means, side by side | which bands grew or shrank between arms | free |
 | Whole run | `plots/instance_load.png`, and the manifest's `streams` line counts | the shape over time, and how many lines each stream holds | free |
-| Any span | `zoom.py --window <i>` or `--t0 <s> --t1 <s>`, with `--probe`, `--reader`, `--level` | the same brief and plots for that span alone, plus probe records, reader sections and raw streams | a rerun of the prefix (cut by the nearest saved breakpoint) plus the span itself |
-| Any span, two arms | the same zoom on each bundle of the pair | a like-for-like comparison of one span | two zooms |
+| Any span, `level: standard` | `zoom.py --window <i>` or `--t0 <s> --t1 <s>`, with `--probe`, `--reader` | the same brief and plots for that span alone, plus probe records and reader sections | a rerun of the prefix (cut by the nearest saved breakpoint) plus the span itself, at the engine's normal speed |
+| Any span, `level: full` | the same, with `--level full` | everything standard gives, plus `instance_detail` (a per-resident snapshot of every running/waiting request on each instance) and turn-level `request` rows -- the only way to see a resident's own live state | measured on this repository, **3.4x the wall time of the same span at `standard`**. Iteration batching (`RolloutComponent.speculate`'s `batches_iterations`, `srl/component/rollout/backend.py`) is off at both levels here -- it only engages when neither `instance` nor `instance_detail` is written, and `instance` alone is already part of `standard`. The 3.4x is the two extra streams' own write cost: `instance_detail` adds a dict build over every resident (`_req_len_snapshot`), and every extra line pays `store.py`'s per-row `_to_jsonable` type dispatch, `json.dumps`, and an un-batched `flush()`. Ask for `full` only when the quantity cannot be reconstructed from `standard` plus a reader |
+| Any span, two arms | the same zoom on each bundle of the pair | a like-for-like comparison of one span | two zooms, same cost rule per arm |
 | Existing instruments | readers and probes in `srl/diagnosis/readers/README.md` and `srl/diagnosis/probes/README.md` | what their tables say | a reader is cheap. A probe needs a zoom |
 | New instruments | a spec you write, implemented by the caller under `workflow/analysis/experiments/` | anything no existing instrument records | the caller's time |
 | A validate row | `observe.py run` and `read` | a row replayed with probes and readers under the fidelity gate | a full replay |
@@ -209,6 +214,12 @@ more than anyone can read row by row, and it buries the few rows that answer the
   parent's span, times the span you want. After a zoom, check the zoom manifest's counts.
 - A span too large to read row by row is read through its brief, its readers and its probe summaries
   only. Ask for `level: standard` when `instance_detail` and turn rows are not needed.
+- `level: full` costs disproportionately more than its line count: 1.6x the lines measured 3.4x the
+  wall time on this repository, because the extra lines are the expensive kind (see the tool table
+  above). A test that asks for it names, in "why this level", the quantity a `standard`-level reader
+  cannot give you. A whole-run zoom at `full` is the most expensive thing this agent can ask for: write
+  the specific reason no narrower span and no `standard`-level approximation would answer the question,
+  in the round file, before the caller runs it.
 - Early, broad questions look at a whole run or a whole window. The narrower a hypothesis gets, the
   narrower its span: the few tens of seconds around the first hang, the onset of queueing, a preemption
   burst, chosen from what earlier evidence showed.

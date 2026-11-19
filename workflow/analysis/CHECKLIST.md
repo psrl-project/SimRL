@@ -52,10 +52,17 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Every root question cites an observation that exists and is not `source: figure`
 - [ ] Every question had at least two hypotheses before any was concluded, one of them deflationary
 - [ ] Every test was run as written, and has `evidence/<H>/<T>.md` or a dropped reason
+- [ ] Independent tests that need different scratch files were dispatched in parallel, not queued one
+      at a time, unless one depends on another's output
 - [ ] A closed question or an accepted-unresolved hypothesis carries a real, specific reason, and
       was done by the hypothesis agent, not a delegated run
 - [ ] `observations.py check-evidence` printed nothing
-- [ ] The readers and probes under `srl/diagnosis/` were checked before a new one was written
+- [ ] The readers and probes under `srl/diagnosis/` and under `workflow/analysis/experiments/` itself
+      were checked before a new one was written; each new one's evidence file records how long it took
+      to get running and what it was blocked on
+- [ ] A test naming `level: full` states, in the round file, why no narrower span and no
+      `standard`-level reader would answer the question; a whole-run zoom at `full` states this with
+      particular care, since it is the most expensive thing this agent can ask for
 - [ ] Each replay or zoom with a probe attached passed its fidelity compare, or the hypothesis is `invalid`
 - [ ] Every conclusion points at files that exist, and no confidence above 0.5 rests on no pointer
 - [ ] A `converged` stop was declared by the hypothesis agent

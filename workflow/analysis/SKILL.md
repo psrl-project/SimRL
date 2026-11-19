@@ -111,7 +111,15 @@ hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/
    mechanism involved, asks root questions, proposes competing hypotheses with frozen predictions and
    tests, and returns the tests to run as `H<n>/T<m>: <test>` lines.
 2. **Run every test as written.** Zoom, attach probes, run readers, and write a scratch reader or probe
-   when a test specifies one (table below). Write one evidence file per test,
+   when a test specifies one (table below). Before writing a new one, check
+   `workflow/analysis/experiments/{readers,probes,figures}/` itself, not only the promoted READMEs --
+   it is gitignored but not cleared between analyses, so an earlier session may have already written
+   what this test needs. When a new scratch reader or probe is needed, record in its evidence file how
+   long it took to get it running and what it was blocked on (a field name that did not match the real
+   stream, most often): this work is invisible to `git log` otherwise, and was the largest single cost
+   in a prior analysis of this kind. Tests that need different, unrelated readers or probes and do not
+   write the same scratch file may be run in parallel; do this by default rather than queuing them one
+   at a time. Write one evidence file per test,
    `evidence/<H>/<T>.md`: the exact command, the output bundle, its fidelity, `from_breakpoint`,
    `scratch_load_error`, its `streams` line counts, and then the numbers the test asked for, each
    with a `<file>#<where>` pointer. Numbers and pointers only, never an explanation. Run `python
