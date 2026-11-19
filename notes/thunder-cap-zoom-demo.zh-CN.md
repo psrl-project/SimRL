@@ -1,5 +1,9 @@
 # analysis agent 完整链路实测：从 brief 到 zoom，和三个真实的环境坑（后续已解决）
 
+这是一份按日期保存的实测记录，文中的 `zoom.py` 命令是照当时的写法裸跑的，原样照抄在今天会因为 `CodeMismatch`
+失败，能跑通的写法是 `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python
+workflow/analysis/scripts/zoom.py ...`。
+
 Scope: 用 `workflow/analysis/` 这套 prepare → observer → hypotheses → zoom 流程，实测走一遍
 "为什么 256 这个引擎上限会让 thunder 的相对表现提升这么多"这个问题。数据来自
 `outputs/simulate/sky_swe_9b_sweep_kv/b64_thunder` 和 `outputs/simulate/sky_swe_9b_sweep_nocap/b64_thunder`

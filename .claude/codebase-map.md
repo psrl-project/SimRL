@@ -581,8 +581,9 @@ entry point pulls that psrl dependency in.
 The workflow scripts under `workflow/_shared/scripts/` import in one direction. `gitwt.py` and `registry.py`
 import nothing of the family, `pin.py` imports `gitwt.py`. `workspace_store.py` and `workspace_placement.py`
 import only those three, `workspace_replay.py` imports both of them, `workspace_run.py` and `workspace_dev.py`
-import `workspace_replay.py`, and `workspace.py` imports `workspace_dev.py`, `workspace_run.py`,
-`workspace_replay.py` and `workspace_store.py`. No module imports `workspace.py`.
+import `workspace_replay.py`, and `workspace.py` imports the whole family: `pin.py`, `registry.py`, `gitwt.py`,
+`workspace_dev.py`, `workspace_run.py`, `workspace_replay.py` and `workspace_store.py`. No module imports
+`workspace.py`.
 
 ## Naming Notes
 

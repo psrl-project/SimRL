@@ -44,10 +44,16 @@ its main checkout.
 
 Give exactly one of `root`, a name and `--commit`. A replay workspace is a detached checkout of one commit at
 `workflow/_shared/workspaces/replay/<sha12>`, built the first time and reused after. Each use links the shared data
-into it again and copies in the gitignored scripts of the main checkout that the commit does not track, so a scratch
-plugin written after a row was recorded still attaches to a replay of it. A script the commit tracks is never replaced.
-The copy adds new scripts and updates changed ones and never deletes, so a scratch plugin removed from the main checkout
-stays in a replay workspace that already holds it, and is still loaded there.
+into it again and refreshes its scratch plugins (`experiments/{probes,readers,figures}/`) from the main checkout, so a
+plugin written after a row was recorded still attaches to a replay of it. That copy adds new plugins and updates
+changed ones and never deletes, so a plugin removed from the main checkout stays in a replay workspace that already
+holds it. The experiment drivers (`workflow/validate/experiments/*.py`, `workflow/analysis/experiments/*.py`) come
+from the commit alone and are never refreshed this way, because a result row records that commit and the workspace
+must hold exactly its drivers. A driver of the main checkout that is not in the commit is therefore unavailable in
+that commit's replay. Run a newer driver with `run root`, whose snapshot holds whatever the main checkout currently
+has. `ensure_replay` refuses a workspace whose drivers differ from the commit, naming up to five of the paths and the
+`git worktree remove --force` command that clears it, never `git worktree prune`, after which the next call rebuilds
+it clean from the commit.
 The main checkout cannot be held still while a command reads it, so `run root` always takes a snapshot first and runs
 the copy.
 
@@ -70,13 +76,18 @@ checkout's `outputs/`, or to an absolute path outside the workspace. Use paths r
 and for `simulate.sh`, never an absolute path into your own checkout. Hydra `--multirun` writes `multirun/` into the
 working directory, so pass `hydra.sweep.dir=outputs/<name>`.
 
-After the command, every run checks that the workspace held still. For a dev workspace `run` takes a second snapshot
-and compares it with the first. For a replay workspace, which starts clean, `run` asks git what it holds beyond what
-the links and the carried scripts account for. When the workspace changed, `run` names up to five of the changed
-paths on stderr and exits 70 whatever the command returned, because the results are not tied to the commit it
-announced. A renamed file is listed under both names. The check does not prevent an edit, and it does not see an edit
-that was made and reverted inside one run, or a file that git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`, and
-`outputs/`).
+After the command, every run checks that the workspace held still. A dev run compares two snapshots taken before
+and after the command, which hold the tracked files, the untracked files git does not ignore, and the drivers
+`workflow/validate/experiments/*.py` and `workflow/analysis/experiments/*.py`. An edited probe, reader or figure, an
+edit made and reverted inside one run, and any other file git ignores are not seen by that compare, a regular file
+written where the `outputs` link should be included, since that path stays ignored whatever is on disk at it.
+A replay run (`run root`, `run --commit`) asks git what is untracked or modified beyond what `carry` and
+`link_shared` place, and separately compares the drivers in the workspace against the commit. A driver written or
+edited in a replay workspace is reported this way, while a file git ignores for another reason, the `outputs` link
+swapped for a regular file included, is not. When the workspace changed, `run` names up to five of the changed paths
+on stderr and exits 70 whatever the command returned, because the results are not tied to the commit it announced. A
+renamed file is listed under both names. Exit 70 means the workspace changed during the run, and a command that
+itself exits 70 cannot be told apart from it.
 
 A process that calls `pin.launched_identity()` refuses when `srl`, its engine, `pin.py` or `gitwt.py` come from outside
 the workspace, or when its main script lies in another checkout of the repository, so an installed `pytest` is fine. A
@@ -130,6 +141,12 @@ No command removes a dev workspace. After the user agrees, remove one by hand:
    one is a problem. When it was the last live child of its parent, empty the `frozen_head` line of the parent, or
    `check` reports it. Raising `max_live` in the header of that file makes room without closing the entry.
 
+`check` compares the registry with git and the disk only for an entry whose `status` is `active`. A worktree or a
+`ws/<name>` branch that step 2 has not yet cleared is reported anyway, as a stray no live entry owns, so closing the
+entry before the worktree and branch are gone is reported by `check` under "not registered" until they are removed.
+The order above, remove the worktree, take the sha, delete the branch, close the entry, leaves no such interim
+report.
+
 A replay workspace that holds a change is skipped by `gc` until it is removed. After the user agrees, or after you
 checked that it holds nothing you need, remove it with `git worktree remove --force <path>`.
 
@@ -148,7 +165,9 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
 ### Limits
 
 - The check after a run detects an edit made during the run and does not prevent it. It applies to every run, dev,
-  root and commit. It does not see an edit that was made and reverted inside one run, or a file git ignores.
+  root and commit. It does not see an edit that was made and reverted inside one run, a file git ignores other than
+  the drivers, or a regular file written where a linked path (`outputs`, `third_party/*`,
+  `examples/workload/*.jsonl`) should be, since that path stays ignored whatever is on disk at it.
 - A replay workspace that a command left changed makes the next `run` of that commit stop with exit 1, naming the
   files, and `gc` skips it until it is removed by hand. A file git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
   written into a replay workspace is not reported, and `gc` deletes it together with the workspace. `gc` never touches
@@ -169,6 +188,25 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
 - A driver that is a symlink is snapshotted as a symlink and so points outside the workspace. When it calls
   `launched_identity()`, the guard refuses it only if the link points into another checkout of the repository. A link
   to anywhere else is not stopped, and the run's code is then outside the commit.
+- `run <name>` leaves a marker in `workflow/_shared/workspaces/.runs/` for the duration of the command and removes
+  it afterward. It is advice, not a lock: no command reads it yet, a `kill -9` leaves it on disk, a marker written
+  on another machine counts as live forever because its process cannot be checked from here, and `check` does not
+  report a stale one.
+- Nothing deletes a scratch directory. `/tmp/simrl_analysis/` grows one directory per dev workspace and one per
+  replayed commit, including a commit whose replay workspace `gc` has already removed.
+- A snapshot refuses an untracked, not-ignored file larger than `MAX_UNTRACKED_BYTES` (20,000,000 bytes) in
+  `pin.py`. `pin.py snap`, `run root` and `run <name>` exit 1 until it is moved or ignored. `run --commit` takes no
+  snapshot and is unaffected.
+- A main script that lies in no checkout of the repository is accepted by `pin.launched_identity()`'s guard, so a
+  driver kept outside the repository runs with a full identity. This is by design, so that an installed `pytest`
+  works. Nothing checks that `SIMRL_CODE_COMMIT` names a real commit or matches the tree when a process sets it by
+  hand instead of through `launch`.
+- `git gc` prunes a worktree whose directory is missing after three months on its own (`gc.worktreePruneExpire`),
+  which would deregister the worktrees of other machines in this shared repository. Configure the repository with
+  `git config gc.worktreePruneExpire never`. The tool itself never prunes.
+- Reaching `max_live` is not solved by a `merge` or `discard` command: no such command exists. The way to make room
+  is closing an entry by hand, as the "Removing a workspace by hand" section above describes, or raising `max_live`
+  in the header of `WORKSPACES.md`.
 
 ### Environment
 

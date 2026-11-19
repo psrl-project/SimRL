@@ -62,8 +62,13 @@ the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permis
    the command runs in. A run of an old commit happens in a replay workspace that is given the scratch plugins of the
    main checkout each time, so a plugin written after the row was recorded still attaches. That copy adds new
    plugins and updates changed ones and never deletes, so a plugin removed from the main checkout stays in a replay
-   workspace that already holds it and is still loaded there. A dev workspace holds the plugins it was given when
-   `new` made it. They are not part of the snapshot, which keeps writing a plugin from changing the code identity.
+   workspace that already holds it and is still loaded there. The experiment drivers come from the commit alone and
+   are never refreshed this way: a replay workspace holds exactly the drivers of its own commit, and a replay whose
+   drivers differ from the commit is refused, naming the paths and the `git worktree remove --force` command that
+   clears it. A driver written to the main checkout after the commit is unavailable in that commit's replay. Run it
+   with `run root`, since its snapshot holds whatever the main checkout currently has. A dev workspace holds the
+   plugins it was given when `new` made it. They are not part of the snapshot, which keeps writing a plugin from
+   changing the code identity.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.

@@ -38,9 +38,10 @@ the baseline. Report the wiring bug and fix it before reading anything into the 
 `gate_same_code` over every row of the comparison: each row's `code.commit` is present, and all are equal.
 
 Why: another session editing `srl/` or rebuilding the extension changes the model under a running sweep. A
-commit is a snapshot of every source and of the tracked compiled engine, so rows on one commit ran on one
-code. Rows from two snapshots fail even when `srl` is identical, so the rows of one comparison must come from
-one snapshot.
+commit is a snapshot of every tracked source, of the tracked compiled engine and of the experiment drivers, so
+rows on one commit ran on one `srl`. It does not cover the gitignored data a workspace links from the main
+checkout, `third_party/` and the `psrl` it provides included. Rows from two snapshots fail even when `srl` is
+identical, so the rows of one comparison must come from one snapshot.
 
 ## Baseline discipline
 
