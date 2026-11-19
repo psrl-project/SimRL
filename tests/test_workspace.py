@@ -130,6 +130,15 @@ def test_ls_prints_a_table_or_json(repo, capsys):
     assert "alpha" in [row["name"] for row in json.loads(capsys.readouterr().out)]
 
 
+def test_cli_candidates_prints_a_table_or_json(repo, capsys):
+    new(repo, "alpha")
+    assert _cli(repo, "candidates") == 0
+    assert "alpha" in capsys.readouterr().out
+    assert _cli(repo, "candidates", "--json") == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in rows] == ["alpha"]
+
+
 def test_check_exits_0_when_healthy_and_1_with_the_problems_otherwise(repo, capsys):
     new(repo, "alpha")
     assert _cli(repo, "check") == 0

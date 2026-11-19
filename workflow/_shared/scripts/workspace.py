@@ -42,6 +42,8 @@ def _parser() -> argparse.ArgumentParser:
     lister = sub.add_parser("ls", help="List the workspaces.")
     lister.add_argument("--json", action="store_true")
     sub.add_parser("check", help="Compare the registry with git and the disk.")
+    candidate_lister = sub.add_parser("candidates", help="List the active leaves that can be merged or discarded.")
+    candidate_lister.add_argument("--json", action="store_true")
     noter = sub.add_parser("note", help="Add a line to what a workspace changed relative to its parent.")
     noter.add_argument("name")
     noter.add_argument("text")
@@ -155,6 +157,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("\n".join(problems) if problems else "No problems.")
             print(f"{len(foreign)} other worktrees of the repository are not workspaces and were not touched.")
             return 1 if problems else 0
+        if args.command == "candidates":
+            rows = workspace_dev.candidates(args.root)
+            print(json.dumps(rows, indent=1) if args.json else workspace_dev.format_candidates(rows))
+            return 0
         if args.command == "note":
             workspace_dev.note(args.name, args.text, root=args.root)
             return 0
