@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
@@ -47,15 +48,25 @@ class Worktree:
     prunable: str | None
 
 
-def run_git(root: Path, args: Sequence[str], env: Mapping[str, str] | None = None, stdin: str | None = None) -> str:
+def git_result(
+    root: Path, args: Sequence[str], env: Mapping[str, str] | None = None, stdin: str | None = None
+) -> tuple[int, str, str]:
     """
-    Return stdout of a git command run at `root`.
+    Run a git command at `root` and return its exit code and both output streams.
 
-    Both pipes carry bytes that are not UTF-8 as surrogate escapes, so a file name that is not UTF-8 reads and writes
-    back unchanged.
+    Both pipes carry bytes that are not UTF-8 as surrogate escapes, as `run_git` does.
+
+    Args:
+        root (Path): The directory to run in.
+        args (Sequence[str]): The arguments after `git`.
+        env (Mapping[str, str] | None): The environment, the current one by default.
+        stdin (str | None): Text to feed to the command.
+
+    Returns:
+        tuple[int, str, str]: The exit code, stdout and stderr.
 
     Raises:
-        GitError: With git's own message when git fails, and when git cannot be started in `root`.
+        GitError: When git cannot be started in `root`.
     """
     try:
         done = subprocess.run(
@@ -70,9 +81,23 @@ def run_git(root: Path, args: Sequence[str], env: Mapping[str, str] | None = Non
         )
     except OSError as error:
         raise GitError(f"git {' '.join(args)} could not run in {root}: {error}") from error
-    if done.returncode != 0:
-        raise GitError(f"git {' '.join(args)} failed in {root}: {done.stderr.strip()}")
-    return done.stdout
+    return done.returncode, done.stdout, done.stderr
+
+
+def run_git(root: Path, args: Sequence[str], env: Mapping[str, str] | None = None, stdin: str | None = None) -> str:
+    """
+    Return stdout of a git command run at `root`.
+
+    Both pipes carry bytes that are not UTF-8 as surrogate escapes, so a file name that is not UTF-8 reads and writes
+    back unchanged.
+
+    Raises:
+        GitError: With git's own message when git fails, and when git cannot be started in `root`.
+    """
+    code, out, err = git_result(root, args, env, stdin)
+    if code != 0:
+        raise GitError(f"git {' '.join(args)} failed in {root}: {err.strip()}")
+    return out
 
 
 def git_env(root: Path, *, index_file: Path, object_dir: Path | None = None) -> dict[str, str]:
@@ -248,3 +273,126 @@ def remove_worktree(root: Path, tree: Path) -> None:
         shutil.rmtree(tree, ignore_errors=True)
     if tree.exists() or tree.is_symlink():
         raise GitError(f"The worktree {tree} could not be removed.")
+
+
+def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    """
+    Return whether `ancestor` is reachable from `descendant`, which holds for a commit and itself.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        ancestor (str): The commit or ref that may be reachable.
+        descendant (str): The commit or ref to walk back from.
+
+    Returns:
+        bool: True when `ancestor` is `descendant` or one of its ancestors.
+
+    Raises:
+        GitError: When either ref is unknown. An exit code above 1 is a failure, never a "no".
+    """
+    code, _, err = git_result(Path(root), ["merge-base", "--is-ancestor", ancestor, descendant])
+    if code in (0, 1):
+        return code == 0
+    raise GitError(f"git merge-base --is-ancestor failed in {root}: {err.strip()}")
+
+
+def merge_conflicts(root: Path, ours: str, theirs: str) -> list[str]:
+    """
+    Return the paths that merging `theirs` into `ours` would conflict on, without changing any ref or file.
+
+    The probe writes objects into the object store and nothing else, so it needs no clean tree and leaves none dirty.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        ours (str): The commit or ref that would receive the merge.
+        theirs (str): The commit or ref that would be merged in.
+
+    Returns:
+        list[str]: The conflicted paths in git's order, empty when the merge is clean.
+
+    Raises:
+        GitError: When git cannot merge the two, for example because a ref is unknown or the histories are unrelated.
+    """
+    code, out, err = git_result(Path(root), ["merge-tree", "--write-tree", "--name-only", ours, theirs])
+    if code == 0:
+        return []
+    lines = out.split("\n")
+    # A conflict answers with exit code 1 and the tree id of the merge result on the first line. A ref git cannot
+    # merge also exits with 1, with nothing on stdout, and must not read as a merge that is clean.
+    if code != 1 or not re.fullmatch(r"[0-9a-f]{40,64}", lines[0]):
+        raise GitError(f"git merge-tree failed in {root}: {err.strip() or out.strip()}")
+    names = []
+    for line in lines[1:]:
+        if not line:
+            break
+        names.append(line)
+    return names
+
+
+def merge_no_ff(tree: Path, branch: str, message: str) -> None:
+    """
+    Merge `branch` into the branch checked out in `tree` with a merge commit, even when a fast-forward is possible.
+
+    On a conflict the merge stays in progress so that the caller can look at it, and `abort_merge` undoes it.
+
+    Args:
+        tree (Path): The working tree that receives the merge.
+        branch (str): The branch or commit to merge in.
+        message (str): The subject of the merge commit.
+
+    Raises:
+        GitError: When git refuses or the merge conflicts.
+    """
+    run_git(Path(tree), ["merge", "--no-ff", "-m", message, branch])
+
+
+def abort_merge(tree: Path) -> None:
+    """
+    Undo the merge in progress in `tree`, which restores its head and a clean tree.
+
+    Args:
+        tree (Path): The working tree with a merge in progress.
+
+    Raises:
+        GitError: When there is no merge to abort.
+    """
+    run_git(Path(tree), ["merge", "--abort"])
+
+
+def delete_branch(root: Path, branch: str, *, force: bool = False) -> None:
+    """
+    Delete the branch `branch`.
+
+    Without `force` git deletes it only when it is merged into the HEAD of the worktree at `root`, so a caller that
+    merged into a dev workspace passes that workspace's directory as `root`.
+
+    Args:
+        root (Path): The working tree whose HEAD decides whether the branch counts as merged.
+        branch (str): The branch to delete.
+        force (bool): Whether to delete the branch whether or not it is merged.
+
+    Raises:
+        GitError: When the branch does not exist, is checked out in a worktree, or is not merged and `force` is false.
+    """
+    run_git(Path(root), ["branch", "-D" if force else "-d", branch])
+
+
+def for_each_ref_containing(root: Path, prefix: str, commits: Sequence[str]) -> list[str]:
+    """
+    Return the refs under `prefix` that contain at least one of `commits`.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        prefix (str): The ref namespace to list, for example `refs/simrl/code`.
+        commits (Sequence[str]): The commits to look for. None lists nothing, not every ref.
+
+    Returns:
+        list[str]: The full ref names, sorted.
+
+    Raises:
+        GitError: When git refuses, for example because a commit is unknown.
+    """
+    if not commits:
+        return []
+    args = ["for-each-ref", "--format=%(refname)", *[f"--contains={commit}" for commit in commits], prefix]
+    return sorted(filter(None, run_git(Path(root), args).split("\n")))

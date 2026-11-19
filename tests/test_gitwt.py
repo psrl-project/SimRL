@@ -58,6 +58,25 @@ def test_run_git_uses_the_environment_it_is_given(repo, tmp_path):
     assert (tmp_path / "idx").is_file(), "The index went to the repository's own file."
 
 
+def test_git_result_returns_the_failure_instead_of_raising_it(repo):
+    code, out, err = gitwt.git_result(repo, ["rev-parse", "--verify", "nope"])
+    assert code != 0 and out == "" and err.strip(), (code, out, err)
+    assert gitwt.git_result(repo, ["rev-parse", "HEAD"]) == (0, _head(repo) + "\n", "")
+
+
+def test_git_result_raises_only_when_git_cannot_be_started(tmp_path):
+    with pytest.raises(gitwt.GitError, match="could not run"):
+        gitwt.git_result(tmp_path / "missing", ["status"])
+
+
+def test_run_git_failure_names_the_arguments_the_root_and_gits_stderr(repo):
+    _, _, err = gitwt.git_result(repo, ["rev-parse", "--verify", "nope"])
+    assert err.strip()
+    with pytest.raises(gitwt.GitError) as failed:
+        gitwt.run_git(repo, ["rev-parse", "--verify", "nope"])
+    assert str(failed.value) == f"git rev-parse --verify nope failed in {repo}: {err.strip()}"
+
+
 def test_git_env_keeps_the_index_and_new_objects_away_from_the_repository(repo, tmp_path):
     env = gitwt.git_env(repo, index_file=tmp_path / "idx", object_dir=tmp_path / "objs")
     assert env["GIT_INDEX_FILE"] == str(tmp_path / "idx")
@@ -255,12 +274,18 @@ def test_gitwt_never_runs_git_worktree_prune():
 def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     seen = []
     real_git = gitwt.run_git
+    real_result = gitwt.git_result
 
     def spy(root, args, env=None, stdin=None):
         seen.append(list(args))
         return real_git(root, args, env, stdin)
 
+    def spy_result(root, args, env=None, stdin=None):
+        seen.append(list(args))
+        return real_result(root, args, env, stdin)
+
     monkeypatch.setattr(gitwt, "run_git", spy)
+    monkeypatch.setattr(gitwt, "git_result", spy_result)
     tree = tmp_path / "tree"
     gitwt.create_branch(repo, "wt/y", _head(repo))
     gitwt.add_worktree(repo, tree, "wt/y", detach=False)
@@ -269,8 +294,201 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     gitwt.is_locked(repo, tree)
     gitwt.head_of(tree)
     gitwt.changes(tree)
+    gitwt.git_result(tree, ["status"])
+    gitwt.is_ancestor(repo, "wt/y", "HEAD")
+    gitwt.for_each_ref_containing(repo, "refs/heads", [_head(repo)])
+    _topic(tree, "wt/topic", {"a.txt": "theirs\n"})
+    write(tree, "a.txt", "ours\n")
+    git(tree, "commit", "-q", "-am", "ours")
+    gitwt.merge_conflicts(tree, "HEAD", "wt/topic")
+    with pytest.raises(gitwt.GitError):
+        gitwt.merge_no_ff(tree, "wt/topic", "Merge wt/topic")
+    gitwt.abort_merge(tree)
+    gitwt.delete_branch(tree, "wt/topic", force=True)
     gitwt.remove_worktree(repo, tree)
     assert seen and not [args for args in seen if "prune" in args], f"A call passed prune: {seen!r}."
+    for name in ("merge-base", "merge-tree", "merge", "branch", "for-each-ref"):
+        assert any(name in args for args in seen), f"The spy never saw {name!r}, so the new functions were not driven."
+
+
+def _here(repo: Path) -> str:
+    return git(repo, "branch", "--show-current").strip()
+
+
+def _topic(repo: Path, branch: str, edits: dict[str, str]) -> str:
+    """Create `branch` at HEAD with one commit holding `edits`, leave HEAD where it was and return the new commit."""
+    here = _here(repo)
+    git(repo, "switch", "-q", "-c", branch)
+    for rel, text in edits.items():
+        write(repo, rel, text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", f"{branch} edit")
+    sha = _head(repo)
+    git(repo, "switch", "-q", here)
+    return sha
+
+
+def _commit(repo: Path, edits: dict[str, str], message: str = "edit") -> str:
+    for rel, text in edits.items():
+        write(repo, rel, text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+    return _head(repo)
+
+
+def _snapshot(repo: Path) -> tuple:
+    files = sorted(
+        (str(p.relative_to(repo)), p.read_bytes()) for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts
+    )
+    return (
+        _head(repo),
+        git(repo, "status", "--porcelain"),
+        git(repo, "for-each-ref"),
+        git(repo, "branch", "--show-current"),
+        files,
+    )
+
+
+def test_is_ancestor_is_true_for_a_parent_a_commit_itself_and_false_for_the_reverse(repo):
+    base = _head(repo)
+    child = _commit(repo, {"a.txt": "two\n"})
+    assert gitwt.is_ancestor(repo, base, child)
+    assert not gitwt.is_ancestor(repo, child, base)
+    assert gitwt.is_ancestor(repo, child, child)
+
+
+def test_is_ancestor_raises_for_an_unknown_ref_instead_of_answering_false(repo):
+    with pytest.raises(gitwt.GitError, match="is-ancestor"):
+        gitwt.is_ancestor(repo, "no-such-ref", "HEAD")
+    with pytest.raises(gitwt.GitError, match="is-ancestor"):
+        gitwt.is_ancestor(repo, "HEAD", "no-such-ref")
+
+
+def test_merge_conflicts_is_empty_for_branches_that_touch_different_files(repo):
+    _topic(repo, "topic", {"b.txt": "theirs\n"})
+    _commit(repo, {"c.txt": "ours\n"})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == []
+
+
+def test_merge_conflicts_names_the_file_both_branches_edited_on_the_same_line(repo):
+    _topic(repo, "topic", {"a.txt": "theirs\n"})
+    _commit(repo, {"a.txt": "ours\n"})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt"]
+
+
+def test_merge_conflicts_names_every_conflicted_file(repo):
+    _commit(repo, {"b.txt": "base\n", "dir/c.txt": "base\n"}, "more files")
+    _topic(repo, "topic", {"a.txt": "theirs\n", "b.txt": "theirs\n", "dir/c.txt": "theirs\n"})
+    _commit(repo, {"a.txt": "ours\n", "b.txt": "ours\n"})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt", "b.txt"]
+    _commit(repo, {"dir/c.txt": "ours\n"})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt", "b.txt", "dir/c.txt"]
+
+
+def test_merge_conflicts_changes_no_ref_no_file_and_no_status(repo):
+    _topic(repo, "topic", {"a.txt": "theirs\n"})
+    _commit(repo, {"a.txt": "ours\n"})
+    write(repo, "scratch.txt", "untracked\n")
+    before = _snapshot(repo)
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt"]
+    assert _snapshot(repo) == before, "Probing the merge changed the repository."
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+def test_merge_conflicts_raises_for_unrelated_histories_and_unknown_refs(repo):
+    here = _here(repo)
+    git(repo, "switch", "-q", "--orphan", "other")
+    _commit(repo, {"o.txt": "orphan\n"}, "orphan")
+    git(repo, "switch", "-q", here)
+    with pytest.raises(gitwt.GitError, match="merge-tree"):
+        gitwt.merge_conflicts(repo, here, "other")
+    with pytest.raises(gitwt.GitError, match="merge-tree"):
+        gitwt.merge_conflicts(repo, here, "no-such-ref")
+
+
+def test_merge_no_ff_makes_a_merge_commit_even_when_a_fast_forward_is_possible(repo):
+    base = _head(repo)
+    topic = _topic(repo, "topic", {"b.txt": "theirs\n"})
+    gitwt.merge_no_ff(repo, "topic", "Merge topic")
+    assert git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:] == [base, topic]
+    assert git(repo, "log", "-1", "--format=%s").strip() == "Merge topic"
+    assert (repo / "b.txt").read_text() == "theirs\n"
+
+
+def test_merge_no_ff_on_a_conflict_raises_and_leaves_the_merge_in_progress(repo):
+    _topic(repo, "topic", {"a.txt": "theirs\n"})
+    ours = _commit(repo, {"a.txt": "ours\n"})
+    with pytest.raises(gitwt.GitError, match="merge"):
+        gitwt.merge_no_ff(repo, "topic", "Merge topic")
+    assert (repo / ".git" / "MERGE_HEAD").is_file(), "The merge was not left in progress."
+    assert _head(repo) == ours
+
+
+def test_abort_merge_restores_the_head_and_a_clean_tree_after_a_conflict(repo):
+    _topic(repo, "topic", {"a.txt": "theirs\n"})
+    ours = _commit(repo, {"a.txt": "ours\n"})
+    with pytest.raises(gitwt.GitError):
+        gitwt.merge_no_ff(repo, "topic", "Merge topic")
+    assert git(repo, "status", "--porcelain").strip(), "The conflict left the tree clean."
+    gitwt.abort_merge(repo)
+    assert git(repo, "status", "--porcelain") == ""
+    assert _head(repo) == ours and not (repo / ".git" / "MERGE_HEAD").exists()
+    assert (repo / "a.txt").read_text() == "ours\n"
+
+
+def test_abort_merge_without_a_merge_in_progress_raises(repo):
+    with pytest.raises(gitwt.GitError, match="merge"):
+        gitwt.abort_merge(repo)
+
+
+def test_delete_branch_removes_a_merged_branch_and_refuses_an_unmerged_one(repo):
+    _topic(repo, "merged", {"b.txt": "x\n"})
+    gitwt.merge_no_ff(repo, "merged", "Merge merged")
+    gitwt.delete_branch(repo, "merged")
+    assert git(repo, "branch", "--list", "merged").strip() == ""
+    unmerged = _topic(repo, "unmerged", {"c.txt": "y\n"})
+    with pytest.raises(gitwt.GitError, match="unmerged"):
+        gitwt.delete_branch(repo, "unmerged")
+    assert git(repo, "rev-parse", "unmerged").strip() == unmerged, "The refused branch moved or vanished."
+    gitwt.delete_branch(repo, "unmerged", force=True)
+    assert git(repo, "branch", "--list", "unmerged").strip() == ""
+
+
+def test_delete_branch_judges_merged_against_the_head_of_the_directory_it_is_given(repo, tmp_path):
+    dev = tmp_path / "dev"
+    gitwt.create_branch(repo, "dev", _head(repo))
+    gitwt.add_worktree(repo, dev, "dev", detach=False)
+    _topic(dev, "topic", {"b.txt": "x\n"})
+    gitwt.merge_no_ff(dev, "topic", "Merge topic")
+    with pytest.raises(gitwt.GitError, match="topic"):
+        gitwt.delete_branch(repo, "topic")
+    gitwt.delete_branch(dev, "topic")
+    assert git(repo, "branch", "--list", "topic").strip() == ""
+
+
+def test_for_each_ref_containing_lists_the_refs_under_the_prefix_that_hold_a_commit(repo):
+    base = _head(repo)
+    left = _topic(repo, "left", {"l.txt": "l\n"})
+    right = _topic(repo, "right", {"r.txt": "r\n"})
+    git(repo, "update-ref", "refs/simrl/code/z", right)
+    git(repo, "update-ref", "refs/simrl/code/b", left)
+    git(repo, "update-ref", "refs/simrl/code/a", base)
+    git(repo, "update-ref", "refs/other/c", left)
+    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", [left]) == ["refs/simrl/code/b"]
+    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", [left, right]) == [
+        "refs/simrl/code/b",
+        "refs/simrl/code/z",
+    ]
+    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", [base]) == [
+        "refs/simrl/code/a",
+        "refs/simrl/code/b",
+        "refs/simrl/code/z",
+    ]
+
+
+def test_for_each_ref_containing_lists_nothing_for_no_commits(repo):
+    git(repo, "update-ref", "refs/simrl/code/a", _head(repo))
+    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", []) == []
 
 
 def _odd_file(repo: Path, tail: bytes = b"") -> str:
