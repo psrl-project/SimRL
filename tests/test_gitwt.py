@@ -287,7 +287,8 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(gitwt, "run_git", spy)
     monkeypatch.setattr(gitwt, "git_result", spy_result)
     tree = tmp_path / "tree"
-    gitwt.create_branch(repo, "wt/y", _head(repo))
+    head = _head(repo)
+    gitwt.create_branch(repo, "wt/y", head)
     gitwt.add_worktree(repo, tree, "wt/y", detach=False)
     gitwt.list_worktrees(repo)
     gitwt.main_checkout(tree)
@@ -296,7 +297,9 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     gitwt.changes(tree)
     gitwt.git_result(tree, ["status"])
     gitwt.is_ancestor(repo, "wt/y", "HEAD")
-    gitwt.for_each_ref_containing(repo, "refs/heads", [_head(repo)])
+    gitwt.for_each_ref_containing(repo, "refs/heads", [head])
+    gitwt.create_branch(tree, "wt/done", "HEAD")
+    gitwt.delete_branch(tree, "wt/done")
     _topic(tree, "wt/topic", {"a.txt": "theirs\n"})
     write(tree, "a.txt", "ours\n")
     git(tree, "commit", "-q", "-am", "ours")
@@ -307,8 +310,24 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     gitwt.delete_branch(tree, "wt/topic", force=True)
     gitwt.remove_worktree(repo, tree)
     assert seen and not [args for args in seen if "prune" in args], f"A call passed prune: {seen!r}."
-    for name in ("merge-base", "merge-tree", "merge", "branch", "for-each-ref"):
-        assert any(name in args for args in seen), f"The spy never saw {name!r}, so the new functions were not driven."
+    # Every function must have been driven, so each must have produced its own exact argument list.
+    required = {
+        "add_worktree": ["worktree", "add", "-f", "-f", "-q", str(tree), "wt/y"],
+        "list_worktrees": ["worktree", "list", "--porcelain"],
+        "head_of": ["rev-parse", "HEAD"],
+        "changes": ["status", "--porcelain"],
+        "create_branch": ["branch", "--end-of-options", "wt/y", head],
+        "is_ancestor": ["merge-base", "--is-ancestor", "--end-of-options", "wt/y", "HEAD"],
+        "for_each_ref_containing": ["for-each-ref", "--format=%(refname)", f"--contains={head}", "refs/heads"],
+        "merge_conflicts": ["merge-tree", "--write-tree", "--name-only", "-z", "--end-of-options", "HEAD", "wt/topic"],
+        "merge_no_ff": ["merge", "--no-ff", "-m", "Merge wt/topic", "--end-of-options", "wt/topic"],
+        "abort_merge": ["merge", "--abort"],
+        "delete_branch": ["branch", "-d", "--end-of-options", "wt/done"],
+        "delete_branch force": ["branch", "-D", "--end-of-options", "wt/topic"],
+        "remove_worktree": ["worktree", "remove", "-f", "-f", str(tree)],
+    }
+    for name, args in required.items():
+        assert args in seen, f"{name} never ran {args!r}, so the test did not drive it. Saw {seen!r}."
 
 
 def _here(repo: Path) -> str:
@@ -383,6 +402,48 @@ def test_merge_conflicts_names_every_conflicted_file(repo):
     assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt", "b.txt"]
     _commit(repo, {"dir/c.txt": "ours\n"})
     assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt", "b.txt", "dir/c.txt"]
+
+
+def test_merge_conflicts_returns_paths_raw_that_git_would_quote(repo):
+    names = ["a.txt", "back\\slash.txt", 'q"t.txt', "tab\tfile.txt", "x\ny.txt"]
+    _commit(repo, {name: "base\n" for name in names}, "many files")
+    _topic(repo, "topic", {name: "theirs\n" for name in names})
+    _commit(repo, {name: "ours\n" for name in names})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == names
+
+
+def test_merge_conflicts_names_a_file_with_a_newline_next_to_a_plain_one_and_nothing_else(repo):
+    _commit(repo, {"x\ny.txt": "base\n"}, "newline file")
+    _topic(repo, "topic", {"a.txt": "theirs\n", "x\ny.txt": "theirs\n"})
+    _commit(repo, {"a.txt": "ours\n", "x\ny.txt": "ours\n"})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == ["a.txt", "x\ny.txt"]
+
+
+def test_merge_conflicts_returns_a_path_that_is_not_utf8_as_surrogate_escapes(repo):
+    name = os.fsdecode(b"odd-\xff.txt")
+    try:
+        _commit(repo, {name: "base\n"}, "odd file")
+    except OSError:
+        pytest.skip("The filesystem refuses a file name that is not UTF-8.")
+    _topic(repo, "topic", {name: "theirs\n"})
+    _commit(repo, {name: "ours\n"})
+    assert gitwt.merge_conflicts(repo, _here(repo), "topic") == [name]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    ["a" * 40 + "\0", "a" * 40 + "\0\0" + "1\0a.txt\0CONFLICT (contents)\0CONFLICT (content): in a.txt\n\0"],
+    ids=["tree-only", "tree-and-messages"],
+)
+def test_merge_conflicts_raises_when_git_exits_1_with_a_tree_id_and_no_path(monkeypatch, tmp_path, stdout):
+    monkeypatch.setattr(gitwt, "git_result", lambda root, args, env=None, stdin=None: (1, stdout, ""))
+    with pytest.raises(gitwt.GitError, match="could not be judged"):
+        gitwt.merge_conflicts(tmp_path, "HEAD", "topic")
+
+
+def test_merge_conflicts_still_reads_exit_0_with_a_tree_id_as_clean(monkeypatch, tmp_path):
+    monkeypatch.setattr(gitwt, "git_result", lambda root, args, env=None, stdin=None: (0, "a" * 40 + "\0", ""))
+    assert gitwt.merge_conflicts(tmp_path, "HEAD", "topic") == []
 
 
 def test_merge_conflicts_changes_no_ref_no_file_and_no_status(repo):
@@ -460,10 +521,72 @@ def test_delete_branch_judges_merged_against_the_head_of_the_directory_it_is_giv
     gitwt.add_worktree(repo, dev, "dev", detach=False)
     _topic(dev, "topic", {"b.txt": "x\n"})
     gitwt.merge_no_ff(dev, "topic", "Merge topic")
-    with pytest.raises(gitwt.GitError, match="topic"):
+    with pytest.raises(gitwt.GitError, match="not fully merged"):
         gitwt.delete_branch(repo, "topic")
+    assert git(repo, "branch", "--list", "topic").strip(), "The refused deletion removed the branch."
     gitwt.delete_branch(dev, "topic")
     assert git(repo, "branch", "--list", "topic").strip() == ""
+
+
+def _raw_branch(repo: Path, name: str, commit: str) -> None:
+    """Point the branch `name` at `commit` with `update-ref`, which takes names that `git branch` refuses."""
+    git(repo, "update-ref", f"refs/heads/{name}", commit)
+
+
+OPTION_LIKE = ["--abort", "-x"]
+
+
+@pytest.mark.parametrize("name", OPTION_LIKE)
+def test_merge_no_ff_takes_a_branch_named_like_an_option_as_a_branch(repo, name):
+    _raw_branch(repo, name, _topic(repo, "topic", {"b.txt": "theirs\n"}))
+    gitwt.merge_no_ff(repo, name, "Merge the dash branch")
+    assert git(repo, "log", "-1", "--format=%s").strip() == "Merge the dash branch"
+    assert (repo / "b.txt").read_text() == "theirs\n"
+
+
+@pytest.mark.parametrize("name", OPTION_LIKE)
+def test_delete_branch_takes_a_branch_named_like_an_option_as_a_branch(repo, name):
+    _raw_branch(repo, name, _head(repo))
+    _raw_branch(repo, "keep", _head(repo))
+    gitwt.delete_branch(repo, name)
+    assert git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/-*").strip() == ""
+    _raw_branch(repo, name, _head(repo))
+    gitwt.delete_branch(repo, name, force=True)
+    assert git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/-*").strip() == ""
+    assert git(repo, "branch", "--list", "keep").strip(), "A branch that was not named was deleted."
+
+
+@pytest.mark.parametrize("name", OPTION_LIKE)
+def test_is_ancestor_takes_a_branch_named_like_an_option_as_a_branch(repo, name):
+    base = _head(repo)
+    _raw_branch(repo, name, _commit(repo, {"a.txt": "two\n"}))
+    assert gitwt.is_ancestor(repo, base, name)
+    assert gitwt.is_ancestor(repo, name, "HEAD")
+    assert not gitwt.is_ancestor(repo, name, base)
+
+
+@pytest.mark.parametrize("name", OPTION_LIKE)
+def test_merge_conflicts_takes_a_branch_named_like_an_option_as_a_branch(repo, name):
+    _raw_branch(repo, name, _topic(repo, "topic", {"a.txt": "theirs\n"}))
+    ours = _commit(repo, {"a.txt": "ours\n"})
+    assert gitwt.merge_conflicts(repo, ours, name) == ["a.txt"]
+    assert gitwt.merge_conflicts(repo, name, ours) == ["a.txt"]
+    assert gitwt.merge_conflicts(repo, name, "topic") == []
+
+
+@pytest.mark.parametrize("name", OPTION_LIKE)
+def test_create_branch_starts_at_a_branch_named_like_an_option(repo, name):
+    tip = _topic(repo, "topic", {"b.txt": "theirs\n"})
+    _raw_branch(repo, name, tip)
+    gitwt.create_branch(repo, "made", name)
+    assert git(repo, "rev-parse", "made").strip() == tip
+
+
+@pytest.mark.parametrize("name", OPTION_LIKE)
+def test_create_branch_refuses_a_new_name_that_looks_like_an_option_as_a_name(repo, name):
+    with pytest.raises(gitwt.GitError, match="not a valid branch name"):
+        gitwt.create_branch(repo, name, _head(repo))
+    assert git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/-*").strip() == ""
 
 
 def test_for_each_ref_containing_lists_the_refs_under_the_prefix_that_hold_a_commit(repo):

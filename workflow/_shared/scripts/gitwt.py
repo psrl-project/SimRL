@@ -228,7 +228,7 @@ def create_branch(root: Path, branch: str, ref: str) -> None:
     Raises:
         GitError: When git refuses, for example because `branch` already exists.
     """
-    run_git(Path(root), ["branch", branch, ref])
+    run_git(Path(root), ["branch", "--end-of-options", branch, ref])
 
 
 def add_worktree(root: Path, tree: Path, ref: str, *, detach: bool = True) -> None:
@@ -290,7 +290,7 @@ def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     Raises:
         GitError: When either ref is unknown. An exit code above 1 is a failure, never a "no".
     """
-    code, _, err = git_result(Path(root), ["merge-base", "--is-ancestor", ancestor, descendant])
+    code, _, err = git_result(Path(root), ["merge-base", "--is-ancestor", "--end-of-options", ancestor, descendant])
     if code in (0, 1):
         return code == 0
     raise GitError(f"git merge-base --is-ancestor failed in {root}: {err.strip()}")
@@ -308,24 +308,30 @@ def merge_conflicts(root: Path, ours: str, theirs: str) -> list[str]:
         theirs (str): The commit or ref that would be merged in.
 
     Returns:
-        list[str]: The conflicted paths in git's order, empty when the merge is clean.
+        list[str]: The conflicted paths in git's order, empty when the merge is clean. A path that is not valid
+            UTF-8 comes back with its raw bytes as surrogate escapes, as `git_result` returns them.
 
     Raises:
         GitError: When git cannot merge the two, for example because a ref is unknown or the histories are unrelated.
+            Also when git exits 1 with a tree id but names no conflicted path, since that answer cannot be judged.
     """
-    code, out, err = git_result(Path(root), ["merge-tree", "--write-tree", "--name-only", ours, theirs])
+    code, out, err = git_result(
+        Path(root), ["merge-tree", "--write-tree", "--name-only", "-z", "--end-of-options", ours, theirs]
+    )
     if code == 0:
         return []
-    lines = out.split("\n")
-    # A conflict answers with exit code 1 and the tree id of the merge result on the first line. A ref git cannot
-    # merge also exits with 1, with nothing on stdout, and must not read as a merge that is clean.
-    if code != 1 or not re.fullmatch(r"[0-9a-f]{40,64}", lines[0]):
+    fields = out.split("\0")
+    # A conflict answers with exit code 1 and the tree id of the merge result as the first NUL separated field. A
+    # ref git cannot merge also exits with 1, with nothing on stdout, and must not read as a merge that is clean.
+    if code != 1 or not re.fullmatch(r"[0-9a-f]{40,64}", fields[0]):
         raise GitError(f"git merge-tree failed in {root}: {err.strip() or out.strip()}")
     names = []
-    for line in lines[1:]:
-        if not line:
+    for field in fields[1:]:
+        if not field:
             break
-        names.append(line)
+        names.append(field)
+    if not names:
+        raise GitError(f"git merge-tree in {root} could not be judged: exit 1 named no conflicted path.")
     return names
 
 
@@ -343,7 +349,7 @@ def merge_no_ff(tree: Path, branch: str, message: str) -> None:
     Raises:
         GitError: When git refuses or the merge conflicts.
     """
-    run_git(Path(tree), ["merge", "--no-ff", "-m", message, branch])
+    run_git(Path(tree), ["merge", "--no-ff", "-m", message, "--end-of-options", branch])
 
 
 def abort_merge(tree: Path) -> None:
@@ -364,7 +370,8 @@ def delete_branch(root: Path, branch: str, *, force: bool = False) -> None:
     Delete the branch `branch`.
 
     Without `force` git deletes it only when it is merged into the HEAD of the worktree at `root`, so a caller that
-    merged into a dev workspace passes that workspace's directory as `root`.
+    merged into a dev workspace passes that workspace's directory as `root`. This holds for a branch with no
+    configured upstream, as `create_branch` makes. A branch with an upstream is instead judged against it first.
 
     Args:
         root (Path): The working tree whose HEAD decides whether the branch counts as merged.
@@ -374,7 +381,7 @@ def delete_branch(root: Path, branch: str, *, force: bool = False) -> None:
     Raises:
         GitError: When the branch does not exist, is checked out in a worktree, or is not merged and `force` is false.
     """
-    run_git(Path(root), ["branch", "-D" if force else "-d", branch])
+    run_git(Path(root), ["branch", "-D" if force else "-d", "--end-of-options", branch])
 
 
 def for_each_ref_containing(root: Path, prefix: str, commits: Sequence[str]) -> list[str]:
