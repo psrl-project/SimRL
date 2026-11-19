@@ -127,6 +127,28 @@ def test_run_in_a_dev_workspace_runs_there_pinned_to_the_snapshot_of_that_worksp
     assert not workspace_replay.replays_dir(repo).exists(), "A run in place built a replay workspace."
 
 
+def test_a_dev_workspace_run_gets_a_plugin_written_after_the_workspace_was_made(repo, capfd):
+    """A probe written in the main checkout must attach to a run in a live dev workspace."""
+    new(repo, "alpha")
+    write(repo, "workflow/analysis/experiments/probes/later.py", "later = 1\n")
+    tree = where(repo, "alpha")
+    assert not (tree / "workflow/analysis/experiments/probes/later.py").is_file()
+    workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
+    assert (tree / "workflow/analysis/experiments/probes/later.py").read_text() == "later = 1\n"
+
+
+def test_refreshing_the_plugins_does_not_change_the_snapshot_the_run_is_pinned_to(repo):
+    """PLUGINS are not in the snapshot overlay, so refreshing them cannot change code identity."""
+    new(repo, "alpha")
+    first = workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
+    write(repo, "workflow/analysis/experiments/probes/later.py", "later = 1\n")
+    second = workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
+    assert second.commit == first.commit, (
+        "A plugin refresh changed the snapshot sha, so it altered recorded code identity."
+    )
+    assert second.changed == (), f"A plugin refresh tripped the held-still check: {second.changed}."
+
+
 def test_a_run_in_a_workspace_returns_the_exit_code_of_the_command(repo):
     new(repo, "alpha")
     assert workspace_run.run("alpha", [sys.executable, "-c", "import sys; sys.exit(3)"], root=repo).returncode == 3

@@ -185,6 +185,7 @@ def _run_in_place(
         if not gitwt.is_linked_worktree(tree):
             raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
         workspace_placement.link_shared(main, tree)
+        workspace_placement.carry(main, tree, workspace_placement.PLUGINS)
         before = pin.snap(tree)
         if announce is not None:
             announce(before)
