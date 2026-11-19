@@ -70,7 +70,7 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
     """
     args.out.mkdir(parents=True, exist_ok=True)
     side = _prepare_side.build_side(
-        _side_args(args.row, args.script, args.bundle, args.bundle_source, args.override, args.out), root
+        _side_args(args.row, args.script, args.bundle, args.bundle_source, args.override, args.out / "bundle"), root
     )
 
     ref_side = None

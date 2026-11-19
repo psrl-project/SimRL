@@ -181,3 +181,17 @@ def test_a_row_build_writes_its_streams_where_the_brief_is_built_from(tmp_path):
     brief = json.loads(Path(session["bundle"], "brief.json").read_text())
     assert len(brief["windows"]) > 0, "The replay's streams were not found where the brief was built from."
     assert session["bundle_replayable"] is True
+
+
+def test_a_freshly_built_reference_side_lands_directly_at_out_ref_bundle(tmp_path):
+    # Regression: `build_side` once hardcoded its own `<out>/bundle` internally, so a reference
+    # side built from a row or a script (not a pre-manifested `--ref-bundle` directory) landed its
+    # actual bundle one directory deeper, at `<out>/ref_bundle/bundle`, instead of `<out>/ref_bundle`
+    # itself. That silently changed `session.json`'s `ref_bundle` value for this CLI-reachable path.
+    summary_path = _row_summary(tmp_path)
+    out = tmp_path / "session"
+    session = prepare_mod.prepare(
+        _args(row=f"{summary_path}#r1", ref_row=f"{summary_path}#r1", out=out), root=tmp_path
+    )
+    assert session["ref_bundle"] == str(out / "ref_bundle")
+    assert Path(session["ref_bundle"], "brief.json").is_file()

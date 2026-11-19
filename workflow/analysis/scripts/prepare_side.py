@@ -151,7 +151,7 @@ def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
     """
     from srl.telemetry.manifest import read_manifest
 
-    out_dir = args.out / "bundle"
+    out_dir = args.out
     if args.output:
         bundle_dir = _build_from_bundle(args.output, args.bundle_source, out_dir)
     elif args.row:
