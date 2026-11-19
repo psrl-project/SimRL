@@ -18,11 +18,12 @@ import contextlib
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -38,6 +39,12 @@ OVERLAY = (
 STAGED_PREFIX = ".carry-"
 """Prefix of the name a script has while `workspace_placement.carry` copies it. It matches the driver globs, so a
 snapshot must skip it."""
+_KINDS = {stat.S_IFREG: "file", stat.S_IFLNK: "link", stat.S_IFDIR: "dir", 0o160000: "gitlink"}
+"""Kind of an entry by the file type bits of its mode. `0o160000` is the mode git gives a submodule."""
+_GIT_EXEC_BIT = 0o100
+"""The only permission bit git records for a regular file, `100755` against `100644`."""
+_HASH_BATCH = 256
+"""Files per `git hash-object` call, so that its command line stays short."""
 MAX_UNTRACKED_BYTES = 20_000_000
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
@@ -56,20 +63,37 @@ class CodeMismatch(PinError):
     """A recorded run and the process reading it are pinned to different commits."""
 
 
-def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
-    """Return the files under `root` that match any of `patterns`, relative and sorted.
+def matches(rel: str, patterns: Sequence[str]) -> bool:
+    """
+    Return whether the relative path `rel` matches any of `patterns` as a whole.
+
+    A pattern matches level by level, as `Path.glob` does: `*` never crosses a `/`, a hidden name matches `*`, and a
+    path with more or fewer levels than the pattern does not match.
+
+    Args:
+        rel (str): A path relative to the root of a checkout, with `/` as the separator.
+        patterns (Sequence[str]): Globs relative to the root of a checkout.
+
+    Returns:
+        bool: Whether any pattern matches.
+    """
+    path = PurePosixPath(rel)
+    return any(len(path.parts) == len(PurePosixPath(p).parts) and path.match(p) for p in patterns)
+
+
+def _overlay_entries(root: Path, patterns: Sequence[str]) -> list[Path]:
+    """Return every entry under `root` that matches any of `patterns`, whatever its kind, but a staging leftover.
 
     A file whose name starts with `STAGED_PREFIX` is skipped. `workspace_placement.carry` stages a copy under that
     name and removes it on every failure it can see, but a `kill -9` leaves it, and it matches `patterns`, so
     without this it would change the snapshot hash of the checkout it sits in.
     """
-    paths = (
-        path
-        for pattern in patterns
-        for path in root.glob(pattern)
-        if path.is_file() and not path.name.startswith(STAGED_PREFIX)
-    )
-    return sorted({path.relative_to(root).as_posix() for path in paths})
+    return [path for pattern in patterns for path in root.glob(pattern) if not path.name.startswith(STAGED_PREFIX)]
+
+
+def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
+    """Return the files under `root` that match any of `patterns`, relative and sorted, but a staging leftover."""
+    return sorted({path.relative_to(root).as_posix() for path in _overlay_entries(root, patterns) if path.is_file()})
 
 
 def _add_ignored(root: Path, paths: Sequence[str], env: Mapping[str, str]) -> None:
@@ -169,6 +193,88 @@ def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
         ).strip()
     gitwt.run_git(root, ["update-ref", f"{REF_PREFIX}{commit}", commit])
     return commit
+
+
+def _kind(mode: int) -> str:
+    """Return the kind of the entry with file mode `mode`: file, link, dir, gitlink or other."""
+    return _KINDS.get(stat.S_IFMT(mode), "other")
+
+
+def _commit_overlay(tree: Path, commit: str, overlay: Sequence[str]) -> dict[str, tuple[int, str]]:
+    """Return the entries of `commit` that match `overlay` as relative path to file mode and blob sha.
+
+    A name that starts with `STAGED_PREFIX` is skipped, as on the working-tree side.
+    """
+    listing = gitwt.run_git(tree, ["ls-tree", "-r", "-z", "--full-tree", commit])
+    entries = {}
+    for line in filter(None, listing.split("\0")):
+        meta, _, rel = line.partition("\t")
+        mode, _, sha = meta.split(" ")
+        if matches(rel, overlay) and not PurePosixPath(rel).name.startswith(STAGED_PREFIX):
+            entries[rel] = (int(mode, 8), sha)
+    return entries
+
+
+def _blob_shas(tree: Path, rels: Sequence[str]) -> dict[str, str]:
+    """Return the blob sha of each file `rels` under `tree` as it lies on disk, without writing an object.
+
+    Raises:
+        GitError: When git cannot hash the files, or answers with another number of shas than files.
+    """
+    shas: dict[str, str] = {}
+    for start in range(0, len(rels), _HASH_BATCH):
+        batch = rels[start : start + _HASH_BATCH]
+        answer = gitwt.run_git(tree, ["hash-object", "--no-filters", "--", *batch]).split()
+        if len(answer) != len(batch):
+            raise gitwt.GitError(f"git hash-object gave {len(answer)} shas for {len(batch)} files in {tree}.")
+        shas.update(zip(batch, answer, strict=True))
+    return shas
+
+
+def overlay_deviations(tree: Path, commit: str, overlay: Sequence[str] = OVERLAY) -> list[str]:
+    """
+    Return where the working tree `tree` and `commit` disagree about the files that match `overlay`.
+
+    The drivers are ignored by git, so `git status` never shows them, yet `snap` puts them into a commit and so they
+    are part of its identity. A checkout is the commit only when this returns an empty list. Every kind of entry
+    counts on the working-tree side, so a directory or a dangling link where the commit has a driver, or none, is a
+    deviation. A name that starts with `STAGED_PREFIX` is ignored on both sides. Nothing in the repository changes.
+
+    A path deviates when one side lacks it, when the kinds differ (file, link, directory), when two files differ in
+    content or in the executable bit that git records, or when two links point elsewhere.
+
+    Args:
+        tree (Path): The root of the checkout to compare.
+        commit (str): The commit that the checkout is meant to be.
+        overlay (Sequence[str]): Globs of the files to compare, relative to the root of a checkout.
+
+    Returns:
+        list[str]: The repository paths that deviate, separated by `/` and sorted. A name that is not UTF-8 keeps
+            its surrogate escapes, as `gitwt.run_git` carries it.
+
+    Raises:
+        GitError: When git cannot read `tree` or `commit`.
+    """
+    tree = Path(tree)
+    committed = _commit_overlay(tree, commit, overlay)
+    working = {path.relative_to(tree).as_posix(): os.lstat(path).st_mode for path in _overlay_entries(tree, overlay)}
+    deviations = set(working.keys() ^ committed.keys())
+    to_hash = []
+    for rel in working.keys() & committed.keys():
+        mode, (commit_mode, sha) = working[rel], committed[rel]
+        kind = _kind(mode)
+        if kind != _kind(commit_mode) or kind not in ("file", "link"):
+            deviations.add(rel)
+        elif kind == "link":
+            if os.readlink(tree / rel) != gitwt.run_git(tree, ["cat-file", "blob", sha]):
+                deviations.add(rel)
+        elif bool(mode & _GIT_EXEC_BIT) != bool(commit_mode & _GIT_EXEC_BIT):
+            deviations.add(rel)
+        else:
+            to_hash.append(rel)
+    on_disk = _blob_shas(tree, sorted(to_hash))
+    deviations.update(rel for rel, sha in on_disk.items() if sha != committed[rel][1])
+    return sorted(deviations)
 
 
 def resolve_commit(root: Path, ref: str) -> str:

@@ -491,3 +491,161 @@ def test_a_snapshot_runs_the_four_git_commands_it_needs(repo, monkeypatch):
     monkeypatch.setattr(gitwt, "run_git", spy)
     pin.working_tree(repo, overlay=pin.OVERLAY)
     assert seen == [["read-tree", "HEAD"], ["add", "-A"], ["add", "-f"], ["write-tree"]], seen
+
+
+# --- overlay_deviations: where a working tree disagrees with a commit about the drivers ---
+
+DRIVER = "workflow/validate/experiments/driver.py"
+
+
+def _with_driver(repo: Path, text: str = "y = 2\n") -> str:
+    """Write the driver, which the repository ignores, and return the snapshot that holds it."""
+    write(repo, DRIVER, text)
+    return pin.snap(repo)
+
+
+def test_a_tree_that_equals_its_commit_has_no_deviation(repo):
+    commit = _with_driver(repo)
+    assert pin.overlay_deviations(repo, commit) == []
+
+
+def test_a_driver_the_tree_lacks_is_a_deviation(repo):
+    commit = _with_driver(repo)
+    (repo / DRIVER).unlink()
+    assert pin.overlay_deviations(repo, commit) == [DRIVER]
+
+
+def test_a_driver_the_commit_lacks_is_a_deviation(repo):
+    commit = _with_driver(repo)
+    write(repo, "workflow/validate/experiments/late.py", "z = 3\n")
+    write(repo, "workflow/analysis/experiments/other.py", "z = 3\n")
+    expected = ["workflow/analysis/experiments/other.py", "workflow/validate/experiments/late.py"]
+    assert pin.overlay_deviations(repo, commit) == expected
+
+
+def test_a_driver_with_other_content_is_a_deviation_even_at_the_same_size(repo):
+    commit = _with_driver(repo, "y = 2\n")
+    write(repo, DRIVER, "y = 3\n")
+    assert pin.overlay_deviations(repo, commit) == [DRIVER]
+
+
+def test_a_driver_with_another_executable_bit_is_a_deviation(repo):
+    commit = _with_driver(repo)
+    (repo / DRIVER).chmod(0o755)
+    assert pin.overlay_deviations(repo, commit) == [DRIVER]
+    (repo / DRIVER).chmod(0o644)
+    assert pin.overlay_deviations(repo, commit) == []
+
+
+def test_a_driver_that_became_a_symlink_is_a_deviation_though_the_bytes_are_the_same(repo, tmp_path):
+    commit = _with_driver(repo)
+    target = tmp_path / "same.py"
+    target.write_text("y = 2\n")
+    (repo / DRIVER).unlink()
+    (repo / DRIVER).symlink_to(target)
+    assert pin.overlay_deviations(repo, commit) == [DRIVER]
+
+
+def test_a_symlinked_driver_is_no_deviation_only_when_the_commit_holds_the_same_link(repo, tmp_path):
+    elsewhere = tmp_path / "elsewhere.py"
+    elsewhere.write_text("y = 2\n")
+    (repo / DRIVER).parent.mkdir(parents=True, exist_ok=True)
+    (repo / DRIVER).symlink_to(elsewhere)
+    commit = pin.snap(repo)
+    assert git(repo, "ls-tree", commit, DRIVER).startswith("120000 "), "The snapshot must hold the link itself."
+    assert pin.overlay_deviations(repo, commit) == []
+    (repo / DRIVER).unlink()
+    (repo / DRIVER).symlink_to(tmp_path / "other.py")
+    assert pin.overlay_deviations(repo, commit) == [DRIVER]
+
+
+def test_a_dangling_symlink_where_the_commit_has_a_driver_is_a_deviation(repo, tmp_path):
+    commit = _with_driver(repo)
+    (repo / DRIVER).unlink()
+    (repo / DRIVER).symlink_to(tmp_path / "nowhere.py")
+    assert pin.overlay_deviations(repo, commit) == [DRIVER]
+
+
+def test_a_directory_or_a_dangling_link_in_place_of_a_driver_is_a_deviation(repo, tmp_path):
+    commit = pin.snap(repo)
+    (repo / "workflow/validate/experiments/dir.py").mkdir()
+    (repo / "workflow/validate/experiments/dangling.py").symlink_to(tmp_path / "nowhere.py")
+    expected = ["workflow/validate/experiments/dangling.py", "workflow/validate/experiments/dir.py"]
+    assert pin.overlay_deviations(repo, commit) == expected
+
+
+def test_a_staging_leftover_is_no_deviation_on_either_side(repo):
+    commit = _with_driver(repo)
+    write(repo, "workflow/validate/experiments/.carry-999-driver.py", "part\n")
+    assert pin.overlay_deviations(repo, commit) == []
+    git(repo, "add", "-f", DRIVER, "workflow/validate/experiments/.carry-999-driver.py")
+    git(repo, "commit", "-q", "-m", "tracks the driver and a leftover")
+    (repo / "workflow/validate/experiments/.carry-999-driver.py").unlink()
+    assert pin.overlay_deviations(repo, "HEAD") == []
+
+
+def test_a_hidden_driver_is_compared_like_any_other(repo):
+    write(repo, "workflow/validate/experiments/.hidden.py", "h = 1\n")
+    commit = pin.snap(repo)
+    assert pin.overlay_deviations(repo, commit) == []
+    write(repo, "workflow/validate/experiments/.hidden.py", "h = 2\n")
+    assert pin.overlay_deviations(repo, commit) == ["workflow/validate/experiments/.hidden.py"]
+
+
+def test_only_files_that_match_a_glob_as_a_whole_are_compared(repo):
+    commit = pin.snap(repo)
+    write(repo, "workflow/validate/experiments/notes.txt", "n\n")
+    write(repo, "workflow/validate/experiments/sub/deep.py", "d = 1\n")
+    write(repo, "vendor/workflow/validate/experiments/copy.py", "c = 1\n")
+    write(repo, "workflow/analysis/experiments/probes/p.py", "p = 1\n")
+    assert pin.overlay_deviations(repo, commit) == [], "A file that is not a driver was compared."
+
+
+def test_a_commit_that_tracks_a_driver_the_tree_deleted_is_a_deviation(repo):
+    (repo / "workflow/validate/experiments/smoke.py").unlink()
+    assert pin.overlay_deviations(repo, "HEAD") == ["workflow/validate/experiments/smoke.py"]
+
+
+def test_the_overlay_that_is_compared_can_be_chosen(repo):
+    commit = pin.snap(repo)
+    write(repo, "workflow/validate/experiments/late.py", "z = 3\n")
+    write(repo, "workflow/analysis/experiments/probes/p.py", "p = 1\n")
+    plugins = ("workflow/analysis/experiments/probes/*.py",)
+    assert pin.overlay_deviations(repo, commit, plugins) == ["workflow/analysis/experiments/probes/p.py"]
+
+
+def test_a_driver_whose_name_is_not_utf8_is_compared(repo):
+    odd = _write_odd_file(repo, b"workflow/validate/experiments/odd-\xff.py")
+    commit = pin.snap(repo)
+    assert pin.overlay_deviations(repo, commit) == []
+    (repo / odd).write_text("x = 2\n")
+    assert pin.overlay_deviations(repo, commit) == [odd]
+
+
+def test_a_driver_whose_name_holds_a_quote_a_backslash_and_a_newline_is_compared(repo):
+    rel = 'workflow/validate/experiments/we"ird\\na\nme.py'
+    write(repo, rel, "x = 1\n")
+    commit = pin.snap(repo)
+    assert pin.overlay_deviations(repo, commit) == []
+    write(repo, rel, "x = 2\n")
+    assert pin.overlay_deviations(repo, commit) == [rel]
+
+
+def test_the_comparison_changes_no_git_state(repo, tmp_path):
+    commit = _with_driver(repo)
+    write(repo, DRIVER, "y = 3\n")
+    (repo / "workflow/validate/experiments/smoke.py").chmod(0o755)
+    (repo / "workflow/validate/experiments/link.py").symlink_to(tmp_path / "nowhere.py")
+
+    def state() -> tuple:
+        git_dir = repo / ".git"
+        return (
+            (git_dir / "index").read_bytes(),
+            git(repo, "for-each-ref"),
+            git(repo, "count-objects", "-v"),
+            git(repo, "status", "--porcelain"),
+        )
+
+    before = state()
+    assert pin.overlay_deviations(repo, commit)
+    assert state() == before
