@@ -580,7 +580,7 @@ def test_a_driver_left_untracked_in_the_replay_of_a_commit_with_no_ignore_rule_i
     assert done.changed == (EVIL,)
 
 
-def test_a_command_that_writes_a_regular_file_at_outputs_of_a_replay_workspace_is_reported_on_a_commit_that_does_not_ignore_outputs(  # noqa: E501
+def test_a_regular_file_written_at_outputs_of_a_replay_is_reported_without_an_outputs_rule(
     old_commit,
 ):
     """On a commit whose `.gitignore` ignores `outputs`, git never shows the path and the change is not seen."""
