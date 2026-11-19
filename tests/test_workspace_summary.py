@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import unicodedata
 from pathlib import Path
@@ -22,6 +23,13 @@ import workspace_summary  # noqa: E402
 
 PINNED_TIME = "2026-11-19T04:12:31+00:00"
 FLATTENED = frozenset({"Cc", "Cs", "Zl", "Zp"})
+LATE_TIME = "2026-11-20T00:00:00+00:00"
+EDGE_PATHS = [
+    pytest.param(" both ends ", " both ends ", id="spaces-at-both-ends"),
+    pytest.param("tab\t", "tab ", id="a-tab-becomes-a-space"),
+    pytest.param("\u00a0nbsp\u00a0", "\u00a0nbsp\u00a0", id="no-break-spaces-are-kept"),
+    pytest.param("  ", "  ", id="only-spaces"),
+]
 LINE_STARTS = (
     " ",
     "0",
@@ -90,6 +98,28 @@ def strings(value) -> list[str]:
     if isinstance(value, list):
         return [text for item in value for text in strings(item)]
     return []
+
+
+def land_commits_after(monkeypatch, tree: Path, subcommand: str) -> list[str]:
+    """
+    Make two commits on `tree` right after `summary` runs its first git `subcommand`, as another process would.
+
+    Returns:
+        list[str]: Empty until the commits landed, then the shas of the two new commits.
+    """
+    real = workspace_summary.gitwt.run_git
+    landed: list[str] = []
+
+    def run_git(root, args, *rest, **options):
+        out = real(root, args, *rest, **options)
+        if not landed and args[0] == subcommand:
+            monkeypatch.setenv("GIT_COMMITTER_DATE", LATE_TIME)
+            landed.append(commit(tree, "late/one.txt", "x\n", "late one"))
+            landed.append(commit(tree, "late/two.txt", "x\n", "late two"))
+        return out
+
+    monkeypatch.setattr(workspace_summary.gitwt, "run_git", run_git)
+    return landed
 
 
 def state(tree: Path) -> dict:
@@ -336,3 +366,69 @@ def test_the_summary_survives_json(fork):
     data = workspace_summary.summary(tree, base)
     assert data["commits"] and data["files"] and data["uncommitted"]
     assert json.loads(json.dumps(data)) == data
+
+
+@pytest.mark.parametrize(("name", "reported"), EDGE_PATHS)
+def test_a_committed_path_keeps_the_edges_of_its_name(fork, name, reported):
+    tree, base = fork
+    commit(tree, name, "x\n", "add it")
+    assert workspace_summary.summary(tree, base)["files"] == [{"status": "A", "path": reported}]
+
+
+@pytest.mark.parametrize(("name", "reported"), EDGE_PATHS)
+def test_an_uncommitted_path_keeps_the_edges_of_its_name(fork, name, reported):
+    tree, base = fork
+    write(tree, name, "x\n")
+    assert workspace_summary.summary(tree, base)["uncommitted"] == [f"?? {reported}"]
+
+
+@pytest.mark.parametrize(
+    ("message", "reported"),
+    [
+        pytest.param(" leading and trailing\u2028", " leading and trailing ", id="spaces-at-both-ends"),
+        pytest.param("\u00a0nbsp\u00a0", "\u00a0nbsp\u00a0", id="no-break-spaces-are-kept"),
+    ],
+)
+def test_a_subject_keeps_its_edges(fork, message, reported):
+    # git itself drops the ASCII whitespace that ends a subject, so a space at the end comes from a flattened U+2028.
+    tree, base = fork
+    git(tree, "commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", message)
+    assert workspace_summary.summary(tree, base)["commits"][0]["subject"] == reported
+
+
+def test_the_time_of_the_last_commit_carries_no_line_break(fork, pinned_time):
+    tree, base = fork
+    commit(tree, "srl/new.py", "a = 1\n", "add new")
+    assert workspace_summary.summary(tree, base)["last_commit_at"] == PINNED_TIME
+
+
+@pytest.mark.parametrize("names", [("trail ",), ("  ",), (" lead", "trail ")], ids=["trail", "spaces", "both"])
+def test_spaces_at_the_end_of_the_last_line_survive_the_registry(fork, repo, names):
+    tree, base = fork
+    for name in names:
+        write(tree, name, "x\n")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "edges")
+    text = workspace_summary.render_auto(workspace_summary.summary(tree, base))
+    assert text.endswith(" ")
+    reg = registry.refreshed(registry.Registry(entries=(_entry("alpha"),)), "alpha", text)
+    assert registry.parse(registry.render(reg)).entries[0].auto == text
+    workspace_store.save(reg, repo)
+    assert workspace_store.load(repo).entries[0].auto == text
+
+
+@pytest.mark.parametrize("after", ["rev-parse", "rev-list", "log"])
+def test_a_commit_that_lands_during_the_summary_changes_none_of_its_numbers(fork, monkeypatch, pinned_time, after):
+    tree, base = fork
+    commit(tree, "base/one.txt", "x\n", "add one")
+    for number in range(18):
+        git(tree, "commit", "-q", "--allow-empty", "-m", f"c{number:02}")
+    expected = workspace_summary.summary(tree, base)
+    assert expected["commit_count"] == 19
+    landed = land_commits_after(monkeypatch, tree, after)
+    data = workspace_summary.summary(tree, base)
+    assert len(landed) == 2
+    assert data == expected
+    assert data["commits_more"] >= 0
+    assert data["commit_count"] == len(data["commits"]) + data["commits_more"]
+    assert not re.search(r"(?<!\S)-\d", workspace_summary.render_auto(data))

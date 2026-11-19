@@ -31,6 +31,10 @@ def summary(tree: Path, forked_at: str) -> dict:
     """
     Return what the checkout `tree` changed since `forked_at`, read from git without changing anything in it.
 
+    Every number about commits and files describes the one commit HEAD names when the call starts, so a commit that
+    lands meanwhile cannot make them disagree. The uncommitted entries describe the working tree
+    when `git status` runs.
+
     Args:
         tree (Path): The workspace checkout.
         forked_at (str): The full sha the workspace was forked at.
@@ -44,15 +48,18 @@ def summary(tree: Path, forked_at: str) -> dict:
     Raises:
         GitError: When git fails in `tree`, such as for a `forked_at` it does not know.
     """
-    span = f"{forked_at}..HEAD"
+    # A commit that lands on the branch while `summary` runs must not reach only some of the git calls below.
+    tip = _line(gitwt.run_git(tree, ["rev-parse", "HEAD"]))
+    span = f"{forked_at}..{tip}"
     count = int(gitwt.run_git(tree, ["rev-list", "--count", span]))
     log = gitwt.run_git(tree, ["log", "-z", "--format=%H%x1f%s", "-n", str(COMMIT_CAP), span])
     commits = []
     for record in filter(None, log.split("\0")):
         sha, _, subject = record.partition(_FIELD_SEPARATOR)
         commits.append({"sha": sha, "subject": _clean(subject)})
-    last = gitwt.run_git(tree, ["log", "-1", "--format=%cI", "HEAD"])
-    names = gitwt.run_git(tree, ["diff", "--name-status", "--no-renames", "-z", forked_at, "HEAD"]).split("\0")[:-1]
+    last = _line(gitwt.run_git(tree, ["log", "-1", "--format=%cI", tip]))
+    names = gitwt.run_git(tree, ["diff", "--name-status", "--no-renames", "-z", forked_at, tip]).split("\0")[:-1]
+    # `diff --name-status` lists paths in git's tree order, which equals the order of the full path strings: no sort.
     files = [{"status": status, "path": _clean(path)} for status, path in zip(names[0::2], names[1::2])]
     uncommitted = _uncommitted(tree)
     return {
@@ -127,6 +134,11 @@ def _uncommitted(tree: Path) -> list[str]:
     return entries
 
 
+def _line(output: str) -> str:
+    """Return the one-line git `output` without the newline git ends it with, which is not part of the data."""
+    return output.rstrip("\n")
+
+
 def _clean(text: str) -> str:
-    """Return `text` with each control, surrogate and line-separator character replaced by a space, then stripped."""
-    return "".join(" " if unicodedata.category(char) in _FLATTENED else char for char in text).strip()
+    """Return `text` with each control, surrogate and line-separator character replaced by a space, nothing else."""
+    return "".join(" " if unicodedata.category(char) in _FLATTENED else char for char in text)
