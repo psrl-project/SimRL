@@ -442,7 +442,10 @@ def test_a_driver_left_in_a_replay_of_a_commit_with_no_ignore_rule_is_refused_an
     assert (tree / EVIL).is_file()
 
 
-def test_a_regular_file_where_the_outputs_link_was_is_a_change_and_keeps_the_replay_from_gc(old_commit):
+def test_a_regular_file_where_the_outputs_link_was_is_a_change_and_keeps_the_replay_from_gc_on_a_commit_that_does_not_ignore_outputs(  # noqa: E501
+    old_commit,
+):
+    """On a commit whose `.gitignore` ignores `outputs`, git never shows the path and the change is not seen."""
     repo, old = old_commit
     tree = workspace_replay.ensure_replay(old, repo)
     (tree / "outputs").unlink()

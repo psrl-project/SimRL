@@ -580,7 +580,10 @@ def test_a_driver_left_untracked_in_the_replay_of_a_commit_with_no_ignore_rule_i
     assert done.changed == (EVIL,)
 
 
-def test_a_command_that_writes_a_regular_file_at_outputs_of_a_replay_workspace_is_reported(old_commit):
+def test_a_command_that_writes_a_regular_file_at_outputs_of_a_replay_workspace_is_reported_on_a_commit_that_does_not_ignore_outputs(  # noqa: E501
+    old_commit,
+):
+    """On a commit whose `.gitignore` ignores `outputs`, git never shows the path and the change is not seen."""
     repo, old = old_commit
     shutil.rmtree(repo / "outputs")
     done = workspace_run.run(None, [sys.executable, "-c", "open('outputs', 'w').write('x')"], commit=old, root=repo)

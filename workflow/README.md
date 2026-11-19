@@ -53,7 +53,7 @@ must hold exactly its drivers. A driver of the main checkout that is not in the 
 that commit's replay. Run a newer driver with `run root`, whose snapshot holds whatever the main checkout currently
 has. `ensure_replay` refuses a workspace whose drivers differ from the commit, naming up to five of the paths and the
 `git worktree remove --force` command that clears it, never `git worktree prune`, after which the next call rebuilds
-it clean from the commit.
+it clean from the commit. Make sure no run is using it first: a replay workspace carries no run marker.
 The main checkout cannot be held still while a command reads it, so `run root` always takes a snapshot first and runs
 the copy.
 
@@ -148,7 +148,8 @@ The order above, remove the worktree, take the sha, delete the branch, close the
 report.
 
 A replay workspace that holds a change is skipped by `gc` until it is removed. After the user agrees, or after you
-checked that it holds nothing you need, remove it with `git worktree remove --force <path>`.
+checked that it holds nothing you need, remove it with `git worktree remove --force <path>`. Make sure no run is using
+it first: a replay workspace carries no run marker.
 
 ### Exit codes
 
@@ -167,9 +168,15 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
 - The check after a run detects an edit made during the run and does not prevent it. It applies to every run, dev,
   root and commit. It does not see an edit that was made and reverted inside one run, a file git ignores other than
   the drivers, or a regular file written where a linked path (`outputs`, `third_party/*`,
-  `examples/workload/*.jsonl`) should be, since that path stays ignored whatever is on disk at it.
+  `examples/workload/*.jsonl`) should be, since that path stays ignored whatever is on disk at it. The same holds
+  across two runs that use one replay workspace at once: a file written and reverted by one run inside the window of the
+  other is not seen by either.
+- The identity covers the source in the workspace, not compiled caches: `__pycache__/` is ignored by git and by both
+  held-still checks, and Python runs a `.pyc` whose header matches an untouched source in preference to the source.
+  Nothing in a normal run produces such a file, and a replay workspace that is rebuilt loses its `__pycache__`.
 - A replay workspace that a command left changed makes the next `run` of that commit stop with exit 1, naming the
-  files, and `gc` skips it until it is removed by hand. A file git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
+  files, and `gc` skips it until it is removed by hand. Make sure no run is using it first: a replay workspace carries
+  no run marker. A file git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
   written into a replay workspace is not reported, and `gc` deletes it together with the workspace. `gc` never touches
   a dev workspace. Results belong under `outputs/` or at an absolute path outside the workspace.
 - Dev workspaces share `outputs/`. Experiment names, not workspace names, key results, so two workspaces that write the
@@ -203,7 +210,10 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
   hand instead of through `launch`.
 - `git gc` prunes a worktree whose directory is missing after three months on its own (`gc.worktreePruneExpire`),
   which would deregister the worktrees of other machines in this shared repository. Configure the repository with
-  `git config gc.worktreePruneExpire never`. The tool itself never prunes.
+  `git config gc.worktreePruneExpire never`. A person with access to the shared repository has to do that, because the
+  tool never runs it and never prunes. Until it is set, `git gc`, which `git gc --auto` also starts after commits,
+  removes the registration of any worktree whose directory is missing on the machine running it and is older than
+  three months.
 - Reaching `max_live` is not solved by a `merge` or `discard` command: no such command exists. The way to make room
   is closing an entry by hand, as the "Removing a workspace by hand" section above describes, or raising `max_live`
   in the header of `WORKSPACES.md`.

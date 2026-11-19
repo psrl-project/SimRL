@@ -21,10 +21,10 @@ and no pointer is needed under `.claude/`.
 | `scripts/gitwt.py` | The git worktree mechanics `pin.py` and the workspace modules share: run git, lock a file, list, add and remove worktrees. It decides nothing about which worktree may be removed, and it has no function that runs `git worktree prune`. |
 | `workspaces/`, `WORKSPACES.md`, `WORKSPACES.md.bak`, `.workspaces.lock` | Not in git. The workspaces, the registry with its backup, and the lock for writing the registry. Only the workspace modules write them. |
 
-The workspace modules import in one direction: `workspace_store.py` and `workspace_placement.py`, which import only
-`gitwt.py`, `pin.py` and `registry.py`, then `workspace_replay.py`, then `workspace_run.py` and `workspace_dev.py`,
-and `workspace.py` last. No module imports `workspace.py`. `workflow/README.md` says what a workspace is and how to
-run in one.
+The workspace modules import in one direction: `workspace_store.py`, which imports `gitwt.py` and `registry.py`, and
+`workspace_placement.py`, which imports `gitwt.py` and `pin.py`, then `workspace_replay.py`, then `workspace_run.py`
+and `workspace_dev.py`, and `workspace.py` last. No module imports `workspace.py`. `workflow/README.md` says what a
+workspace is and how to run in one.
 
 Every unit's `AGENT.md` tells its agent to read `lessons.md` here as well as its own
 `memory/lessons.md`.

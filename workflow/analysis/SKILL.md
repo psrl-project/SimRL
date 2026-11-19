@@ -68,7 +68,9 @@ the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permis
    clears it. A driver written to the main checkout after the commit is unavailable in that commit's replay. Run it
    with `run root`, since its snapshot holds whatever the main checkout currently has. A dev workspace holds the
    plugins it was given when `new` made it. They are not part of the snapshot, which keeps writing a plugin from
-   changing the code identity.
+   changing the code identity. A diagnosis is therefore not reproducible from the commit alone: the plugin files are
+   not in it and their version is not recorded. The exact command of an evidence file names the probes and readers it
+   attached, so keep their content beside that file too.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.

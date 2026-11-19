@@ -119,7 +119,8 @@ def ensure_replay(commit: str, root: Path = ROOT) -> Path:
                 f"{', '.join(drivers[:5])}. It is not {commit[:12]}, and a result produced in it would be recorded "
                 f"against code it did not use. It is kept so that nothing a run wrote is deleted. Remove it with "
                 f"git worktree remove --force {shlex.quote(str(tree))}, never git worktree prune, and run again: "
-                "it is rebuilt from the commit."
+                "it is rebuilt from the commit. Make sure no run is using it first: a replay workspace carries no run "
+                "marker."
             )
         changed = workspace_placement.unplaced_changes(tree, workspace_placement.REPLAY_PLACED)
         if changed:
@@ -127,7 +128,8 @@ def ensure_replay(commit: str, root: Path = ROOT) -> Path:
                 f"The replay workspace {tree} holds changes: {', '.join(changed[:5])}. "
                 "A command run in it wrote there. Write results under outputs/ or to an absolute path "
                 f"outside the workspace. If it holds nothing you need, remove it with git worktree remove --force "
-                f"{tree}, never git worktree prune."
+                f"{tree}, never git worktree prune. Make sure no run is using it first: a replay workspace carries no "
+                "run marker."
             )
         (replays / f".used-{commit[:12]}").touch()
     return tree
