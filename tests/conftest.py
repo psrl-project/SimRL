@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
+import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -29,6 +34,86 @@ def pytest_configure(config):
 def unpinned_tree(monkeypatch):
     """Run every test as if `pin` had pinned no tree, because replay and zoom then read drivers from `root`."""
     monkeypatch.delenv("SIMRL_CODE_ROOT", raising=False)
+
+
+_PREPARE_SIDE_MODULE_CACHE: dict[str, object] = {}
+
+
+def _load_prepare_script_module(path: Path):
+    """Load a `workflow/analysis/scripts/*.py` module by path, cached so a repeated call reuses it."""
+    key = str(path)
+    if key not in _PREPARE_SIDE_MODULE_CACHE:
+        spec = importlib.util.spec_from_file_location(f"prepare_subprocess_shim_{path.stem}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _PREPARE_SIDE_MODULE_CACHE[key] = module
+    return _PREPARE_SIDE_MODULE_CACHE[key]
+
+
+def _run_prepare_side_at_root(module, rest: list[str], root: Path) -> int:
+    """
+    Replicate `prepare_side.main`, but build at `root` instead of its own hardcoded checkout root.
+
+    `prepare_side.py`'s own CLI has no `--root` flag: in production a row is always replayed
+    against the commit it is pinned to, found through the environment `pin.launch` sets, never
+    through an argument. A test that fabricates a row under `tmp_path` instead calls `build_side`
+    directly with a custom `root`; this does the same on the row-based side's behalf so that a
+    full `prepare()` call started from a custom `root` reaches it.
+    """
+    parser = module._build_parser()
+    args = parser.parse_args(rest)
+    if not (args.row or args.script or args.output):
+        parser.error("A side needs at least one of --row, --script and --output.")
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "side.json").write_text(json.dumps(module.build_side(args, root=root)))
+    return 0
+
+
+def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
+    """
+    Run the command `prepare.py` wraps in `workspace.py run ... --` in this process instead.
+
+    `prepare.py` pins each side in a real subprocess so it can run on that side's own commit.
+    Paying for a real git-pinned subprocess on every test that calls `prepare()` would be slow,
+    and a hand-built row in this suite carries `SIMRL_CODE_COMMIT`'s sentinel value, which real
+    git cannot resolve to a commit at all. This runs `prepare_side.py`'s or `diff_briefs.py`'s own
+    build directly instead, against the real `srl` this test process already imports, so
+    `prepare.py`'s own orchestration (which facets become which flags, where each side's `--out`
+    points, how the results are assembled into `session.json`) is exercised against a real build.
+    """
+    root = Path(argv[argv.index("--root") + 1]) if "--root" in argv else ROOT
+    cut = argv.index("--")
+    command = argv[cut + 1 :]
+    script_path = Path(command[1])
+    module = _load_prepare_script_module(script_path)
+    rest = list(command[2:])
+    if script_path.name == "prepare_side.py":
+        returncode = _run_prepare_side_at_root(module, rest, root)
+    else:
+        returncode = module.main(rest) or 0
+    if check and returncode:
+        raise subprocess.CalledProcessError(returncode, argv)
+    return subprocess.CompletedProcess(argv, returncode)
+
+
+@pytest.fixture(autouse=True)
+def _prepare_sides_in_process(monkeypatch):
+    """Redirect every loaded copy of `prepare.py`'s `subprocess.run` to run in this process.
+
+    More than one copy of `prepare.py` can be loaded under a different module name in the same
+    test session (each file that exercises it loads its own, by path, under a name distinct from
+    any other test's copy), so this patches every module whose file is `prepare.py`, wherever it
+    is in `sys.modules` by the time a test runs. Each module's own `subprocess` name binding is
+    replaced with a stand-in, rather than patching `subprocess.run` itself, which is the same
+    module object everywhere and would also redirect unrelated calls (such as
+    `srl.telemetry.manifest.git_state`'s own `subprocess.run`).
+    """
+    stand_in = types.SimpleNamespace(run=_fake_prepare_subprocess_run)
+    for module in list(sys.modules.values()):
+        file = getattr(module, "__file__", None)
+        if file and Path(file).name == "prepare.py" and hasattr(module, "subprocess"):
+            monkeypatch.setattr(module, "subprocess", stand_in)
+    yield
 
 
 # The fixtures below import `workspace_fixtures` when a test asks for them, not when conftest loads, because that

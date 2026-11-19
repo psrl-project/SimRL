@@ -42,8 +42,9 @@ def test_prepare_then_observe_then_hypothesize_round_trips(tmp_path):
 
     out = tmp_path / "session"
     args = argparse.Namespace(
-        row=None, script=None, bundle=a, bundle_source=None, override=[],
-        ref_row=None, ref_script=None, ref_bundle=b, ref_bundle_source=None, ref_override=[],
+        question="why do the two bundles' spans differ",
+        workspace=None, row=None, script=None, output=a, bundle_source=None, override=[],
+        ref_workspace=None, ref_row=None, ref_script=None, ref_output=b, ref_bundle_source=None, ref_override=[],
         expect=None, out=out,
     )
     session = prepare_mod.prepare(args)

@@ -54,7 +54,9 @@ def test_a_side_needs_at_least_one_of_a_script_an_output_and_a_row(tmp_path):
 def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
     # `main()` has no --root flag, so it always resolves a row's driver script against the real
     # repository root. Call `build_side` directly with `root=tmp_path` instead, the way
-    # `test_analysis_prepare.py` passes `root=tmp_path` to `prepare()` for the same reason.
+    # `prepare.py`'s tests build a row-based side directly too, for the same reason: `prepare.py`
+    # itself always runs a row through a real pinned subprocess, which a hand-built row carrying
+    # this suite's sentinel commit cannot resolve.
     summary_path = _row_summary(tmp_path)
     out = tmp_path / "side"
     args = argparse.Namespace(row=f"{summary_path}#r1", script=None, output=None, bundle_source=None,
@@ -63,6 +65,12 @@ def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
     assert side["replayable"] is True
     assert side["script"] is None
     assert Path(side["bundle"], "brief.json").is_file()
+    # Regression: `_build_from_row` once passed `out_dir` itself to `replay.run` as the trace
+    # directory, while the rest of `build_side` (including `_ensure_brief`) always reads
+    # `out_dir / "logs"`. That silently produced an empty brief (0 windows), because the streams
+    # landed one directory up from where everything else looked for them.
+    brief = json.loads(Path(side["bundle"], "brief.json").read_text())
+    assert len(brief["windows"]) > 0, "The replay's streams were not found where the brief was built from."
 
 
 def test_a_side_not_started_by_pin_records_no_commit(tmp_path):
@@ -71,3 +79,23 @@ def test_a_side_not_started_by_pin_records_no_commit(tmp_path):
     prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
     side = json.loads((out / "side.json").read_text())
     assert side["commit"] is None
+
+
+def test_a_side_with_an_existing_brief_is_not_rebuilt(tmp_path, monkeypatch):
+    bundle_dir = _make_bundle(tmp_path, "a")
+    prepare_side._ensure_brief(bundle_dir)
+    original = (bundle_dir / "brief.json").read_text()
+
+    def _boom(*a, **k):
+        raise AssertionError("build_brief must not run again")
+
+    monkeypatch.setattr("srl.telemetry.brief.brief.build_brief", _boom)
+    prepare_side._ensure_brief(bundle_dir)
+    assert (bundle_dir / "brief.json").read_text() == original
+
+
+def test_a_raw_bundle_with_no_bundle_source_is_refused(tmp_path):
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    with pytest.raises(ValueError, match="Pass a bundle source"):
+        prepare_side._build_from_bundle(raw_dir, None, tmp_path / "out")
