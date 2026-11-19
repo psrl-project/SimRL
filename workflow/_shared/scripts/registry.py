@@ -477,3 +477,65 @@ def noted(reg: Registry, name: str, text: str, when: str) -> Registry:
     if not _is_time(when):
         raise RegistryError(f"The time {when!r} of a note must be an ISO time.")
     return _replacing(reg, name, notes=(*entry.notes, f"{when} {text}"))
+
+
+def closed(reg: Registry, name: str, status: str, when: str, result: str, *, parent_head: str = "") -> Registry:
+    """
+    Return `reg` with `name` closed as `status`, and its parent's freeze brought in line.
+
+    Args:
+        reg (Registry): The registry to change.
+        name (str): The entry to close, which must be active and have no live child.
+        status (str): `merged` or `discarded`.
+        when (str): The ISO time of the closing.
+        result (str): The full sha of the merge commit, or of the last commit of a discarded branch.
+        parent_head (str): The head the parent now has. A parent that still has another live child is frozen at it.
+            Empty leaves that child's freeze as it was.
+
+    Returns:
+        Registry: A new registry that has no problems.
+
+    Raises:
+        RegistryError: When the entry is unknown or not active, the status or time or result is invalid, or the result
+            would break an invariant.
+    """
+    entry = get(reg, name)
+    if entry is None:
+        raise RegistryError(f"No workspace is registered under the name {name!r}.")
+    if entry.status != "active":
+        raise RegistryError(f"The workspace {name!r} is already {entry.status}.")
+    if status not in ("merged", "discarded"):
+        raise RegistryError(f"A workspace is closed as 'merged' or 'discarded', not {status!r}.")
+    if not _is_time(when):
+        raise RegistryError(f"The time {when!r} of a closing must be an ISO time.")
+    changed = tuple(
+        replace(e, status=status, closed_at=when, result=result, frozen_head="") if e.name == name else e
+        for e in reg.entries
+    )
+    tentative = replace(reg, entries=changed)
+    parent = get(tentative, entry.parent)
+    if parent is not None and parent.status == "active":
+        frozen = (parent_head or parent.frozen_head) if children(tentative, parent.name) else ""
+        tentative = replace(
+            tentative, entries=tuple(replace(e, frozen_head=frozen) if e.name == parent.name else e for e in changed)
+        )
+    return _checked(tentative)
+
+
+def refreshed(reg: Registry, name: str, text: str) -> Registry:
+    """
+    Return `reg` with the auto block of `name` replaced by `text`.
+
+    Args:
+        reg (Registry): The registry to change.
+        name (str): The name of the entry whose auto block is recomputed.
+        text (str): The new block. The empty string is allowed. Lines are separated by `"\\n"` alone, and the text has
+            no leading or trailing newline, no line `## x` and no line `<!-- auto -->`.
+
+    Returns:
+        Registry: A new registry that has no problems.
+
+    Raises:
+        RegistryError: When `name` is not registered or `text` could not be read back from the file.
+    """
+    return _replacing(reg, name, auto=text)
