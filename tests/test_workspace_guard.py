@@ -600,6 +600,42 @@ def test_a_path_that_goes_through_a_link_and_dot_dot_is_judged_where_it_lands(re
     assert len(_allows(repo, tree, "ext/../x.py")) == 1
 
 
+def test_a_lexical_escape_through_a_shallow_symlink_is_refused(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    (tree / "a" / "b").mkdir(parents=True)
+    (tree / "link_deep").symlink_to(tree / "a" / "b")
+    # link_deep resolves to a/b, so following the link and popping twice lands back inside tree.
+    assert (tree / "link_deep" / ".." / "..").resolve() == tree
+    (reason,) = _allows(repo, tree, "link_deep/../../x")
+    assert "link_deep/../../x" in reason, reason
+
+
+def test_a_lexical_and_physical_safe_dot_dot_is_allowed(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    (tree / "a").mkdir()
+    (tree / "b").mkdir()
+    assert _allows(repo, tree, "a/../b") == []
+
+
+def test_a_hard_link_inside_the_workspace_to_a_file_outside_it_is_refused(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    outside = tree.parent / "outside_target.txt"
+    outside.write_text("shared\n")
+    os.link(outside, tree / "linked.txt")
+    (reason,) = _allows(repo, tree, "linked.txt")
+    assert "linked.txt" in reason and "hard link" in reason, reason
+
+
+def test_a_normal_file_with_one_link_is_still_allowed(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert os.stat(tree / "srl" / "__init__.py").st_nlink == 1
+    assert _allows(repo, tree, "srl/__init__.py") == []
+
+
 def test_a_path_that_cannot_be_resolved_is_refused_and_the_others_are_still_judged(repo):
     new(repo, "alpha")
     tree = where(repo, "alpha")

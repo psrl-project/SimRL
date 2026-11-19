@@ -8,6 +8,7 @@ answer with reasons, so an empty list means yes, and a reason is a sentence a pe
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -227,7 +228,12 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
     each path resolves, every symbolic link followed, to a place inside that workspace's directory, but not the
     workspace's directory itself. A path that does not exist yet is judged by its deepest existing ancestor. So a
     write through the `outputs` link, which resolves into the main checkout, is refused, and so is anything at or
-    under `<workspace>/.git`. An empty path, or one that holds only whitespace, is refused without being resolved.
+    under `<workspace>/.git`. A path must also stay inside the workspace when its `..` segments are read as plain
+    text before any symbolic link in it is followed, so a lexical escape through a shallow in-workspace symlink is
+    refused even though the same path resolves inside the workspace once the link is followed. A path that resolves
+    to an existing regular file with more than one hard link is refused too, since a write there would also change
+    the other file outside the workspace that shares its inode. An empty path, or one that holds only whitespace,
+    is refused without being resolved.
     `cwd` is resolved too, so a link into a workspace counts as that workspace, and a link from a workspace into
     root counts as root. A relative path is relative to `cwd`. A path that cannot be resolved, such as one through
     a symbolic link loop, is refused. Nothing is created, written or removed, and the registry is read without its
@@ -279,10 +285,24 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
         except (OSError, RuntimeError, ValueError) as error:
             found.append(f"The path {given} cannot be resolved: {str(error).rstrip('.')}.")
             continue
+        lexical = Path(os.path.normpath(str(here / given)))
         if not target.is_relative_to(base):
             found.append(f"The path {given} resolves to {target}, outside the workspace {entry.name!r} at {base}.")
         elif target.relative_to(base).parts[:1] == (".git",):
             found.append(f"The path {given} is the git link of the workspace {entry.name!r} or lies under it.")
         elif target == base:
             found.append(f"The path {given} resolves to the workspace {entry.name!r} itself, not a file in it.")
+        elif not lexical.is_relative_to(base):
+            found.append(
+                f"The path {given} resolves to {target} once every symbolic link is followed, but reading its "
+                f"'..' segments as plain text first lands at {lexical}, outside the workspace {entry.name!r} "
+                f"at {base}."
+            )
+        elif lexical.relative_to(base).parts[:1] == (".git",):
+            found.append(f"The path {given} is the git link of the workspace {entry.name!r} or lies under it.")
+        elif target.is_file() and os.stat(target).st_nlink > 1:
+            found.append(
+                f"The path {given} is a hard link to {target}, so writing it would also change another file "
+                f"outside the workspace {entry.name!r} that shares its inode."
+            )
     return found

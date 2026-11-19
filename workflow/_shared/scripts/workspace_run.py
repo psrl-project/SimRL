@@ -174,6 +174,9 @@ def markers(root: Path = ROOT) -> list[tuple[Path, dict | None]]:
     """
     Return every marker file in `runs_dir`, parsed, whatever workspace it names and whether or not it is still alive.
 
+    A marker whose process id was reused by another process on this host after the original one exited reads as
+    live, since nothing but the process id and host it records are checked.
+
     Args:
         root (Path): Any checkout of the repository.
 
@@ -228,6 +231,11 @@ def stale_markers(root: Path = ROOT, now: datetime | None = None) -> list[tuple[
     object. A leftover `*.tmp` file of a marker that was never completed is listed too. The marker of another
     machine whose `started` is not a time is left out, because its age cannot be told. Nothing is removed: the
     caller says what to run.
+
+    A marker whose process id was reused by another process on this host after the original one exited reads as
+    live, since nothing but the process id and host are checked. A killed run's marker written on another machine
+    reads as live, not stale, until `FOREIGN_STALE_HOURS` hours pass, since its process cannot be checked from
+    here: the marker is advice, not a lock.
 
     Args:
         root (Path): Any checkout of the repository.
