@@ -1,0 +1,200 @@
+"""Build one side of a prepare.py session: a row, a script, or an existing bundle.
+
+Every `srl`-importing step for a single side lives here, so this module (and only this module)
+needs to run pinned to that side's own commit. `prepare.py` orchestrates unpinned and launches
+one of these per side.
+
+A bundle this produces or is pointed at always ends up with brief.json and plots/instance_load.png
+even if it had neither before: an already-complete bundle is only ever added to, never rebuilt.
+
+Usage:
+    python workflow/analysis/scripts/prepare_side.py --row outputs/validate/x/summary.json#kv0.6/base \\
+        --out /tmp/simrl_analysis/<workspace>/primary
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "workflow" / "analysis" / "scripts"
+
+_SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+
+import pin  # noqa: E402
+
+
+def _load(name: str, path: Path):
+    """Load a script by path. These scripts are not a package."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _row(spec: str) -> tuple[Path, str]:
+    path_part, _, row_id = spec.partition("#")
+    if not row_id:
+        raise ValueError(f"{spec!r} must be '<summary.json>#<row_id>'.")
+    return Path(path_part), row_id
+
+
+def _build_from_row(spec: str, out_dir: Path, root: Path) -> None:
+    """Replay a validate row with full telemetry, and refuse a bundle that does not match its row."""
+    replay = _load("prepare_replay", SCRIPTS / "replay.py")
+    from srl.simulator.measure import gated_values
+    from srl.telemetry.manifest import write_manifest
+    from srl.telemetry.store import JsonlStore
+    from srl.visualizer.plots import SimPlotter
+
+    summary_path, row_id = _row(spec)
+    row = next(r for r in json.loads(summary_path.read_text())["rows"] if r["row_id"] == row_id)
+    sim, result, n_instances = replay.run(row, root, out_dir / "logs")
+    measured = gated_values(sim, result, n_instances)
+    bad = [c for c in replay.fidelity(row, measured) if not c[1]]
+    if bad:
+        raise RuntimeError(f"Replay of {row_id} did not reproduce its row: {bad}.")
+    SimPlotter(JsonlStore(out_dir / "logs"), out_dir / "plots").plot_instance_load()
+    write_manifest(
+        out_dir,
+        source="sim",
+        level="full",
+        config=row["replay"],
+        n_instances=n_instances,
+        span_s=result.sim_time,
+        gated=measured,
+        origin=f"{summary_path}#{row_id}",
+    )
+
+
+def _build_from_script(script: Path, overrides: Sequence[str], out_dir: Path, root: Path) -> None:
+    """Run a simulate script once with full telemetry. It writes its own manifest, logs and plots."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    pieces = [*overrides, env.get("EXTRA_OVERRIDES", ""), f"output_dir={out_dir}", "telemetry.level=full"]
+    env["EXTRA_OVERRIDES"] = " ".join(piece for piece in pieces if piece)
+    subprocess.run(["bash", str(script)], cwd=root, env=env, check=True)
+
+
+def _build_from_bundle(bundle_dir: Path, source: str | None, out_dir: Path) -> Path:
+    """Use a bundle as is. A raw verl/psrl directory (no manifest.json) is converted into `out_dir`."""
+    if (bundle_dir / "manifest.json").is_file():
+        return bundle_dir
+    if source is None:
+        raise ValueError(f"{bundle_dir} has no manifest.json. Pass a bundle source to convert it.")
+    from srl.telemetry.manifest import write_manifest
+    from srl.telemetry.psrl_log import PsrlLogLayout, convert_psrl_logs
+    from srl.telemetry.store import JsonlStore
+    from srl.telemetry.verl_log import VerlLogLayout, convert_verl_logs
+
+    store = JsonlStore(out_dir / "logs", overwrite=True)
+    try:
+        if source == "psrl":
+            summary = convert_psrl_logs(bundle_dir, store, layout=PsrlLogLayout())
+        else:
+            summary = convert_verl_logs(bundle_dir, store, layout=VerlLogLayout())
+    finally:
+        store.close()
+    write_manifest(
+        out_dir, source=source, level=None, config=None,
+        n_instances=len(summary.instance_ids), span_s=summary.duration_s, gated=None, origin=str(bundle_dir),
+    )
+    return out_dir
+
+
+def _ensure_brief(bundle_dir: Path) -> dict:
+    """Read a bundle's brief, building and writing one in place first if it has none yet."""
+    from srl.telemetry.brief.brief import build_brief, read_brief, write_brief
+    from srl.telemetry.manifest import read_manifest
+    from srl.telemetry.store import JsonlStore
+
+    if (bundle_dir / "brief.json").is_file():
+        return read_brief(bundle_dir)
+    manifest = read_manifest(bundle_dir) if (bundle_dir / "manifest.json").is_file() else None
+    brief = build_brief(JsonlStore(bundle_dir / "logs"), manifest=manifest)
+    write_brief(bundle_dir, brief)
+    return brief
+
+
+def _ensure_plot(bundle_dir: Path) -> None:
+    """Draw `instance_load.png` in place first if the bundle has none yet."""
+    from srl.telemetry.store import JsonlStore
+    from srl.visualizer.plots import SimPlotter
+
+    if (bundle_dir / "plots" / "instance_load.png").is_file():
+        return
+    SimPlotter(JsonlStore(bundle_dir / "logs"), bundle_dir / "plots").plot_instance_load()
+
+
+def _zoomable(manifest: dict) -> bool:
+    """Whether `zoom.py` can rebuild a simulator from this bundle's manifest."""
+    return manifest["source"] == "sim" and manifest.get("config") is not None
+
+
+def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
+    """
+    Build one side's bundle and return its `side.json` payload.
+
+    Output is authoritative: when both a script and an output are given, the output is the
+    bundle and the script is only recorded, never run. A script alone is run once. A row is
+    replayed and gated against itself.
+    """
+    from srl.telemetry.manifest import read_manifest
+
+    out_dir = args.out / "bundle"
+    if args.output:
+        bundle_dir = _build_from_bundle(args.output, args.bundle_source, out_dir)
+    elif args.row:
+        _build_from_row(args.row, out_dir, root)
+        bundle_dir = out_dir
+    else:
+        _build_from_script(args.script, args.override, out_dir, root)
+        bundle_dir = out_dir
+    _ensure_brief(bundle_dir)
+    _ensure_plot(bundle_dir)
+    # `commit` identifies the code this side's bundle was built with. It is only meaningful when
+    # `pin` started this process; a bare CLI invocation (including every test here) has neither
+    # env var set, and reports no commit rather than raising for a case that is not an error.
+    pinned = os.environ.get(pin.ENV_ROOT) and os.environ.get(pin.ENV_COMMIT)
+    commit = pin.launched_identity().get("commit") if pinned else None
+    return {
+        "bundle": str(bundle_dir),
+        "replayable": _zoomable(read_manifest(bundle_dir)),
+        "script": str(args.script) if args.script else None,
+        "commit": commit,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--row", help="<summary.json>#<row_id>")
+    parser.add_argument("--script", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--bundle-source", choices=("verl", "psrl"))
+    parser.add_argument("--override", action="append", default=[], help="Hydra override, repeatable")
+    parser.add_argument("--out", type=Path, required=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not (args.row or args.script or args.output):
+        parser.error("A side needs at least one of --row, --script and --output.")
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "side.json").write_text(json.dumps(build_side(args), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
