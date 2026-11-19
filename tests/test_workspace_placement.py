@@ -6,10 +6,11 @@ import errno
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, init_repo, write
+from git_fixtures import git, index_state, init_repo, stale_stat, write
 from workspace_fixtures import GITIGNORE, SCRIPTS_IGNORED, linked, plant
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -294,6 +295,17 @@ def test_unplaced_paths_names_a_path_that_has_a_space_and_one_that_is_not_utf_8(
     write(tree, "srl/with space.py", "x = 1\n")
     (tree / odd).write_text("x = 1\n")
     assert sorted(workspace_placement.unplaced_paths(tree)) == sorted([odd, "srl/with space.py"])
+
+
+def test_unplaced_changes_reads_the_status_without_refreshing_the_index(repo):
+    tree = linked(repo, "tree")
+    stale_stat(tree / "srl/__init__.py")
+    before = index_state(tree)
+    time.sleep(0.05)
+    assert workspace_placement.unplaced_changes(tree) == []
+    assert index_state(tree) == before, "unplaced_changes rewrote the index to refresh its stat data."
+    git(tree, "status", "--porcelain")
+    assert index_state(tree) != before, "The setup left the stat data fresh, so the check above proves nothing."
 
 
 # --- unplaced_changes: which entries a workspace kind explains ---

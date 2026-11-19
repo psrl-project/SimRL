@@ -8,10 +8,11 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, write
+from git_fixtures import git, index_state, stale_stat, write
 from workspace_fixtures import head, new, where
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,6 +154,29 @@ def test_fork_blockers_are_the_messages_the_fork_source_raises(repo, case):
     assert str(refused.value) == reason
 
 
+def test_fork_blockers_reads_the_workspaces_index_without_refreshing_it(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+
+    before = index_state(tree)
+    assert _fork(repo, "alpha") == []
+    assert index_state(tree) == before, "fork_blockers of a clean workspace rewrote its index."
+
+    write(tree, "srl/dirty.py", "x = 1\n")
+    before = index_state(tree)
+    assert len(_fork(repo, "alpha")) == 1
+    assert index_state(tree) == before, "fork_blockers of a dirty workspace rewrote its index."
+    (tree / "srl" / "dirty.py").unlink()
+
+    stale_stat(tree / "srl" / "__init__.py")
+    before = index_state(tree)
+    time.sleep(0.05)
+    assert _fork(repo, "alpha") == []
+    assert index_state(tree) == before, "fork_blockers rewrote the index to refresh its stat data."
+    git(tree, "status", "--porcelain")
+    assert index_state(tree) != before, "The setup left the stat data fresh, so the check above proves nothing."
+
+
 # --- merge_blockers: child checks ---
 
 
@@ -230,6 +254,29 @@ def test_the_marker_of_a_dead_process_and_of_another_workspace_do_not_block(repo
     _dead_marker(repo, "alpha")
     _running(repo, "beta")
     assert _merge(repo, "alpha") == []
+
+
+def test_merge_blockers_reads_the_workspaces_index_without_refreshing_it(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+
+    before = index_state(tree)
+    assert _merge(repo, "alpha", check_parent=False) == []
+    assert index_state(tree) == before, "merge_blockers of a clean workspace rewrote its index."
+
+    write(tree, "srl/dirty.py", "x = 1\n")
+    before = index_state(tree)
+    assert len(_merge(repo, "alpha", check_parent=False)) == 1
+    assert index_state(tree) == before, "merge_blockers of a dirty workspace rewrote its index."
+    (tree / "srl" / "dirty.py").unlink()
+
+    stale_stat(tree / "srl" / "__init__.py")
+    before = index_state(tree)
+    time.sleep(0.05)
+    assert _merge(repo, "alpha", check_parent=False) == []
+    assert index_state(tree) == before, "merge_blockers rewrote the index to refresh its stat data."
+    git(tree, "status", "--porcelain")
+    assert index_state(tree) != before, "The setup left the stat data fresh, so the check above proves nothing."
 
 
 # --- merge_blockers: parent checks ---

@@ -150,6 +150,9 @@ def _unplaced(tree: Path, patterns: Sequence[str]) -> list[tuple[str, list[str]]
     """
     Return the `git status` entries of `tree` that no run of `carry` or `link_shared` explains, parsed once.
 
+    The status is read without the optional locks, so git does not rewrite the index of `tree` to refresh its stat
+    data.
+
     Args:
         tree (Path): A linked worktree.
         patterns (Sequence[str]): What the workspace gets, see `is_placed`.
@@ -162,7 +165,11 @@ def _unplaced(tree: Path, patterns: Sequence[str]) -> list[tuple[str, list[str]]
         GitError: When git cannot read `tree` as a working tree.
     """
     tree = Path(tree)
-    fields = iter(gitwt.run_git(tree, ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0"))
+    fields = iter(
+        gitwt.run_git(tree, ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"]).split(
+            "\0"
+        )
+    )
     found = []
     for field in fields:
         if not field:
