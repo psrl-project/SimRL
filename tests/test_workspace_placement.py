@@ -29,6 +29,7 @@ PLUGINS = [
     "workflow/analysis/experiments/probes/p.py",
     "workflow/analysis/experiments/readers/r.py",
     "workflow/analysis/experiments/figures/f.py",
+    "workflow/analysis/experiments/standalone/s.py",
 ]
 DRIVERS = ["workflow/validate/experiments/driver.py", "workflow/analysis/experiments/run_row.py"]
 
@@ -39,6 +40,7 @@ def test_carry_is_the_drivers_followed_by_the_plugins():
         "workflow/analysis/experiments/probes/*.py",
         "workflow/analysis/experiments/readers/*.py",
         "workflow/analysis/experiments/figures/*.py",
+        "workflow/analysis/experiments/standalone/*.py",
     )
     assert workspace_placement.CARRY == (
         "workflow/validate/experiments/*.py",
@@ -46,6 +48,15 @@ def test_carry_is_the_drivers_followed_by_the_plugins():
         "workflow/analysis/experiments/probes/*.py",
         "workflow/analysis/experiments/readers/*.py",
         "workflow/analysis/experiments/figures/*.py",
+        "workflow/analysis/experiments/standalone/*.py",
+    )
+
+
+def test_the_repository_ignores_a_standalone_script_like_every_other_plugin():
+    """A standalone script is scratch. The other three plugin kinds are ignored; this one was not."""
+    rules = (ROOT / ".gitignore").read_text().splitlines()
+    assert "workflow/analysis/experiments/standalone/*.py" in rules, (
+        "A standalone script would be committed, unlike every other scratch plugin kind."
     )
 
 

@@ -37,6 +37,7 @@ workflow/analysis/experiments/*.py
 workflow/analysis/experiments/probes/*.py
 workflow/analysis/experiments/readers/*.py
 workflow/analysis/experiments/figures/*.py
+workflow/analysis/experiments/standalone/*.py
 """
 SCRIPTS_IGNORED = {
     "workflow/validate/experiments/driver.py": "print('driver')\n",
@@ -44,6 +45,7 @@ SCRIPTS_IGNORED = {
     "workflow/analysis/experiments/probes/p.py": "p = 1\n",
     "workflow/analysis/experiments/readers/r.py": "r = 1\n",
     "workflow/analysis/experiments/figures/f.py": "f = 1\n",
+    "workflow/analysis/experiments/standalone/s.py": "s = 1\n",
 }
 
 

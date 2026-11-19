@@ -27,6 +27,7 @@ PLUGINS = (
     "workflow/analysis/experiments/probes/*.py",
     "workflow/analysis/experiments/readers/*.py",
     "workflow/analysis/experiments/figures/*.py",
+    "workflow/analysis/experiments/standalone/*.py",
 )
 """Gitignored scratch scripts that no snapshot holds, so they are not part of the identity of a commit."""
 CARRY = (*DRIVERS, *PLUGINS)

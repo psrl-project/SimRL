@@ -286,6 +286,7 @@ workflow/analysis/experiments/*.py
 workflow/analysis/experiments/readers/*.py
 workflow/analysis/experiments/probes/*.py
 workflow/analysis/experiments/figures/*.py
+workflow/analysis/experiments/standalone/*.py
 
 # Workspaces and their registry, made by workflow/_shared/scripts/workspace.py
 workflow/_shared/workspaces/
