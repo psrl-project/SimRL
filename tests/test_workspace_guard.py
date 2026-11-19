@@ -629,6 +629,16 @@ def test_a_hard_link_inside_the_workspace_to_a_file_outside_it_is_refused(repo):
     assert "linked.txt" in reason and "hard link" in reason, reason
 
 
+def test_a_hard_link_whose_other_name_is_also_inside_the_workspace_is_allowed(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    (tree / "a.txt").write_text("shared\n")
+    os.link(tree / "a.txt", tree / "b.txt")
+    assert os.stat(tree / "a.txt").st_nlink == 2
+    assert _allows(repo, tree, "a.txt") == []
+    assert _allows(repo, tree, "b.txt") == []
+
+
 def test_a_normal_file_with_one_link_is_still_allowed(repo):
     new(repo, "alpha")
     tree = where(repo, "alpha")

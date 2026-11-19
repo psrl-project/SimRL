@@ -209,6 +209,36 @@ def _owner(main: Path, reg: registry.Registry, here: Path) -> tuple[registry.Ent
     return None
 
 
+def _links_inside(base: Path, info: os.stat_result) -> int:
+    """
+    Return how many regular files under the workspace directory `base` share the device and inode of `info`.
+
+    `st_nlink > 1` only says that some other hard link to a file exists somewhere in the filesystem; there is no
+    portable way to list its names. This instead walks `base` and counts the files that share `info`'s device and
+    inode. The walk never follows a symbolic link, so a symlink inside the workspace, even one that points at
+    `info`'s file or at a directory outside the workspace, is neither counted nor descended into: only a hard link
+    that is itself a plain file inside `base` counts.
+
+    Args:
+        base (Path): The resolved directory of the workspace.
+        info (os.stat_result): The stat of the hard-linked file in question.
+
+    Returns:
+        int: The number of regular files under `base` that share `info`'s device and inode, the file itself
+            included when it lies under `base`.
+    """
+    found = 0
+    for dirpath, _dirnames, filenames in os.walk(base, followlinks=False):
+        for name in filenames:
+            try:
+                entry = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if entry.st_dev == info.st_dev and entry.st_ino == info.st_ino:
+                found += 1
+    return found
+
+
 def _unowned(main: Path, here: Path) -> str:
     """Return why a directory in no dev workspace allows nothing, saying whether it is in a replay or in root."""
     if here.is_relative_to(workspace_replay.replays_dir(main).resolve()):
@@ -231,9 +261,10 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
     under `<workspace>/.git`. A path must also stay inside the workspace when its `..` segments are read as plain
     text before any symbolic link in it is followed, so a lexical escape through a shallow in-workspace symlink is
     refused even though the same path resolves inside the workspace once the link is followed. A path that resolves
-    to an existing regular file with more than one hard link is refused too, since a write there would also change
-    the other file outside the workspace that shares its inode. An empty path, or one that holds only whitespace,
-    is refused without being resolved.
+    to an existing regular file with more than one hard link is refused when any of those links lies outside the
+    workspace, since a write there would also change the other file outside the workspace that shares its inode, but
+    is allowed when every link to that file lies inside the workspace too, since a write then only changes files
+    already inside it. An empty path, or one that holds only whitespace, is refused without being resolved.
     `cwd` is resolved too, so a link into a workspace counts as that workspace, and a link from a workspace into
     root counts as root. A relative path is relative to `cwd`. A path that cannot be resolved, such as one through
     a symbolic link loop, is refused. Nothing is created, written or removed, and the registry is read without its
@@ -300,7 +331,7 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
             )
         elif lexical.relative_to(base).parts[:1] == (".git",):
             found.append(f"The path {given} is the git link of the workspace {entry.name!r} or lies under it.")
-        elif target.is_file() and os.stat(target).st_nlink > 1:
+        elif target.is_file() and (info := os.stat(target)).st_nlink > 1 and _links_inside(base, info) < info.st_nlink:
             found.append(
                 f"The path {given} is a hard link to {target}, so writing it would also change another file "
                 f"outside the workspace {entry.name!r} that shares its inode."
