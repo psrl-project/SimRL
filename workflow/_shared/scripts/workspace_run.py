@@ -16,7 +16,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,6 +30,8 @@ import workspace_store  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
 EXIT_CHANGED = 70
+FOREIGN_STALE_HOURS = 48
+"""How long after its start the marker of another host is called stale."""
 
 
 @dataclass(frozen=True)
@@ -166,6 +168,90 @@ def live_runs(name: str, root: Path = ROOT) -> list[dict]:
             continue
         found.append(data)
     return found
+
+
+def markers(root: Path = ROOT) -> list[tuple[Path, dict | None]]:
+    """
+    Return every marker file in `runs_dir`, parsed, whatever workspace it names and whether or not it is still alive.
+
+    Args:
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        list[tuple[Path, dict | None]]: The `*.json` files by path, each with its content, or None when the file cannot
+            be read as a JSON object. Nothing is created, so a repository where no run ever started gives `[]`.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
+    directory = runs_dir(root)
+    if not directory.is_dir():
+        return []
+    found: list[tuple[Path, dict | None]] = []
+    for marker in sorted(directory.glob("*.json")):
+        try:
+            data = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            data = None
+        found.append((marker, data if isinstance(data, dict) else None))
+    return found
+
+
+def _started(data: dict) -> datetime | None:
+    """Return the time a marker says its command started, UTC when it names no zone, None when it is not a time."""
+    stamp = data.get("started")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        then = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return then if then.tzinfo is not None else then.replace(tzinfo=timezone.utc)
+
+
+def _staleness(data: dict, here: str, moment: datetime) -> str | None:
+    """Return why the readable marker `data` no longer describes a running command, None when it may."""
+    if data.get("host") == here:
+        return None if _alive(data.get("pid")) else f"The process {data.get('pid')!r} of this host is gone."
+    then = _started(data)
+    if then is None or moment - then <= timedelta(hours=FOREIGN_STALE_HOURS):
+        return None
+    return f"The command started on {data.get('host')!r} more than {FOREIGN_STALE_HOURS} hours ago, at {then}."
+
+
+def stale_markers(root: Path = ROOT, now: datetime | None = None) -> list[tuple[Path, str]]:
+    """
+    Return the markers that no longer describe a running command, each with the reason.
+
+    A marker is stale when its host is this machine and its process is gone, when its host is another machine and
+    its `started` lies more than `FOREIGN_STALE_HOURS` hours before `now`, or when the file cannot be read as a JSON
+    object. A leftover `*.tmp` file of a marker that was never completed is listed too. The marker of another
+    machine whose `started` is not a time is left out, because its age cannot be told. Nothing is removed: the
+    caller says what to run.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time to measure ages to, the current time by default.
+
+    Returns:
+        list[tuple[Path, str]]: The stale markers by path, each with a sentence saying why.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    here = socket.gethostname()
+    found: list[tuple[Path, str]] = []
+    for marker, data in markers(root):
+        why = "The file cannot be read as a JSON object." if data is None else _staleness(data, here, moment)
+        if why is not None:
+            found.append((marker, why))
+    directory = runs_dir(root)
+    if directory.is_dir():
+        found += [(path, "A marker that was never completed.") for path in directory.glob("*.tmp")]
+    return sorted(found)
 
 
 def _run_in_place(

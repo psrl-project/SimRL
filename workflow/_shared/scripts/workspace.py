@@ -19,6 +19,7 @@ import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_dev  # noqa: E402
+import workspace_guard  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 from workspace_dev import WorkspaceLimit  # noqa: E402
@@ -47,6 +48,9 @@ def _parser() -> argparse.ArgumentParser:
     runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
     runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
     runner.add_argument("--commit", help="Run an existing commit instead.")
+    guard = sub.add_parser("allows", help="Say whether an agent working in a directory may write the paths.")
+    guard.add_argument("--cwd", type=Path, required=True, help="The working directory of the agent.")
+    guard.add_argument("paths", nargs="+", metavar="PATH", help="A path relative to --cwd, or an absolute one.")
     collect = sub.add_parser("gc", help="Delete replay workspaces not run recently.")
     collect.add_argument("--older-than-days", type=float, required=True)
     return parser
@@ -113,8 +117,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             command changed the workspace it ran in, whatever the command returned, 127 when the command is not
             found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails, which for a step
             after the command ran is said in the message together with what the command returned. `new` gives 3
-            when the limit of live workspaces is reached, `check` gives 1 when it found a problem, and the other
-            commands give 0.
+            when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 2
+            when it refuses a write, and the other commands give 0.
     """
     raw, command = _split_command(list(sys.argv[1:] if argv is None else argv))
     parser = _parser()
@@ -139,6 +143,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "note":
             workspace_dev.note(args.name, args.text, root=args.root)
             return 0
+        if args.command == "allows":
+            reasons = workspace_guard.allows(args.cwd, args.paths, args.root)
+            for reason in reasons:
+                print(reason, file=sys.stderr)
+            return 2 if reasons else 0
         if args.command == "gc":
             for path in workspace_replay.gc_replays(args.older_than_days, args.root):
                 print(path)

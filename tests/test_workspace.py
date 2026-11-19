@@ -335,3 +335,59 @@ def test_an_abbreviated_root_option_is_a_usage_error_and_runs_nothing(repo, tmp_
         assert stop.value.code == 2, args
         capsys.readouterr()
     assert not ran.exists()
+
+
+# --- allows: where an agent working in a workspace may write ---
+
+
+def test_allows_exits_0_for_a_path_in_the_workspace_and_prints_nothing(repo, capsys):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(tree), "srl/new.py", str(tree / "notes.md")) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
+def test_allows_resolves_a_relative_path_against_cwd_and_not_against_the_process(repo, tmp_path, monkeypatch):
+    new(repo, "alpha")
+    monkeypatch.chdir(tmp_path)
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "new.py") == 0
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "../new.py") == 2
+
+
+def test_allows_exits_2_with_each_reason_on_stderr_for_a_refused_path(repo, capsys):
+    write(repo, "outputs/keep.txt", "shared\n")
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(tree), "outputs/x.txt", "ok.py", ".git/config") == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 2 and "outputs/x.txt" in lines[0] and ".git/config" in lines[1], captured.err
+
+
+def test_allows_exits_2_for_a_cwd_that_is_root(repo, capsys):
+    new(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(repo), "srl/x.py") == 2
+    assert "main checkout" in capsys.readouterr().err
+
+
+def test_allows_takes_a_path_that_starts_with_a_dash_after_a_double_dash(repo):
+    new(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "--", "-x.py") == 0
+
+
+def test_allows_needs_a_cwd_and_a_path(repo, capsys):
+    new(repo, "alpha")
+    for args in (["allows", "x.py"], ["allows", "--cwd", str(where(repo, "alpha"))]):
+        with pytest.raises(SystemExit) as stop:
+            _cli(repo, *args)
+        assert stop.value.code == 2, args
+        capsys.readouterr()
+
+
+def test_allows_reports_a_registry_it_cannot_read_as_a_message_and_exit_1(repo, capsys):
+    new(repo, "alpha")
+    workspace_store.registry_path(repo).write_text("not a registry\n")
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 1
+    assert "registry" in capsys.readouterr().err

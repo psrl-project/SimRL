@@ -595,3 +595,103 @@ def test_a_command_that_writes_through_the_outputs_link_of_a_replay_workspace_re
     script = "open('outputs/row.json', 'w').write('{}')"
     done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
     assert done.changed == () and (repo / "outputs" / "row.json").is_file()
+
+
+# --- markers and stale_markers: which markers no longer describe a running command ---
+
+
+def _stamp(host, pid, started):
+    return {"pid": pid, "host": host, "commit": "c", "started": started}
+
+
+def _plant_marker(repo, file, data):
+    runs = workspace_run.runs_dir(repo)
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / file).write_text(data if isinstance(data, str) else json.dumps(data))
+    return runs / file
+
+
+def _gone_pid():
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    return gone.pid
+
+
+def test_markers_lists_every_json_file_parsed_and_none_for_one_that_is_not_an_object(repo):
+    good = _plant_marker(repo, "alpha.1.aaaa.json", _stamp("h", 1, "t"))
+    bad = _plant_marker(repo, "alpha.2.bbbb.json", "not json")
+    listed = _plant_marker(repo, "alpha.3.cccc.json", "[1, 2]")
+    _plant_marker(repo, "alpha.4.dddd.json.tmp", _stamp("h", 1, "t"))
+    assert workspace_run.markers(repo) == [(good, _stamp("h", 1, "t")), (bad, None), (listed, None)]
+
+
+def test_markers_is_empty_and_creates_nothing_when_no_run_ever_started(repo):
+    assert workspace_run.markers(repo) == []
+    assert not workspace_run.runs_dir(repo).exists()
+
+
+def test_a_marker_of_a_live_process_on_this_host_is_not_stale(repo):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), os.getpid(), "2020-01-01T00:00:00+00:00"))
+    assert workspace_run.stale_markers(repo, now=at(10)) == []
+
+
+def test_a_marker_of_a_dead_process_on_this_host_is_stale_and_names_the_pid(repo):
+    pid = _gone_pid()
+    path = _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), pid, "2026-11-18T09:59:00+00:00"))
+    ((found, reason),) = workspace_run.stale_markers(repo, now=at(10))
+    assert found == path and str(pid) in reason, reason
+
+
+@pytest.mark.parametrize("pid", [0, True, "12", None, 2**70], ids=["zero", "bool", "string", "none", "huge"])
+def test_a_marker_of_this_host_without_a_usable_pid_is_stale(repo, pid):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), pid, "2026-11-18T09:59:00+00:00"))
+    assert len(workspace_run.stale_markers(repo, now=at(10))) == 1
+
+
+def test_a_marker_of_another_host_is_stale_after_48_hours_and_not_before(repo):
+    old = _plant_marker(repo, "alpha.1.aaaa.json", _stamp("another-host", 1, "2026-11-16T09:00:00+00:00"))
+    _plant_marker(repo, "alpha.2.bbbb.json", _stamp("another-host", 1, "2026-11-18T09:00:00+00:00"))
+    _plant_marker(repo, "alpha.3.cccc.json", _stamp("another-host", 1, "2026-11-16T10:00:01+00:00"))
+    ((found, reason),) = workspace_run.stale_markers(repo, now=at(10))
+    assert found == old and "another-host" in reason and "48 hours" in reason, reason
+
+
+def test_a_marker_of_another_host_with_a_start_time_that_has_no_zone_counts_it_as_utc(repo):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp("another-host", 1, "2026-11-16T09:00:00"))
+    assert len(workspace_run.stale_markers(repo, now=at(10))) == 1
+
+
+def test_the_age_of_a_marker_of_another_host_is_measured_to_now_by_default(repo):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp("another-host", 1, "2020-01-01T00:00:00+00:00"))
+    assert len(workspace_run.stale_markers(repo)) == 1
+
+
+def test_a_marker_of_another_host_whose_age_cannot_be_read_is_not_called_stale(repo):
+    for index, started in enumerate(["yesterday", "", None, 5]):
+        _plant_marker(repo, f"alpha.{index}.aaaa.json", _stamp("another-host", 1, started))
+    assert workspace_run.stale_markers(repo, now=at(10)) == []
+
+
+def test_an_unreadable_marker_and_a_staging_leftover_are_listed(repo):
+    garbage = _plant_marker(repo, "alpha.1.aaaa.json", "not json")
+    array = _plant_marker(repo, "alpha.2.bbbb.json", "[1, 2]")
+    leftover = _plant_marker(repo, "alpha.3.cccc.json.tmp", "{")
+    found = workspace_run.stale_markers(repo, now=at(10))
+    assert sorted(path for path, _ in found) == sorted([garbage, array, leftover])
+    assert all(reason for _, reason in found)
+
+
+def test_stale_markers_removes_nothing_and_live_runs_still_counts_a_young_foreign_marker(repo):
+    paths = [
+        _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), _gone_pid(), "t")),
+        _plant_marker(repo, "alpha.2.bbbb.json", _stamp("another-host", 1, "2026-11-16T09:00:00+00:00")),
+        _plant_marker(repo, "alpha.3.cccc.json.tmp", "{"),
+    ]
+    assert len(workspace_run.stale_markers(repo, now=at(10))) == 3
+    assert all(path.exists() for path in paths)
+    assert [run["host"] for run in workspace_run.live_runs("alpha", repo)] == ["another-host"]
+
+
+def test_stale_markers_is_empty_and_creates_nothing_when_no_run_ever_started(repo):
+    assert workspace_run.stale_markers(repo, now=at(10)) == []
+    assert not workspace_run.runs_dir(repo).exists()
