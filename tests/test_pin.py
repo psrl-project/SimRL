@@ -203,6 +203,79 @@ def test_a_code_root_written_with_a_trailing_separator_scratches_under_its_name(
     assert pin.scratch_root() == pin.SCRATCH_BASE / "alpha"
 
 
+# --- scratch_size and remove_scratch: the local trace directory a workspace owns ---
+
+
+def test_scratch_size_is_zero_for_a_missing_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    assert pin.scratch_size("alpha") == 0
+
+
+def test_scratch_size_sums_the_bytes_of_nested_files(monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    write(pin.SCRATCH_BASE, "alpha/a.txt", "12345")
+    write(pin.SCRATCH_BASE, "alpha/nested/b.txt", "1234567")
+    assert pin.scratch_size("alpha") == 12
+
+
+def test_remove_scratch_frees_the_bytes_and_removes_the_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    write(pin.SCRATCH_BASE, "alpha/a.txt", "12345")
+    assert pin.remove_scratch("alpha") == 5
+    assert not (pin.SCRATCH_BASE / "alpha").exists()
+
+
+def test_remove_scratch_of_a_missing_directory_returns_zero_and_creates_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    assert pin.remove_scratch("alpha") == 0
+    assert not pin.SCRATCH_BASE.exists()
+
+
+@pytest.mark.parametrize("name", ["a/b", "..", "", "root", "replay", "Alpha", "-alpha"])
+def test_scratch_size_and_remove_scratch_refuse_a_name_that_is_not_registered_or_twelve_hex(
+    monkeypatch, tmp_path, name
+):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    with pytest.raises(pin.PinError, match="scratch directory"):
+        pin.scratch_size(name)
+    with pytest.raises(pin.PinError, match="scratch directory"):
+        pin.remove_scratch(name)
+
+
+def test_scratch_size_and_remove_scratch_accept_twelve_hex_digits_though_reserved_as_a_registry_name(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    write(pin.SCRATCH_BASE, "0123456789ab/a.txt", "123")
+    assert pin.scratch_size("0123456789ab") == 3
+    assert pin.remove_scratch("0123456789ab") == 3
+
+
+def test_a_symbolic_link_at_the_scratch_path_is_refused_and_left(monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    real = tmp_path / "elsewhere"
+    write(real, "secret.txt", "12345")
+    pin.SCRATCH_BASE.mkdir(parents=True)
+    (pin.SCRATCH_BASE / "alpha").symlink_to(real)
+    with pytest.raises(pin.PinError, match="symbolic link"):
+        pin.scratch_size("alpha")
+    with pytest.raises(pin.PinError, match="symbolic link"):
+        pin.remove_scratch("alpha")
+    assert (pin.SCRATCH_BASE / "alpha").is_symlink(), "The link was removed though it must be left."
+    assert real.is_dir(), "The real directory the link points to was removed."
+
+
+def test_scratch_size_does_not_follow_a_symlinked_subdirectory(monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    outside = tmp_path / "outside"
+    write(outside, "big.txt", "x" * 100)
+    write(pin.SCRATCH_BASE, "alpha/a.txt", "12345")
+    (pin.SCRATCH_BASE / "alpha" / "link").symlink_to(outside)
+    assert pin.scratch_size("alpha") == 5
+    pin.remove_scratch("alpha")
+    assert outside.is_dir(), "A symlinked subdirectory was followed and its target removed."
+
+
 def test_a_process_launched_in_a_replay_workspace_scratches_under_the_twelve_digits_of_its_commit(tmp_path):
     tree = tmp_path / "replays" / "0123456789ab"
     tree.mkdir(parents=True)

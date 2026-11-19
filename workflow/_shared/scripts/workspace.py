@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
+import workspace_close  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_guard  # noqa: E402
 import workspace_replay  # noqa: E402
@@ -52,6 +53,9 @@ def _parser() -> argparse.ArgumentParser:
     runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
     runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
     runner.add_argument("--commit", help="Run an existing commit instead.")
+    merger = sub.add_parser("merge", help="Merge a dev workspace into its parent, or print the plan.")
+    merger.add_argument("name")
+    merger.add_argument("--yes", action="store_true", help="Also do it, after the user agreed to the plan.")
     guard = sub.add_parser(
         "allows", help="Say whether an agent working in a directory may write the paths.", allow_abbrev=False
     )
@@ -125,7 +129,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             after the command ran is said in the message together with what the command returned. `new` gives 3
             when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 0
             only when `workspace_guard.allows` found no reason to refuse and 2 otherwise, for a real refusal and for
-            any exception it could not decide through alike, and the other commands give 0.
+            any exception it could not decide through alike, `merge` gives 0 for the plan and for doing it and 1 on
+            any refusal or conflict, and the other commands give 0.
     """
     raw, command = _split_command(list(sys.argv[1:] if argv is None else argv))
     parser = _parser()
@@ -167,6 +172,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "refresh":
             for refreshed_name in workspace_dev.refresh(args.name, root=args.root):
                 print(refreshed_name)
+            return 0
+        if args.command == "merge":
+            result = workspace_close.merge(args.name, yes=args.yes, root=args.root)
+            print(result.plan)
             return 0
         if args.command == "gc":
             for path in workspace_replay.gc_replays(args.older_than_days, args.root):
