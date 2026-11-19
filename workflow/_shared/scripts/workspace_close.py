@@ -1,8 +1,10 @@
-"""Closing a dev workspace: merging it into its parent.
+"""Closing a dev workspace: merging it into its parent, or discarding it.
 
 `merge` is the one way a dev workspace ends successfully: its branch lands in its direct parent with a merge commit
 a person can revert with one command, the registry entry is closed, and the worktree, the branch and the local trace
-directory it used are removed. Every refusal changes nothing, and `merge` without `yes` only reports the plan.
+directory it used are removed. `discard` is the other way it ends: the branch is deleted, keeping unmerged commits
+reachable only through a `refs/simrl/code/` snapshot that already contains one. Every refusal changes nothing, and
+neither closing changes anything without `yes`, reporting the plan instead.
 """
 
 from __future__ import annotations
@@ -19,9 +21,13 @@ import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_guard  # noqa: E402
+import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
+
+_SNAPSHOT_CAP = 500
+"""The most commits `discard` passes to `gitwt.for_each_ref_containing` in one call."""
 
 
 @dataclass(frozen=True)
@@ -203,3 +209,196 @@ def merge(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | No
         gitwt.delete_branch(parent_dir, entry.branch)
         pin.remove_scratch(name)
     return MergeResult(plan, True, result)
+
+
+@dataclass(frozen=True)
+class DiscardResult:
+    """
+    What `discard` did or would do.
+
+    Attributes:
+        plan (str): The plan, computed before anything is changed.
+        discarded (bool): True only when the registry entry was actually closed.
+        last (str): The full sha the discarded branch pointed at, taken before its removal. Empty when `discarded`
+            is False.
+    """
+
+    plan: str
+    discarded: bool
+    last: str = ""
+
+
+def _stray_worktree(main: Path, tree: Path) -> bool:
+    """
+    Return whether git still lists `tree` as a worktree although its directory is gone.
+
+    `gitwt.remove_worktree` deregisters the worktree it removes along with its directory, so this never holds for a
+    directory discard itself removed, whatever step after that failed: it only holds for a directory that went
+    missing some other way, which discard refuses to touch.
+
+    Args:
+        main (Path): The main checkout of the repository.
+        tree (Path): The directory that is missing.
+
+    Returns:
+        bool: True when git still lists a worktree at `tree`.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `main`.
+    """
+    resolved = Path(tree).resolve()
+    return any(entry.path.resolve() == resolved for entry in gitwt.list_worktrees(main))
+
+
+def _branch_sha(main: Path, branch: str) -> str | None:
+    """Return the full sha `branch` points at, or None when it does not exist."""
+    try:
+        return gitwt.run_git(main, ["rev-parse", "--verify", "--end-of-options", branch]).strip()
+    except gitwt.GitError:
+        return None
+
+
+def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path) -> list[str]:
+    """
+    Return why the live dev workspace `entry` cannot be discarded now, empty when it can.
+
+    Discarding asks less than merging: the workspace must still be a leaf with no command running in it, but it may
+    hold any uncommitted change and need not be on its own branch. A missing directory blocks discard only when git
+    still lists a worktree there, since that is not a state discard itself can leave: `gitwt.remove_worktree`
+    deregisters the directory along with the worktree, whichever later step of a discard then fails.
+
+    Args:
+        main (Path): The main checkout of the repository.
+        reg (registry.Registry): The registry `entry` belongs to.
+        entry (registry.Entry): An active dev workspace.
+        tree (Path): Where its directory should be.
+
+    Returns:
+        list[str]: One reason for each condition that fails, empty when `entry` can be discarded.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `main`.
+    """
+    found = []
+    if live := registry.children(reg, entry.name):
+        found.append(
+            f"The workspace {entry.name!r} has live children ({', '.join(child.name for child in live)}), "
+            "so it is not a leaf. Merge or discard them first."
+        )
+    if not gitwt.is_linked_worktree(tree) and _stray_worktree(main, tree):
+        found.append(f"The directory of {entry.name!r} is gone: {tree}. Run check.")
+    if running := workspace_run.live_runs(entry.name, main):
+        who = ", ".join(f"{run.get('pid')} on {run.get('host')}" for run in running)
+        found.append(
+            f"A command is running in {entry.name!r} (process {who}), so the workspace must not change under it. "
+            "Wait for it to end, or run check when it was killed."
+        )
+    return found
+
+
+def _only_commits(main: Path, parent_head: str, child_head: str) -> list[tuple[str, str]]:
+    """Return the commits reachable from `child_head` but not `parent_head`, newest first, sha and subject."""
+    log = gitwt.run_git(main, ["log", "-z", "--format=%H\x1f%s", f"{parent_head}..{child_head}"])
+    commits = []
+    for record in filter(None, log.split("\0")):
+        sha, _, subject = record.partition("\x1f")
+        commits.append((sha, subject))
+    return commits
+
+
+def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path, child_head: str) -> str:
+    """Return the plan `discard` prints when the workspace directory is present, built before anything changes."""
+    uncommitted = gitwt.changes(tree)
+    _, _, parent_head = _parent_state(main, reg, entry)
+    only = _only_commits(main, parent_head or entry.forked_at, child_head)
+    shas = [sha for sha, _ in only]
+    capped = shas[:_SNAPSHOT_CAP]
+    trace_size = pin.scratch_size(entry.name)
+    lines = [
+        f"{len(uncommitted)} uncommitted path(s) will be lost: {', '.join(uncommitted)}."
+        if uncommitted
+        else "No uncommitted changes."
+    ]
+    if only:
+        noun = "commit" if len(only) == 1 else "commits"
+        lines.append(f"{len(only)} {noun} exist only on {entry.branch!r}:")
+        lines += [f"  {sha[:7]} {subject}" for sha, subject in only]
+        refs = gitwt.for_each_ref_containing(main, "refs/simrl/code/", capped)
+        qualifier = "At least " if len(shas) > len(capped) else ""
+        lines.append(f"{qualifier}{len(refs)} code snapshot(s) under refs/simrl/code/ will keep them reachable.")
+    else:
+        lines.append(f"No commits exist only on {entry.branch!r}.")
+    lines.append(f"{trace_size} bytes of local trace data at {pin.SCRATCH_BASE / entry.name} will be removed.")
+    return "\n".join(lines)
+
+
+def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | None = None) -> DiscardResult:
+    """
+    Discard the live dev workspace `name`, or report the plan without `yes`.
+
+    Under the registry lock. A refusal, or a plan without `yes`, changes nothing. With `yes`, the order is: the sha
+    the branch points at, the removal of the worktree and of the branch (either already gone when an earlier,
+    crashed call did it), the removal of the local trace directory, then one registry write that closes the entry
+    and updates the parent's freeze. The registry is written last, the opposite order from `merge`, so a crash
+    leaves strays that `check` names and a rerun of `discard` finishes. No `refs/simrl/*` ref is ever touched, so a
+    row recorded on a snapshot of this workspace stays replayable, and any commit a snapshot still contains stays
+    reachable through it.
+
+    Args:
+        name (str): A registered workspace, which must be active, a leaf, and with no running command. It may hold
+            any uncommitted change and need not be on its own branch.
+        yes (bool): Whether to do it. False only reports the plan.
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time recorded as the closing, now by default.
+
+    Returns:
+        DiscardResult: The plan, whether it was done, and the sha the branch pointed at.
+
+    Raises:
+        WorkspaceError: When `name` is not a live workspace or a precondition of `_discard_blockers` fails.
+        RegistryError: When the registry file cannot be read, or the registry is inconsistent.
+        GitError: When a git command fails.
+        PinError: When the local trace directory cannot be sized or removed.
+    """
+    main = gitwt.main_checkout(root)
+    when = workspace_store.iso(now)
+    with workspace_store.registry_lock(main):
+        reg = workspace_store.load(main)
+        if inconsistent := registry.problems(reg):
+            raise workspace_store.WorkspaceError(
+                f"The registry is inconsistent: {' '.join(inconsistent)} Run check and fix it first."
+            )
+        entry = registry.get(reg, name)
+        if entry is None or entry.status != "active":
+            raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r} to discard.")
+        tree = main / entry.path
+        blockers = _discard_blockers(main, reg, entry, tree)
+        if blockers:
+            raise workspace_store.WorkspaceError(" ".join(blockers))
+        present = gitwt.is_linked_worktree(tree)
+        branch_sha = _branch_sha(main, entry.branch)
+        if present:
+            last = gitwt.head_of(tree)
+            plan = _discard_plan(main, reg, entry, tree, last)
+        elif branch_sha is not None:
+            last = branch_sha
+            plan = (
+                f"The directory of {name!r} is already gone, but its branch {entry.branch!r} is still there at "
+                f"{last[:7]}. Running discard {name} --yes removes the branch and finishes closing the record."
+            )
+        else:
+            last = entry.forked_at
+            plan = (
+                f"The directory and the branch of {name!r} are already gone. "
+                f"Running discard {name} --yes finishes closing the record."
+            )
+        if not yes:
+            return DiscardResult(plan, False)
+        if present:
+            gitwt.remove_worktree(main, tree)
+        if branch_sha is not None:
+            gitwt.delete_branch(main, entry.branch, force=True)
+        pin.remove_scratch(name)
+        reg = registry.closed(reg, name, "discarded", when, last)
+        workspace_store.save(reg, main)
+    return DiscardResult(plan, True, last)

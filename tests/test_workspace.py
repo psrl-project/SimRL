@@ -225,6 +225,35 @@ def test_cli_merge_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
     assert "ghost" in capsys.readouterr().err
 
 
+# --- discard: throw a leaf away ---
+
+
+def test_cli_discard_prints_the_plan_and_exits_0_without_yes(repo, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
+    git(where(repo, "alpha"), "add", "-A")
+    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    assert _cli(repo, "discard", "alpha") == 0
+    out = capsys.readouterr().out
+    assert "alpha" in out
+    assert where(repo, "alpha").exists(), "discard without --yes must not touch the workspace."
+
+
+def test_cli_discard_with_yes_does_it_and_exits_0(repo, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    new(repo, "alpha")
+    assert _cli(repo, "discard", "alpha", "--yes") == 0
+    assert not where(repo, "alpha").exists()
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "discarded"
+
+
+def test_cli_discard_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
+    assert _cli(repo, "discard", "ghost") == 1
+    assert "ghost" in capsys.readouterr().err
+
+
 def test_the_run_command_reports_a_changed_workspace_and_exits_70(repo, capsys):
     new(repo, "alpha")
     code = _cli(repo, "run", "alpha", "--", sys.executable, "-c", "open('x.txt', 'w').write('1')")

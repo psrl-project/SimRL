@@ -56,6 +56,9 @@ def _parser() -> argparse.ArgumentParser:
     merger = sub.add_parser("merge", help="Merge a dev workspace into its parent, or print the plan.")
     merger.add_argument("name")
     merger.add_argument("--yes", action="store_true", help="Also do it, after the user agreed to the plan.")
+    discarder = sub.add_parser("discard", help="Discard a dev workspace, or print the plan.")
+    discarder.add_argument("name")
+    discarder.add_argument("--yes", action="store_true", help="Also do it, after the user agreed to the plan.")
     guard = sub.add_parser(
         "allows", help="Say whether an agent working in a directory may write the paths.", allow_abbrev=False
     )
@@ -129,8 +132,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             after the command ran is said in the message together with what the command returned. `new` gives 3
             when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 0
             only when `workspace_guard.allows` found no reason to refuse and 2 otherwise, for a real refusal and for
-            any exception it could not decide through alike, `merge` gives 0 for the plan and for doing it and 1 on
-            any refusal or conflict, and the other commands give 0.
+            any exception it could not decide through alike, `merge` and `discard` give 0 for the plan and for doing
+            it and 1 on any refusal, `merge` also on a conflict, and the other commands give 0.
     """
     raw, command = _split_command(list(sys.argv[1:] if argv is None else argv))
     parser = _parser()
@@ -175,6 +178,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "merge":
             result = workspace_close.merge(args.name, yes=args.yes, root=args.root)
+            print(result.plan)
+            return 0
+        if args.command == "discard":
+            result = workspace_close.discard(args.name, yes=args.yes, root=args.root)
             print(result.plan)
             return 0
         if args.command == "gc":
