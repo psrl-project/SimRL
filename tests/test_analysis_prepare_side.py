@@ -73,12 +73,39 @@ def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
     assert len(brief["windows"]) > 0, "The replay's streams were not found where the brief was built from."
 
 
-def test_a_side_not_started_by_pin_records_no_commit(tmp_path):
+def test_a_side_not_started_by_pin_and_whose_bundle_has_no_code_identity_records_no_commit(tmp_path, monkeypatch):
+    """The test suite's own `SIMRL_CODE_COMMIT` sentinel (set once for the whole session, see
+    `conftest.py`) would otherwise land in every manifest `_make_bundle` writes, masking the
+    no-commit case this test means to cover. Clearing it here means the manifest this bundle gets
+    carries no code identity either, so this exercises a real "nobody recorded a commit anywhere"
+    side, not merely "this invocation was not pinned".
+    """
+    monkeypatch.delenv("SIMRL_CODE_COMMIT", raising=False)
     bundle_dir = _make_bundle(tmp_path, "a")
     out = tmp_path / "side"
     prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
     side = json.loads((out / "side.json").read_text())
     assert side["commit"] is None
+
+
+def test_a_reused_outputs_own_manifest_commit_wins_over_this_invocations_pin(tmp_path):
+    """Fix for the final-review Important issue: an `--output` bundle built earlier, possibly
+    under a different commit, keeps its own provenance. `pin.launched_identity()` describes only
+    the tree *this* `prepare_side.py` call runs in, which for a reused bundle is not necessarily
+    the code that produced its contents. The manifest's own `code.commit` must win, even though
+    this invocation itself is not pinned at all (no `SIMRL_CODE_ROOT`, per the autouse
+    `unpinned_tree` fixture), which proves the manifest is read instead of `launched_identity()`
+    ever being consulted.
+    """
+    bundle_dir = _make_bundle(tmp_path, "a")
+    manifest_path = bundle_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["code"]["commit"] = "deadbeef" * 5
+    manifest_path.write_text(json.dumps(manifest))
+    out = tmp_path / "side"
+    prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
+    side = json.loads((out / "side.json").read_text())
+    assert side["commit"] == manifest["code"]["commit"]
 
 
 def test_a_side_with_an_existing_brief_is_not_rebuilt(tmp_path, monkeypatch):

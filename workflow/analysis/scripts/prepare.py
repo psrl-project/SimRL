@@ -147,12 +147,15 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
         "bundle": subject["bundle"],
         "bundle_replayable": subject["replayable"],
         "bundle_script": subject["script"],
-        "bundle_workspace": args.workspace or "root",
+        # A row side pins itself to the commit it recorded (see `_target`), ignoring `--workspace`
+        # entirely, so a named workspace is never this side's real provenance. "row" says so
+        # instead of echoing a `--workspace` value (or the "root" default) that did not govern it.
+        "bundle_workspace": "row" if args.row else (args.workspace or "root"),
         "bundle_commit": subject["commit"],
         "ref_bundle": ref["bundle"] if ref else None,
         "ref_bundle_replayable": ref["replayable"] if ref else None,
         "ref_bundle_script": ref["script"] if ref else None,
-        "ref_bundle_workspace": (args.ref_workspace or "root") if ref else None,
+        "ref_bundle_workspace": (("row" if args.ref_row else (args.ref_workspace or "root")) if ref else None),
         "ref_bundle_commit": ref["commit"] if ref else None,
         "diff": str(diff_path) if diff_path else None,
         "expect": _write_expect(args),
@@ -173,7 +176,12 @@ def _add_side(parser: argparse.ArgumentParser, *, ref: bool) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # allow_abbrev=False: argparse's default prefix matching would otherwise silently absorb a
+    # retired flag like `--bundle` onto `--bundle-source` (the only remaining flag it is an
+    # unambiguous prefix of), producing a confusing "invalid choice" error about `--bundle-source`
+    # instead of a clear "unrecognized arguments: --bundle ...". `pin.py` and `workspace.py` make
+    # the same choice for the same reason.
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     _add_side(parser, ref=False)
     parser.add_argument("--question", required=True,
                          help="What you want explained. Recorded in session.json and given to both subagents.")
@@ -183,9 +191,35 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_paths(args: argparse.Namespace) -> None:
+    """Resolve every path-shaped argument to absolute, in place.
+
+    Each side's subprocess runs with that side's own pinned tree as its `cwd` (`pin.launch`), not
+    this orchestrator's `cwd`, so a relative path means a different place depending on which side
+    resolves it. Resolving here, right after parsing and before any side is pinned, gives every
+    side one unambiguous location regardless of whose tree it executes in.
+    """
+    args.out = args.out.resolve()
+    for name in ("script", "output", "ref_script", "ref_output"):
+        value = getattr(args, name)
+        if value is not None:
+            setattr(args, name, value.resolve())
+    for name in ("row", "ref_row"):
+        value = getattr(args, name)
+        if value is not None:
+            setattr(args, name, _resolve_row(value))
+
+
+def _resolve_row(spec: str) -> str:
+    """Resolve the path portion of a `<summary.json>#<row_id>` spec to absolute, row id unchanged."""
+    path, row_id = _row(spec)
+    return f"{path.resolve()}#{row_id}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    _resolve_paths(args)
     if not (args.row or args.script or args.output):
         parser.error("The subject side needs at least one of --row, --script and --output.")
     session = prepare(args)

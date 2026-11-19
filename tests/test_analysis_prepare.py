@@ -182,6 +182,53 @@ def test_each_side_records_its_own_workspace_and_commit(tmp_path):
     assert session["ref_bundle_workspace"] == "root"
 
 
+def test_a_row_sided_build_records_row_not_a_stray_workspace_value(tmp_path):
+    """`_target` pins a row side to `--commit <row's sha>` regardless of any `--workspace` value,
+    so echoing `args.workspace` (or the "root" default) into `session.json` as that side's
+    workspace would misrepresent what actually governed its pin. `"row"` says so instead, and
+    stays correct even when a caller passes a `--workspace` alongside `--row` by mistake, since a
+    row side's provenance is the row either way.
+    """
+    summary_path = _row_summary(tmp_path)
+    ref_dir = _make_bundle(tmp_path, "b")
+    session = prepare_mod.prepare(
+        _args(row=f"{summary_path}#r1", workspace="some-dev-workspace", ref_output=ref_dir, out=tmp_path / "s"),
+        root=tmp_path,
+    )
+    assert session["bundle_workspace"] == "row"
+    assert session["ref_bundle_workspace"] == "root"
+
+
+def test_the_bundle_flag_is_rejected_as_unrecognized_not_absorbed_by_bundle_source(tmp_path):
+    """Regression: without `allow_abbrev=False`, argparse's prefix matching would silently treat
+    the retired `--bundle` as an abbreviation of `--bundle-source` (the only flag it is an
+    unambiguous prefix of), producing a confusing "invalid choice" error about `--bundle-source`'s
+    `{verl,psrl}` choices instead of a clear "unrecognized arguments" naming `--bundle` itself.
+    """
+    with pytest.raises(SystemExit):
+        prepare_mod.main(["--bundle", "/tmp/x", "--out", str(tmp_path / "s"), "--question", "why"])
+
+
+def test_resolve_paths_makes_every_path_shaped_argument_absolute(tmp_path, monkeypatch):
+    """Each side's subprocess runs with cwd set to that side's own pinned tree (`pin.launch`), not
+    the orchestrator's cwd, so a relative `--out`/`--row`/`--script`/`--output` would resolve to a
+    different place in each context. `main()` must resolve every one of them, right after parsing,
+    before any side is pinned.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    (tmp_path / "run.sh").write_text("#!/bin/sh\n")
+    args = _args(out=Path("out_dir"), output=Path("x"), ref_output=Path("y"),
+                 script=Path("run.sh"), row="summary.json#r1")
+    prepare_mod._resolve_paths(args)
+    assert args.out.is_absolute() and args.out == (tmp_path / "out_dir").resolve()
+    assert args.output == (tmp_path / "x").resolve()
+    assert args.ref_output == (tmp_path / "y").resolve()
+    assert args.script == (tmp_path / "run.sh").resolve()
+    assert args.row == f"{(tmp_path / 'summary.json').resolve()}#r1"
+
+
 def test_two_sides_from_two_different_commits_write_one_session(tmp_path, monkeypatch):
     """The whole point of per-side pinning: no shared-commit check between the two sides.
 

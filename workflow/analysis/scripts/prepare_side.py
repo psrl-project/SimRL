@@ -162,14 +162,24 @@ def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
         bundle_dir = out_dir
     _ensure_brief(bundle_dir)
     _ensure_plot(bundle_dir)
-    # `commit` identifies the code this side's bundle was built with. It is only meaningful when
-    # `pin` started this process; a bare CLI invocation (including every test here) has neither
-    # env var set, and reports no commit rather than raising for a case that is not an error.
-    pinned = os.environ.get(pin.ENV_ROOT) and os.environ.get(pin.ENV_COMMIT)
-    commit = pin.launched_identity().get("commit") if pinned else None
+    manifest = read_manifest(bundle_dir)
+    # `commit` identifies the code that produced this side's bundle contents, which the bundle's
+    # own manifest already records under `code.commit` whenever something recorded one: for a
+    # freshly built row or script side that is this invocation's own pin, since `write_manifest`
+    # ran inside it, but for a reused `--output` bundle it is whatever commit originally built
+    # that bundle, which can differ from this invocation's own pin entirely. Prefer it. Fall back
+    # to this invocation's own `pin.launched_identity()` only when the manifest carries no code
+    # identity at all. A bare CLI invocation (including every test here) with no such manifest
+    # commit either reports no commit rather than raising for a case that is not an error.
+    manifest_commit = (manifest.get("code") or {}).get("commit")
+    if manifest_commit:
+        commit = manifest_commit
+    else:
+        pinned = os.environ.get(pin.ENV_ROOT) and os.environ.get(pin.ENV_COMMIT)
+        commit = pin.launched_identity().get("commit") if pinned else None
     return {
         "bundle": str(bundle_dir),
-        "replayable": _zoomable(read_manifest(bundle_dir)),
+        "replayable": _zoomable(manifest),
         "script": str(args.script) if args.script else None,
         "commit": commit,
     }

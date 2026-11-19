@@ -28,12 +28,17 @@ One of four things:
 
 - A `validate` `summary.json`, and optionally the row ids to diagnose: today's sweep-coverage use.
   `pick_rows.pick` chooses up to 6 rows when none are named.
-- `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--bundle <dir>` to
-  `workflow/analysis/scripts/prepare.py`, when the question is about one run rather than a sweep. `--row`
-  replays the row, so run it under `workspace.py run --commit <the commit the row recorded>`.
-- The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-bundle`)
-  or `--expect <text or a file holding it>`, when the question is a comparison: how far a
-  simulation is from a real run, or whether a new feature behaves as intended.
+- `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--output <dir>
+  [--bundle-source verl|psrl]` to `workflow/analysis/scripts/prepare.py`, when the question is
+  about one run rather than a sweep. `prepare.py` is run directly, never wrapped in
+  `workspace.py run`: it runs unpinned and pins each side itself, in that side's own
+  `workspace.py run` subprocess, pinned to the commit a `--row` names or to `--workspace`
+  (`root` by default).
+- The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-output
+  [--ref-bundle-source ...]`) or `--expect <text or a file holding it>`, when the question is a
+  comparison: how far a simulation is from a real run, or whether a new feature behaves as
+  intended. `--question` is required on every `prepare.py` call either way, recorded in
+  `session.json` and given to both subagents.
 - A workload point for a baseline-only diagnosis with no sweep, in which case write your own
   driver under `experiments/` exposing `build(spec, output_dir=None) -> (Simulator, n_instances)`.
 
@@ -43,8 +48,10 @@ If you were given none of these, return the question instead of guessing.
 
 Run `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/preflight.py`
 with `SIMRL_ENV_HOME` exported, where `<commit>` is the commit the rows or bundles you were given recorded under
-`code`. Run every later script that imports `srl` the same way, which includes a replay or zoom of something already
-recorded and `prepare.py --row`. If it exits non-zero, stop and report the blocking message.
+`code`. Run every later script that imports `srl` the same way, which includes a replay or zoom of something
+already recorded. `prepare.py` is the one exception: it imports no `srl`, is run directly rather than wrapped in
+`workspace.py run`, and pins each of its own sides itself, in that side's own `workspace.py run` subprocess. If a
+wrapped script exits non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree, before you write anything:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.

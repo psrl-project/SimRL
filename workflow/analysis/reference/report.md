@@ -3,7 +3,7 @@
 ## 1. What was diagnosed
 
 Experiment, `summary.json` path, rows selected and why. Workload shape in one line. For a
-comparison: which entry point built each bundle (`--row`/`--script`/`--bundle`), and the
+comparison: which facet built each side (`--row`/`--script`/`--output [--bundle-source]`), and the
 reference's form, or the written expectation verbatim.
 
 ## 2. Session

@@ -110,6 +110,18 @@ observation to cite.
    comparison the way a validated speedup would; in `validate` itself, G5 `gate_same_code` still
    refuses two snapshots on one side, unchanged.
 
+   **Known limitation:** a side's `--workspace`/`--row`/`--commit` only works today for a
+   workspace or commit created after this per-side-pinning protocol shipped (2026-11-19).
+   `prepare_side.py`, which every pinned subprocess launches, does not exist in any tree checked
+   out before that date, and no replay or dev workspace carries it in: only gitignored scratch
+   plugins travel into a pinned tree, never tracked source files. So pinning a side to an
+   existing `validate` row, or to a dev workspace branched before today, makes that side's
+   subprocess try to run a file that was never checked out there, and it fails with a
+   file-not-found error. Comparing against an existing row or an older codebase does not yet
+   work, even though that was the original headline motivation for this protocol. See
+   `docs/superpowers/specs/2026-11-19-analysis-input-protocol-design.md`'s "Known limitation"
+   section for the mechanism and the open design question that resolving it requires.
+
    This writes `session.json` naming `question`; each side's bundle directory, script, and
    workspace/commit (`bundle`/`bundle_script`/`bundle_workspace`/`bundle_commit`, mirrored as
    `ref_bundle`/`ref_bundle_script`/`ref_bundle_workspace`/`ref_bundle_commit`, each `None` when
