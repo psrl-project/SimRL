@@ -677,3 +677,39 @@ def test_allows_writes_nothing_not_even_a_missing_directory(repo, tmp_path):
 def test_a_workspace_that_was_not_made_by_the_registry_allows_nothing(repo):
     git(repo, "worktree", "add", "-q", "-b", "ws/stray", str(workspace_store.workspaces_dir(repo) / "stray"))
     assert len(_allows(repo, workspace_store.workspaces_dir(repo) / "stray", "x.py")) == 1
+
+
+# --- allows: cwd must be absolute, and a path must not be empty or the workspace itself ---
+
+
+def test_an_empty_cwd_is_refused_before_git_or_the_registry_is_touched(repo, monkeypatch):
+    monkeypatch.setattr(workspace_store, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("touched")))
+    (reason,) = workspace_guard.allows("", ["x.py"], repo)
+    assert "absolute path" in reason, reason
+
+
+def test_a_relative_cwd_is_refused_before_git_or_the_registry_is_touched(repo, monkeypatch):
+    monkeypatch.setattr(workspace_store, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("touched")))
+    (reason,) = workspace_guard.allows("relative/dir", ["x.py"], repo)
+    assert "absolute path" in reason, reason
+
+
+def test_an_empty_or_blank_path_is_refused_without_resolving_it(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _allows(repo, tree, "") == ["An empty path is not a write target."]
+    assert _allows(repo, tree, "   ") == ["An empty path is not a write target."]
+
+
+def test_the_workspace_directory_itself_is_refused_as_a_write_target(repo):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    (reason,) = _allows(repo, tree, ".")
+    assert "itself" in reason and "'alpha'" in reason, reason
+    (reason,) = _allows(repo, tree, str(tree))
+    assert "itself" in reason and "'alpha'" in reason, reason
+
+
+def test_a_real_file_inside_the_workspace_still_succeeds(repo):
+    new(repo, "alpha")
+    assert _allows(repo, where(repo, "alpha"), "srl/__init__.py") == []

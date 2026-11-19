@@ -29,6 +29,7 @@ import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace  # noqa: E402
 import workspace_dev  # noqa: E402
+import workspace_guard  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
@@ -386,8 +387,75 @@ def test_allows_needs_a_cwd_and_a_path(repo, capsys):
         capsys.readouterr()
 
 
-def test_allows_reports_a_registry_it_cannot_read_as_a_message_and_exit_1(repo, capsys):
+def test_allows_reports_a_registry_it_cannot_read_as_a_message_and_exit_2(repo, capsys):
     new(repo, "alpha")
     workspace_store.registry_path(repo).write_text("not a registry\n")
-    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 1
-    assert "registry" in capsys.readouterr().err
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
+    captured = capsys.readouterr()
+    assert "registry" in captured.err and captured.out == ""
+
+
+def test_allows_exits_2_for_a_root_that_is_not_a_git_repository(tmp_path, capsys):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    assert _cli(plain, "allows", "--cwd", str(plain), "x.py") == 2
+    captured = capsys.readouterr()
+    assert captured.err != "" and captured.out == ""
+
+
+def test_allows_exits_2_for_a_root_that_does_not_exist(tmp_path, capsys):
+    missing = tmp_path / "does-not-exist"
+    assert _cli(missing, "allows", "--cwd", str(missing), "x.py") == 2
+    captured = capsys.readouterr()
+    assert captured.err != "" and captured.out == ""
+
+
+def test_allows_refuses_with_the_exception_type_and_message_when_the_guard_raises(repo, monkeypatch, capsys):
+    new(repo, "alpha")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(workspace_guard, "allows", boom)
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
+    captured = capsys.readouterr()
+    assert "RuntimeError: boom" in captured.err and captured.out == ""
+
+
+def test_allows_refuses_on_an_unhandled_os_error_instead_of_a_traceback(repo, monkeypatch, capsys):
+    new(repo, "alpha")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_store, "load", boom)
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
+    captured = capsys.readouterr()
+    assert "OSError: disk exploded" in captured.err and captured.out == ""
+
+
+def test_allows_refuses_an_empty_or_relative_cwd_at_the_cli_too(repo, capsys):
+    assert _cli(repo, "allows", "--cwd", "", "x.py") == 2
+    assert "absolute path" in capsys.readouterr().err
+    assert _cli(repo, "allows", "--cwd", "relative/dir", "x.py") == 2
+    assert "absolute path" in capsys.readouterr().err
+
+
+def test_allows_refuses_an_empty_path_and_the_workspace_directory_itself(repo, capsys):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(tree), "") == 2
+    assert "empty path" in capsys.readouterr().err
+    assert _cli(repo, "allows", "--cwd", str(tree), ".") == 2
+    assert "itself" in capsys.readouterr().err
+
+
+def test_allows_subparser_refuses_an_abbreviation_of_cwd(repo, tmp_path, capsys):
+    cwd = tmp_path / "wherever"
+    with pytest.raises(SystemExit) as stop:
+        workspace.main(["--root", str(repo), "allows", "--cw", str(cwd), "x"])
+    # argparse itself rejects the abbreviation here, which coincides with allows's own exit 2 by accident.
+    assert stop.value.code == 2
+    capsys.readouterr()
+    new(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 0

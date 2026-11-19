@@ -48,7 +48,9 @@ def _parser() -> argparse.ArgumentParser:
     runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
     runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
     runner.add_argument("--commit", help="Run an existing commit instead.")
-    guard = sub.add_parser("allows", help="Say whether an agent working in a directory may write the paths.")
+    guard = sub.add_parser(
+        "allows", help="Say whether an agent working in a directory may write the paths.", allow_abbrev=False
+    )
     guard.add_argument("--cwd", type=Path, required=True, help="The working directory of the agent.")
     guard.add_argument("paths", nargs="+", metavar="PATH", help="A path relative to --cwd, or an absolute one.")
     collect = sub.add_parser("gc", help="Delete replay workspaces not run recently.")
@@ -117,12 +119,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             command changed the workspace it ran in, whatever the command returned, 127 when the command is not
             found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails, which for a step
             after the command ran is said in the message together with what the command returned. `new` gives 3
-            when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 2
-            when it refuses a write, and the other commands give 0.
+            when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 0
+            only when `workspace_guard.allows` found no reason to refuse and 2 otherwise, for a real refusal and for
+            any exception it could not decide through alike, and the other commands give 0.
     """
     raw, command = _split_command(list(sys.argv[1:] if argv is None else argv))
     parser = _parser()
     args = parser.parse_args(raw)
+
+    if args.command == "allows":
+        try:
+            reasons = workspace_guard.allows(args.cwd, args.paths, args.root)
+        except Exception as error:
+            print(f"allows could not decide, so it refuses: {type(error).__name__}: {error}", file=sys.stderr)
+            return 2
+        for reason in reasons:
+            print(reason, file=sys.stderr)
+        return 2 if reasons else 0
 
     try:
         if args.command == "new":
@@ -143,11 +156,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "note":
             workspace_dev.note(args.name, args.text, root=args.root)
             return 0
-        if args.command == "allows":
-            reasons = workspace_guard.allows(args.cwd, args.paths, args.root)
-            for reason in reasons:
-                print(reason, file=sys.stderr)
-            return 2 if reasons else 0
         if args.command == "gc":
             for path in workspace_replay.gc_replays(args.older_than_days, args.root):
                 print(path)

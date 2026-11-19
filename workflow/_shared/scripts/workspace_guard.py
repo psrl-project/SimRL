@@ -221,27 +221,34 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
     """
     Return the reasons an agent working in `cwd` may not write `paths`, empty when it may.
 
+    `cwd` must be given as an absolute path. An empty string or a relative path is refused before git or the
+    registry is touched, since judging it against this process's own directory would answer for the wrong agent.
     The agent may write when `cwd` lies in an active dev workspace that is a leaf and has no running command, and
-    each path resolves, every symbolic link followed, to a place inside that workspace's directory. A path that does
-    not exist yet is judged by its deepest existing ancestor. So a write through the `outputs` link, which resolves
-    into the main checkout, is refused, and so is anything at or under `<workspace>/.git`. `cwd` is resolved too, so
-    a link into a workspace counts as that workspace, and a link from a workspace into root counts as root. A
-    relative path is relative to `cwd`. A path that cannot be resolved, such as one through a symbolic link loop, is
-    refused. Nothing is created, written or removed, and the registry is read without its lock.
+    each path resolves, every symbolic link followed, to a place inside that workspace's directory, but not the
+    workspace's directory itself. A path that does not exist yet is judged by its deepest existing ancestor. So a
+    write through the `outputs` link, which resolves into the main checkout, is refused, and so is anything at or
+    under `<workspace>/.git`. An empty path, or one that holds only whitespace, is refused without being resolved.
+    `cwd` is resolved too, so a link into a workspace counts as that workspace, and a link from a workspace into
+    root counts as root. A relative path is relative to `cwd`. A path that cannot be resolved, such as one through
+    a symbolic link loop, is refused. Nothing is created, written or removed, and the registry is read without its
+    lock.
 
     Args:
-        cwd (Path): The working directory of the agent.
+        cwd (Path): The working directory of the agent, given as an absolute path.
         paths (Sequence[str | Path]): What it wants to write.
         root (Path): Any checkout of the repository.
 
     Returns:
-        list[str]: Why not. When the directory or the workspace is the reason, that is all, since no path is then
-            allowed. Otherwise one reason per refused path, each naming the path as it was given.
+        list[str]: Why not. When `cwd` is not absolute, or the directory or the workspace is the reason, that is
+            all, since no path is then allowed. Otherwise one reason per refused path, each naming the path as it
+            was given.
 
     Raises:
         RegistryError: When the registry file cannot be read.
         GitError: When git cannot list the worktrees of `root`.
     """
+    if not Path(cwd).is_absolute():
+        return [f"The directory {cwd!r} must be given as an absolute path."]
     main = gitwt.main_checkout(root)
     try:
         here = Path(cwd).resolve()
@@ -264,6 +271,9 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
     if found:
         return found
     for given in paths:
+        if str(given).strip() == "":
+            found.append("An empty path is not a write target.")
+            continue
         try:
             target = (here / given).resolve()
         except (OSError, RuntimeError, ValueError) as error:
@@ -273,4 +283,6 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
             found.append(f"The path {given} resolves to {target}, outside the workspace {entry.name!r} at {base}.")
         elif target.relative_to(base).parts[:1] == (".git",):
             found.append(f"The path {given} is the git link of the workspace {entry.name!r} or lies under it.")
+        elif target == base:
+            found.append(f"The path {given} resolves to the workspace {entry.name!r} itself, not a file in it.")
     return found
