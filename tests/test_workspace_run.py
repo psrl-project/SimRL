@@ -337,7 +337,7 @@ def test_a_run_whose_after_snapshot_fails_still_updates_last_used_and_leaves_no_
     with pytest.raises(workspace_store.WorkspaceError, match="big.bin") as refused:
         workspace_run.run("alpha", [sys.executable, "-c", script], root=repo, now=at(15))
     assert "The command ran and exited with 0" in str(refused.value)
-    assert "Untracked files too large for a code snapshot: big.bin (100 bytes). Move or ignore them." in str(
+    assert "Untracked files too large for a code fingerprint: big.bin (100 bytes). Move or ignore them." in str(
         refused.value
     )
     assert isinstance(refused.value.__cause__, pin.PinError)

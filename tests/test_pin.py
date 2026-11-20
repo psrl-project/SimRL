@@ -731,3 +731,60 @@ def test_the_comparison_changes_no_git_state(repo, tmp_path):
     before = state()
     assert pin.overlay_deviations(repo, commit)
     assert state() == before
+
+
+def test_a_fingerprint_is_stable_for_the_same_content(repo):
+    """Equal working state must give an equal fingerprint, or no comparison of two runs means anything."""
+    assert pin.fingerprint(repo) == pin.fingerprint(repo)
+
+
+def test_a_fingerprint_changes_when_code_changes(repo):
+    before = pin.fingerprint(repo)
+    write(repo, "srl/__init__.py", 'WHO = "edited"\n')
+    assert pin.fingerprint(repo) != before
+
+
+def test_a_fingerprint_ignores_a_document_a_note_a_test_and_any_markdown(repo):
+    """Another session editing a note must not invalidate a run in the shared main checkout."""
+    before = pin.fingerprint(repo)
+    write(repo, "docs/a.txt", "a doc\n")
+    write(repo, "notes/b.txt", "a note\n")
+    write(repo, "tests/test_c.py", "def test_c(): pass\n")
+    write(repo, "README.md", "# readme\n")
+    write(repo, "docs/deep/d.md", "# deep\n")
+    assert pin.fingerprint(repo) == before
+
+
+def test_a_fingerprint_drops_a_tracked_document_too(repo):
+    """The exclusion is by path, not by trackedness: a committed doc is out either way."""
+    write(repo, "docs/tracked.md", "# tracked\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a tracked doc")
+    with_doc = pin.fingerprint(repo)
+    git(repo, "rm", "-q", "docs/tracked.md")
+    git(repo, "commit", "-q", "-m", "drop it")
+    assert pin.fingerprint(repo) == with_doc
+
+
+def test_a_fingerprint_creates_no_commit_and_no_ref(repo):
+    """A fingerprint is a tree hash. Nothing is kept alive, nothing is written to refs."""
+    before = git(repo, "for-each-ref", "--format=%(refname)").splitlines()
+    head = git(repo, "rev-parse", "HEAD").strip()
+    pin.fingerprint(repo)
+    assert git(repo, "for-each-ref", "--format=%(refname)").splitlines() == before
+    assert git(repo, "rev-parse", "HEAD").strip() == head
+
+
+def test_a_fingerprint_refuses_a_large_untracked_file(repo):
+    write(repo, "big.bin", "x" * (pin.MAX_UNTRACKED_BYTES + 1))
+    with pytest.raises(pin.PinError, match="too large"):
+        pin.fingerprint(repo)
+
+
+def test_two_fingerprints_can_be_diffed_by_git(repo):
+    """`run` names the files that moved by diffing the two fingerprints, so git must accept them as trees."""
+    before = pin.fingerprint(repo)
+    write(repo, "srl/__init__.py", 'WHO = "moved"\n')
+    after = pin.fingerprint(repo)
+    names = git(repo, "diff", "--name-only", "--no-renames", before, after).split()
+    assert names == ["srl/__init__.py"]

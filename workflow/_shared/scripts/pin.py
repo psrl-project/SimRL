@@ -49,6 +49,11 @@ _GIT_EXEC_BIT = 0o100
 _HASH_BATCH = 256
 """Files per `git hash-object` call, so that its command line stays short."""
 MAX_UNTRACKED_BYTES = 20_000_000
+FINGERPRINT_EXCLUDE = ("docs", "notes", "tests", "*.md")
+"""Paths a fingerprint drops. None of them can change what a run does, and the main checkout is shared, so a note
+another session writes during a run must not invalidate it. A git pathspec wildcard crosses `/`, so `*.md` covers
+every markdown file at any depth."""
+ENV_FINGERPRINT = "SIMRL_CODE_FINGERPRINT"
 ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
 SCRATCH_BASE = Path("/tmp/simrl_analysis")
@@ -112,6 +117,7 @@ def working_tree(
     index_file: Path | None = None,
     object_dir: Path | None = None,
     overlay: Sequence[str] = (),
+    exclude: Sequence[str] = (),
 ) -> str:
     """
     Return the tree hash of the working tree at `root`: tracked files plus untracked files that are not ignored.
@@ -123,6 +129,8 @@ def working_tree(
         object_dir (Path | None): Where new objects go, so the repository's own object store is left alone.
             None writes into the store.
         overlay (Sequence[str]): Globs of ignored files to include anyway, relative to `root`.
+        exclude (Sequence[str]): Git pathspecs dropped from the tree whether or not git tracks them, so the hash
+            cannot change when one of them does.
 
     Returns:
         str: The tree hash.
@@ -138,6 +146,9 @@ def working_tree(
         gitwt.run_git(root, ["read-tree", "HEAD"], env)
         gitwt.run_git(root, ["add", "-A"], env)
         _add_ignored(root, _overlay_paths(root, overlay), env)
+        if exclude:
+            # After `add -A`, so a path is dropped whether it came from HEAD or from the working tree.
+            gitwt.run_git(root, ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *exclude], env)
         return gitwt.run_git(root, ["write-tree"], env).strip()
 
 
@@ -153,7 +164,31 @@ def _refuse_large_untracked(root: Path) -> None:
         if size > MAX_UNTRACKED_BYTES:
             big.append(f"{name} ({size} bytes)")
     if big:
-        raise PinError(f"Untracked files too large for a code snapshot: {', '.join(big)}. Move or ignore them.")
+        raise PinError(f"Untracked files too large for a code fingerprint: {', '.join(big)}. Move or ignore them.")
+
+
+def fingerprint(root: Path = ROOT) -> str:
+    """
+    Return the hash of the code at `root`, excluding `FINGERPRINT_EXCLUDE`.
+
+    It is a git tree hash and nothing else: no commit is made, no ref is written, and the index, the branches and
+    `HEAD` of `root` are untouched. Equal content gives an equal hash, so two runs are comparable exactly when
+    their fingerprints match, and two of them can be handed to `git diff` to name the files that moved between
+    them.
+
+    Args:
+        root (Path): A checkout of the repository.
+
+    Returns:
+        str: The tree hash.
+
+    Raises:
+        PinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`, which would make every run slow.
+        GitError: When git fails.
+    """
+    root = Path(root)
+    _refuse_large_untracked(root)
+    return working_tree(root, exclude=FINGERPRINT_EXCLUDE)
 
 
 def snap(root: Path = ROOT, overlay: Sequence[str] = OVERLAY) -> str:
