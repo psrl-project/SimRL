@@ -20,6 +20,7 @@ SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import registry  # noqa: E402
+import workspace_close  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_guard  # noqa: E402
 import workspace_replay  # noqa: E402
@@ -65,6 +66,15 @@ def _close(repo, name, status="discarded"):
     workspace_store.save(reg, repo)
 
 
+def _symlinked(repo, name):
+    """Move the workspace directory of `name` aside, outside the repository, and leave a symlink at its old path."""
+    real = where(repo, name)
+    moved = repo.parent / f"moved-{name}"
+    os.rename(real, moved)
+    os.symlink(moved, real)
+    return real, moved
+
+
 # --- fork_blockers: the four reasons a child cannot be forked, worded as workspace_dev._fork_source words them ---
 
 
@@ -90,6 +100,13 @@ def test_a_directory_that_is_not_a_worktree_is_a_missing_directory(repo):
     (where(repo, "alpha") / ".git").unlink()
     (reason,) = _fork(repo, "alpha")
     assert "is gone" in reason
+
+
+def test_a_symlinked_workspace_directory_is_the_one_fork_blocker(repo):
+    new(repo, "alpha")
+    real, _moved = _symlinked(repo, "alpha")
+    (reason,) = _fork(repo, "alpha")
+    assert "symlink" in reason and str(real) in reason, reason
 
 
 @pytest.mark.parametrize(
@@ -205,6 +222,26 @@ def test_a_missing_directory_blocks_the_merge(repo):
     shutil.rmtree(where(repo, "alpha"))
     (reason,) = _merge(repo, "alpha")
     assert "is gone" in reason and str(where(repo, "alpha")) in reason
+
+
+def test_a_symlinked_workspace_directory_is_the_one_merge_blocker(repo):
+    new(repo, "alpha")
+    real, _moved = _symlinked(repo, "alpha")
+    (reason,) = _merge(repo, "alpha")
+    assert "symlink" in reason and str(real) in reason, reason
+
+
+def test_a_symlinked_workspace_blocks_merge_before_any_git_state_changes(repo):
+    new(repo, "alpha")
+    _commit(where(repo, "alpha"))
+    _symlinked(repo, "alpha")
+    before_head = git(repo, "rev-parse", "HEAD").strip()
+    before_registry = workspace_store.registry_path(repo).read_text()
+    with pytest.raises(workspace_store.WorkspaceError, match="symlink"):
+        workspace_close.merge("alpha", root=repo, yes=True)
+    assert git(repo, "rev-parse", "HEAD").strip() == before_head, "A refused merge must not make a merge commit."
+    assert workspace_store.registry_path(repo).read_text() == before_registry
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
 
 
 def test_the_wrong_branch_blocks_the_merge_and_names_both(repo):

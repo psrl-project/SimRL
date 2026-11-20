@@ -177,9 +177,7 @@ def merge(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | No
         child_head = gitwt.head_of(child_dir)
         parent, parent_dir, parent_head = _parent_state(main, reg, entry)
         done_by_hand = (
-            child_head is not None
-            and parent_head is not None
-            and (child_head == entry.forked_at or gitwt.is_ancestor(main, child_head, parent_head))
+            child_head is not None and parent_head is not None and gitwt.is_ancestor(main, child_head, parent_head)
         )
         blockers = workspace_guard.merge_blockers(main, reg, entry, check_parent=not done_by_hand)
         if blockers:
@@ -363,9 +361,11 @@ def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry,
     Return why the live dev workspace `entry` cannot be discarded now, empty when it can.
 
     Discarding asks less than merging: the workspace must still be a leaf with no command running in it, but it may
-    hold any uncommitted change and need not be on its own branch. A missing directory blocks discard only when git
-    still lists a worktree there, since that is not a state discard itself can leave: `gitwt.remove_worktree`
-    deregisters the directory along with the worktree, whichever later step of a discard then fails.
+    hold any uncommitted change and need not be on its own branch. A symbolic link at the path blocks discard too,
+    checked before the missing-directory case, since `gitwt.is_linked_worktree` would otherwise follow it and
+    wrongly call the link present. A missing directory blocks discard only when git still lists a worktree there,
+    since that is not a state discard itself can leave: `gitwt.remove_worktree` deregisters the directory along
+    with the worktree, whichever later step of a discard then fails.
 
     Args:
         main (Path): The main checkout of the repository.
@@ -385,7 +385,9 @@ def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry,
             f"The workspace {entry.name!r} has live children ({', '.join(child.name for child in live)}), "
             "so it is not a leaf. Merge or discard them first."
         )
-    if not gitwt.is_linked_worktree(tree) and _stray_worktree(main, tree):
+    if tree.is_symlink():
+        found.append(f"The directory of {entry.name!r} is a symlink: {tree}. Run check.")
+    elif not gitwt.is_linked_worktree(tree) and _stray_worktree(main, tree):
         found.append(f"The directory of {entry.name!r} is gone: {tree}. Run check.")
     if running := workspace_run.live_runs(entry.name, main):
         who = ", ".join(f"{run.get('pid')} on {run.get('host')}" for run in running)
@@ -460,7 +462,8 @@ def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tre
     ]
     if only:
         noun = "commit" if len(only) == 1 else "commits"
-        lines.append(f"{len(only)} {noun} exist only on {entry.branch!r}:")
+        verb = "exists" if len(only) == 1 else "exist"
+        lines.append(f"{len(only)} {noun} {verb} only on {entry.branch!r}:")
         lines += [f"  {sha[:7]} {subject}" for sha, subject in only]
         lines.append(_snapshot_line(main, only, capped, len(shas) > len(capped)))
     else:
@@ -518,7 +521,7 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         present = gitwt.is_linked_worktree(tree)
         branch_sha = _branch_sha(main, entry.branch)
         if present:
-            last = gitwt.head_of(tree)
+            last = branch_sha if branch_sha is not None else gitwt.head_of(tree)
             plan = _discard_plan(main, reg, entry, tree, last)
         else:
             marker_last = _read_discard_marker(main, name)

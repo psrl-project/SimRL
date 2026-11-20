@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -407,6 +408,28 @@ def test_a_fresh_child_with_no_commit_takes_the_already_merged_path_and_the_plan
     assert not where(repo, "alpha").exists()
 
 
+def test_merge_never_half_closes_when_forked_at_left_the_parents_history(repo):
+    base = head(repo)
+    _commit(repo, "srl/r1.py", "root one")
+    new(repo, "alpha")  # zero commits of its own, forked at "root one"
+    git(repo, "reset", "-q", "--hard", base)  # the user drops "root one" from root's history
+    _commit(repo, "srl/r2.py", "root two, replacing root one")
+    forked = registry.get(workspace_store.load(repo), "alpha").forked_at
+    assert not gitwt.is_ancestor(repo, forked, head(repo)), "The setup must really drop forked_at from history."
+
+    before = _state(repo)
+    try:
+        result = workspace_close.merge("alpha", root=repo, yes=True)
+    except workspace_store.WorkspaceError:
+        assert _state(repo) == before, "A clean refusal must change nothing."
+    else:
+        assert result.merged is True
+        assert git(repo, "branch", "--list", "ws/alpha").strip() == ""
+        assert registry.problems(workspace_store.load(repo)) == []
+        problems, _ = workspace_dev.check(repo)
+        assert problems == [], problems
+
+
 # --- crash windows: no step leaves the registry inconsistent, and check names the strays ---
 
 
@@ -543,6 +566,31 @@ def test_discard_of_a_directory_removed_outside_discard_is_refused_and_changes_n
     assert _state(repo) == before
 
 
+def _symlinked(repo: Path, name: str) -> tuple[Path, Path]:
+    """Move the workspace directory of `name` aside, outside the repository, and leave a symlink at its old path."""
+    real = where(repo, name)
+    moved = repo.parent / f"moved-{name}"
+    os.rename(real, moved)
+    os.symlink(moved, real)
+    return real, moved
+
+
+def test_discard_of_a_symlinked_workspace_directory_refuses_cleanly(repo):
+    new(repo, "alpha")
+    real, moved = _symlinked(repo, "alpha")
+    before = _state(repo)
+
+    with pytest.raises(workspace_store.WorkspaceError, match="symlink") as refused:
+        workspace_close.discard("alpha", root=repo)
+    assert "symlink" in str(refused.value) and str(real) in str(refused.value)
+    assert _state(repo) == before
+
+    with pytest.raises(workspace_store.WorkspaceError, match="symlink"):
+        workspace_close.discard("alpha", root=repo, yes=True)
+    assert _state(repo) == before
+    assert real.is_symlink() and Path(os.readlink(real)) == moved, "The symlink itself must stay untouched."
+
+
 def test_discard_with_a_live_run_marker_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     marker = _running(repo, "alpha")
@@ -593,6 +641,14 @@ def test_the_discard_plan_lists_the_commits_that_exist_only_on_this_branch(repo)
     result = workspace_close.discard("alpha", root=repo)
     assert "first change" in result.plan and "second change" in result.plan
     assert result.plan.index("second change") < result.plan.index("first change"), result.plan
+    assert "2 commits exist only on 'ws/alpha':" in result.plan, result.plan
+
+
+def test_the_discard_plan_uses_the_singular_verb_for_a_single_commit(repo):
+    new(repo, "alpha")
+    _commit(where(repo, "alpha"))
+    result = workspace_close.discard("alpha", root=repo)
+    assert "1 commit exists only on 'ws/alpha':" in result.plan, result.plan
 
 
 def test_the_discard_plan_says_every_commit_is_reachable_when_a_snapshot_covers_the_only_one(repo):
@@ -732,6 +788,36 @@ def test_discarding_one_of_several_children_keeps_the_parent_frozen_at_the_same_
     alpha_entry = registry.get(reg, "alpha")
     assert alpha_entry.frozen_head == frozen_before
     assert registry.is_frozen(reg, "alpha") is True
+
+
+# --- discard names the branch's own tip, not whatever happens to be checked out ---
+
+
+@pytest.mark.parametrize("mode", ["other-branch", "detached"])
+def test_discard_names_the_branchs_own_tip_when_something_else_is_checked_out(repo, mode):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    forked = registry.get(workspace_store.load(repo), "alpha").forked_at
+    own1 = _commit(alpha, "srl/own1.py", "own work one")
+    own2 = _commit(alpha, "srl/own2.py", "own work two")
+    if mode == "other-branch":
+        git(alpha, "checkout", "-q", "-b", "side", forked)
+    else:
+        git(alpha, "checkout", "-q", "--detach", forked)
+    _commit(alpha, "srl/side.py", "side work")
+
+    plan_only = workspace_close.discard("alpha", root=repo)
+    assert own1[:7] in plan_only.plan and own2[:7] in plan_only.plan, plan_only.plan
+    assert "side work" not in plan_only.plan, plan_only.plan
+
+    result = workspace_close.discard("alpha", root=repo, yes=True)
+
+    assert result.discarded is True and result.last == own2
+    reachable = git(repo, "log", "--all", "--format=%H").split()
+    assert own1 not in reachable and own2 not in reachable, "ws/alpha's own commits must really be gone."
+    if mode == "other-branch":
+        side = git(repo, "rev-parse", "side").strip()
+        assert side in reachable, "git must never destroy a ref discard does not own."
 
 
 # --- crash windows: the registry is written last, so a crash leaves strays check names ---

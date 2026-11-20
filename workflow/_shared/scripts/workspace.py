@@ -8,6 +8,7 @@ when a person agrees. A replay workspace is detached at one commit and is remove
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from collections.abc import Sequence
@@ -143,11 +144,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             reasons = workspace_guard.allows(args.cwd, args.paths, args.root)
         except Exception as error:
-            print(f"allows could not decide, so it refuses: {type(error).__name__}: {error}", file=sys.stderr)
+            try:
+                print(f"allows could not decide, so it refuses: {type(error).__name__}: {error}", file=sys.stderr)
+            except OSError:
+                with contextlib.suppress(Exception):
+                    sys.stderr.close()
             return 2
-        for reason in reasons:
-            print(reason, file=sys.stderr)
-        return 2 if reasons else 0
+        code = 2 if reasons else 0
+        try:
+            for reason in reasons:
+                print(reason, file=sys.stderr)
+        except OSError:
+            with contextlib.suppress(Exception):
+                sys.stderr.close()
+        return code
 
     try:
         if args.command == "new":

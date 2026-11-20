@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -543,3 +544,43 @@ def test_allows_subparser_refuses_an_abbreviation_of_cwd(repo, tmp_path, capsys)
     capsys.readouterr()
     new(repo, "alpha")
     assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 0
+
+
+# --- allows: exit code is always in {0, 2}, even when stderr is already closed ---
+
+
+def _run_allows_with_closed_stderr(repo: Path, *args: str) -> int:
+    """
+    Run `workspace.py allows ...` as a subprocess with fd 2 closed before the module runs, and return its exit code.
+
+    A PreToolUse hook that blocks only on exit 2 must never see anything else, even when its own stderr pipe is
+    already broken, so this closes fd 2 at the OS level first, the way a broken hook pipe would.
+    """
+    argv = ["--root", str(repo), "allows", *args]
+    code = (
+        "import os, runpy, sys\n"
+        "os.close(2)\n"
+        f"sys.argv = ['workspace.py', *{argv!r}]\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        f"runpy.run_path({str(SCRIPTS / 'workspace.py')!r}, run_name='__main__')\n"
+    )
+    return subprocess.run([sys.executable, "-c", code], stdout=subprocess.DEVNULL, check=False).returncode
+
+
+def test_allows_with_closed_stderr_exits_2_for_a_refused_path(repo):
+    new(repo, "alpha")
+    code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "../../escape.py")
+    assert code == 2, f"A PreToolUse hook that blocks only on exit 2 would let this write through: exit {code}."
+
+
+def test_allows_with_closed_stderr_exits_0_for_an_allowed_path(repo):
+    new(repo, "alpha")
+    code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "ok.py")
+    assert code == 0
+
+
+def test_allows_with_closed_stderr_exits_2_when_the_guard_raises(repo):
+    new(repo, "alpha")
+    workspace_store.registry_path(repo).write_text("not a registry\n")
+    code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "x.py")
+    assert code == 2, f"A PreToolUse hook that blocks only on exit 2 would let this write through: exit {code}."

@@ -270,20 +270,25 @@ def _run_in_place(
     Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first.
 
     The shared data the workspace lacks, such as an `outputs` directory the main checkout made after the workspace
-    was, is linked before the snapshot, so a command that writes there writes into the main checkout.
+    was, is linked before the snapshot, so a command that writes there writes into the main checkout. The setup
+    is done inside one `registry_lock` acquisition, held only for that, so it is exclusive with a `merge`'s or a
+    `discard`'s blocker check: whichever acquires the lock first completes its own check-then-act atomically, so
+    either this run sees the entry already closed and refuses to start, or the closer sees the freshly placed
+    marker and refuses to proceed.
     """
     with _reported("preparing the run"):
-        entry = registry.get(workspace_store.load(main), name)
-        if entry is None or entry.status != "active":
-            raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r}.")
-        tree = main / entry.path
-        if not gitwt.is_linked_worktree(tree):
-            raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
-        workspace_placement.link_shared(main, tree)
-        before = pin.snap(tree)
+        with workspace_store.registry_lock(main):
+            entry = registry.get(workspace_store.load(main), name)
+            if entry is None or entry.status != "active":
+                raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r}.")
+            tree = main / entry.path
+            if not gitwt.is_linked_worktree(tree):
+                raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
+            workspace_placement.link_shared(main, tree)
+            before = pin.snap(tree)
+            marker = _place_marker(main, name, before)
         if announce is not None:
             announce(before)
-        marker = _place_marker(main, name, before)
     try:
         returncode = pin.launch(tree, before, argv).returncode
     except BaseException:

@@ -30,9 +30,11 @@ def _worktree_blockers(entry: registry.Entry, tree: Path, *, wrong_branch: str, 
     """
     Return why the checkout of the live workspace `entry` cannot be used as it stands.
 
-    A missing directory is the only reason then, since git cannot be asked about it. Otherwise each of the other
-    reasons is listed on its own: another branch checked out, uncommitted changes, and a head that moved from the
-    frozen head `entry` holds, which only a workspace with a live child has.
+    A symbolic link at the path is checked first, since `gitwt.is_linked_worktree` would otherwise follow it and
+    wrongly call the link a normal, present workspace. A missing directory is otherwise the only reason, since git
+    cannot be asked about it. Otherwise each of the other reasons is listed on its own: another branch checked out,
+    uncommitted changes, and a head that moved from the frozen head `entry` holds, which only a workspace with a
+    live child has.
 
     Args:
         entry (registry.Entry): The workspace.
@@ -48,6 +50,8 @@ def _worktree_blockers(entry: registry.Entry, tree: Path, *, wrong_branch: str, 
         GitError: When git cannot read `tree` as a working tree.
     """
     name = entry.name
+    if tree.is_symlink():
+        return [f"The directory of {name!r} is a symlink: {tree}. Run check."]
     if not gitwt.is_linked_worktree(tree):
         return [f"The directory of {name!r} is gone: {tree}. Run check."]
     found = []

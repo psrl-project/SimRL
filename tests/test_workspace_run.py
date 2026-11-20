@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
+import workspace_close  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
@@ -414,6 +416,53 @@ def test_a_running_command_does_not_hold_the_registry_lock(repo, tmp_path):
         running.result(timeout=30)
     assert waited < 5, f"A new workspace waited {waited:.1f}s for a command that was running."
     assert registry.get(workspace_store.load(repo), "beta") is not None
+
+
+def test_a_close_cannot_race_a_runs_setup_past_the_registry_lock(repo, monkeypatch):
+    """
+    A closer that is already past its `live_runs` check must not race a run's setup for the same workspace.
+
+    `_discard_blockers`'s `live_runs` check runs inside `discard`'s `registry_lock`. This widens the window after
+    that check artificially, the way a real crash or a slow disk would, and confirms the run's own setup is
+    excluded from the same window by the same lock: it must never place its marker and launch the command while
+    the closer, already past its own check, is mid-flight to removing the worktree.
+    """
+    new(repo, "alpha")
+    checked = threading.Event()
+    real_live_runs = workspace_run.live_runs
+
+    def spy(name, root=None):
+        out = real_live_runs(name, root)
+        checked.set()
+        time.sleep(1.0)  # widen the window between the blocker check and the destructive steps that follow it.
+        return out
+
+    monkeypatch.setattr(workspace_run, "live_runs", spy)
+    script = (
+        "import pathlib, sys, time\n"
+        "out = pathlib.Path('tick.txt')\n"
+        "for i in range(40):\n"
+        "    try:\n"
+        "        out.write_text(str(i))\n"
+        "    except OSError:\n"
+        "        sys.exit(7)\n"
+        "    time.sleep(0.1)\n"
+        "sys.exit(0)\n"
+    )
+    with ThreadPoolExecutor(1) as pool:
+        closing = pool.submit(workspace_close.discard, "alpha", root=repo, yes=True)
+        assert checked.wait(timeout=10), "The closer never reached its blocker check."
+        raised = None
+        try:
+            done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
+        except workspace_store.WorkspaceError as error:
+            raised = error
+            done = None
+        discarded = closing.result(timeout=10)
+
+    assert discarded.discarded is True
+    assert raised is not None, f"The run must not have started once the closer was already past its own check: {done}"
+    assert "no live workspace" in str(raised), raised
 
 
 def test_the_failure_after_a_command_keeps_its_cause_for_a_caller_of_run(repo, monkeypatch):
