@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,10 +25,12 @@ sys.path.insert(0, str(SCRIPTS))
 import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
+import workspace_close  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 
 LATE = "workflow/validate/experiments/late.py"
 EVIL = "workflow/validate/experiments/evil.py"
@@ -280,6 +283,53 @@ def test_a_run_updates_last_used(repo):
     assert registry.get(workspace_store.load(repo), "alpha").last_used == "2026-11-18T15:00:00+00:00"
 
 
+def test_a_run_that_commits_shows_it_in_the_auto_block_afterward(repo):
+    new(repo, "alpha")
+    script = "import subprocess; subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'from the run'], check=True)"
+    workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.auto.startswith("1 commit since the fork") and "from the run" in entry.auto
+
+
+def test_the_auto_refresh_of_a_run_happens_inside_the_locked_write_that_records_last_used(repo, monkeypatch):
+    new(repo, "alpha")
+    lock = workspace_store.registry_path(repo).with_name(".workspaces.lock")
+
+    def lock_is_held() -> bool:
+        with gitwt.file_lock(lock, blocking=False) as free:
+            return not free
+
+    held = []
+    real_summary, real_save = workspace_summary.summary, workspace_store.save
+
+    def summary(*args, **kwargs):
+        held.append(("summary", lock_is_held()))
+        return real_summary(*args, **kwargs)
+
+    def save(*args):
+        held.append(("save", lock_is_held()))
+        return real_save(*args)
+
+    monkeypatch.setattr(workspace_summary, "summary", summary)
+    monkeypatch.setattr(workspace_store, "save", save)
+    workspace_run.run("alpha", [sys.executable, "-c", "pass"], root=repo)
+    assert held == [("summary", True), ("save", True)]
+
+
+def test_a_failing_summary_after_a_run_is_reported_with_the_commands_exit_code_kept(repo, monkeypatch):
+    new(repo, "alpha")
+
+    def boom(*args, **kwargs):
+        raise gitwt.GitError("summary exploded")
+
+    monkeypatch.setattr(workspace_summary, "summary", boom)
+    with pytest.raises(workspace_store.WorkspaceError, match="exited with 7") as refused:
+        workspace_run.run("alpha", [sys.executable, "-c", "import sys; sys.exit(7)"], root=repo)
+    assert "summary exploded" in str(refused.value)
+    assert isinstance(refused.value.__cause__, gitwt.GitError)
+    assert list(workspace_run.runs_dir(repo).glob("alpha.*")) == []
+
+
 def test_a_run_whose_after_snapshot_fails_still_updates_last_used_and_leaves_no_marker(repo, monkeypatch):
     new(repo, "alpha", hour=10)
     monkeypatch.setattr(pin, "MAX_UNTRACKED_BYTES", 50)
@@ -388,6 +438,53 @@ def test_a_running_command_does_not_hold_the_registry_lock(repo, tmp_path):
         running.result(timeout=30)
     assert waited < 5, f"A new workspace waited {waited:.1f}s for a command that was running."
     assert registry.get(workspace_store.load(repo), "beta") is not None
+
+
+def test_a_close_cannot_race_a_runs_setup_past_the_registry_lock(repo, monkeypatch):
+    """
+    A closer that is already past its `live_runs` check must not race a run's setup for the same workspace.
+
+    `_discard_blockers`'s `live_runs` check runs inside `discard`'s `registry_lock`. This widens the window after
+    that check artificially, the way a real crash or a slow disk would, and confirms the run's own setup is
+    excluded from the same window by the same lock: it must never place its marker and launch the command while
+    the closer, already past its own check, is mid-flight to removing the worktree.
+    """
+    new(repo, "alpha")
+    checked = threading.Event()
+    real_live_runs = workspace_run.live_runs
+
+    def spy(name, root=None):
+        out = real_live_runs(name, root)
+        checked.set()
+        time.sleep(1.0)  # widen the window between the blocker check and the destructive steps that follow it.
+        return out
+
+    monkeypatch.setattr(workspace_run, "live_runs", spy)
+    script = (
+        "import pathlib, sys, time\n"
+        "out = pathlib.Path('tick.txt')\n"
+        "for i in range(40):\n"
+        "    try:\n"
+        "        out.write_text(str(i))\n"
+        "    except OSError:\n"
+        "        sys.exit(7)\n"
+        "    time.sleep(0.1)\n"
+        "sys.exit(0)\n"
+    )
+    with ThreadPoolExecutor(1) as pool:
+        closing = pool.submit(workspace_close.discard, "alpha", root=repo, yes=True)
+        assert checked.wait(timeout=10), "The closer never reached its blocker check."
+        raised = None
+        try:
+            done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
+        except workspace_store.WorkspaceError as error:
+            raised = error
+            done = None
+        discarded = closing.result(timeout=10)
+
+    assert discarded.discarded is True
+    assert raised is not None, f"The run must not have started once the closer was already past its own check: {done}"
+    assert "no live workspace" in str(raised), raised
 
 
 def test_the_failure_after_a_command_keeps_its_cause_for_a_caller_of_run(repo, monkeypatch):
@@ -617,3 +714,103 @@ def test_a_command_that_writes_through_the_outputs_link_of_a_replay_workspace_re
     script = "open('outputs/row.json', 'w').write('{}')"
     done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
     assert done.changed == () and (repo / "outputs" / "row.json").is_file()
+
+
+# --- markers and stale_markers: which markers no longer describe a running command ---
+
+
+def _stamp(host, pid, started):
+    return {"pid": pid, "host": host, "commit": "c", "started": started}
+
+
+def _plant_marker(repo, file, data):
+    runs = workspace_run.runs_dir(repo)
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / file).write_text(data if isinstance(data, str) else json.dumps(data))
+    return runs / file
+
+
+def _gone_pid():
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    return gone.pid
+
+
+def test_markers_lists_every_json_file_parsed_and_none_for_one_that_is_not_an_object(repo):
+    good = _plant_marker(repo, "alpha.1.aaaa.json", _stamp("h", 1, "t"))
+    bad = _plant_marker(repo, "alpha.2.bbbb.json", "not json")
+    listed = _plant_marker(repo, "alpha.3.cccc.json", "[1, 2]")
+    _plant_marker(repo, "alpha.4.dddd.json.tmp", _stamp("h", 1, "t"))
+    assert workspace_run.markers(repo) == [(good, _stamp("h", 1, "t")), (bad, None), (listed, None)]
+
+
+def test_markers_is_empty_and_creates_nothing_when_no_run_ever_started(repo):
+    assert workspace_run.markers(repo) == []
+    assert not workspace_run.runs_dir(repo).exists()
+
+
+def test_a_marker_of_a_live_process_on_this_host_is_not_stale(repo):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), os.getpid(), "2020-01-01T00:00:00+00:00"))
+    assert workspace_run.stale_markers(repo, now=at(10)) == []
+
+
+def test_a_marker_of_a_dead_process_on_this_host_is_stale_and_names_the_pid(repo):
+    pid = _gone_pid()
+    path = _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), pid, "2026-11-18T09:59:00+00:00"))
+    ((found, reason),) = workspace_run.stale_markers(repo, now=at(10))
+    assert found == path and str(pid) in reason, reason
+
+
+@pytest.mark.parametrize("pid", [0, True, "12", None, 2**70], ids=["zero", "bool", "string", "none", "huge"])
+def test_a_marker_of_this_host_without_a_usable_pid_is_stale(repo, pid):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), pid, "2026-11-18T09:59:00+00:00"))
+    assert len(workspace_run.stale_markers(repo, now=at(10))) == 1
+
+
+def test_a_marker_of_another_host_is_stale_after_48_hours_and_not_before(repo):
+    old = _plant_marker(repo, "alpha.1.aaaa.json", _stamp("another-host", 1, "2026-11-16T09:00:00+00:00"))
+    _plant_marker(repo, "alpha.2.bbbb.json", _stamp("another-host", 1, "2026-11-18T09:00:00+00:00"))
+    _plant_marker(repo, "alpha.3.cccc.json", _stamp("another-host", 1, "2026-11-16T10:00:01+00:00"))
+    ((found, reason),) = workspace_run.stale_markers(repo, now=at(10))
+    assert found == old and "another-host" in reason and "48 hours" in reason, reason
+
+
+def test_a_marker_of_another_host_with_a_start_time_that_has_no_zone_counts_it_as_utc(repo):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp("another-host", 1, "2026-11-16T09:00:00"))
+    assert len(workspace_run.stale_markers(repo, now=at(10))) == 1
+
+
+def test_the_age_of_a_marker_of_another_host_is_measured_to_now_by_default(repo):
+    _plant_marker(repo, "alpha.1.aaaa.json", _stamp("another-host", 1, "2020-01-01T00:00:00+00:00"))
+    assert len(workspace_run.stale_markers(repo)) == 1
+
+
+def test_a_marker_of_another_host_whose_age_cannot_be_read_is_not_called_stale(repo):
+    for index, started in enumerate(["yesterday", "", None, 5]):
+        _plant_marker(repo, f"alpha.{index}.aaaa.json", _stamp("another-host", 1, started))
+    assert workspace_run.stale_markers(repo, now=at(10)) == []
+
+
+def test_an_unreadable_marker_and_a_staging_leftover_are_listed(repo):
+    garbage = _plant_marker(repo, "alpha.1.aaaa.json", "not json")
+    array = _plant_marker(repo, "alpha.2.bbbb.json", "[1, 2]")
+    leftover = _plant_marker(repo, "alpha.3.cccc.json.tmp", "{")
+    found = workspace_run.stale_markers(repo, now=at(10))
+    assert sorted(path for path, _ in found) == sorted([garbage, array, leftover])
+    assert all(reason for _, reason in found)
+
+
+def test_stale_markers_removes_nothing_and_live_runs_still_counts_a_young_foreign_marker(repo):
+    paths = [
+        _plant_marker(repo, "alpha.1.aaaa.json", _stamp(socket.gethostname(), _gone_pid(), "t")),
+        _plant_marker(repo, "alpha.2.bbbb.json", _stamp("another-host", 1, "2026-11-16T09:00:00+00:00")),
+        _plant_marker(repo, "alpha.3.cccc.json.tmp", "{"),
+    ]
+    assert len(workspace_run.stale_markers(repo, now=at(10))) == 3
+    assert all(path.exists() for path in paths)
+    assert [run["host"] for run in workspace_run.live_runs("alpha", repo)] == ["another-host"]
+
+
+def test_stale_markers_is_empty_and_creates_nothing_when_no_run_ever_started(repo):
+    assert workspace_run.stale_markers(repo, now=at(10)) == []
+    assert not workspace_run.runs_dir(repo).exists()

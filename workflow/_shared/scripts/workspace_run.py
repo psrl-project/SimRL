@@ -16,7 +16,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,9 +27,12 @@ import registry  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
 EXIT_CHANGED = 70
+FOREIGN_STALE_HOURS = 48
+"""How long after its start the marker of another host is called stale."""
 
 
 @dataclass(frozen=True)
@@ -168,6 +171,98 @@ def live_runs(name: str, root: Path = ROOT) -> list[dict]:
     return found
 
 
+def markers(root: Path = ROOT) -> list[tuple[Path, dict | None]]:
+    """
+    Return every marker file in `runs_dir`, parsed, whatever workspace it names and whether or not it is still alive.
+
+    A marker whose process id was reused by another process on this host after the original one exited reads as
+    live, since nothing but the process id and host it records are checked.
+
+    Args:
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        list[tuple[Path, dict | None]]: The `*.json` files by path, each with its content, or None when the file cannot
+            be read as a JSON object. Nothing is created, so a repository where no run ever started gives `[]`.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
+    directory = runs_dir(root)
+    if not directory.is_dir():
+        return []
+    found: list[tuple[Path, dict | None]] = []
+    for marker in sorted(directory.glob("*.json")):
+        try:
+            data = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            data = None
+        found.append((marker, data if isinstance(data, dict) else None))
+    return found
+
+
+def _started(data: dict) -> datetime | None:
+    """Return the time a marker says its command started, UTC when it names no zone, None when it is not a time."""
+    stamp = data.get("started")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        then = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return then if then.tzinfo is not None else then.replace(tzinfo=timezone.utc)
+
+
+def _staleness(data: dict, here: str, moment: datetime) -> str | None:
+    """Return why the readable marker `data` no longer describes a running command, None when it may."""
+    if data.get("host") == here:
+        return None if _alive(data.get("pid")) else f"The process {data.get('pid')!r} of this host is gone."
+    then = _started(data)
+    if then is None or moment - then <= timedelta(hours=FOREIGN_STALE_HOURS):
+        return None
+    return f"The command started on {data.get('host')!r} more than {FOREIGN_STALE_HOURS} hours ago, at {then}."
+
+
+def stale_markers(root: Path = ROOT, now: datetime | None = None) -> list[tuple[Path, str]]:
+    """
+    Return the markers that no longer describe a running command, each with the reason.
+
+    A marker is stale when its host is this machine and its process is gone, when its host is another machine and
+    its `started` lies more than `FOREIGN_STALE_HOURS` hours before `now`, or when the file cannot be read as a JSON
+    object. A leftover `*.tmp` file of a marker that was never completed is listed too. The marker of another
+    machine whose `started` is not a time is left out, because its age cannot be told. Nothing is removed: the
+    caller says what to run.
+
+    A marker whose process id was reused by another process on this host after the original one exited reads as
+    live, since nothing but the process id and host are checked. A killed run's marker written on another machine
+    reads as live, not stale, until `FOREIGN_STALE_HOURS` hours pass, since its process cannot be checked from
+    here: the marker is advice, not a lock.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time to measure ages to, the current time by default.
+
+    Returns:
+        list[tuple[Path, str]]: The stale markers by path, each with a sentence saying why.
+
+    Raises:
+        GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
+    """
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    here = socket.gethostname()
+    found: list[tuple[Path, str]] = []
+    for marker, data in markers(root):
+        why = "The file cannot be read as a JSON object." if data is None else _staleness(data, here, moment)
+        if why is not None:
+            found.append((marker, why))
+    directory = runs_dir(root)
+    if directory.is_dir():
+        found += [(path, "A marker that was never completed.") for path in directory.glob("*.tmp")]
+    return sorted(found)
+
+
 def _run_in_place(
     main: Path, name: str, argv: Sequence[str], announce: Callable[[str], None] | None, now: datetime | None
 ) -> RunResult:
@@ -175,21 +270,26 @@ def _run_in_place(
     Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first.
 
     The shared data the workspace lacks, such as an `outputs` directory the main checkout made after the workspace
-    was, is linked before the snapshot, so a command that writes there writes into the main checkout.
+    was, is linked before the snapshot, so a command that writes there writes into the main checkout. The setup
+    is done inside one `registry_lock` acquisition, held only for that, so it is exclusive with a `merge`'s or a
+    `discard`'s blocker check: whichever acquires the lock first completes its own check-then-act atomically, so
+    either this run sees the entry already closed and refuses to start, or the closer sees the freshly placed
+    marker and refuses to proceed.
     """
     with _reported("preparing the run"):
-        entry = registry.get(workspace_store.load(main), name)
-        if entry is None or entry.status != "active":
-            raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r}.")
-        tree = main / entry.path
-        if not gitwt.is_linked_worktree(tree):
-            raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
-        workspace_placement.link_shared(main, tree)
-        workspace_placement.carry(main, tree, workspace_placement.PLUGINS)
-        before = pin.snap(tree)
+        with workspace_store.registry_lock(main):
+            entry = registry.get(workspace_store.load(main), name)
+            if entry is None or entry.status != "active":
+                raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r}.")
+            tree = main / entry.path
+            if not gitwt.is_linked_worktree(tree):
+                raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
+            workspace_placement.link_shared(main, tree)
+            workspace_placement.carry(main, tree, workspace_placement.PLUGINS)
+            before = pin.snap(tree)
+            marker = _place_marker(main, name, before)
         if announce is not None:
             announce(before)
-        marker = _place_marker(main, name, before)
     try:
         returncode = pin.launch(tree, before, argv).returncode
     except BaseException:
@@ -204,9 +304,9 @@ def _run_in_place(
         with _reported("recording the run", returncode):
             try:
                 with workspace_store.registry_lock(main):
-                    workspace_store.save(
-                        registry.touched(workspace_store.load(main), name, workspace_store.iso(now)), main
-                    )
+                    reg = registry.touched(workspace_store.load(main), name, workspace_store.iso(now))
+                    text = workspace_summary.render_auto(workspace_summary.summary(tree, entry.forked_at))
+                    workspace_store.save(registry.refreshed(reg, name, text), main)
             finally:
                 marker.unlink(missing_ok=True)
     except workspace_store.WorkspaceError as error:
@@ -236,9 +336,10 @@ def run(
 
     A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, after `link_shared`
     gave it the links it lacks, with a marker in `runs_dir` for the duration. The registry lock is not held while
-    the command runs. A second snapshot after the command tells whether the workspace held still, which means its
-    content is unchanged, not that its HEAD is: a command that only commits what the workspace held changed nothing,
-    and an edit the command reverts is not seen.
+    the command runs. Recording the run, which sets `last_used` and refreshes the auto block of the registry
+    entry, happens in the one registry write made under that lock afterward. A second snapshot after the command
+    tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a command
+    that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
     The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean and holding the
     drivers of that commit alone. After the command, whatever `git status` shows there beyond what the plugins and
     `link_shared` place is reported as changed, and so is any experiment driver that differs from the commit. Any

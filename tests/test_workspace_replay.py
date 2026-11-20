@@ -26,6 +26,13 @@ import pin  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def scratch_base(monkeypatch, tmp_path):
+    """Keep every test away from the real /tmp/simrl_analysis."""
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+
+
 LATE = "workflow/validate/experiments/late.py"
 EVIL = "workflow/validate/experiments/evil.py"
 DRIVERS = ["workflow/validate/experiments/driver.py", "workflow/analysis/experiments/run_row.py"]
@@ -310,6 +317,33 @@ def test_gc_also_removes_the_registration(repo):
     os.utime(replays / f".used-{commit[:12]}", (old, old))
     assert workspace_replay.gc_replays(1.0, repo) == [tree]
     assert str(tree) not in _registered(repo), "gc left the registration of a tree it removed."
+
+
+def test_gc_removes_the_scratch_directory_of_a_removed_replay_workspace(repo):
+    commit = pin.snap(repo)
+    tree = workspace_replay.ensure_replay(commit, repo)
+    write(pin.SCRATCH_BASE, f"{commit[:12]}/trace.bin", "0123456789")
+    old = time.time() - 10 * 86400
+    os.utime(workspace_replay.replays_dir(repo) / f".used-{commit[:12]}", (old, old))
+    assert workspace_replay.gc_replays(1.0, repo) == [tree]
+    assert not (pin.SCRATCH_BASE / commit[:12]).exists()
+
+
+def test_gc_keeps_the_scratch_directory_of_a_replay_it_keeps(repo):
+    commit = pin.snap(repo)
+    tree = workspace_replay.ensure_replay(commit, repo)
+    write(tree, "session1/bundle.txt", "result\n")
+    write(pin.SCRATCH_BASE, f"{commit[:12]}/trace.bin", "0123456789")
+    old = time.time() - 10 * 86400
+    os.utime(workspace_replay.replays_dir(repo) / f".used-{commit[:12]}", (old, old))
+    assert workspace_replay.gc_replays(1.0, repo) == []
+    assert (pin.SCRATCH_BASE / commit[:12] / "trace.bin").exists()
+
+
+def test_gc_does_not_touch_the_scratch_of_a_commit_with_no_replay_workspace(repo):
+    write(pin.SCRATCH_BASE, "deadbeefcafe/trace.bin", "x")
+    assert workspace_replay.gc_replays(0.0, repo) == []
+    assert (pin.SCRATCH_BASE / "deadbeefcafe" / "trace.bin").exists()
 
 
 def test_gc_removes_an_old_replay_and_never_what_outputs_links_to(repo):

@@ -2,8 +2,9 @@
 
 A replay workspace is exactly the commit it is named after, because a result row records that commit. Its drivers
 come from the commit alone. It is refreshed with the shared data and the scratch plugins of the main checkout on every
-use. `ensure_replay` builds or reuses one. `gc_replays` removes the ones not run for a while, leaving any that hold a
-result `carry` and `link_shared` do not explain, or a driver that differs from the commit.
+use. `ensure_replay` builds or reuses one. `gc_replays` removes the ones not run for a while, and their local trace
+directory with them, leaving any that hold a result `carry` and `link_shared` do not explain, or a driver that
+differs from the commit.
 """
 
 from __future__ import annotations
@@ -149,7 +150,8 @@ def gc_replays(older_than_days: float, root: Path = ROOT) -> list[Path]:
     skipped without a word. A workspace is skipped when another process holds its lock, when it was run again
     before gc held the lock, or when it holds changes that `carry` and `link_shared` do not explain or a driver that
     differs from its commit, so a result a run wrote there is kept. Other output that git ignores is not protected.
-    No registration but the removed workspaces' own is touched.
+    The local trace directory of a workspace gc removes, `pin.SCRATCH_BASE` joined with its commit's twelve hex
+    digits, is removed with it. No registration but the removed workspaces' own is touched.
 
     Args:
         older_than_days (float): The age in days of the last run, or of the build when it never ran, from which a
@@ -162,6 +164,7 @@ def gc_replays(older_than_days: float, root: Path = ROOT) -> list[Path]:
     Raises:
         GitError: When a workspace that qualified for removal could not be removed. It names that workspace, and
             the ones after it in sorted order are not visited.
+        PinError: When a workspace's trace directory could not be removed.
     """
     main = gitwt.main_checkout(root)
     replays = replays_dir(main)
@@ -176,6 +179,7 @@ def gc_replays(older_than_days: float, root: Path = ROOT) -> list[Path]:
             if not held or _last_use(replays, tree) >= cutoff or _holds_changes(main, tree):
                 continue
             gitwt.remove_worktree(main, tree)
+            pin.remove_scratch(tree.name)
             (replays / f".used-{tree.name}").unlink(missing_ok=True)
             removed.append(tree)
     return removed

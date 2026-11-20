@@ -18,6 +18,8 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -28,6 +30,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gitwt  # noqa: E402
+import registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 REF_PREFIX = "refs/simrl/code/"
@@ -403,6 +406,77 @@ def scratch_root() -> Path:
             f"{ENV_ROOT} is {os.environ.get(ENV_ROOT)!r}."
         )
     return SCRATCH_BASE / name
+
+
+_REPLAY_NAME = re.compile(r"[0-9a-f]{12}")
+
+
+def _scratch_path(name: str) -> Path:
+    """Return `SCRATCH_BASE / name`, after checking that `name` may own a scratch directory there.
+
+    Raises:
+        PinError: When `name` is not a registry name or twelve hex digits, or resolves outside `SCRATCH_BASE`.
+    """
+    if registry.name_problem(name) is not None and not _REPLAY_NAME.fullmatch(name):
+        raise PinError(
+            f"The name {name!r} is neither a registered workspace name nor twelve hex digits of a replay "
+            "commit, so it has no scratch directory of its own."
+        )
+    candidate = SCRATCH_BASE / name
+    # Read lexically, never resolving a symlink, so a link at the path is reported by the caller as a link, not
+    # folded into this check by following it to wherever it points.
+    if Path(os.path.normpath(candidate)).parent != Path(os.path.normpath(SCRATCH_BASE)):
+        raise PinError(f"The name {name!r} resolves the scratch directory {candidate} outside {SCRATCH_BASE}.")
+    return candidate
+
+
+def scratch_size(name: str) -> int:
+    """
+    Return the bytes of the files under the scratch directory of `name`, 0 when it is absent.
+
+    No symbolic link is followed, either at the path itself or for a subdirectory inside it.
+
+    Args:
+        name (str): A registered workspace name, or the twelve hex digits of a replay workspace's commit.
+
+    Returns:
+        int: The total size in bytes of every regular file under `SCRATCH_BASE / name`.
+
+    Raises:
+        PinError: When `name` cannot own a scratch directory, or the path is itself a symbolic link.
+    """
+    path = _scratch_path(name)
+    if path.is_symlink():
+        raise PinError(f"The scratch directory {path} is a symbolic link, so it is left and nothing is sized.")
+    if not path.is_dir():
+        return 0
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
+        for filename in filenames:
+            entry = Path(dirpath, filename)
+            if not entry.is_symlink():
+                total += entry.stat().st_size
+    return total
+
+
+def remove_scratch(name: str) -> int:
+    """
+    Remove the scratch directory of `name` and return the bytes it held.
+
+    Args:
+        name (str): A registered workspace name, or the twelve hex digits of a replay workspace's commit.
+
+    Returns:
+        int: What `scratch_size` reported before removal, 0 when the directory was already absent.
+
+    Raises:
+        PinError: When `name` cannot own a scratch directory, or the path is a symbolic link, which is left.
+    """
+    path = _scratch_path(name)
+    size = scratch_size(name)
+    if path.is_dir():
+        shutil.rmtree(path)
+    return size
 
 
 def require_same_code(recorded: Mapping[str, object] | None, what: str) -> None:

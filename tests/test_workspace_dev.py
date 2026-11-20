@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import SCRIPTS_IGNORED, at, head, linked, new, plant, where
+from workspace_fixtures import SCRIPTS_IGNORED, at, dead_marker, head, linked, new, plant, where
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -22,9 +22,12 @@ sys.path.insert(0, str(SCRIPTS))
 import gitwt  # noqa: E402
 import registry  # noqa: E402
 import workspace_dev  # noqa: E402
+import workspace_guard  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
+import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 
 
 def test_new_from_root_makes_a_workspace_on_its_own_branch_at_the_head_of_root(repo):
@@ -37,6 +40,12 @@ def test_new_from_root_makes_a_workspace_on_its_own_branch_at_the_head_of_root(r
     assert (entry.parent, entry.status, entry.forked_at, entry.why) == ("root", "active", head(repo), "try a new gate")
     assert entry.created == entry.last_used == "2026-11-18T10:00:00+00:00"
     assert not registry.is_frozen(workspace_store.load(repo), "alpha")
+
+
+def test_new_dev_registers_the_entry_with_the_auto_block_of_a_fresh_fork(repo):
+    created = new(repo, "alpha")
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.auto == f"no commits since the fork at {created.forked_at[:7]}"
 
 
 def test_a_new_workspace_holds_the_ignored_scripts_and_the_links_and_is_clean(repo):
@@ -139,15 +148,20 @@ def test_a_source_that_is_not_registered_is_refused(repo):
         new(repo, "alpha", source="ghost")
 
 
-def test_the_limit_on_live_workspaces_stops_a_new_one_and_names_the_live_ones(repo):
+def test_the_limit_on_live_workspaces_stops_a_new_one_and_lists_the_candidates(repo):
     workspace_store.save(registry.Registry(max_live=1), repo)
     new(repo, "alpha")
     with pytest.raises(workspace_dev.WorkspaceLimit, match="alpha") as refused:
         new(repo, "beta")
     assert issubclass(workspace_dev.WorkspaceLimit, workspace_store.WorkspaceError)
     assert not where(repo, "beta").exists()
-    way_out = 'Close one by hand as the README section "Removing a workspace by hand" describes, '
-    assert way_out + "or raise max_live in WORKSPACES.md." in str(refused.value)
+    message = str(refused.value)
+    assert "alpha" in message and "ahead" in message and "clean" in message and "why" in message
+    way_out = (
+        "Merge or discard one with the user's agreement (workspace.py candidates lists them), "
+        "or raise max_live in WORKSPACES.md."
+    )
+    assert way_out in message
 
 
 def test_a_failure_after_the_worktree_exists_leaves_nothing_behind(repo, monkeypatch):
@@ -556,6 +570,51 @@ def test_note_appends_a_stamped_line_and_refuses_an_unknown_workspace(repo):
         workspace_dev.note("ghost", "x", root=repo, now=at(11))
 
 
+def test_note_refreshes_the_auto_block_in_the_same_write_after_a_commit(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/new.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "add a module")
+    workspace_dev.note("alpha", "added a module", root=repo, now=at(11))
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.auto.startswith("1 commit since the fork")
+    assert "add a module" in entry.auto
+
+
+def test_note_on_a_workspace_whose_directory_is_missing_still_appends_and_leaves_auto_as_it_was(repo):
+    new(repo, "alpha")
+    before = registry.get(workspace_store.load(repo), "alpha").auto
+    shutil.rmtree(where(repo, "alpha"))
+    workspace_dev.note("alpha", "later", root=repo, now=at(11))
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.auto == before
+    assert entry.notes == ("2026-11-18T11:00:00+00:00 later",)
+
+
+def test_note_on_a_closed_entry_still_appends_and_leaves_auto_as_it_was(repo):
+    new(repo, "alpha")
+    before = registry.get(workspace_store.load(repo), "alpha").auto
+    _close_by_hand(repo, "alpha")
+    workspace_dev.note("alpha", "later", root=repo, now=at(11))
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.auto == before
+    assert entry.notes == ("2026-11-18T11:00:00+00:00 later",)
+
+
+def test_the_auto_refresh_of_note_changes_only_the_auto_and_notes_fields(repo):
+    new(repo, "alpha")
+    before = registry.get(workspace_store.load(repo), "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/new.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "work")
+    workspace_dev.note("alpha", "did work", root=repo, now=at(11))
+    after = registry.get(workspace_store.load(repo), "alpha")
+    assert replace(after, auto=before.auto, notes=before.notes) == before, "A field besides auto and notes changed."
+    assert after.auto != before.auto and after.notes != before.notes
+
+
 def test_new_ls_check_and_note_leave_the_registration_of_a_worktree_whose_directory_is_missing(repo, tmp_path):
     ghost = linked(repo, "ghost")
     shutil.rmtree(ghost)
@@ -593,3 +652,241 @@ def test_the_recovery_message_for_a_real_directory_keeps_the_double_force_text(t
     assert f"git worktree remove --force --force {shlex.quote(str(directory))}" in message, message
     assert "git branch -D ws/alpha" in message and "Never run git worktree prune." in message, message
     assert "symbolic link" not in message and "rm " not in message, message
+
+
+def test_refresh_with_no_name_refreshes_every_active_workspace_with_a_present_directory(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha", hour=11)
+    beta = where(repo, "beta")
+    write(beta, "srl/new.py", "x = 1\n")
+    git(beta, "add", "-A")
+    git(beta, "commit", "-q", "-m", "beta work")
+    shutil.rmtree(where(repo, "alpha"))
+    assert sorted(workspace_dev.refresh(root=repo)) == ["beta"]
+    entry = registry.get(workspace_store.load(repo), "beta")
+    assert entry.auto.startswith("1 commit since the fork") and "beta work" in entry.auto
+
+
+def test_refresh_of_one_name_refreshes_only_that_one(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha", hour=11)
+    beta_before = registry.get(workspace_store.load(repo), "beta").auto
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/new.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "alpha work")
+    assert workspace_dev.refresh("alpha", root=repo) == ["alpha"]
+    reg = workspace_store.load(repo)
+    assert registry.get(reg, "alpha").auto.startswith("1 commit since the fork")
+    assert registry.get(reg, "beta").auto == beta_before
+
+
+def test_refresh_raises_for_an_unknown_name(repo):
+    with pytest.raises(workspace_store.WorkspaceError, match="ghost"):
+        workspace_dev.refresh("ghost", root=repo)
+
+
+def test_refresh_raises_for_a_closed_name(repo):
+    new(repo, "alpha")
+    _close_by_hand(repo, "alpha")
+    with pytest.raises(workspace_store.WorkspaceError, match="alpha"):
+        workspace_dev.refresh("alpha", root=repo)
+
+
+def test_refresh_skips_a_missing_directory_silently_when_refreshing_everything(repo):
+    new(repo, "alpha")
+    shutil.rmtree(where(repo, "alpha"))
+    assert workspace_dev.refresh(root=repo) == []
+
+
+def test_refresh_of_everything_holds_the_lock_for_the_whole_pass_and_saves_once(repo, monkeypatch):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha", hour=11)
+    calls = []
+    real_save = workspace_store.save
+
+    def save(*args):
+        calls.append(1)
+        return real_save(*args)
+
+    monkeypatch.setattr(workspace_store, "save", save)
+    assert sorted(workspace_dev.refresh(root=repo)) == ["alpha", "beta"]
+    assert calls == [1], "refresh must save the registry exactly once for the whole pass."
+
+
+# --- describe: notes, summary, can_fork, can_merge, already_in_parent ---
+
+
+def test_describe_rows_can_fork_and_can_merge_are_ok_for_a_healthy_leaf(repo):
+    new(repo, "alpha")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["can_fork"] == {"ok": True, "reasons": []}
+    assert row["can_merge"] == {"ok": True, "reasons": []}
+
+
+def test_describe_rows_can_fork_and_can_merge_are_not_ok_for_a_dirty_workspace(repo):
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/dirty.py", "x = 1\n")
+    reg = workspace_store.load(repo)
+    entry = registry.get(reg, "alpha")
+    expected_fork = workspace_guard.fork_blockers(repo, reg, entry)
+    expected_merge = workspace_guard.merge_blockers(repo, reg, entry)
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["can_fork"] == {"ok": False, "reasons": expected_fork}
+    assert row["can_merge"] == {"ok": False, "reasons": expected_merge}
+
+
+def test_describe_rows_a_live_child_blocks_can_merge_but_not_can_fork(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["can_fork"] == {"ok": True, "reasons": []}
+    assert row["can_merge"]["ok"] is False
+    assert any("beta" in reason and "leaf" in reason for reason in row["can_merge"]["reasons"]), row["can_merge"]
+
+
+def test_describe_notes_holds_every_note_oldest_first(repo):
+    new(repo, "alpha")
+    workspace_dev.note("alpha", "first", root=repo, now=at(11))
+    workspace_dev.note("alpha", "second", root=repo, now=at(12))
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["notes"] == ["2026-11-18T11:00:00+00:00 first", "2026-11-18T12:00:00+00:00 second"]
+
+
+def test_describe_summary_equals_workspace_summary_summary(repo):
+    created = new(repo, "alpha")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["summary"] == workspace_summary.summary(where(repo, "alpha"), created.forked_at)
+
+
+def test_describe_a_closed_row_has_notes_but_no_summary_or_verdicts(repo):
+    new(repo, "alpha")
+    workspace_dev.note("alpha", "did a thing", root=repo, now=at(11))
+    _close_by_hand(repo, "alpha")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["notes"] == ["2026-11-18T11:00:00+00:00 did a thing"]
+    assert "summary" not in row and "can_fork" not in row and "can_merge" not in row
+    assert "already_in_parent" not in row
+
+
+def test_describe_rows_survive_json_dumps(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    rows = workspace_dev.describe(repo)
+    assert json.loads(json.dumps(rows)) == rows
+
+
+def test_already_in_parent_is_true_when_the_head_is_contained_in_the_parents_head(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/more.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "work")
+    git(repo, "merge", "-q", "--ff-only", "ws/alpha")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["already_in_parent"] is True
+
+
+def test_already_in_parent_is_false_for_a_fresh_workspace_with_no_commit(repo):
+    new(repo, "alpha")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["head"] == row["summary"]["forked_at"]
+    assert row["already_in_parent"] is False
+
+
+def test_already_in_parent_is_false_for_a_commit_the_parent_lacks(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/more.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "work")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["ahead"] == 1
+    assert row["already_in_parent"] is False
+
+
+def test_already_in_parent_makes_can_merge_ignore_the_parents_cleanliness(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/more.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "work")
+    git(repo, "merge", "-q", "--ff-only", "ws/alpha")
+    write(repo, "srl/dirty.py", "x = 1\n")
+    row = {row["name"]: row for row in workspace_dev.describe(repo)}["alpha"]
+    assert row["already_in_parent"] is True
+    assert row["can_merge"] == {"ok": True, "reasons": []}
+
+
+# --- candidates: the active leaves that can be merged or discarded ---
+
+
+def test_candidates_orders_active_leaves_most_idle_first(repo):
+    new(repo, "alpha", hour=8)
+    new(repo, "beta", hour=10)
+    rows = workspace_dev.candidates(repo, now=at(12))
+    assert [row["name"] for row in rows] == ["alpha", "beta"]
+    assert rows[0]["idle_days"] > rows[1]["idle_days"]
+
+
+def test_candidates_excludes_a_workspace_with_a_live_child_and_a_closed_one(repo):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    new(repo, "gamma")
+    _close_by_hand(repo, "gamma")
+    assert [row["name"] for row in workspace_dev.candidates(repo)] == ["beta"]
+
+
+def test_candidates_rows_hold_ahead_clean_why_and_the_last_note_or_empty(repo):
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/dirty.py", "x = 1\n")
+    new(repo, "beta", hour=11)
+    workspace_dev.note("beta", "progress", root=repo, now=at(12))
+    rows = {row["name"]: row for row in workspace_dev.candidates(repo, now=at(13))}
+    assert rows["alpha"]["clean"] is False and rows["alpha"]["ahead"] == 0 and rows["alpha"]["why"] == "why alpha"
+    assert rows["alpha"]["note"] == ""
+    assert rows["beta"]["note"] == "2026-11-18T12:00:00+00:00 progress"
+
+
+def test_candidates_is_empty_when_there_is_none(repo):
+    assert workspace_dev.candidates(repo) == []
+
+
+# --- check additions: stale run markers, a workspace already merged into its parent ---
+
+
+def test_check_reports_a_stale_marker_with_a_dead_pid_on_this_host(repo):
+    new(repo, "alpha")
+    marker = dead_marker(repo, "alpha")
+    problems, _ = workspace_dev.check(repo)
+    assert any(
+        "A run marker no longer describes a running command" in p
+        and str(marker) in p
+        and f"rm {shlex.quote(str(marker))}" in p
+        for p in problems
+    ), problems
+
+
+def test_check_does_not_report_a_live_marker(repo):
+    new(repo, "alpha")
+    workspace_run._place_marker(repo, "alpha", head(where(repo, "alpha")))
+    problems, _ = workspace_dev.check(repo)
+    assert not any("run marker" in p for p in problems), problems
+
+
+def test_check_reports_a_workspace_already_merged_by_hand(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    write(alpha, "srl/more.py", "x = 1\n")
+    git(alpha, "add", "-A")
+    git(alpha, "commit", "-q", "-m", "work")
+    git(repo, "merge", "-q", "--ff-only", "ws/alpha")
+    problems, _ = workspace_dev.check(repo)
+    assert any(
+        "The head of 'alpha' is already in 'root'" in p and "workspace.py merge alpha --yes" in p for p in problems
+    ), problems
+
+
+def test_check_does_not_report_a_fresh_workspace_as_already_merged(repo):
+    new(repo, "alpha")
+    assert workspace_dev.check(repo)[0] == []

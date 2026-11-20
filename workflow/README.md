@@ -112,11 +112,36 @@ A dev workspace has its own branch and a registry entry, and stays until a perso
   workspace does not get. At most `max_live` workspaces are live, 8 unless the header of `WORKSPACES.md` says
   otherwise.
 - `workspace.py ls [--json]` lists root, the registered workspaces with their parent, status, whether they are clean,
-  how many commits they are ahead and how long they have been idle, and the replay workspaces.
+  how many commits they are ahead and how long they have been idle, and the replay workspaces. With `--json`, every
+  dev workspace's row also holds `notes` (every note, oldest first); an active workspace's row additionally holds
+  `summary` (what `workspace_summary.summary` returns), `can_fork` and `can_merge` (each `{"ok", "reasons"}`, the
+  cheap checks `workspace_guard` runs), and `already_in_parent` (whether its head already sits in its parent's head).
 - `workspace.py check` compares the registry with git and the disk, repairs nothing, and exits 1 when it found a
   problem. Each problem is a sentence. A worktree or a branch that no registry entry owns comes with the commands that
   clear it. It also counts the other worktrees of the repository, which it never touches.
+- `workspace.py candidates [--json]` lists the active leaves that can be merged or discarded, most idle first.
 - `workspace.py note <name> "<text>"` appends a stamped line to what the workspace changed relative to its parent.
+- The block under `<!-- auto -->` in a registry entry holds, read fresh from git, how many commits the workspace has
+  made since its fork point, each one's short sha and subject, the files those commits touched, and any uncommitted
+  change in the workspace. A person reads it in `WORKSPACES.md`. No program parses it. It is recomputed, for a
+  workspace that is active and whose directory is a worktree, by `note`, by a `run` in that workspace, and by
+  `refresh`.
+- `workspace.py refresh [name]` recomputes the auto block of one active workspace, or of every active one when `name`
+  is left out.
+- `workspace.py merge <name> [--yes]` merges the live dev workspace `name` into its direct parent with a merge commit
+  or prints the plan without `--yes`. With `--yes`, the order is: the merge itself (skipped when the child's head is
+  already an ancestor of the parent's head, either because it has made no commit since the fork or because it reached
+  the parent some other way, such as a merge made outside the tool), one registry write that closes the entry and
+  updates the parent's freeze and auto block, then the removal of the child's worktree, its branch, and its local
+  trace directory. A refusal or a found conflict changes nothing.
+- `workspace.py discard <name> [--yes]` discards the live dev workspace `name`, or prints the plan without `--yes`.
+  With `--yes`, the order is: the sha the branch points at, a durable marker recording that sha, the removal of the
+  worktree and of the branch, the removal of the local trace directory, then one registry write that closes the entry
+  and updates the parent's freeze, after which the marker is cleared. A refusal changes nothing. No `refs/simrl/*` ref
+  is ever touched, so a row recorded on a snapshot of this workspace stays replayable.
+- `workspace.py allows --cwd <dir> <path> [path ...]` says whether an agent working in `dir` may write the paths.
+  Returns 0 when it may, 2 otherwise. `dir` in root or in a replay workspace always returns 2, since neither is a
+  place an agent writes. Only a path inside the active dev workspace that `dir` is in can return 0.
 - `workspace.py gc --older-than-days N` removes the replay workspaces not run for N days and prints their paths. It
   never touches a dev workspace and never removes a commit's ref.
 
@@ -127,35 +152,48 @@ A dev workspace holds its branch `ws/<name>`, the gitignored scripts of its pare
 `workflow/analysis/experiments/` of the workspace the command runs in, so a plugin for a dev workspace is written in
 that workspace.
 
-### Removing a workspace by hand
+### Closing a workspace
 
-No command removes a dev workspace. After the user agrees, remove one by hand:
+`merge` and `discard` are the way a dev workspace ends. Always after the user agrees: run the command without `--yes`
+first, show the plan, and only run it again with `--yes` once the user agreed to that plan.
 
-1. Take the sha of its last commit with `git rev-parse ws/<name>`.
-2. Run `git worktree remove --force --force <path>`, then `git branch -D ws/<name>`. Never run
-   `git worktree prune`, which deregisters every worktree whose directory is missing on the machine running it,
-   including those of other machines.
-3. The registry entry stays, `check` keeps naming it, and it counts toward `max_live`. To close it, edit
-   `workflow/_shared/WORKSPACES.md` under `## <name>`: set `status` to `discarded`, `closed_at` to an ISO time and
-   `result` to the sha of step 1. Close the children of a workspace first, because an active workspace under a closed
-   one is a problem. When it was the last live child of its parent, empty the `frozen_head` line of the parent, or
-   `check` reports it. Raising `max_live` in the header of that file makes room without closing the entry.
+`merge <name> [--yes]` merges a leaf into its direct parent with a merge commit a person can revert with one command.
+It refuses when the workspace is not a leaf, its directory is missing, another branch is checked out, it holds an
+uncommitted change, a command is running in it, or the parent cannot take the merge (root needs a clean checkout with
+a branch, a workspace parent needs the same plus its frozen head and no command running in it). A merge that would
+conflict is refused with the git command needed to resolve it in a separate session. When the child's head is already
+an ancestor of the parent's head, nothing is merged and the entry is closed as already merged. Either way, closing
+removes the worktree, the branch, and the workspace's local trace directory under `/tmp/simrl_analysis/`.
 
-`check` compares the registry with git and the disk only for an entry whose `status` is `active`. A worktree or a
-`ws/<name>` branch that step 2 has not yet cleared is reported anyway, as a stray no live entry owns, so closing the
-entry before the worktree and branch are gone is reported by `check` under "not registered" until they are removed.
-The order above, remove the worktree, take the sha, delete the branch, close the entry, leaves no such interim
-report.
+`discard <name> [--yes]` throws a leaf away. It asks less than `merge`: the workspace may hold any uncommitted
+change and need not be on its own branch, but it must still be a leaf with no command running in it. The plan names
+every commit that exists only on the workspace's branch and says, commit by commit, whether a `refs/simrl/code/`
+snapshot keeps it reachable after the branch is gone. Discarding removes the worktree, the branch, and the local
+trace directory, and closes the entry. No `refs/simrl/*` ref is ever touched, so a row recorded on a snapshot of the
+workspace stays replayable regardless.
 
 A replay workspace that holds a change is skipped by `gc` until it is removed. After the user agrees, or after you
 checked that it holds nothing you need, remove it with `git worktree remove --force <path>`. Make sure no run is using
 it first: a replay workspace carries no run marker.
 
+#### When a command cannot finish
+
+A `kill -9` can still leave a worktree and a branch that no registry entry owns: between `new` creating them and
+saving the registry entry, or between `merge` or `discard` closing the entry and removing them. `check` names each
+such worktree and branch under "not registered" and prints the exact commands that clear them: `git worktree remove
+--force --force <path>`, then `git branch -D <branch>`. Never run `git worktree prune` instead, which deregisters
+every worktree whose directory is missing on the machine running it, including those of other machines. Run `merge`
+or `discard` again first when the registry still shows the workspace as active. The commands above are for what is
+left once it does not.
+
 ### Exit codes
 
 `workspace.py` exits 0 on success and 2 on a usage error. `new` exits 3 when the limit of live workspaces is reached.
-`check` exits 1 when it found a problem. Every command exits 1 when a workspace, the registry or git fails, which
-includes naming both or neither of a workspace and `--commit` to `run`. `run` also exits with:
+`check` exits 1 when it found a problem. `merge` and `discard` exit 1 when refused, a conflicting `merge` included.
+`allows` is the one command that does not exit 1 on failure: it exits 2 on a refusal and on any error that stops it
+from deciding, so nothing that is not a clean yes reads as 0. Every other command exits 1 when a workspace, the
+registry or git fails, which includes naming both or neither of a workspace and `--commit` to `run`. `run` also
+exits with:
 
 - the exit code of the command, or `128 + n` when the command died of signal `n`;
 - 70 when the workspace changed during the run;
@@ -175,7 +213,7 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
   held-still checks, and Python runs a `.pyc` whose header matches an untouched source in preference to the source.
   Nothing in a normal run produces such a file, and a replay workspace that is rebuilt loses its `__pycache__`.
 - A replay workspace that a command left changed makes the next `run` of that commit stop with exit 1, naming the
-  files, and `gc` skips it until it is removed by hand. Make sure no run is using it first: a replay workspace carries
+  files, and `gc` skips it until it is removed. Make sure no run is using it first: a replay workspace carries
   no run marker. A file git ignores (`*.jsonl`, `*.png`, `*.log`, `logs/`)
   written into a replay workspace is not reported, and `gc` deletes it together with the workspace. `gc` never touches
   a dev workspace. Results belong under `outputs/` or at an absolute path outside the workspace.
@@ -191,16 +229,35 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
   registry, or build the same replay workspace, from two machines at once.
 - A `kill -9` between creating a worktree and saving the registry entry leaves a worktree and a branch that no entry
   owns. `new` refuses the same name until they are cleared, and `check` names both with the commands that clear them,
-  which are step 2 of Removing a workspace by hand. No registry entry exists to close.
+  the same commands as in When a command cannot finish. No registry entry exists to close.
 - A driver that is a symlink is snapshotted as a symlink and so points outside the workspace. When it calls
   `launched_identity()`, the guard refuses it only if the link points into another checkout of the repository. A link
   to anywhere else is not stopped, and the run's code is then outside the commit.
+- `allows` judges one call against the registry and the disk at that moment. Nothing holds a lock between the call
+  and the write it was asked about. It cannot stop two agents both sent to work in one workspace, since each may be
+  allowed when asked on its own. It also does not see what a command actually writes: a caller that runs a shell
+  command after `allows` said yes gets no check on what that command writes, only on the paths it named to `allows`
+  beforehand.
+- `merge` never prepares root for you. Merging a workspace whose parent is root needs root to already be a clean
+  checkout on its own branch. An uncommitted change, a mid-rebase state or a detached HEAD there makes `merge` refuse
+  until a person fixes root, since the tool will not touch root to make it ready.
+- When the child's head is already an ancestor of the parent's head, `merge` trusts that ancestry as proof the
+  merge already happened and closes the entry without checking the parent is clean or looking for a conflict. A
+  child merged through some other route that leaves its head reachable from the parent, such as a cherry-pick or a
+  rebase onto the parent, is accepted on that basis alone. This includes a workspace that has made no commit since
+  its fork: merging it closes the record as already merged without creating a commit, the same as for one merged by
+  another route.
 - `run <name>` leaves a marker in `workflow/_shared/workspaces/.runs/` for the duration of the command and removes
-  it afterward. It is advice, not a lock: no command reads it yet, a `kill -9` leaves it on disk, a marker written
-  on another machine counts as live forever because its process cannot be checked from here, and `check` does not
-  report a stale one.
+  it afterward. It is advice, not a lock: nothing stops a write while a marker exists, it only makes `merge`,
+  `discard` and forking a child refuse while one is there. A marker made on this machine stops refusing once its
+  process is gone. One made on another machine refuses forever, since its process cannot be checked from here. A
+  `kill -9` leaves the marker on disk. `check` reports it as stale, with the command needed to remove it, once its
+  process is gone on this host, it cannot be read, or it was made on another machine more than 48 hours ago. A
+  foreign marker younger than that still blocks `merge`, `discard` and forking without being reported as stale.
 - Nothing deletes a scratch directory. `/tmp/simrl_analysis/` grows one directory per dev workspace and one per
-  replayed commit, including a commit whose replay workspace `gc` has already removed.
+  replayed commit, including a commit whose replay workspace `gc` has already removed. Closing a workspace with
+  `merge` or `discard` removes only the trace directory on the machine that runs the command. A trace directory the
+  same workspace left on another machine is untouched and stays until it is removed there.
 - A snapshot refuses an untracked, not-ignored file larger than `MAX_UNTRACKED_BYTES` (20,000,000 bytes) in
   `pin.py`. `pin.py snap`, `run root` and `run <name>` exit 1 until it is moved or ignored. `run --commit` takes no
   snapshot and is unaffected.
@@ -214,9 +271,8 @@ includes naming both or neither of a workspace and `--commit` to `run`. `run` al
   tool never runs it and never prunes. Until it is set, `git gc`, which `git gc --auto` also starts after commits,
   removes the registration of any worktree whose directory is missing on the machine running it and is older than
   three months.
-- Reaching `max_live` is not solved by a `merge` or `discard` command: no such command exists. The way to make room
-  is closing an entry by hand, as the "Removing a workspace by hand" section above describes, or raising `max_live`
-  in the header of `WORKSPACES.md`.
+- Reaching `max_live` is solved by closing a workspace with `merge` or `discard`, as the "Closing a workspace"
+  section above describes, or by raising `max_live` in the header of `WORKSPACES.md`.
 
 ### Environment
 

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
+import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -20,6 +23,7 @@ import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_replay  # noqa: E402
+import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 
 GITIGNORE = """\
@@ -153,6 +157,18 @@ def _second_snapshot_fails(monkeypatch) -> str:
 
     monkeypatch.setattr(pin, "snap", snap)
     return "git exploded"
+
+
+def dead_marker(repo: Path, name: str) -> Path:
+    """Write a run marker of the dev workspace `name` whose process is already gone on this host."""
+    directory = workspace_run.runs_dir(repo)
+    directory.mkdir(parents=True, exist_ok=True)
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    stamp = {"pid": gone.pid, "host": socket.gethostname(), "commit": "c", "started": "2026-11-19T00:00:00+00:00"}
+    marker = directory / f"{name}.{gone.pid}.dead.json"
+    marker.write_text(json.dumps(stamp))
+    return marker
 
 
 def _aged(repo: Path, commit: str) -> None:

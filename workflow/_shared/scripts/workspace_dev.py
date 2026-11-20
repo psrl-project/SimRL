@@ -1,8 +1,10 @@
 """Dev workspaces: branches a person works on, made, listed, checked and annotated.
 
 A dev workspace has a branch and an entry in the registry, forked from the main checkout or from another live
-workspace at its head. `new_dev` makes one, `describe` and `format_rows` list them, `check` compares the registry
-with git and the disk, and `note` records what a workspace changed relative to its parent.
+workspace at its head. `new_dev` makes one, `describe` and `format_rows` list them, `candidates` lists the active
+leaves that can be merged or discarded, `check` compares the registry with git and the disk, `note` records what a
+workspace changed relative to its parent, and `refresh` recomputes the auto block of one workspace or every active
+one.
 """
 
 from __future__ import annotations
@@ -18,9 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gitwt  # noqa: E402
 import registry  # noqa: E402
+import workspace_guard  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
+import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
+import workspace_summary  # noqa: E402
 from workspace_replay import REPLAY  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
@@ -109,28 +114,9 @@ def _fork_source(reg: registry.Registry, main: Path, source: str) -> tuple[Path,
     parent = registry.get(reg, source)
     if parent is None or parent.status != "active":
         raise workspace_store.WorkspaceError(f"There is no live workspace named {source!r} to fork from.")
-    tree = main / parent.path
-    if not gitwt.is_linked_worktree(tree):
-        raise workspace_store.WorkspaceError(f"The directory of {source!r} is gone: {tree}. Run check.")
-    current = gitwt.run_git(tree, ["branch", "--show-current"]).strip()
-    if current != parent.branch:
-        has = repr(current) if current else "no branch"
-        raise workspace_store.WorkspaceError(
-            f"The workspace {source!r} has {has} checked out but is registered on {parent.branch!r}, "
-            "so a later merge into its parent would take the wrong commits. "
-            f"Check out {parent.branch!r} again."
-        )
-    dirty = gitwt.changes(tree)
-    if dirty:
-        raise workspace_store.WorkspaceError(
-            f"The workspace {source!r} holds uncommitted changes ({', '.join(dirty[:5])}), "
-            "so a child would not get them. Commit or remove them first."
-        )
-    if parent.frozen_head and _head(tree) != parent.frozen_head:
-        raise workspace_store.WorkspaceError(
-            f"The workspace {source!r} moved from its frozen head {parent.frozen_head[:12]}. Run check."
-        )
-    return tree, []
+    if blockers := workspace_guard.fork_blockers(main, reg, parent):
+        raise workspace_store.WorkspaceError(blockers[0])
+    return main / parent.path, []
 
 
 def _undo_new(main: Path, path: Path, branch: str) -> None:
@@ -187,10 +173,11 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
             )
         living = registry.live(reg)
         if len(living) >= reg.max_live:
-            names = ", ".join(entry.name for entry in living)
+            listed = _candidate_rows(main, reg, now or datetime.now(timezone.utc))
+            lines = "\n".join(_candidate_line(row) for row in listed)
             raise WorkspaceLimit(
-                f"{len(living)} workspaces are live and max_live is {reg.max_live}: {names}. "
-                'Close one by hand as the README section "Removing a workspace by hand" describes, '
+                f"{len(living)} workspaces are live and max_live is {reg.max_live}:\n{lines}\n"
+                "Merge or discard one with the user's agreement (workspace.py candidates lists them), "
                 "or raise max_live in WORKSPACES.md."
             )
         parent_tree, warnings = _fork_source(reg, main, source)
@@ -217,7 +204,8 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
                 forked_at=forked_at,
                 why=why,
             )
-            workspace_store.save(registry.adding(reg, entry), main)
+            text = workspace_summary.render_auto(workspace_summary.summary(path, forked_at))
+            workspace_store.save(registry.refreshed(registry.adding(reg, entry), name, text), main)
         except BaseException:
             _undo_new(main, path, branch)
             raise
@@ -241,13 +229,68 @@ def _live_state(entry: registry.Entry, path: Path, moment: datetime) -> dict:
     return state
 
 
+def _verdict(reasons: list[str]) -> dict:
+    """Return `reasons` as the `{"ok", "reasons"}` dict `describe` uses to say what may be done to a workspace."""
+    return {"ok": not reasons, "reasons": reasons}
+
+
+def _already_in_parent(main: Path, reg: registry.Registry, entry: registry.Entry, head_sha: str, ahead: int) -> bool:
+    """
+    Return whether `entry`, at `head_sha` and `ahead` commits past the fork, already sits inside its parent's head.
+
+    A fresh workspace with no commit of its own answers False even though its head equals `forked_at`, which
+    trivially sits in a parent that has not moved either: there is nothing to merge, so nothing is reported as
+    merged.
+
+    Args:
+        main (Path): The main checkout of the repository.
+        reg (registry.Registry): The registry `entry` belongs to.
+        entry (registry.Entry): An active dev workspace.
+        head_sha (str): The commit `entry`'s checkout has at HEAD.
+        ahead (int): The commits from `entry.forked_at` to `head_sha`.
+
+    Returns:
+        bool: True when `ahead` is at least one and `head_sha` is an ancestor of the parent's head.
+
+    Raises:
+        GitError: When git cannot read the parent's head or compare the two commits.
+    """
+    if ahead == 0:
+        return False
+    parent = None if entry.parent == registry.ROOT else registry.get(reg, entry.parent)
+    parent_head = _head(main) if parent is None else _head(main / parent.path)
+    return gitwt.is_ancestor(main, head_sha, parent_head)
+
+
+def _active_row(main: Path, reg: registry.Registry, entry: registry.Entry, path: Path, moment: datetime) -> dict:
+    """Return the fields `describe` adds for the active dev workspace `entry`, or its `problem`."""
+    state = _live_state(entry, path, moment)
+    if "problem" in state:
+        return state
+    try:
+        already = _already_in_parent(main, reg, entry, state["head"], state["ahead"])
+        fields = {
+            "summary": workspace_summary.summary(path, entry.forked_at),
+            "can_fork": _verdict(workspace_guard.fork_blockers(main, reg, entry)),
+            "can_merge": _verdict(workspace_guard.merge_blockers(main, reg, entry, check_parent=not already)),
+            "already_in_parent": already,
+        }
+    except gitwt.GitError as error:
+        return {**state, "problem": str(error)}
+    return {**state, **fields}
+
+
 def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
     """
     Return one JSON-ready row per workspace: root first, then the registered ones, then the replay workspaces.
 
-    A dev row has `parent`, `status`, `frozen`, `why`, `note` (the last one), and for a live one whose directory is
-    there also `head`, `clean`, `ahead` (commits since the fork) and `idle_days`, which is left out when `last_used`
-    is not a time. A live one whose directory is missing, or that git cannot read, has a `problem` instead.
+    A dev row has `parent`, `status`, `frozen`, `why`, `note` (the last note), `notes` (every note, oldest first),
+    and for a live one whose directory is there also `head`, `clean`, `ahead` (commits since the fork), `idle_days`
+    (left out when `last_used` is not a time), `summary` (what `workspace_summary.summary` returns), `can_fork` and
+    `can_merge` (each `{"ok", "reasons"}`, the cheap checks `workspace_guard` runs) and `already_in_parent` (whether
+    its head already sits in its parent's head). A live one whose directory is missing, or that git cannot read,
+    has a `problem` instead, and then lacks `summary`, `can_fork`, `can_merge` and `already_in_parent` too, as a
+    closed row always does.
 
     Args:
         root (Path): Any checkout of the repository.
@@ -275,9 +318,10 @@ def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
             "frozen": registry.is_frozen(reg, entry.name),
             "why": entry.why,
             "note": entry.notes[-1] if entry.notes else "",
+            "notes": list(entry.notes),
         }
         if entry.status == "active":
-            row.update(_live_state(entry, path, moment))
+            row.update(_active_row(main, reg, entry, path, moment))
         rows.append(row)
     replays = workspace_replay.replays_dir(main)
     if replays.is_dir():
@@ -287,6 +331,77 @@ def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
             if workspace_replay.is_own_replay(replays, tree)
         ]
     return rows
+
+
+def _candidate_rows(main: Path, reg: registry.Registry, moment: datetime) -> list[dict]:
+    """Return the active leaves of `reg` whose directory git can read, most idle first."""
+    found = []
+    for entry in registry.live(reg):
+        if registry.is_frozen(reg, entry.name):
+            continue
+        state = _live_state(entry, main / entry.path, moment)
+        if "problem" in state:
+            continue
+        found.append(
+            {
+                "name": entry.name,
+                "idle_days": state.get("idle_days"),
+                "ahead": state["ahead"],
+                "clean": state["clean"],
+                "why": entry.why,
+                "note": entry.notes[-1] if entry.notes else "",
+            }
+        )
+    found.sort(key=lambda row: -row["idle_days"] if row["idle_days"] is not None else float("inf"))
+    return found
+
+
+def _candidate_line(row: dict) -> str:
+    """Return one line describing the candidate `row`, as the message of `WorkspaceLimit` lists them."""
+    idle = "unknown" if row["idle_days"] is None else f"{row['idle_days']:g} days"
+    clean = "clean" if row["clean"] else "dirty"
+    return f"{row['name']}: idle {idle}, {row['ahead']} ahead, {clean}, why: {row['why']}"
+
+
+def candidates(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
+    """
+    Return the active leaves that can be merged or discarded, most idle first.
+
+    A workspace with a live child, and a closed one, are never candidates: the first is not a leaf, and the second
+    is already gone. A leaf whose directory is missing or that git cannot read is left out too, since there is
+    nothing to show about it here. Nothing is changed.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        now (datetime | None): The time idleness is measured to, now by default.
+
+    Returns:
+        list[dict]: One entry per candidate, each with `name`, `idle_days` (None when `last_used` is not a time),
+            `ahead` (commits since the fork), `clean`, `why` and `note` (the last note, or the empty string).
+            Empty when there is none.
+
+    Raises:
+        RegistryError: When the registry file cannot be read.
+        GitError: When git cannot list the worktrees of `root`.
+    """
+    main = gitwt.main_checkout(root)
+    reg = workspace_store.load(main)
+    moment = now or datetime.now(timezone.utc)
+    return _candidate_rows(main, reg, moment)
+
+
+def _cell(value: object) -> str:
+    """Return `value` as one table cell: `-` for None, `yes`/`no` for a bool, its words joined otherwise."""
+    if value is None:
+        return "-"
+    return ("yes" if value else "no") if isinstance(value, bool) else " ".join(str(value).split()) or "-"
+
+
+def _table(columns: tuple[str, ...], rows: list[dict]) -> str:
+    """Return `rows` as an aligned text table under a header naming `columns`, `-` for a column a row lacks."""
+    table = [columns, *[tuple(_cell(row.get(column)) for column in columns) for row in rows]]
+    widths = [max(len(line[i]) for line in table) for i in range(len(columns))]
+    return "\n".join("  ".join(text.ljust(width) for text, width in zip(line, widths)).rstrip() for line in table)
 
 
 def format_rows(rows: list[dict]) -> str:
@@ -300,15 +415,20 @@ def format_rows(rows: list[dict]) -> str:
         str: The table. A value of several lines is joined into one, so a problem never breaks the table.
     """
     columns = ("name", "kind", "parent", "status", "frozen", "clean", "ahead", "idle_days", "why", "problem")
+    return _table(columns, rows)
 
-    def cell(value: object) -> str:
-        if value is None:
-            return "-"
-        return ("yes" if value else "no") if isinstance(value, bool) else " ".join(str(value).split()) or "-"
 
-    table = [columns, *[tuple(cell(row.get(column)) for column in columns) for row in rows]]
-    widths = [max(len(line[i]) for line in table) for i in range(len(columns))]
-    return "\n".join("  ".join(text.ljust(width) for text, width in zip(line, widths)).rstrip() for line in table)
+def format_candidates(rows: list[dict]) -> str:
+    """
+    Return `rows` as an aligned text table, one line per candidate under a header.
+
+    Args:
+        rows (list[dict]): Rows as `candidates` returns them.
+
+    Returns:
+        str: The table.
+    """
+    return _table(("name", "idle_days", "ahead", "clean", "why", "note"), rows)
 
 
 def _live_problems(
@@ -362,6 +482,36 @@ def _stray_problems(
     return found, foreign
 
 
+def _merged_problem(main: Path, reg: registry.Registry, entry: registry.Entry) -> list[str]:
+    """Return the report that the active workspace `entry` is already in its parent, empty when it is not."""
+    tree = main / entry.path
+    if not gitwt.is_linked_worktree(tree):
+        return []
+    try:
+        head_sha = _head(tree)
+        ahead = int(gitwt.run_git(tree, ["rev-list", "--count", f"{entry.forked_at}..HEAD"]))
+        already = _already_in_parent(main, reg, entry, head_sha, ahead)
+    except gitwt.GitError:
+        return []
+    if not already:
+        return []
+    return [
+        f"The head of {entry.name!r} is already in {entry.parent!r}. "
+        f"Run workspace.py merge {entry.name} --yes to close its record, after the user agrees."
+    ]
+
+
+def _stale_marker_problems(main: Path) -> list[str]:
+    """Return one report per run marker that no longer describes a running command. Nothing is removed."""
+    found = []
+    for marker, reason in workspace_run.stale_markers(main):
+        found.append(
+            f"A run marker no longer describes a running command: {marker} ({reason.rstrip('.')}). "
+            f"Remove it with rm {shlex.quote(str(marker))} when no command is running there."
+        )
+    return found
+
+
 def check(root: Path = ROOT) -> tuple[list[str], list[Path]]:
     """
     Compare the registry with git and the disk, and report. Nothing is repaired.
@@ -388,13 +538,19 @@ def check(root: Path = ROOT) -> tuple[list[str], list[Path]]:
         for entry in reg.entries:
             if entry.status == "active":
                 found += _live_problems(main, entry, listed, branches)
+                found += _merged_problem(main, reg, entry)
         stray, foreign = _stray_problems(main, reg, listed, branches)
+        found += _stale_marker_problems(main)
     return found + stray, foreign
 
 
 def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None) -> None:
     """
     Append a stamped line to what the workspace `name` changed relative to its parent.
+
+    The auto block is refreshed in the same registry write when the workspace is active and its directory is a
+    worktree, since only then can it be read from git. A closed workspace, or an active one whose directory is
+    missing, gets the note with its auto block left as it was.
 
     Args:
         name (str): A registered workspace.
@@ -404,8 +560,56 @@ def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None
 
     Raises:
         RegistryError: When `name` is not registered or `text` is not one line, or the registry file cannot be read.
-        GitError: When git cannot list the worktrees of `root`.
+        GitError: When git fails while refreshing the auto block.
     """
     main = gitwt.main_checkout(root)
     with workspace_store.registry_lock(main):
-        workspace_store.save(registry.noted(workspace_store.load(main), name, text, workspace_store.iso(now)), main)
+        reg = workspace_store.load(main)
+        entry = registry.get(reg, name)
+        reg = registry.noted(reg, name, text, workspace_store.iso(now))
+        if entry is not None and entry.status == "active" and gitwt.is_linked_worktree(main / entry.path):
+            summarized = workspace_summary.summary(main / entry.path, entry.forked_at)
+            reg = registry.refreshed(reg, name, workspace_summary.render_auto(summarized))
+        workspace_store.save(reg, main)
+
+
+def refresh(name: str | None = None, *, root: Path = ROOT) -> list[str]:
+    """
+    Recompute the auto block of one workspace, or of every active one, and save the result in one registry write.
+
+    A workspace whose directory is missing is skipped silently, since its auto block cannot be read from git. An
+    unknown or closed name is refused: there is nothing to read for it, and silently skipping it like a missing
+    directory would hide a typo.
+
+    Args:
+        name (str | None): The workspace to refresh, or None to refresh every active one.
+        root (Path): Any checkout of the repository.
+
+    Returns:
+        list[str]: The names actually refreshed, in registry order.
+
+    Raises:
+        WorkspaceError: When `name` is given and names no active workspace.
+        RegistryError: When the registry file cannot be read.
+        GitError: When git fails while reading the auto block of a workspace whose directory is present.
+    """
+    main = gitwt.main_checkout(root)
+    with workspace_store.registry_lock(main):
+        reg = workspace_store.load(main)
+        if name is None:
+            targets = registry.live(reg)
+        else:
+            entry = registry.get(reg, name)
+            if entry is None or entry.status != "active":
+                raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r} to refresh.")
+            targets = [entry]
+        done = []
+        for entry in targets:
+            tree = main / entry.path
+            if not gitwt.is_linked_worktree(tree):
+                continue
+            text = workspace_summary.render_auto(workspace_summary.summary(tree, entry.forked_at))
+            reg = registry.refreshed(reg, entry.name, text)
+            done.append(entry.name)
+        workspace_store.save(reg, main)
+    return done

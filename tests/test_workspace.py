@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,6 +30,7 @@ import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace  # noqa: E402
 import workspace_dev  # noqa: E402
+import workspace_guard  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
@@ -129,6 +131,15 @@ def test_ls_prints_a_table_or_json(repo, capsys):
     assert "alpha" in [row["name"] for row in json.loads(capsys.readouterr().out)]
 
 
+def test_cli_candidates_prints_a_table_or_json(repo, capsys):
+    new(repo, "alpha")
+    assert _cli(repo, "candidates") == 0
+    assert "alpha" in capsys.readouterr().out
+    assert _cli(repo, "candidates", "--json") == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in rows] == ["alpha"]
+
+
 def test_check_exits_0_when_healthy_and_1_with_the_problems_otherwise(repo, capsys):
     new(repo, "alpha")
     assert _cli(repo, "check") == 0
@@ -166,6 +177,81 @@ def test_run_cuts_its_command_at_the_first_double_dash_and_keeps_a_later_one(rep
 
 def test_a_registry_error_is_a_message_and_exit_1(repo, capsys):
     assert _cli(repo, "note", "ghost", "text") == 1
+    assert "ghost" in capsys.readouterr().err
+
+
+def test_cli_refresh_prints_the_refreshed_names_and_exits_0(repo, capsys):
+    new(repo, "alpha")
+    new(repo, "beta", source="alpha")
+    assert _cli(repo, "refresh") == 0
+    assert sorted(capsys.readouterr().out.split()) == ["alpha", "beta"]
+    assert _cli(repo, "refresh", "alpha") == 0
+    assert capsys.readouterr().out.strip() == "alpha"
+
+
+def test_cli_refresh_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
+    assert _cli(repo, "refresh", "ghost") == 1
+    assert "ghost" in capsys.readouterr().err
+
+
+# --- merge: close a clean leaf into its direct parent ---
+
+
+def test_cli_merge_prints_the_plan_and_exits_0_without_yes(repo, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
+    git(where(repo, "alpha"), "add", "-A")
+    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    assert _cli(repo, "merge", "alpha") == 0
+    out = capsys.readouterr().out
+    assert "alpha" in out and "root" in out
+    assert where(repo, "alpha").exists(), "merge without --yes must not touch the workspace."
+
+
+def test_cli_merge_with_yes_does_it_and_exits_0(repo, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
+    git(where(repo, "alpha"), "add", "-A")
+    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    assert _cli(repo, "merge", "alpha", "--yes") == 0
+    assert not where(repo, "alpha").exists()
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "merged"
+
+
+def test_cli_merge_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
+    assert _cli(repo, "merge", "ghost") == 1
+    assert "ghost" in capsys.readouterr().err
+
+
+# --- discard: throw a leaf away ---
+
+
+def test_cli_discard_prints_the_plan_and_exits_0_without_yes(repo, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    new(repo, "alpha")
+    write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
+    git(where(repo, "alpha"), "add", "-A")
+    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    assert _cli(repo, "discard", "alpha") == 0
+    out = capsys.readouterr().out
+    assert "alpha" in out
+    assert where(repo, "alpha").exists(), "discard without --yes must not touch the workspace."
+
+
+def test_cli_discard_with_yes_does_it_and_exits_0(repo, capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    new(repo, "alpha")
+    assert _cli(repo, "discard", "alpha", "--yes") == 0
+    assert not where(repo, "alpha").exists()
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "discarded"
+
+
+def test_cli_discard_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
+    assert _cli(repo, "discard", "ghost") == 1
     assert "ghost" in capsys.readouterr().err
 
 
@@ -335,3 +421,166 @@ def test_an_abbreviated_root_option_is_a_usage_error_and_runs_nothing(repo, tmp_
         assert stop.value.code == 2, args
         capsys.readouterr()
     assert not ran.exists()
+
+
+# --- allows: where an agent working in a workspace may write ---
+
+
+def test_allows_exits_0_for_a_path_in_the_workspace_and_prints_nothing(repo, capsys):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(tree), "srl/new.py", str(tree / "notes.md")) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
+def test_allows_resolves_a_relative_path_against_cwd_and_not_against_the_process(repo, tmp_path, monkeypatch):
+    new(repo, "alpha")
+    monkeypatch.chdir(tmp_path)
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "new.py") == 0
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "../new.py") == 2
+
+
+def test_allows_exits_2_with_each_reason_on_stderr_for_a_refused_path(repo, capsys):
+    write(repo, "outputs/keep.txt", "shared\n")
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(tree), "outputs/x.txt", "ok.py", ".git/config") == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 2 and "outputs/x.txt" in lines[0] and ".git/config" in lines[1], captured.err
+
+
+def test_allows_exits_2_for_a_cwd_that_is_root(repo, capsys):
+    new(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(repo), "srl/x.py") == 2
+    assert "main checkout" in capsys.readouterr().err
+
+
+def test_allows_takes_a_path_that_starts_with_a_dash_after_a_double_dash(repo):
+    new(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "--", "-x.py") == 0
+
+
+def test_allows_needs_a_cwd_and_a_path(repo, capsys):
+    new(repo, "alpha")
+    for args in (["allows", "x.py"], ["allows", "--cwd", str(where(repo, "alpha"))]):
+        with pytest.raises(SystemExit) as stop:
+            _cli(repo, *args)
+        assert stop.value.code == 2, args
+        capsys.readouterr()
+
+
+def test_allows_reports_a_registry_it_cannot_read_as_a_message_and_exit_2(repo, capsys):
+    new(repo, "alpha")
+    workspace_store.registry_path(repo).write_text("not a registry\n")
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
+    captured = capsys.readouterr()
+    assert "registry" in captured.err and captured.out == ""
+
+
+def test_allows_exits_2_for_a_root_that_is_not_a_git_repository(tmp_path, capsys):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    assert _cli(plain, "allows", "--cwd", str(plain), "x.py") == 2
+    captured = capsys.readouterr()
+    assert captured.err != "" and captured.out == ""
+
+
+def test_allows_exits_2_for_a_root_that_does_not_exist(tmp_path, capsys):
+    missing = tmp_path / "does-not-exist"
+    assert _cli(missing, "allows", "--cwd", str(missing), "x.py") == 2
+    captured = capsys.readouterr()
+    assert captured.err != "" and captured.out == ""
+
+
+def test_allows_refuses_with_the_exception_type_and_message_when_the_guard_raises(repo, monkeypatch, capsys):
+    new(repo, "alpha")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(workspace_guard, "allows", boom)
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
+    captured = capsys.readouterr()
+    assert "RuntimeError: boom" in captured.err and captured.out == ""
+
+
+def test_allows_refuses_on_an_unhandled_os_error_instead_of_a_traceback(repo, monkeypatch, capsys):
+    new(repo, "alpha")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_store, "load", boom)
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
+    captured = capsys.readouterr()
+    assert "OSError: disk exploded" in captured.err and captured.out == ""
+
+
+def test_allows_refuses_an_empty_or_relative_cwd_at_the_cli_too(repo, capsys):
+    assert _cli(repo, "allows", "--cwd", "", "x.py") == 2
+    assert "absolute path" in capsys.readouterr().err
+    assert _cli(repo, "allows", "--cwd", "relative/dir", "x.py") == 2
+    assert "absolute path" in capsys.readouterr().err
+
+
+def test_allows_refuses_an_empty_path_and_the_workspace_directory_itself(repo, capsys):
+    new(repo, "alpha")
+    tree = where(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(tree), "") == 2
+    assert "empty path" in capsys.readouterr().err
+    assert _cli(repo, "allows", "--cwd", str(tree), ".") == 2
+    assert "itself" in capsys.readouterr().err
+
+
+def test_allows_subparser_refuses_an_abbreviation_of_cwd(repo, tmp_path, capsys):
+    cwd = tmp_path / "wherever"
+    with pytest.raises(SystemExit) as stop:
+        workspace.main(["--root", str(repo), "allows", "--cw", str(cwd), "x"])
+    # argparse itself rejects the abbreviation here, which coincides with allows's own exit 2 by accident.
+    assert stop.value.code == 2
+    capsys.readouterr()
+    new(repo, "alpha")
+    assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 0
+
+
+# --- allows: exit code is always in {0, 2}, even when stderr is already closed ---
+
+
+def _run_allows_with_closed_stderr(repo: Path, *args: str) -> int:
+    """
+    Run `workspace.py allows ...` as a subprocess with fd 2 closed before the module runs, and return its exit code.
+
+    A PreToolUse hook that blocks only on exit 2 must never see anything else, even when its own stderr pipe is
+    already broken, so this closes fd 2 at the OS level first, the way a broken hook pipe would.
+    """
+    argv = ["--root", str(repo), "allows", *args]
+    code = (
+        "import os, runpy, sys\n"
+        "os.close(2)\n"
+        f"sys.argv = ['workspace.py', *{argv!r}]\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        f"runpy.run_path({str(SCRIPTS / 'workspace.py')!r}, run_name='__main__')\n"
+    )
+    return subprocess.run([sys.executable, "-c", code], stdout=subprocess.DEVNULL, check=False).returncode
+
+
+def test_allows_with_closed_stderr_exits_2_for_a_refused_path(repo):
+    new(repo, "alpha")
+    code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "../../escape.py")
+    assert code == 2, f"A PreToolUse hook that blocks only on exit 2 would let this write through: exit {code}."
+
+
+def test_allows_with_closed_stderr_exits_0_for_an_allowed_path(repo):
+    new(repo, "alpha")
+    code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "ok.py")
+    assert code == 0
+
+
+def test_allows_with_closed_stderr_exits_2_when_the_guard_raises(repo):
+    new(repo, "alpha")
+    workspace_store.registry_path(repo).write_text("not a registry\n")
+    code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "x.py")
+    assert code == 2, f"A PreToolUse hook that blocks only on exit 2 would let this write through: exit {code}."

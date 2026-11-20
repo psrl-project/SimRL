@@ -364,6 +364,140 @@ def test_touched_refuses_a_time_that_is_not_iso():
         registry.touched(reg(entry("alpha")), "alpha", "garbage")
 
 
+def test_closing_a_child_of_root_closes_that_entry_and_changes_nothing_else():
+    base = reg(entry("alpha"), entry("beta"))
+    after = registry.closed(base, "alpha", "merged", T1, SHA_B)
+    assert registry.get(after, "alpha") == replace(entry("alpha"), status="merged", closed_at=T1, result=SHA_B)
+    assert registry.get(after, "beta") == entry("beta")
+    assert after.max_live == base.max_live and len(after.entries) == 2
+
+
+def test_closing_the_only_live_child_unfreezes_its_parent():
+    base = reg(entry("alpha", frozen_head=SHA_B), entry("beta", parent="alpha", forked_at=SHA_B))
+    for status in ("merged", "discarded"):
+        after = registry.closed(base, "beta", status, T1, SHA)
+        assert registry.get(after, "alpha") == entry("alpha"), status
+        assert registry.get(after, "beta").status == status
+        assert not registry.is_frozen(after, "alpha")
+
+
+def test_a_closed_sibling_does_not_keep_the_parent_frozen():
+    done = entry("beta", parent="alpha", status="discarded", closed_at=T1, result=SHA)
+    base = reg(entry("alpha", frozen_head=SHA), done, entry("gamma", parent="alpha"))
+    after = registry.closed(base, "gamma", "merged", T1, SHA_B)
+    assert registry.get(after, "alpha").frozen_head == ""
+
+
+def test_a_parent_with_another_live_child_is_frozen_at_the_head_it_now_has():
+    base = reg(entry("alpha", frozen_head=SHA), entry("beta", parent="alpha"), entry("gamma", parent="alpha"))
+    after = registry.closed(base, "beta", "merged", T1, SHA_B, parent_head=SHA_B)
+    assert registry.get(after, "alpha").frozen_head == SHA_B
+    assert [e.name for e in registry.children(after, "alpha")] == ["gamma"]
+
+
+def test_without_a_parent_head_a_parent_with_another_live_child_keeps_its_freeze():
+    base = reg(entry("alpha", frozen_head=SHA), entry("beta", parent="alpha"), entry("gamma", parent="alpha"))
+    after = registry.closed(base, "beta", "discarded", T1, SHA_B)
+    assert registry.get(after, "alpha").frozen_head == SHA
+
+
+def test_the_parent_head_does_not_freeze_a_parent_that_has_no_other_live_child():
+    base = reg(entry("alpha", frozen_head=SHA), entry("beta", parent="alpha"))
+    after = registry.closed(base, "beta", "merged", T1, SHA_B, parent_head=SHA_B)
+    assert registry.get(after, "alpha").frozen_head == ""
+
+
+def test_a_registry_with_a_closed_entry_renders_and_parses_back_equal():
+    base = reg(entry("alpha", frozen_head=SHA), entry("beta", parent="alpha"), entry("gamma", parent="alpha"))
+    after = registry.closed(base, "beta", "merged", T1, SHA_B, parent_head=SHA_B)
+    assert registry.problems(after) == []
+    assert registry.parse(registry.render(after)) == after
+
+
+def test_closed_entries_stay_in_the_registry_in_their_original_order():
+    base = reg(entry("alpha"), entry("beta"), entry("gamma"))
+    after = registry.closed(registry.closed(base, "beta", "merged", T1, SHA_B), "alpha", "discarded", T1, SHA)
+    assert [e.name for e in after.entries] == ["alpha", "beta", "gamma"]
+    assert [e.status for e in after.entries] == ["discarded", "merged", "active"]
+
+
+@pytest.mark.parametrize("status", ["active", "done", "", "Merged", "merged "])
+def test_closed_refuses_a_status_that_is_not_merged_or_discarded(status):
+    with pytest.raises(registry.RegistryError, match="'merged' or 'discarded'"):
+        registry.closed(reg(entry("alpha")), "alpha", status, T1, SHA)
+
+
+@pytest.mark.parametrize("when", ["garbage", "", "2026-13-45", "late\nnight"])
+def test_closed_refuses_a_time_that_is_not_iso(when):
+    with pytest.raises(registry.RegistryError, match="ISO time"):
+        registry.closed(reg(entry("alpha")), "alpha", "merged", when, SHA)
+
+
+@pytest.mark.parametrize("result", ["abc", "", "a" * 39, "A" * 40, f" {SHA}", f"{SHA}\n"])
+def test_closed_refuses_a_result_that_is_not_a_full_sha(result):
+    with pytest.raises(registry.RegistryError, match="result"):
+        registry.closed(reg(entry("alpha")), "alpha", "merged", T1, result)
+
+
+def test_closed_refuses_an_unknown_name():
+    with pytest.raises(registry.RegistryError, match="ghost"):
+        registry.closed(reg(entry("alpha")), "ghost", "merged", T1, SHA)
+
+
+@pytest.mark.parametrize("status", ["merged", "discarded"])
+def test_closed_refuses_an_entry_that_is_already_closed(status):
+    base = reg(entry("alpha", status="merged", closed_at=T0, result=SHA))
+    with pytest.raises(registry.RegistryError, match="already merged"):
+        registry.closed(base, "alpha", status, T1, SHA_B)
+
+
+def test_closed_refuses_an_entry_that_still_has_a_live_child():
+    base = reg(entry("alpha", frozen_head=SHA_B), entry("beta", parent="alpha", forked_at=SHA_B))
+    with pytest.raises(registry.RegistryError, match="active under a closed parent 'alpha'"):
+        registry.closed(base, "alpha", "merged", T1, SHA)
+
+
+def test_refreshed_replaces_the_auto_block_of_one_entry_and_nothing_else():
+    base = reg(entry("alpha", auto="old"), entry("beta", auto="keep"))
+    after = registry.refreshed(base, "alpha", "2 commits\nsrl/a.py")
+    assert registry.get(after, "alpha") == entry("alpha", auto="2 commits\nsrl/a.py")
+    assert registry.get(after, "beta") == entry("beta", auto="keep")
+    assert registry.problems(after) == [] and registry.parse(registry.render(after)) == after
+
+
+@pytest.mark.parametrize("text", ["", "x  ", "one\n\n  two", "a <!-- auto -->", "#\n# h"])
+def test_refreshed_accepts_what_render_can_write(text):
+    after = registry.refreshed(reg(entry("alpha", auto="old")), "alpha", text)
+    assert registry.get(after, "alpha").auto == text
+    assert registry.parse(registry.render(after)) == after
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a\rb",
+        "a\r\nb",
+        "a\x0bb",
+        "a\u2028b",
+        "\nx",
+        "x\n",
+        "\n",
+        "## x",
+        "a\n## x",
+        "<!-- auto -->",
+        "a\n<!-- auto -->",
+    ],
+)
+def test_refreshed_refuses_text_that_render_could_not_read_back(text):
+    with pytest.raises(registry.RegistryError, match="auto block"):
+        registry.refreshed(reg(entry("alpha")), "alpha", text)
+
+
+def test_refreshed_refuses_an_unknown_name():
+    with pytest.raises(registry.RegistryError, match="ghost"):
+        registry.refreshed(reg(entry("alpha")), "ghost", "text")
+
+
 def test_entries_are_immutable_values():
     only = entry("alpha")
     with pytest.raises(AttributeError):
