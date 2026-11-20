@@ -71,6 +71,11 @@ def _run_prepare_side_at_root(module, rest: list[str], root: Path) -> int:
     return 0
 
 
+PREPARE_COMMANDS: list[list[str]] = []
+"""Every `argv` `_fake_prepare_subprocess_run` has stood in for, in call order. The `prepare_commands`
+fixture clears it per test and exposes it, so a test can check what `prepare.py` would have launched."""
+
+
 def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
     """
     Run the command `prepare.py` wraps in `workspace.py run ... --` in this process instead.
@@ -83,6 +88,7 @@ def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
     `prepare.py`'s own orchestration (which facets become which flags, where each side's `--out`
     points, how the results are assembled into `session.json`) is exercised against a real build.
     """
+    PREPARE_COMMANDS.append(list(argv))
     root = Path(argv[argv.index("--root") + 1]) if "--root" in argv else ROOT
     cut = argv.index("--")
     command = argv[cut + 1 :]
@@ -96,6 +102,14 @@ def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
     if check and returncode:
         raise subprocess.CalledProcessError(returncode, argv)
     return subprocess.CompletedProcess(argv, returncode)
+
+
+@pytest.fixture
+def prepare_commands():
+    """The `argv` of every command `_fake_prepare_subprocess_run` stood in for during this test."""
+    PREPARE_COMMANDS.clear()
+    yield PREPARE_COMMANDS
+    PREPARE_COMMANDS.clear()
 
 
 @pytest.fixture(autouse=True)

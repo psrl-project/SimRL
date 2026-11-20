@@ -1,4 +1,4 @@
-"""The replay trace of a row is written under the scratch directory of the code root that replays it."""
+"""The re-run trace of a row is written under the scratch directory of the code root that re-runs it."""
 
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ def test_read_refuses_a_trace_directory_that_another_workspace_wrote(observe, mo
     output = capsys.readouterr().out
     looked_in = tmp_path / "scratch" / "beta" / "exp" / ROW_KEY
     assert str(looked_in) in output, output
-    assert "'beta'" in output and "--commit" in output and "same dev workspace" in output, output
+    assert "'beta'" in output and "workspace.py run" in output and "same dev workspace" in output, output
     assert not looked_in.exists() and not looked_in.parent.exists(), "Read created the directory it looked in."
     after = sorted(path.name for path in (tmp_path / "scratch").iterdir())
     assert after == before, f"Read created a scratch directory: {after!r}."
@@ -93,9 +93,9 @@ def test_read_runs_on_a_trace_directory_that_exists(observe, monkeypatch, tmp_pa
 
 
 def _fake_modules(sim):
-    """Return a `_load` stand-in whose replay, diagnose and collect modules need no real simulator."""
+    """Return a `_load` stand-in whose rerun, diagnose and collect modules need no real simulator."""
     modules = {
-        "observe_replay": SimpleNamespace(
+        "observe_rerun": SimpleNamespace(
             run=lambda row, root, trace_dir, probes=(), allow_silent_probes=False: (sim, None, 1),
             fidelity=lambda row, measured: [("span", True)],
         ),
@@ -108,7 +108,7 @@ def _fake_modules(sim):
 def test_run_prints_the_trace_directory_it_wrote(observe, monkeypatch, tmp_path, capsys):
     summary = tmp_path / "exp" / "summary.json"
     summary.parent.mkdir()
-    summary.write_text(json.dumps({"rows": [{"row_id": ROW_ID, "replay": {"spec": "s"}}]}))
+    summary.write_text(json.dumps({"rows": [{"row_id": ROW_ID, "rerun": {"spec": "s"}}]}))
     monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path / "alpha"))
     sim = SimpleNamespace(cfg=SimpleNamespace(kv_blocks=100, block_size=16))
     monkeypatch.setattr(observe, "_load", _fake_modules(sim))

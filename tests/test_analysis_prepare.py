@@ -69,10 +69,10 @@ def build(spec, output_dir=None):
 
 
 def _row_summary(workspace: Path) -> Path:
-    """Write a `summary.json` whose one row replays through a driver like `DRIVER`.
+    """Write a `summary.json` whose one row re-runs through a driver like `DRIVER`.
 
     The row shape a validate sweep would have written: the gated measurements alongside
-    `row_id` and `replay`, which is all `prepare.py --row` needs to find and replay it.
+    `row_id` and `rerun`, which is all `prepare.py --row` needs to find and re-run it.
     """
     (workspace / "driver.py").write_text(DRIVER)
     store = JsonlStore(workspace / "sweep", overwrite=True)
@@ -82,7 +82,7 @@ def _row_summary(workspace: Path) -> Path:
     row = {
         **gated_values(sim, result, 1),
         "row_id": "r1",
-        "replay": {"script": "driver.py", "spec": {}},
+        "rerun": {"script": "driver.py", "spec": {}},
         "code": this_code(),
     }
     summary_path = workspace / "summary.json"
@@ -171,32 +171,39 @@ def test_the_question_is_recorded_in_the_session(tmp_path):
     assert session["question"] == "why does cap 256 hang"
 
 
-def test_each_side_records_its_own_workspace_and_commit(tmp_path):
+def test_prepare_side_is_launched_by_an_absolute_main_checkout_path(tmp_path, prepare_commands):
+    """The analysis tool is always this checkout's tool, applied to whichever workspace holds the srl."""
+    bundle_dir = _make_bundle(tmp_path, "a")
+    prepare_mod.prepare(_args(output=bundle_dir, out=tmp_path / "s"))
+    script = next(a for cmd in prepare_commands for a in cmd if str(a).endswith("prepare_side.py"))
+    assert Path(script).is_absolute()
+    assert Path(script) == prepare_mod.ROOT / "workflow" / "analysis" / "scripts" / "prepare_side.py"
+
+
+def test_a_side_runs_in_its_named_workspace_and_never_pins_a_commit():
+    assert prepare_mod._target("alpha") == ["alpha"]
+    assert prepare_mod._target(None) == ["root"]
+    assert not hasattr(prepare_mod, "_row")
+
+
+def test_each_side_records_its_own_fingerprint(tmp_path):
     bundle_dir = _make_bundle(tmp_path, "a")
     ref_dir = _make_bundle(tmp_path, "b")
     session = prepare_mod.prepare(_args(output=bundle_dir, ref_output=ref_dir,
-                                         workspace="root", ref_workspace="root",
-                                         out=tmp_path / "s"))
-    assert "bundle_commit" in session and "ref_bundle_commit" in session
-    assert session["bundle_workspace"] == "root"
-    assert session["ref_bundle_workspace"] == "root"
+                                         workspace="root", ref_workspace="root", out=tmp_path / "s"))
+    assert "bundle_fingerprint" in session and "ref_bundle_fingerprint" in session
+    assert "bundle_commit" not in session
 
 
-def test_a_row_sided_build_records_row_not_a_stray_workspace_value(tmp_path):
-    """`_target` pins a row side to `--commit <row's sha>` regardless of any `--workspace` value,
-    so echoing `args.workspace` (or the "root" default) into `session.json` as that side's
-    workspace would misrepresent what actually governed its pin. `"row"` says so instead, and
-    stays correct even when a caller passes a `--workspace` alongside `--row` by mistake, since a
-    row side's provenance is the row either way.
-    """
-    summary_path = _row_summary(tmp_path)
-    ref_dir = _make_bundle(tmp_path, "b")
-    session = prepare_mod.prepare(
-        _args(row=f"{summary_path}#r1", workspace="some-dev-workspace", ref_output=ref_dir, out=tmp_path / "s"),
-        root=tmp_path,
+def test_a_script_is_used_at_the_path_given(tmp_path):
+    """`--script` is resolved to an absolute path once, by `_resolve_paths`, and never re-resolved."""
+    script = tmp_path / "run.sh"
+    script.write_text("echo hi\n")
+    args = prepare_mod._build_parser().parse_args(
+        ["--script", "run.sh", "--question", "q", "--out", str(tmp_path / "s")]
     )
-    assert session["bundle_workspace"] == "row"
-    assert session["ref_bundle_workspace"] == "root"
+    prepare_mod._resolve_paths(args)
+    assert args.script.is_absolute()
 
 
 def test_the_bundle_flag_is_rejected_as_unrecognized_not_absorbed_by_bundle_source(tmp_path):
@@ -229,12 +236,11 @@ def test_resolve_paths_makes_every_path_shaped_argument_absolute(tmp_path, monke
     assert args.row == f"{(tmp_path / 'summary.json').resolve()}#r1"
 
 
-def test_two_sides_from_two_different_commits_write_one_session(tmp_path, monkeypatch):
-    """The whole point of per-side pinning: no shared-commit check between the two sides.
+def test_two_sides_with_different_fingerprints_write_one_session(tmp_path, monkeypatch):
+    """The whole point of per-side building: no shared-fingerprint check between the two sides.
 
-    A real pair of differently-pinned commits is `workspace.py`'s own concern, already covered by
-    its tests; what belongs to `prepare.py` is that it performs no cross-check once each side
-    reports its commit. `_run_side` is monkeypatched only to swap in two distinct commit values
+    What belongs to `prepare.py` is that it performs no cross-check once each side reports its
+    fingerprint. `_run_side` is monkeypatched only to swap in two distinct fingerprint values
     after a real build, rather than to fake the build itself.
     """
     bundle_dir = _make_bundle(tmp_path, "a")
@@ -243,13 +249,13 @@ def test_two_sides_from_two_different_commits_write_one_session(tmp_path, monkey
 
     def fake_run_side(side, args, out_dir, root):
         result = real_run_side(side, args, out_dir, root)
-        result["commit"] = "ref-commit" if side == "ref" else "subject-commit"
+        result["fingerprint"] = "ref-fingerprint" if side == "ref" else "subject-fingerprint"
         return result
 
     monkeypatch.setattr(prepare_mod, "_run_side", fake_run_side)
     session = prepare_mod.prepare(_args(output=bundle_dir, ref_output=ref_dir, out=tmp_path / "s"))
-    assert session["bundle_commit"] != session["ref_bundle_commit"], (
-        "The two sides were forced onto one commit, so a cross-codebase comparison is impossible."
+    assert session["bundle_fingerprint"] != session["ref_bundle_fingerprint"], (
+        "The two sides were forced onto one fingerprint, so a cross-codebase comparison is impossible."
     )
     assert (tmp_path / "s" / "session.json").is_file()
 
@@ -267,7 +273,7 @@ def test_prepare_passes_each_sides_own_out_directly_to_prepare_side(tmp_path, mo
         out_dir = Path(command[command.index("--out") + 1])
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "side.json").write_text(
-            json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "commit": None})
+            json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "fingerprint": None})
         )
         return subprocess.CompletedProcess(argv, 0)
 
@@ -278,16 +284,13 @@ def test_prepare_passes_each_sides_own_out_directly_to_prepare_side(tmp_path, mo
     assert session["ref_bundle"] == str(out / "ref_bundle")
 
 
-def test_run_side_passes_prepare_side_and_diff_briefs_by_a_path_relative_to_root(tmp_path, monkeypatch):
-    """Regression: the commands built for `prepare_side.py` and `diff_briefs.py` must each name
-    the script by a path relative to the repo root, not this checkout's own absolute path to it.
-    `pin.launch` runs that command with `cwd` set to the pinned replay tree, so a relative path
-    resolves inside that tree; an absolute path built from this checkout would instead load the
-    script (and the `pin`/`gitwt` modules it imports, whose own sys.path setup is file-relative)
-    from here, outside the pinned tree, which `pin.launched_identity` refuses. This uses its own
-    explicit, narrow monkeypatch of `subprocess.run`, independent of the autouse
+def test_run_side_passes_prepare_side_and_diff_briefs_by_an_absolute_path_into_this_checkout(tmp_path, monkeypatch):
+    """Regression guard for the opposite direction: the commands built for `prepare_side.py` and
+    `diff_briefs.py` must each name the script by this checkout's own absolute path, not a path
+    relative to `root`, since `root` may be a workspace that predates these scripts. This uses its
+    own explicit, narrow monkeypatch of `subprocess.run`, independent of the autouse
     `_prepare_sides_in_process` fixture, because that fixture resolves the script by path
-    regardless of `cwd` and so would not notice a regression back to an absolute path.
+    regardless of absoluteness and so would not notice a regression back to a relative path.
     """
 
     captured = []
@@ -300,7 +303,7 @@ def test_run_side_passes_prepare_side_and_diff_briefs_by_a_path_relative_to_root
             out_dir = Path(command[command.index("--out") + 1])
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "side.json").write_text(
-                json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "commit": None})
+                json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "fingerprint": None})
             )
         return subprocess.CompletedProcess(argv, 0)
 
@@ -310,18 +313,12 @@ def test_run_side_passes_prepare_side_and_diff_briefs_by_a_path_relative_to_root
 
     assert len(captured) == 3, f"expected subject, ref and diff subprocess calls, got {captured!r}"
     for script_arg in captured:
-        assert not Path(script_arg).is_absolute(), (
-            f"the orchestrator must pass a script path relative to root, got {script_arg!r}"
+        assert Path(script_arg).is_absolute(), (
+            f"the orchestrator must pass an absolute path into this checkout, got {script_arg!r}"
         )
-    assert captured[0] == captured[1] == str(Path("workflow", "analysis", "scripts", "prepare_side.py"))
-    assert captured[2] == str(Path("workflow", "analysis", "scripts", "diff_briefs.py"))
-
-
-def test_a_row_side_pins_itself_to_the_commit_it_recorded(tmp_path):
-    summary_path = _row_summary(tmp_path)
-    assert prepare_mod._target(None, f"{summary_path}#r1") == ["--commit", this_code()["commit"]]
-    assert prepare_mod._target("alpha", None) == ["alpha"]
-    assert prepare_mod._target(None, None) == ["root"]
+    scripts_dir = prepare_mod.ROOT / "workflow" / "analysis" / "scripts"
+    assert captured[0] == captured[1] == str(scripts_dir / "prepare_side.py")
+    assert captured[2] == str(scripts_dir / "diff_briefs.py")
 
 
 def test_prepare_imports_no_srl(tmp_path):

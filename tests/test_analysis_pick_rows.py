@@ -33,7 +33,7 @@ def _summary():
                     "row_id": f"{point}/{arm}",
                     "speedup": speedup,
                     "span": 100.0 / speedup,
-                    "replay": {"script": "workflow/validate/experiments/x.py", "spec": {}},
+                    "rerun": {"script": "workflow/validate/experiments/x.py", "spec": {}},
                 }
             )
     return {"rows": rows, "summary": {"failed": {}}}
@@ -63,10 +63,10 @@ def test_a_row_that_failed_a_gate_is_never_selected():
     )
 
 
-def test_a_row_without_a_replay_field_is_refused():
+def test_a_row_without_a_rerun_field_is_refused():
     summary = _summary()
-    del summary["rows"][0]["replay"]
-    with pytest.raises(ValueError, match="no replay field"):
+    del summary["rows"][0]["rerun"]
+    with pytest.raises(ValueError, match="no rerun field"):
         _load().pick(summary, control_arm="control", limit=6)
 
 

@@ -17,8 +17,8 @@ def _gated(summary: dict[str, Any]) -> list[dict[str, Any]]:
     failed = set(summary.get("summary", {}).get("failed", {}))
     rows = summary["rows"]
     for row in rows:
-        if "replay" not in row:
-            raise ValueError(f"Row {row.get('row_id', row)} has no replay field, so it cannot be replayed.")
+        if "rerun" not in row:
+            raise ValueError(f"Row {row.get('row_id', row)} has no rerun field, so it cannot be re-run.")
     return [row for row in rows if row.get("row_id") not in failed]
 
 
@@ -36,7 +36,7 @@ def pick(summary: dict[str, Any], control_arm: str, limit: int = 6) -> list[dict
             truncated to `limit`.
 
     Raises:
-        ValueError: When a row carries no `replay` field.
+        ValueError: When a row carries no `rerun` field.
     """
     rows = _gated(summary)
     treatments = [row for row in rows if row["arm"] != control_arm]

@@ -11,8 +11,8 @@ Two kinds of parent config are rebuilt: a `{script, spec}` row (as `prepare.py -
 rebuilt through the driver the row names, and a resolved Hydra config (as a CLI run writes),
 rebuilt through `srl.cli.main.build_simulator`.
 
-Usage, where `<commit>` is the commit the bundle's `manifest.json` records under `code`:
-    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+Usage, where `<workspace>` is the dev workspace (or `root`) holding the code the bundle was produced on:
+    python workflow/_shared/scripts/workspace.py run <workspace> -- \\
         python workflow/analysis/scripts/zoom.py --bundle outputs/analysis/session1/bundle \\
         --window 3 --probe session_hung --out /tmp/simrl_zoom/z3
 """
@@ -339,8 +339,8 @@ def zoom(
             requested end.
         IndexError: `window` is outside the bundle's brief.
         ZoomDivergence: The zoomed window's `train` rows do not match the parent's.
-        CodeMismatch: When the bundle carries no code identity, or was recorded on a different commit than this
-            process is pinned to.
+        CodeMismatch: When the bundle carries no code identity, or the code of this workspace changed after the
+            bundle was recorded.
     """
     check_level(level)
     if level == "off":
@@ -363,7 +363,7 @@ def zoom(
             f"{bundle} is not zoomable: source={manifest['source']!r}, "
             f"config={'present' if has_config else 'missing'}."
         )
-    pin.require_same_code(manifest.get("code"), f"The bundle {bundle}")
+    pin.same_code(manifest.get("code"), f"The bundle {bundle}")
     requested_t0, requested_t1, version = _resolve_window(bundle, window, t0, t1)
 
     from_breakpoint = None

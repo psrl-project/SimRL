@@ -50,8 +50,8 @@ def _row(spec: str) -> tuple[Path, str]:
 
 
 def _build_from_row(spec: str, out_dir: Path, root: Path) -> None:
-    """Replay a validate row with full telemetry, and refuse a bundle that does not match its row."""
-    replay = _load("prepare_replay", SCRIPTS / "replay.py")
+    """Re-run a validate row with full telemetry, and refuse a bundle that does not match its row."""
+    rerun = _load("prepare_rerun", SCRIPTS / "rerun.py")
     from srl.simulator.measure import gated_values
     from srl.telemetry.manifest import write_manifest
     from srl.telemetry.store import JsonlStore
@@ -59,17 +59,17 @@ def _build_from_row(spec: str, out_dir: Path, root: Path) -> None:
 
     summary_path, row_id = _row(spec)
     row = next(r for r in json.loads(summary_path.read_text())["rows"] if r["row_id"] == row_id)
-    sim, result, n_instances = replay.run(row, root, out_dir / "logs")
+    sim, result, n_instances = rerun.run(row, root, out_dir / "logs")
     measured = gated_values(sim, result, n_instances)
-    bad = [c for c in replay.fidelity(row, measured) if not c[1]]
+    bad = [c for c in rerun.fidelity(row, measured) if not c[1]]
     if bad:
-        raise RuntimeError(f"Replay of {row_id} did not reproduce its row: {bad}.")
+        raise RuntimeError(f"The re-run of {row_id} did not reproduce its row: {bad}.")
     SimPlotter(JsonlStore(out_dir / "logs"), out_dir / "plots").plot_instance_load()
     write_manifest(
         out_dir,
         source="sim",
         level="full",
-        config=row["replay"],
+        config=row["rerun"],
         n_instances=n_instances,
         span_s=result.sim_time,
         gated=measured,
@@ -163,25 +163,24 @@ def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
     _ensure_brief(bundle_dir)
     _ensure_plot(bundle_dir)
     manifest = read_manifest(bundle_dir)
-    # `commit` identifies the code that produced this side's bundle contents, which the bundle's
-    # own manifest already records under `code.commit` whenever something recorded one: for a
-    # freshly built row or script side that is this invocation's own pin, since `write_manifest`
-    # ran inside it, but for a reused `--output` bundle it is whatever commit originally built
-    # that bundle, which can differ from this invocation's own pin entirely. Prefer it. Fall back
-    # to this invocation's own `pin.launched_identity()` only when the manifest carries no code
-    # identity at all. A bare CLI invocation (including every test here) with no such manifest
-    # commit either reports no commit rather than raising for a case that is not an error.
-    manifest_commit = (manifest.get("code") or {}).get("commit")
-    if manifest_commit:
-        commit = manifest_commit
+    # `fingerprint` identifies the code that produced this side's bundle contents, which the bundle's own manifest
+    # already records under `code.fingerprint` whenever something recorded one: for a freshly built row or script
+    # side that is this invocation's own pin, since `write_manifest` ran inside it, but for a reused `--output`
+    # bundle it is whatever code originally built that bundle, which can differ from this invocation's own pin
+    # entirely. Prefer it. Fall back to this invocation's own `pin.launched_identity()` only when the manifest
+    # carries no code identity at all. A bare CLI invocation (including every test here) with no such manifest
+    # fingerprint reports none rather than raising for a case that is not an error.
+    manifest_fingerprint = (manifest.get("code") or {}).get("fingerprint")
+    if manifest_fingerprint:
+        code_fingerprint = manifest_fingerprint
     else:
-        pinned = os.environ.get(pin.ENV_ROOT) and os.environ.get(pin.ENV_COMMIT)
-        commit = pin.launched_identity().get("commit") if pinned else None
+        pinned = os.environ.get(pin.ENV_ROOT) and os.environ.get(pin.ENV_FINGERPRINT)
+        code_fingerprint = pin.launched_identity().get("fingerprint") if pinned else None
     return {
         "bundle": str(bundle_dir),
         "replayable": _zoomable(manifest),
         "script": str(args.script) if args.script else None,
-        "commit": commit,
+        "fingerprint": code_fingerprint,
     }
 
 

@@ -4,16 +4,16 @@ Two modes. `run` replays the row, so the fidelity gate decides whether the trace
 more readers on the trace of a replay that already passed, without replaying again. A reader that needs the
 cost model or the phase reconstruction needs `run`. A reader that reads only streams works in either.
 
-Every run records the row's `replay.spec` in `fidelity_<tag>.json`, so each replay can be shown to use the same
+Every run records the row's `rerun.spec` in `fidelity_<tag>.json`, so each re-run can be shown to use the same
 spec. Evidence for a hypothesis should be cited from `outputs/analysis/`, which these write, not from the
-`/tmp` trace, which the next replay of the same row from the same workspace overwrites.
+`/tmp` trace, which the next re-run of the same row from the same workspace overwrites.
 
-Usage, where `<commit>` is the commit the row recorded under `code`. `read` must run on the same commit as the `run`
-that wrote the trace, since each workspace has its own scratch directory:
-    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+Usage, where `<workspace>` is the dev workspace (or `root`) holding the code the row was recorded on. `read` must
+run in the same workspace as the `run` that wrote the trace, since each workspace has its own scratch directory:
+    python workflow/_shared/scripts/workspace.py run <workspace> -- \\
         python workflow/analysis/scripts/observe.py run --summary <summary.json> --row-id kv0.60/thunder_5s \\
         --probes session_hung,session_capacity --readers resume_cache,session_tick --tag base
-    python workflow/_shared/scripts/workspace.py run --commit <commit> -- \\
+    python workflow/_shared/scripts/workspace.py run <workspace> -- \\
         python workflow/analysis/scripts/observe.py read --summary <summary.json> --row-id kv0.60/thunder_5s \\
         --gate-tag base --readers kv_pool --tag base
 """
@@ -71,8 +71,8 @@ def _merge(path: Path, diagnosis: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Replay, gate, record, and run the named readers. Returns 2 when the fidelity gate fails."""
-    replay = _load("observe_replay", SCRIPTS / "replay.py")
+    """Re-run, gate, record, and run the named readers. Returns 2 when the fidelity gate fails."""
+    rerun = _load("observe_rerun", SCRIPTS / "rerun.py")
     diagnose = _load("observe_diagnose", SCRIPTS / "diagnose.py")
     collect = _load("observe_collect", ROOT / "workflow" / "validate" / "scripts" / "collect.py")
 
@@ -82,17 +82,17 @@ def run(args: argparse.Namespace) -> int:
     probes, readers = _names(args.probes), _names(args.readers)
 
     started = time.perf_counter()
-    sim, result, n_instances = replay.run(row, ROOT, trace_dir, probes=probes, allow_silent_probes=args.allow_silent)
+    sim, result, n_instances = rerun.run(row, ROOT, trace_dir, probes=probes, allow_silent_probes=args.allow_silent)
     wall = time.perf_counter() - started
     print(f"[{args.row_id}] trace written to {trace_dir}", flush=True)
-    checks = replay.fidelity(row, collect.measure(sim, result, n_instances))
+    checks = rerun.fidelity(row, collect.measure(sim, result, n_instances))
     ok = all(check[1] for check in checks)
-    print(f"[{args.row_id}] replay {wall:.1f}s fidelity_ok={ok}", flush=True)
+    print(f"[{args.row_id}] rerun {wall:.1f}s fidelity_ok={ok}", flush=True)
     record = {
         "ok": ok,
         "replay_wall_s": wall,
         "probes": probes,
-        "spec": row["replay"]["spec"],
+        "spec": row["rerun"]["spec"],
         "kv_blocks": sim.cfg.kv_blocks,
         "block_size": sim.cfg.block_size,
         "checks": checks,
@@ -136,8 +136,8 @@ def read(args: argparse.Namespace) -> int:
         print(
             f"The trace directory {trace_dir} does not exist, so there is no trace to read. "
             f"This code root scratches under the workspace name {pin.scratch_root().name!r}, and a trace is only "
-            "found by the workspace that wrote it. Run read in the same dev workspace, or on the same commit with "
-            "workspace.py run --commit <sha>, as the run that wrote the trace."
+            "found by the workspace that wrote it. Run read in the same dev workspace as the run that wrote the "
+            "trace, through workspace.py run <workspace>."
         )
         return 2
     diagnose.load_scratch()

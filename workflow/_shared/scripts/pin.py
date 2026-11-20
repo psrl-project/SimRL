@@ -39,7 +39,6 @@ FINGERPRINT_EXCLUDE = ("docs", "notes", "tests", "*.md")
 another session writes during a run must not invalidate it. A git pathspec wildcard crosses `/`, so `*.md` covers
 every markdown file at any depth."""
 ENV_FINGERPRINT = "SIMRL_CODE_FINGERPRINT"
-ENV_COMMIT = "SIMRL_CODE_COMMIT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
 SCRATCH_BASE = Path("/tmp/simrl_analysis")
 """Local-disk directory that holds one scratch directory per code root."""

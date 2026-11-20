@@ -4,8 +4,8 @@ A side is four facets. The subject needs at least one of the first three; `--out
 more than one is given, so a script's already-produced output can be handed over alongside the
 script itself, read but never re-run:
 
-    --row <summary.json>#<row_id>        replay through replay.py, full telemetry, pinned to the
-                                          commit the row recorded under `code`
+    --row <summary.json>#<row_id>        re-run through rerun.py at full telemetry, on the code of
+                                          --workspace
     --script <path.sh> [--override ...]  run once, output_dir and telemetry.level=full injected
                                           through EXTRA_OVERRIDES, in --workspace or root
     --output <dir> [--bundle-source ...] an existing bundle, used as is. A raw verl/psrl
@@ -14,10 +14,10 @@ script itself, read but never re-run:
 `--question` is required and is recorded in `session.json`, along with `--expect` if one is given.
 The reference side mirrors the subject with a `ref-` prefix and is entirely optional.
 
-Each side is built in its own `workspace.py run` subprocess, pinned to the commit a row names, or
-to `--workspace`/`--ref-workspace` (`root` by default). The two sides are pinned fully
-independently: nothing here compares their commits, so a question may legitimately span two
-different codebases. prepare.py itself runs unpinned and imports no `srl`.
+Each side is built in its own `workspace.py run` subprocess, in `--workspace`/`--ref-workspace` (`root` by
+default). The two sides are independent: nothing here compares their fingerprints, so a question may
+legitimately span two workspaces holding very different code. `prepare.py` itself runs unpinned and
+imports no `srl`.
 
 Usage, run directly rather than wrapped in `workspace.py run`:
     python workflow/analysis/scripts/prepare.py \\
@@ -36,36 +36,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE = ROOT / "workflow" / "_shared" / "scripts" / "workspace.py"
-# Relative to the repository root, not absolute: `pin.launch` runs a side's command with its cwd
-# set to the pinned tree, so a relative path resolves to that tree's own copy of the script. An
-# absolute path built from this checkout would instead load `prepare_side.py` from here, which in
-# turn would import `pin` and `gitwt` from here too (their own sys.path setup is file-relative),
-# outside the pinned tree, and `pin.launched_identity` refuses exactly that.
-PREPARE_SIDE = Path("workflow", "analysis", "scripts", "prepare_side.py")
-DIFF_BRIEFS = Path("workflow", "analysis", "scripts", "diff_briefs.py")
+# Absolute, into this checkout. The analysis tool is this checkout's tool, only the `srl` under study comes from
+# the side's workspace, through the `PYTHONPATH` that `workspace.py run` sets. `pin.launched_identity` checks only
+# that `srl` came from the pinned tree, so a driver script from here is correct rather than refused, and a side can
+# therefore be a workspace or a commit that predates this script.
+PREPARE_SIDE = ROOT / "workflow" / "analysis" / "scripts" / "prepare_side.py"
+DIFF_BRIEFS = ROOT / "workflow" / "analysis" / "scripts" / "diff_briefs.py"
 
 
-def _row(spec: str) -> tuple[Path, str]:
-    """Split a row spec `<summary.json>#<row_id>` in two. Imports nothing, unlike `prepare_side._row`."""
-    path_part, _, row_id = spec.partition("#")
-    if not row_id:
-        raise ValueError(f"{spec!r} must be '<summary.json>#<row_id>'.")
-    return Path(path_part), row_id
-
-
-def _target(workspace: str | None, row: str | None) -> list[str]:
-    """
-    The `workspace.py run` target flags for one side.
-
-    A row carries the commit it was recorded on, so a row side pins itself and needs no named
-    workspace. Anything else runs in the named dev workspace, or on a snapshot of the main
-    checkout when no workspace was named.
-    """
-    if row:
-        summary_path, row_id = _row(row)
-        rows = json.loads(Path(summary_path).read_text())["rows"]
-        commit = next(r for r in rows if r["row_id"] == row_id)["code"]["commit"]
-        return ["--commit", commit]
+def _target(workspace: str | None) -> list[str]:
+    """The `workspace.py run` target for one side: its named dev workspace, or the main checkout."""
     return [workspace or "root"]
 
 
@@ -81,7 +61,7 @@ def _run_side(side: str, args: argparse.Namespace, out_dir: Path, root: Path) ->
     for override in get("override"):
         command += ["--override", override]
     subprocess.run(
-        [sys.executable, str(WORKSPACE), "--root", str(root), "run", *_target(get("workspace"), get("row")),
+        [sys.executable, str(WORKSPACE), "--root", str(root), "run", *_target(get("workspace")),
          "--", *command],
         cwd=root, check=True,
     )
@@ -110,9 +90,9 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
     """
     Build each side in its own pinned subprocess, diff them, and write `session.json`.
 
-    The two sides are pinned independently and no check compares their commits: analysis never
+    The two sides are built independently and no check compares their fingerprints: analysis never
     claims a speedup, so comparing two codebases here cannot produce an unguarded performance
-    claim. `pin.require_same_code` still runs inside each side, against that side's own commit.
+    claim. `pin.same_code` still runs inside each side, against that side's own code.
 
     Args:
         args (argparse.Namespace): Parsed arguments, both sides' facets plus `question`, `expect`
@@ -121,7 +101,7 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
 
     Returns:
         dict: the `session.json` payload: `question`, `bundle`, `bundle_replayable`,
-            `bundle_script`, `bundle_workspace`, `bundle_commit`, the same six with a `ref_`
+            `bundle_script`, `bundle_workspace`, `bundle_fingerprint`, the same six with a `ref_`
             prefix (each `None` when there is no reference side), `diff` and `expect`, each a
             path (as `str`) or `None`.
     """
@@ -147,16 +127,13 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
         "bundle": subject["bundle"],
         "bundle_replayable": subject["replayable"],
         "bundle_script": subject["script"],
-        # A row side pins itself to the commit it recorded (see `_target`), ignoring `--workspace`
-        # entirely, so a named workspace is never this side's real provenance. "row" says so
-        # instead of echoing a `--workspace` value (or the "root" default) that did not govern it.
-        "bundle_workspace": "row" if args.row else (args.workspace or "root"),
-        "bundle_commit": subject["commit"],
+        "bundle_workspace": args.workspace or "root",
+        "bundle_fingerprint": subject["fingerprint"],
         "ref_bundle": ref["bundle"] if ref else None,
         "ref_bundle_replayable": ref["replayable"] if ref else None,
         "ref_bundle_script": ref["script"] if ref else None,
-        "ref_bundle_workspace": (("row" if args.ref_row else (args.ref_workspace or "root")) if ref else None),
-        "ref_bundle_commit": ref["commit"] if ref else None,
+        "ref_bundle_workspace": (args.ref_workspace or "root") if ref else None,
+        "ref_bundle_fingerprint": ref["fingerprint"] if ref else None,
         "diff": str(diff_path) if diff_path else None,
         "expect": _write_expect(args),
     }
@@ -212,8 +189,10 @@ def _resolve_paths(args: argparse.Namespace) -> None:
 
 def _resolve_row(spec: str) -> str:
     """Resolve the path portion of a `<summary.json>#<row_id>` spec to absolute, row id unchanged."""
-    path, row_id = _row(spec)
-    return f"{path.resolve()}#{row_id}"
+    path_part, _, row_id = spec.partition("#")
+    if not row_id:
+        raise ValueError(f"{spec!r} must be '<summary.json>#<row_id>'.")
+    return f"{Path(path_part).resolve()}#{row_id}"
 
 
 def main(argv: list[str] | None = None) -> int:

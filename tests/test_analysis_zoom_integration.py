@@ -178,7 +178,7 @@ def _cpp_row_summary(workspace: Path) -> Path:
     row = {
         **gated_values(sim, result, 1),
         "row_id": "r1",
-        "replay": {"script": "driver_cpp.py", "spec": {}},
+        "rerun": {"script": "driver_cpp.py", "spec": {}},
         "code": this_code(),
     }
     summary_path = workspace / "summary_cpp.json"

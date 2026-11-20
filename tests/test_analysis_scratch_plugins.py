@@ -10,7 +10,7 @@ import matplotlib
 import pytest
 from diagnosis_run_fixtures import run_mixed_verl
 from pin_fixtures import pin
-from test_replay_probes import DRIVER, _fidelity, _row, replay
+from test_rerun_probes import DRIVER, _fidelity, _row, rerun
 
 matplotlib.use("Agg")
 
@@ -175,14 +175,14 @@ def test_a_scratch_figure_is_drawn_when_named(tmp_path):
     assert written == ["scratch_figure.png"], f"Unexpected figures: {written!r}."
 
 
-def test_a_scratch_probe_replays_to_the_same_row(tmp_path):
+def test_a_scratch_probe_reruns_to_the_same_row(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
     (workspace / "driver.py").write_text(DRIVER)
     row = _row(workspace)
     _write(workspace / "plugins", "probes", "scratch_probe", PROBE)
 
-    sim, result, _ = replay.run(
+    sim, result, _ = rerun.run(
         row, workspace, workspace / "trace", probes=["scratch_probe"], plugin_dir=workspace / "plugins"
     )
     assert all(ok for _, ok, _ in _fidelity(row, sim, result)), "The scratch probe changed the run."

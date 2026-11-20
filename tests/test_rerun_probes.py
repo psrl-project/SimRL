@@ -1,4 +1,4 @@
-"""The whole write path: a probe added as a file, attached by a replay, judged against the original row."""
+"""The whole write path: a probe added as a file, attached by a re-run, judged against the original row."""
 
 from __future__ import annotations
 
@@ -76,13 +76,13 @@ def _load(name: str, path: Path):
     return module
 
 
-replay = _load("replay_script_probes", ROOT / "workflow" / "analysis" / "scripts" / "replay.py")
+rerun = _load("rerun_script_probes", ROOT / "workflow" / "analysis" / "scripts" / "rerun.py")
 collect = _load("collect_probes", ROOT / "workflow" / "validate" / "scripts" / "collect.py")
 
 
 @pytest.fixture
 def workspace(monkeypatch, tmp_path):
-    """A repo-shaped directory holding one replay driver, and an isolated probe registry."""
+    """A repo-shaped directory holding one re-run driver, and an isolated probe registry."""
     monkeypatch.setattr(probe_module, "PROBE_REGISTRY", dict(probe_module.PROBE_REGISTRY))
     (tmp_path / "driver.py").write_text(DRIVER)
     return tmp_path
@@ -94,7 +94,7 @@ def _row(workspace: Path) -> dict:
     sim = _sim(store, level="full", n_instances=1, kv_blocks=120)
     result = sim.run()
     store.close()
-    return {**collect.measure(sim, result, 1), "replay": {"script": "driver.py", "spec": {}}, "code": this_code()}
+    return {**collect.measure(sim, result, 1), "rerun": {"script": "driver.py", "spec": {}}, "code": this_code()}
 
 
 def _drop_in(monkeypatch, workspace: Path, name: str, source: str) -> None:
@@ -107,13 +107,13 @@ def _drop_in(monkeypatch, workspace: Path, name: str, source: str) -> None:
 
 
 def _fidelity(row: dict, sim, result) -> list[tuple[str, bool, str]]:
-    return replay.fidelity(row, collect.measure(sim, result, 1))
+    return rerun.fidelity(row, collect.measure(sim, result, 1))
 
 
-def test_a_probe_added_as_a_file_replays_to_the_same_row(monkeypatch, workspace):
+def test_a_probe_added_as_a_file_reruns_to_the_same_row(monkeypatch, workspace):
     row = _row(workspace)
     _drop_in(monkeypatch, workspace, "watcher", WATCHER)
-    sim, result, _ = replay.run(row, workspace, workspace / "trace", probes=["inflight_watch"])
+    sim, result, _ = rerun.run(row, workspace, workspace / "trace", probes=["inflight_watch"])
 
     failed = [item for item in _fidelity(row, sim, result) if not item[1]]
     assert failed == [], f"The probe changed the run: {failed!r}."
@@ -124,7 +124,7 @@ def test_a_probe_added_as_a_file_replays_to_the_same_row(monkeypatch, workspace)
 def test_a_probe_that_edits_the_run_fails_the_original_rows_fidelity_gate(monkeypatch, workspace):
     row = _row(workspace)
     _drop_in(monkeypatch, workspace, "saboteur", SABOTEUR)
-    sim, result, _ = replay.run(row, workspace, workspace / "trace", probes=["saboteur"])
+    sim, result, _ = rerun.run(row, workspace, workspace / "trace", probes=["saboteur"])
 
     failed = {key for key, ok, _ in _fidelity(row, sim, result) if not ok}
     assert "span" in failed, f"The gate did not see the clock being edited: {failed!r}."
@@ -134,17 +134,17 @@ def test_a_probe_that_wrote_nothing_is_an_error_unless_allowed(monkeypatch, work
     row = _row(workspace)
     _drop_in(monkeypatch, workspace, "silent", SILENT)
     with pytest.raises(RuntimeError, match="never_fires"):
-        replay.run(row, workspace, workspace / "trace", probes=["never_fires"])
-    replay.run(row, workspace, workspace / "trace2", probes=["never_fires"], allow_silent_probes=True)
+        rerun.run(row, workspace, workspace / "trace", probes=["never_fires"])
+    rerun.run(row, workspace, workspace / "trace2", probes=["never_fires"], allow_silent_probes=True)
 
 
 def test_an_unregistered_probe_name_is_an_error(workspace):
     with pytest.raises(KeyError, match="no_such_probe"):
-        replay.run(_row(workspace), workspace, workspace / "trace", probes=["no_such_probe"])
+        rerun.run(_row(workspace), workspace, workspace / "trace", probes=["no_such_probe"])
 
 
-def test_replaying_without_probes_attaches_nothing(workspace):
+def test_rerunning_without_probes_attaches_nothing(workspace):
     row = _row(workspace)
-    sim, result, _ = replay.run(row, workspace, workspace / "trace")
-    assert getattr(sim, "_probe_bus", None) is None, "A probe bus was attached to a plain replay."
-    assert all(ok for _, ok, _ in _fidelity(row, sim, result)), "A plain replay disagrees with its row."
+    sim, result, _ = rerun.run(row, workspace, workspace / "trace")
+    assert getattr(sim, "_probe_bus", None) is None, "A probe bus was attached to a plain re-run."
+    assert all(ok for _, ok, _ in _fidelity(row, sim, result)), "A plain re-run disagrees with its row."

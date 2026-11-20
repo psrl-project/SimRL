@@ -52,6 +52,30 @@ def bundle_without_config(tmp_path: Path) -> Path:
     return bundle
 
 
+def _zoomable_bundle(tmp_path: Path) -> Path:
+    """A bundle whose manifest reports a zoomable config, for a code-identity check that is refused
+    before the zoom ever reaches a window and so never needs a brief."""
+    bundle = tmp_path / "zoomable"
+    (bundle / "logs").mkdir(parents=True)
+    write_manifest(
+        bundle, source="sim", level="full", config={"script": "driver.py", "spec": {}},
+        n_instances=1, span_s=1.0, gated=None,
+    )
+    return bundle
+
+
+def test_zoom_refuses_a_bundle_produced_on_other_code(tmp_path, monkeypatch):
+    """Without a re-run, an output whose workspace has moved on cannot be zoomed, and must say so."""
+    bundle = _zoomable_bundle(tmp_path)
+    manifest_path = bundle / "manifest.json"
+    data = json.loads(manifest_path.read_text())
+    data["code"] = {"fingerprint": "stale0000000", "root": str(tmp_path)}
+    manifest_path.write_text(json.dumps(data))
+    monkeypatch.setenv(pin.ENV_FINGERPRINT, "current00000")
+    with pytest.raises(pin.CodeMismatch, match="changed after that output was produced"):
+        zoom_mod.zoom(bundle, out=tmp_path / "out", window=None, t0=None, t1=None)
+
+
 def test_the_parent_fixture_has_a_real_middle_window_at_a_nonzero_start(tmp_path):
     parent = parent_bundle(tmp_path)
     brief = json.loads((parent / "brief.json").read_text())
@@ -169,7 +193,7 @@ def test_a_scratch_probe_is_loaded_from_the_code_root_by_a_zoom(tmp_path, monkey
     code_root = tmp_path / "tools"
     _write(code_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
     # `pin.ROOT`, not the SIMRL_CODE_ROOT env var: setting the env var would also arm
-    # `require_same_code`'s `launched_identity` check, which this bare test process cannot pass.
+    # `same_code`'s `launched_identity` check, which this bare test process cannot pass.
     monkeypatch.setattr(pin, "ROOT", code_root)
     out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path)
     path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"

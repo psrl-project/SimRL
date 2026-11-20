@@ -1,4 +1,4 @@
-"""prepare_side.py: one side's build, as a standalone CLI that can run pinned to its own commit."""
+"""prepare_side.py: one side's build, as a standalone CLI that can run on its own workspace's code."""
 
 import argparse
 import importlib.util
@@ -56,7 +56,7 @@ def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
     # repository root. Call `build_side` directly with `root=tmp_path` instead, the way
     # `prepare.py`'s tests build a row-based side directly too, for the same reason: `prepare.py`
     # itself always runs a row through a real pinned subprocess, which a hand-built row carrying
-    # this suite's sentinel commit cannot resolve.
+    # this suite's sentinel fingerprint cannot resolve.
     summary_path = _row_summary(tmp_path)
     out = tmp_path / "side"
     args = argparse.Namespace(row=f"{summary_path}#r1", script=None, output=None, bundle_source=None,
@@ -65,47 +65,57 @@ def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
     assert side["replayable"] is True
     assert side["script"] is None
     assert Path(side["bundle"], "brief.json").is_file()
-    # Regression: `_build_from_row` once passed `out_dir` itself to `replay.run` as the trace
+    # Regression: `_build_from_row` once passed `out_dir` itself to `rerun.run` as the trace
     # directory, while the rest of `build_side` (including `_ensure_brief`) always reads
     # `out_dir / "logs"`. That silently produced an empty brief (0 windows), because the streams
     # landed one directory up from where everything else looked for them.
     brief = json.loads(Path(side["bundle"], "brief.json").read_text())
-    assert len(brief["windows"]) > 0, "The replay's streams were not found where the brief was built from."
+    assert len(brief["windows"]) > 0, "The re-run's streams were not found where the brief was built from."
 
 
-def test_a_side_not_started_by_pin_and_whose_bundle_has_no_code_identity_records_no_commit(tmp_path, monkeypatch):
-    """The test suite's own `SIMRL_CODE_COMMIT` sentinel (set once for the whole session, see
-    `conftest.py`) would otherwise land in every manifest `_make_bundle` writes, masking the
-    no-commit case this test means to cover. Clearing it here means the manifest this bundle gets
-    carries no code identity either, so this exercises a real "nobody recorded a commit anywhere"
-    side, not merely "this invocation was not pinned".
-    """
-    monkeypatch.delenv("SIMRL_CODE_COMMIT", raising=False)
+def test_a_side_records_a_fingerprint_not_a_commit(tmp_path):
     bundle_dir = _make_bundle(tmp_path, "a")
     out = tmp_path / "side"
     prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
     side = json.loads((out / "side.json").read_text())
-    assert side["commit"] is None
+    assert "fingerprint" in side and "commit" not in side
 
 
-def test_a_reused_outputs_own_manifest_commit_wins_over_this_invocations_pin(tmp_path):
+def test_a_side_not_started_by_pin_and_whose_bundle_has_no_code_identity_records_no_fingerprint(
+    tmp_path, monkeypatch
+):
+    """The test suite's own `SIMRL_CODE_FINGERPRINT` sentinel (set once for the whole session, see
+    `conftest.py`) would otherwise land in every manifest `_make_bundle` writes, masking the
+    no-fingerprint case this test means to cover. Clearing it here means the manifest this bundle
+    gets carries no code identity either, so this exercises a real "nobody recorded a fingerprint
+    anywhere" side, not merely "this invocation was not pinned".
+    """
+    monkeypatch.delenv(prepare_side.pin.ENV_FINGERPRINT, raising=False)
+    bundle_dir = _make_bundle(tmp_path, "a")
+    out = tmp_path / "side"
+    prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
+    side = json.loads((out / "side.json").read_text())
+    assert side["fingerprint"] is None
+
+
+def test_a_reused_outputs_own_manifest_fingerprint_wins_over_this_invocations_pin(tmp_path):
     """Fix for the final-review Important issue: an `--output` bundle built earlier, possibly
-    under a different commit, keeps its own provenance. `pin.launched_identity()` describes only
+    under different code, keeps its own provenance. `pin.launched_identity()` describes only
     the tree *this* `prepare_side.py` call runs in, which for a reused bundle is not necessarily
-    the code that produced its contents. The manifest's own `code.commit` must win, even though
-    this invocation itself is not pinned at all (no `SIMRL_CODE_ROOT`, per the autouse
+    the code that produced its contents. The manifest's own `code.fingerprint` must win, even
+    though this invocation itself is not pinned at all (no `SIMRL_CODE_ROOT`, per the autouse
     `unpinned_tree` fixture), which proves the manifest is read instead of `launched_identity()`
     ever being consulted.
     """
     bundle_dir = _make_bundle(tmp_path, "a")
     manifest_path = bundle_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    manifest["code"]["commit"] = "deadbeef" * 5
+    manifest["code"]["fingerprint"] = "deadbeef" * 5
     manifest_path.write_text(json.dumps(manifest))
     out = tmp_path / "side"
     prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
     side = json.loads((out / "side.json").read_text())
-    assert side["commit"] == manifest["code"]["commit"]
+    assert side["fingerprint"] == manifest["code"]["fingerprint"]
 
 
 def test_a_side_with_an_existing_brief_is_not_rebuilt(tmp_path, monkeypatch):
