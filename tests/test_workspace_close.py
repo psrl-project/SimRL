@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -593,23 +594,56 @@ def test_the_discard_plan_lists_the_commits_that_exist_only_on_this_branch(repo)
     assert result.plan.index("second change") < result.plan.index("first change"), result.plan
 
 
-def test_the_discard_plan_states_the_number_of_code_snapshots_that_keep_commits_reachable(repo):
+def test_the_discard_plan_says_every_commit_is_reachable_when_a_snapshot_covers_the_only_one(repo):
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
     pin.snap(alpha)
     result = workspace_close.discard("alpha", root=repo)
-    assert "1 code snapshot" in result.plan, result.plan
+    assert "Every one of the commits above is kept reachable" in result.plan, result.plan
 
 
-def test_the_discard_plan_says_at_least_when_the_commit_list_is_capped(repo, monkeypatch):
+def test_the_discard_plan_names_which_commit_a_snapshot_covers_when_only_one_of_two_is_snapshotted(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    older = _commit(alpha, "srl/first.py", "alpha one")
+    pin.snap(alpha)
+    newer = _commit(alpha, "srl/second.py", "alpha two")
+    result = workspace_close.discard("alpha", root=repo)
+    kept = result.plan.index("kept reachable by a code snapshot")
+    lost = result.plan.index("Not reachable once the branch is removed")
+    assert kept < lost, result.plan
+    assert f"{older[:7]} alpha one" in result.plan[kept:lost], result.plan
+    assert f"{newer[:7]} alpha two" in result.plan[lost:], result.plan
+
+
+def test_the_discard_plan_says_every_commit_is_reachable_when_a_later_snapshot_covers_both(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha, "srl/first.py", "alpha one")
+    _commit(alpha, "srl/second.py", "alpha two")
+    pin.snap(alpha)
+    result = workspace_close.discard("alpha", root=repo)
+    assert "Every one of the commits above is kept reachable" in result.plan, result.plan
+
+
+def test_the_discard_plan_says_none_are_reachable_when_nothing_was_snapshotted(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha, "srl/first.py", "alpha one")
+    _commit(alpha, "srl/second.py", "alpha two")
+    result = workspace_close.discard("alpha", root=repo)
+    assert "None of the commits above are kept reachable" in result.plan, result.plan
+
+
+def test_the_discard_plan_names_the_cap_when_the_commit_list_is_truncated(repo, monkeypatch):
     monkeypatch.setattr(workspace_close, "_SNAPSHOT_CAP", 1)
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha, "srl/first.py", "first change")
     _commit(alpha, "srl/second.py", "second change")
     result = workspace_close.discard("alpha", root=repo)
-    assert "At least" in result.plan, result.plan
+    assert "the first 1 of 2 commits above" in result.plan, result.plan
 
 
 def test_the_discard_plan_states_the_size_of_the_local_trace_directory(repo):
@@ -758,6 +792,7 @@ def test_a_discard_crash_after_both_removals_but_before_the_registry_write_lets_
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
+    head_before = head(alpha)
     real_save = workspace_store.save
 
     def boom(*args, **kwargs):
@@ -776,7 +811,49 @@ def test_a_discard_crash_after_both_removals_but_before_the_registry_write_lets_
     problems, _ = workspace_dev.check(repo)
     assert any("directory of 'alpha' is missing" in p for p in problems), problems
 
+    marker = workspace_close._discard_marker_path(repo, "alpha")
+    assert marker.exists(), "A marker with the true last sha must survive this crash."
+    assert json.loads(marker.read_text())["last"] == head_before
+
     result = workspace_close.discard("alpha", root=repo, yes=True)
-    assert result.discarded is True
+    assert result.discarded is True and result.last == head_before
     entry = registry.get(workspace_store.load(repo), "alpha")
-    assert entry.status == "discarded" and entry.closed_at and entry.result
+    assert entry.status == "discarded" and entry.closed_at and entry.result == head_before, (
+        "A rerun must record the true last sha from the marker, not fall back to forked_at."
+    )
+    assert not marker.exists(), "The marker must be cleared once the rerun closes the entry."
+
+
+def test_a_successful_discard_with_no_crash_leaves_no_marker_behind(repo):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha)
+
+    result = workspace_close.discard("alpha", root=repo, yes=True)
+
+    assert result.discarded is True
+    assert not workspace_close._discard_marker_path(repo, "alpha").exists()
+
+
+def test_a_discard_crash_before_the_marker_is_written_falls_back_to_the_existing_chain_on_rerun(repo, monkeypatch):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha)
+    head_before = head(alpha)
+    real_write = workspace_close._write_discard_marker
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_close, "_write_discard_marker", boom)
+    with pytest.raises(OSError, match="disk exploded"):
+        workspace_close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(workspace_close, "_write_discard_marker", real_write)
+
+    assert alpha.exists(), "Nothing destructive must run before the marker is written."
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "active"
+    assert not workspace_close._discard_marker_path(repo, "alpha").exists()
+
+    result = workspace_close.discard("alpha", root=repo, yes=True)
+    assert result.discarded is True and result.last == head_before

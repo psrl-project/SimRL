@@ -10,6 +10,8 @@ neither closing changes anything without `yes`, reporting the plan instead.
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -258,6 +260,66 @@ def _branch_sha(main: Path, branch: str) -> str | None:
         return None
 
 
+def _discards_dir(main: Path) -> Path:
+    """
+    Return the directory that holds a marker file per workspace whose discard is in flight or was interrupted.
+
+    Args:
+        main (Path): The main checkout of the repository.
+
+    Returns:
+        Path: A directory inside `workspace_store.workspaces_dir`. It may not exist yet.
+    """
+    return workspace_store.workspaces_dir(main) / ".discards"
+
+
+def _discard_marker_path(main: Path, name: str) -> Path:
+    """Return the marker file that records the true last sha of the workspace `name` while its discard runs."""
+    return _discards_dir(main) / f"{name}.json"
+
+
+def _write_discard_marker(main: Path, name: str, last: str) -> None:
+    """
+    Durably record `last` as the workspace `name`'s true last sha before discard's destructive steps run.
+
+    Staged under a temporary name in the same directory and moved into place with `os.replace`, the way
+    `workspace_run._place_marker` writes a run marker, so a reader never sees a half written file. Called again on
+    a rerun, overwriting the marker with the same value it already holds.
+
+    Args:
+        main (Path): The main checkout of the repository.
+        name (str): The workspace being discarded.
+        last (str): The full sha `discard` must still be able to record if it crashes before the registry write.
+
+    Raises:
+        OSError: When the marker cannot be written, such as on a full disk.
+    """
+    directory = _discards_dir(main)
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = _discard_marker_path(main, name)
+    staged = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+    try:
+        staged.write_text(json.dumps({"last": last}))
+        os.replace(staged, marker)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _read_discard_marker(main: Path, name: str) -> str | None:
+    """Return the `last` sha a previous, interrupted discard of `name` recorded, or None when there is none."""
+    try:
+        data = json.loads(_discard_marker_path(main, name).read_text())
+    except (OSError, ValueError):
+        return None
+    last = data.get("last") if isinstance(data, dict) else None
+    return last or None
+
+
+def _clear_discard_marker(main: Path, name: str) -> None:
+    """Remove the marker that recorded the workspace `name`'s true last sha, now that `discard` closed its entry."""
+    _discard_marker_path(main, name).unlink(missing_ok=True)
+
+
 def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path) -> list[str]:
     """
     Return why the live dev workspace `entry` cannot be discarded now, empty when it can.
@@ -306,6 +368,45 @@ def _only_commits(main: Path, parent_head: str, child_head: str) -> list[tuple[s
     return commits
 
 
+def _snapshot_line(main: Path, only: list[tuple[str, str]], capped: list[str], truncated: bool) -> str:
+    """
+    Return the plan line naming exactly which of `only`'s commits a `refs/simrl/code/` snapshot keeps reachable.
+
+    `gitwt.for_each_ref_containing` reports whether a ref contains at least one of several commits given together,
+    so it is called once per commit here. Calling it once for every commit at once would tell only whether some ref
+    covers at least one of them, which wrongly implies every commit survives when only one of several does.
+
+    Args:
+        main (Path): The main checkout of the repository.
+        only (list[tuple[str, str]]): The commits that exist only on the branch being discarded, sha and subject.
+        capped (list[str]): The shas of `only`, truncated to `_SNAPSHOT_CAP`, the ones checked individually.
+        truncated (bool): Whether `only` holds more commits than `capped` checked.
+
+    Returns:
+        str: One line. A single sentence when every checked commit is covered, or when none is. Otherwise, which
+            commits are covered and which are not, by sha and subject.
+
+    Raises:
+        GitError: When git refuses, for example because a commit is unknown.
+    """
+    by_subject = dict(only)
+    covered = {sha for sha in capped if gitwt.for_each_ref_containing(main, "refs/simrl/code/", [sha])}
+    scope = "the commits above" if not truncated else f"the first {len(capped)} of {len(by_subject)} commits above"
+    if len(covered) == len(capped):
+        return f"Every one of {scope} is kept reachable by a code snapshot under refs/simrl/code/."
+    if not covered:
+        return (
+            f"None of {scope} are kept reachable by a code snapshot under refs/simrl/code/. "
+            "They will become unreachable once the branch is removed."
+        )
+    reachable = ", ".join(f"{sha[:7]} {by_subject[sha]}" for sha in capped if sha in covered)
+    lost = ", ".join(f"{sha[:7]} {by_subject[sha]}" for sha in capped if sha not in covered)
+    return (
+        f"Of {scope}, kept reachable by a code snapshot under refs/simrl/code/: {reachable}. "
+        f"Not reachable once the branch is removed: {lost}."
+    )
+
+
 def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path, child_head: str) -> str:
     """Return the plan `discard` prints when the workspace directory is present, built before anything changes."""
     uncommitted = gitwt.changes(tree)
@@ -323,9 +424,7 @@ def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tre
         noun = "commit" if len(only) == 1 else "commits"
         lines.append(f"{len(only)} {noun} exist only on {entry.branch!r}:")
         lines += [f"  {sha[:7]} {subject}" for sha, subject in only]
-        refs = gitwt.for_each_ref_containing(main, "refs/simrl/code/", capped)
-        qualifier = "At least " if len(shas) > len(capped) else ""
-        lines.append(f"{qualifier}{len(refs)} code snapshot(s) under refs/simrl/code/ will keep them reachable.")
+        lines.append(_snapshot_line(main, only, capped, len(shas) > len(capped)))
     else:
         lines.append(f"No commits exist only on {entry.branch!r}.")
     lines.append(f"{trace_size} bytes of local trace data at {pin.SCRATCH_BASE / entry.name} will be removed.")
@@ -337,12 +436,14 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
     Discard the live dev workspace `name`, or report the plan without `yes`.
 
     Under the registry lock. A refusal, or a plan without `yes`, changes nothing. With `yes`, the order is: the sha
-    the branch points at, the removal of the worktree and of the branch (either already gone when an earlier,
-    crashed call did it), the removal of the local trace directory, then one registry write that closes the entry
-    and updates the parent's freeze. The registry is written last, the opposite order from `merge`, so a crash
-    leaves strays that `check` names and a rerun of `discard` finishes. No `refs/simrl/*` ref is ever touched, so a
-    row recorded on a snapshot of this workspace stays replayable, and any commit a snapshot still contains stays
-    reachable through it.
+    the branch points at (either already gone when an earlier, crashed call did it, in which case a marker left by
+    that call or the branch itself gives it instead), a durable marker recording that sha, the removal of the
+    worktree and of the branch, the removal of the local trace directory, then one registry write that closes the
+    entry and updates the parent's freeze, after which the marker is cleared. The registry is written last, the
+    opposite order from `merge`, so a crash leaves strays that `check` names and a rerun of `discard` finishes with
+    the same sha, read back from the marker rather than guessed from what the crash left behind. No `refs/simrl/*`
+    ref is ever touched, so a row recorded on a snapshot of this workspace stays replayable, and any commit a
+    snapshot still contains stays reachable through it.
 
     Args:
         name (str): A registered workspace, which must be active, a leaf, and with no running command. It may hold
@@ -380,20 +481,23 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         if present:
             last = gitwt.head_of(tree)
             plan = _discard_plan(main, reg, entry, tree, last)
-        elif branch_sha is not None:
-            last = branch_sha
-            plan = (
-                f"The directory of {name!r} is already gone, but its branch {entry.branch!r} is still there at "
-                f"{last[:7]}. Running discard {name} --yes removes the branch and finishes closing the record."
-            )
         else:
-            last = entry.forked_at
-            plan = (
-                f"The directory and the branch of {name!r} are already gone. "
-                f"Running discard {name} --yes finishes closing the record."
-            )
+            marker_last = _read_discard_marker(main, name)
+            last = marker_last or branch_sha or entry.forked_at
+            if branch_sha is not None:
+                plan = (
+                    f"The directory of {name!r} is already gone, but its branch {entry.branch!r} is still there "
+                    f"at {last[:7]}. Running discard {name} --yes removes the branch and finishes closing the "
+                    "record."
+                )
+            else:
+                plan = (
+                    f"The directory and the branch of {name!r} are already gone. "
+                    f"Running discard {name} --yes finishes closing the record."
+                )
         if not yes:
             return DiscardResult(plan, False)
+        _write_discard_marker(main, name, last)
         if present:
             gitwt.remove_worktree(main, tree)
         if branch_sha is not None:
@@ -401,4 +505,5 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         pin.remove_scratch(name)
         reg = registry.closed(reg, name, "discarded", when, last)
         workspace_store.save(reg, main)
+        _clear_discard_marker(main, name)
     return DiscardResult(plan, True, last)
