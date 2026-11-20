@@ -140,27 +140,3 @@ def repo(tmp_path):
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "init")
     return root
-
-
-@pytest.fixture
-def old_commit(tmp_path):
-    """
-    A repository and a commit of it that predates the ignore rules for what `carry` and `link_shared` place.
-
-    The main checkout has the full rules and holds the scripts and the data, as the real one does.
-    """
-    from workspace_fixtures import OLD_GITIGNORE, _old_commit
-
-    return _old_commit(init_repo(tmp_path / "repo"), OLD_GITIGNORE)
-
-
-@pytest.fixture
-def bare_old_commit(tmp_path):
-    """
-    Like `old_commit`, but the commit predates every ignore rule, the ones for the experiment drivers included.
-
-    A driver written into a workspace of that commit therefore shows in `git status` as untracked.
-    """
-    from workspace_fixtures import BARE_GITIGNORE, _old_commit
-
-    return _old_commit(init_repo(tmp_path / "repo"), BARE_GITIGNORE)

@@ -167,7 +167,7 @@ def test_a_failure_after_the_worktree_exists_leaves_nothing_behind(repo, monkeyp
     def boom(source, dest):
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(workspace_placement, "carry", boom)
+    monkeypatch.setattr(workspace_placement, "copy_ignored", boom)
     with pytest.raises(RuntimeError, match="disk full"):
         new(repo, "alpha")
     assert not where(repo, "alpha").exists()
@@ -532,18 +532,18 @@ def test_an_entry_closed_by_hand_does_not_hide_its_worktree_and_branch_from_chec
 
 def test_check_waits_for_a_new_that_is_still_building_and_then_finds_nothing_wrong(repo, monkeypatch):
     inside, release = threading.Event(), threading.Event()
-    real_carry = workspace_placement.carry
+    real_copy = workspace_placement.copy_ignored
 
-    def slow_carry(source, dest):
+    def slow_copy(source, dest):
         inside.set()
         release.wait(20)
-        return real_carry(source, dest)
+        return real_copy(source, dest)
 
-    monkeypatch.setattr(workspace_placement, "carry", slow_carry)
+    monkeypatch.setattr(workspace_placement, "copy_ignored", slow_copy)
     with ThreadPoolExecutor(2) as pool:
         try:
             making = pool.submit(new, repo, "alpha")
-            assert inside.wait(20), "new never reached carry."
+            assert inside.wait(20), "new never reached copy_ignored."
             checking = pool.submit(workspace_dev.check, repo)
             wait([checking], timeout=0.5)
             assert not checking.done(), "check read the repository while a workspace was half built."

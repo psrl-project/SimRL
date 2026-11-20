@@ -277,16 +277,11 @@ dmypy.json
 # Quarantined code kept on disk for reference, not meant to ship in commits.
 deprecated/
 
-# Generated validation experiments
-workflow/validate/experiments/*.py
+# Generated experiment scripts, at any depth. One rule, so a new kind of scratch
+# script cannot be committed by accident.
+workflow/validate/experiments/**/*.py
 !workflow/validate/experiments/smoke.py
-
-# Generated analysis experiments
-workflow/analysis/experiments/*.py
-workflow/analysis/experiments/readers/*.py
-workflow/analysis/experiments/probes/*.py
-workflow/analysis/experiments/figures/*.py
-workflow/analysis/experiments/standalone/*.py
+workflow/analysis/experiments/**/*.py
 
 # Workspaces and their registry, made by workflow/_shared/scripts/workspace.py
 workflow/_shared/workspaces/

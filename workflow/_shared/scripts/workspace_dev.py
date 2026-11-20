@@ -190,7 +190,7 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
         try:
             gitwt.add_worktree(main, path, branch, detach=False)
             workspace_placement.link_shared(main, path)
-            workspace_placement.carry(parent_tree, path)
+            workspace_placement.copy_ignored(parent_tree, path)
             entry = registry.Entry(
                 name=name,
                 parent=source,

@@ -32,13 +32,9 @@ third_party/*
 workflow/_shared/workspaces/
 workflow/_shared/WORKSPACES.md*
 workflow/_shared/.workspaces.lock
-workflow/validate/experiments/*.py
+workflow/validate/experiments/**/*.py
 !workflow/validate/experiments/smoke.py
-workflow/analysis/experiments/*.py
-workflow/analysis/experiments/probes/*.py
-workflow/analysis/experiments/readers/*.py
-workflow/analysis/experiments/figures/*.py
-workflow/analysis/experiments/standalone/*.py
+workflow/analysis/experiments/**/*.py
 """
 SCRIPTS_IGNORED = {
     "workflow/validate/experiments/driver.py": "print('driver')\n",
@@ -48,40 +44,6 @@ SCRIPTS_IGNORED = {
     "workflow/analysis/experiments/figures/f.py": "f = 1\n",
     "workflow/analysis/experiments/standalone/s.py": "s = 1\n",
 }
-
-
-OLD_GITIGNORE = """\
-__pycache__/
-workflow/_shared/workspaces/
-workflow/validate/experiments/*.py
-!workflow/validate/experiments/smoke.py
-workflow/analysis/experiments/*.py
-"""
-
-
-BARE_GITIGNORE = """\
-__pycache__/
-workflow/_shared/workspaces/
-"""
-
-
-def _old_commit(root: Path, old_rules: str) -> tuple[Path, str]:
-    """Build `root` with a first commit under the ignore rules `old_rules` and a second under the full rules."""
-    write(root, ".gitignore", old_rules)
-    write(root, "srl/__init__.py", 'WHO = "old"\n')
-    write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
-    write(root, "third_party/pins.json", "{}\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "old")
-    old = git(root, "rev-parse", "HEAD").strip()
-    write(root, ".gitignore", GITIGNORE)
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "ignore rules")
-    plant(root)
-    write(root, "outputs/keep.txt", "shared\n")
-    write(root, "third_party/vllm/setup.py", "an ignored checkout\n")
-    write(root, "examples/workload/trace.jsonl", "{}\n")
-    return root, old
 
 
 def linked(repo: Path, name: str, commit: str = "HEAD") -> Path:

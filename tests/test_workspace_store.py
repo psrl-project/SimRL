@@ -154,32 +154,32 @@ def test_the_registry_lock_excludes_a_second_holder(repo):
 )
 def test_the_real_repository_ignores_what_workspace_builds_and_the_links_it_makes(path):
     done = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT, capture_output=True, check=False)
-    assert done.returncode == 0, f"{path} is not ignored, so a snapshot or git add -A would take it."
+    assert done.returncode == 0, f"{path} is not ignored, so a fingerprint or git add -A would take it."
 
 
-def test_a_snapshot_of_the_main_checkout_does_not_take_the_workspaces_inside_it(tmp_path):
+def test_a_fingerprint_of_the_main_checkout_does_not_take_the_workspaces_inside_it(tmp_path):
     main = init_repo(tmp_path / "main")
     write(main, ".gitignore", (ROOT / ".gitignore").read_text())
     write(main, "srl/__init__.py", 'WHO = "head"\n')
     git(main, "add", "-A")
     git(main, "commit", "-q", "-m", "init")
-    before = pin.snap(main)
+    before = pin.fingerprint(main)
     new(main, "alpha")
     assert workspace_store.registry_path(main).exists()
     assert (workspace_store.workspaces_dir(main) / "alpha" / ".git").is_file()
-    after = pin.snap(main)
+    after = pin.fingerprint(main)
     assert after == before
     taken = git(main, "ls-tree", "-r", "--name-only", after).splitlines()
     assert not [path for path in taken if path.startswith("workflow/_shared")]
 
 
-def test_a_workspaces_directory_that_is_a_symbolic_link_is_ignored_and_not_snapshotted(tmp_path):
+def test_a_workspaces_directory_that_is_a_symbolic_link_is_ignored_and_not_fingerprinted(tmp_path):
     main = init_repo(tmp_path / "main")
     write(main, ".gitignore", (ROOT / ".gitignore").read_text())
     write(main, "srl/__init__.py", 'WHO = "head"\n')
     git(main, "add", "-A")
     git(main, "commit", "-q", "-m", "init")
-    before = pin.snap(main)
+    before = pin.fingerprint(main)
     write(tmp_path / "elsewhere", "alpha/notes.txt", "kept on another disk\n")
     shared = main / "workflow" / "_shared"
     shared.mkdir(parents=True)
@@ -188,4 +188,4 @@ def test_a_workspaces_directory_that_is_a_symbolic_link_is_ignored_and_not_snaps
         ["git", "check-ignore", "-q", "workflow/_shared/workspaces"], cwd=main, capture_output=True, check=False
     )
     assert done.returncode == 0, "A symbolic link in place of the workspaces directory is not ignored."
-    assert pin.snap(main) == before
+    assert pin.fingerprint(main) == before
