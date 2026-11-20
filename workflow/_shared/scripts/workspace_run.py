@@ -25,7 +25,6 @@ import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_placement  # noqa: E402
 import workspace_store  # noqa: E402
-import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
 EXIT_CHANGED = 70
@@ -303,9 +302,9 @@ def _run_in_place(
         with _reported("recording the run", returncode):
             try:
                 with workspace_store.registry_lock(main):
-                    reg = registry.touched(workspace_store.load(main), name, workspace_store.iso(now))
-                    text = workspace_summary.render_auto(workspace_summary.summary(tree, entry.forked_at))
-                    workspace_store.save(registry.refreshed(reg, name, text), main)
+                    workspace_store.save(
+                        registry.touched(workspace_store.load(main), name, workspace_store.iso(now)), main
+                    )
             finally:
                 marker.unlink(missing_ok=True)
     except workspace_store.WorkspaceError as error:
@@ -330,7 +329,7 @@ def _run_root(main: Path, argv: Sequence[str], announce: Callable[[str], None] |
     """
     Run `argv` in the main checkout itself, pinned to its own code.
 
-    The main checkout has no registry entry, so there is no `last_used` to record and no auto block to refresh,
+    The main checkout has no registry entry, so there is no `last_used` to record,
     and it is shared, so another session editing code during the command is what the fingerprint after it catches.
     """
     with _reported("preparing the run"):
@@ -354,7 +353,7 @@ def run(
 
     Either way the command runs where the code stands, with that tree first on `PYTHONPATH`, and a fingerprint is
     taken before and after it. A dev workspace also gets the shared links it lacks, a marker in `runs_dir` for the
-    duration, and one registry write afterward that sets `last_used` and refreshes its auto block. The registry
+    duration, and one registry write afterward that sets `last_used`. The registry
     lock is not held while the command runs. Held still means the content is unchanged, not that `HEAD` is: a
     command that only commits what the tree held changed nothing, and an edit the command reverts is not seen.
 

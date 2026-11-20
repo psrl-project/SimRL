@@ -1,7 +1,7 @@
 """The registry of dev workspaces: parse, render and check `WORKSPACES.md`. It never runs git.
 
 The file is read by people and parsed strictly by tools. A `- key: value` line is data. The free text under
-`### Changes relative to the parent` is a list of notes. Everything after `<!-- auto -->` belongs to the tool.
+`### Changes relative to the parent` is a list of notes, and nothing follows them.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 ROOT = "root"
-RESERVED = frozenset({ROOT, "replay"})
+RESERVED = frozenset({ROOT})
 STATUSES = ("active", "merged", "discarded")
 DEFAULT_MAX_LIVE = 8
 WORKSPACES_REL = "workflow/_shared/workspaces"
@@ -29,12 +29,10 @@ KEYS = (
     "why",
 )
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
-_COMMIT_PREFIX = re.compile(r"[0-9a-f]{12}")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _FIELD = re.compile(r"- ([a-z_]+):(?: (.*))?")
 _MAX_LIVE = re.compile(r"max_live: ([0-9]+)")
 _NOTES = "### Changes relative to the parent"
-_AUTO = "<!-- auto -->"
 _HEADING = "# Workspaces"
 # Every boundary that `str.splitlines` knows, and `\r`, which a default text-mode read turns into a newline.
 _BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
@@ -63,7 +61,6 @@ class Entry:
         closed_at (str): ISO time, empty while active.
         result (str): The merge commit or the last sha at discard, empty while active.
         notes (tuple[str, ...]): Free-text changes relative to the parent, one line each.
-        auto (str): The block under `<!-- auto -->`, recomputed by the tool.
     """
 
     name: str
@@ -79,7 +76,6 @@ class Entry:
     closed_at: str = ""
     result: str = ""
     notes: tuple[str, ...] = ()
-    auto: str = ""
 
 
 @dataclass(frozen=True)
@@ -111,8 +107,8 @@ def _unwritable(entry: Entry) -> list[str]:
         entry (Entry): The entry to check.
 
     Returns:
-        list[str]: One message per value that is not one unpadded line, per note that is empty, and per problem in
-            the auto block. Empty when the entry can be written.
+        list[str]: One message per value that is not one unpadded line and per note that is empty. Empty when the
+            entry can be written.
     """
     who = repr(entry.name)
     found = []
@@ -125,11 +121,6 @@ def _unwritable(entry: Entry) -> list[str]:
     for note in entry.notes:
         if not note or not is_line(note):
             found.append(f"A note of {who} is {note!r}, it must be one non-empty line without padding.")
-    if _BREAKS.difference("\n").intersection(entry.auto):
-        found.append(f"The auto block of {who} has a line break other than a newline.")
-    lines = entry.auto.split("\n")
-    if any(line.startswith("## ") or line == _AUTO for line in lines) or entry.auto != entry.auto.strip("\n"):
-        found.append(f"The auto block of {who} would be read back as something else.")
     return found
 
 
@@ -156,8 +147,6 @@ def render(reg: Registry) -> str:
         lines += [f"- {key}: {getattr(entry, key)}".rstrip() for key in KEYS]
         lines += ["", _NOTES]
         lines += [f"- {note}" for note in entry.notes]
-        lines.append(_AUTO)
-        lines += entry.auto.split("\n") if entry.auto else []
     return "\n".join(lines) + "\n"
 
 
@@ -179,7 +168,7 @@ def parse(text: str) -> Registry:
     for number, raw in enumerate(text.split("\n"), 1):
         line = raw.rstrip()
         if line.startswith("## "):
-            blocks.append({"name": line[3:].strip(), "fields": {}, "notes": [], "auto": [], "stage": "fields"})
+            blocks.append({"name": line[3:].strip(), "fields": {}, "notes": [], "stage": "fields"})
             continue
         if not blocks:
             if not line or line == _HEADING:
@@ -190,9 +179,7 @@ def parse(text: str) -> Registry:
             max_live = int(found[1])
             continue
         block = blocks[-1]
-        if block["stage"] == "auto":
-            block["auto"].append(raw)
-        elif not line:
+        if not line:
             continue
         elif block["stage"] == "fields" and line == _NOTES:
             block["stage"] = "notes"
@@ -203,12 +190,10 @@ def parse(text: str) -> Registry:
             if found[1] in block["fields"]:
                 raise RegistryError(f"Line {number}: the key {found[1]!r} appears twice in {block['name']!r}.")
             block["fields"][found[1]] = (found[2] or "").strip()
-        elif line == _AUTO:
-            block["stage"] = "auto"
         elif line.startswith("- ") and line[2:].strip():
             block["notes"].append(line[2:].strip())
         else:
-            raise RegistryError(f"Line {number}: expected a '- <note>' list item or {_AUTO!r}, got {line!r}.")
+            raise RegistryError(f"Line {number}: expected a '- <note>' list item, got {line!r}.")
     if max_live is None:
         raise RegistryError("The header has no 'max_live: <n>' line.")
     return Registry(max_live=max_live, entries=tuple(_entry(block) for block in blocks))
@@ -216,15 +201,10 @@ def parse(text: str) -> Registry:
 
 def _entry(block: dict) -> Entry:
     missing = [key for key in KEYS if key not in block["fields"]]
-    if missing or block["stage"] != "auto":
-        what = f"keys {missing}" if missing else f"the {_AUTO!r} line"
+    if missing or block["stage"] != "notes":
+        what = f"keys {missing}" if missing else f"the {_NOTES!r} heading"
         raise RegistryError(f"The entry {block['name']!r} is missing {what}.")
-    return Entry(
-        name=block["name"],
-        notes=tuple(block["notes"]),
-        auto="\n".join(block["auto"]).strip("\n"),
-        **block["fields"],
-    )
+    return Entry(name=block["name"], notes=tuple(block["notes"]), **block["fields"])
 
 
 def name_problem(name: str) -> str | None:
@@ -241,11 +221,6 @@ def name_problem(name: str) -> str | None:
         return f"The name {name!r} is reserved."
     if _NAME.fullmatch(name) is None:
         return f"The name {name!r} must be lowercase letters, digits and hyphens, starting with a letter or digit."
-    if _COMMIT_PREFIX.fullmatch(name):
-        return (
-            f"The name {name!r} is reserved for the replay workspaces of commits, "
-            f"which are named by 12 hex digits matching {_COMMIT_PREFIX.pattern}."
-        )
     return None
 
 
@@ -521,21 +496,3 @@ def closed(reg: Registry, name: str, status: str, when: str, result: str, *, par
         )
     return _checked(tentative)
 
-
-def refreshed(reg: Registry, name: str, text: str) -> Registry:
-    """
-    Return `reg` with the auto block of `name` replaced by `text`.
-
-    Args:
-        reg (Registry): The registry to change.
-        name (str): The name of the entry whose auto block is recomputed.
-        text (str): The new block. The empty string is allowed. Lines are separated by `"\\n"` alone, and the text has
-            no leading or trailing newline, no line `## x` and no line `<!-- auto -->`.
-
-    Returns:
-        Registry: A new registry that has no problems.
-
-    Raises:
-        RegistryError: When `name` is not registered or `text` could not be read back from the file.
-    """
-    return _replacing(reg, name, auto=text)

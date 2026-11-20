@@ -48,8 +48,6 @@ def _parser() -> argparse.ArgumentParser:
     noter = sub.add_parser("note", help="Add a line to what a workspace changed relative to its parent.")
     noter.add_argument("name")
     noter.add_argument("text")
-    refresher = sub.add_parser("refresh", help="Recompute the auto block of a workspace, or of every active one.")
-    refresher.add_argument("name", nargs="?", help="A live workspace, or every active one when left out.")
     runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace or to root.")
     runner.add_argument("target", help="'root' for the main checkout.")
     merger = sub.add_parser("merge", help="Merge a dev workspace into its parent, or print the plan.")
@@ -176,10 +174,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "note":
             workspace_dev.note(args.name, args.text, root=args.root)
-            return 0
-        if args.command == "refresh":
-            for refreshed_name in workspace_dev.refresh(args.name, root=args.root):
-                print(refreshed_name)
             return 0
         if args.command == "merge":
             result = workspace_close.merge(args.name, yes=args.yes, root=args.root)

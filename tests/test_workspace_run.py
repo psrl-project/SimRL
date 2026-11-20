@@ -28,7 +28,6 @@ import registry  # noqa: E402
 import workspace_close  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
-import workspace_summary  # noqa: E402
 
 
 def test_running_root_runs_in_the_main_checkout_itself(repo):
@@ -256,50 +255,26 @@ def test_a_run_updates_last_used(repo):
     assert registry.get(workspace_store.load(repo), "alpha").last_used == "2026-11-18T15:00:00+00:00"
 
 
-def test_a_run_that_commits_shows_it_in_the_auto_block_afterward(repo):
+def test_a_run_records_last_used_in_one_locked_write(repo):
     new(repo, "alpha")
-    script = "import subprocess; subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'from the run'], check=True)"
-    workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
-    entry = registry.get(workspace_store.load(repo), "alpha")
-    assert entry.auto.startswith("1 commit since the fork") and "from the run" in entry.auto
+    before = registry.get(workspace_store.load(repo), "alpha").last_used
+    workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
+    after = registry.get(workspace_store.load(repo), "alpha")
+    assert after.last_used != before
+    assert not hasattr(after, "auto")
 
 
-def test_the_auto_refresh_of_a_run_happens_inside_the_locked_write_that_records_last_used(repo, monkeypatch):
-    new(repo, "alpha")
-    lock = workspace_store.registry_path(repo).with_name(".workspaces.lock")
-
-    def lock_is_held() -> bool:
-        with gitwt.file_lock(lock, blocking=False) as free:
-            return not free
-
-    held = []
-    real_summary, real_save = workspace_summary.summary, workspace_store.save
-
-    def summary(*args, **kwargs):
-        held.append(("summary", lock_is_held()))
-        return real_summary(*args, **kwargs)
-
-    def save(*args):
-        held.append(("save", lock_is_held()))
-        return real_save(*args)
-
-    monkeypatch.setattr(workspace_summary, "summary", summary)
-    monkeypatch.setattr(workspace_store, "save", save)
-    workspace_run.run("alpha", [sys.executable, "-c", "pass"], root=repo)
-    assert held == [("summary", True), ("save", True)]
-
-
-def test_a_failing_summary_after_a_run_is_reported_with_the_commands_exit_code_kept(repo, monkeypatch):
+def test_a_failing_registry_write_after_a_run_is_reported_with_the_commands_exit_code_kept(repo, monkeypatch):
     new(repo, "alpha")
 
     def boom(*args, **kwargs):
-        raise gitwt.GitError("summary exploded")
+        raise OSError("disk exploded")
 
-    monkeypatch.setattr(workspace_summary, "summary", boom)
+    monkeypatch.setattr(workspace_store, "save", boom)
     with pytest.raises(workspace_store.WorkspaceError, match="exited with 7") as refused:
         workspace_run.run("alpha", [sys.executable, "-c", "import sys; sys.exit(7)"], root=repo)
-    assert "summary exploded" in str(refused.value)
-    assert isinstance(refused.value.__cause__, gitwt.GitError)
+    assert "disk exploded" in str(refused.value)
+    assert isinstance(refused.value.__cause__, OSError)
     assert list(workspace_run.runs_dir(repo).glob("alpha.*")) == []
 
 

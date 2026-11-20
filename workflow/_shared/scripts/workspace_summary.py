@@ -1,9 +1,9 @@
 """What a dev workspace changed relative to the commit it was forked at, read from git.
 
 `summary` answers from git alone, never from the registry, so it is true whatever the agents wrote in their notes.
-`render_auto` turns that answer into the text under `<!-- auto -->` of a registry entry, which a person reads in
-`WORKSPACES.md` and no program parses. Every string in the result has its control, surrogate and line-separator
-characters replaced by a space, so the text survives the registry file and a JSON round trip unchanged.
+`render_auto` turns that answer into the text a person reads in the plan of a merge, and nothing stores it. Every
+string in the result has its control, surrogate and line-separator characters replaced by a space, so the text
+survives a JSON round trip unchanged.
 """
 
 from __future__ import annotations
@@ -77,10 +77,9 @@ def summary(tree: Path, forked_at: str) -> dict:
 
 def render_auto(data: dict) -> str:
     """
-    Return the text of the auto block of a registry entry for the summary `data`.
+    Return the text that shows a person the summary `data`.
 
-    Every line starts with a space, a digit, a status letter or the word `and`, `no` or `uncommitted`, so the registry
-    parser cannot take one for a heading or for its own marker line.
+    Every line starts with a space, a digit, a status letter or the word `and`, `no` or `uncommitted`.
 
     Args:
         data (dict): What `summary` returned.

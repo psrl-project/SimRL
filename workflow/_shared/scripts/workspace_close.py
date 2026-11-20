@@ -10,9 +10,6 @@ the plan instead.
 from __future__ import annotations
 
 import contextlib
-import json
-import os
-import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,9 +25,6 @@ import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
-
-_SHA = re.compile(r"[0-9a-f]{40}")
-"""A full, lowercase hex commit sha, the only form `_read_discard_marker` trusts from its `last` field."""
 
 
 @dataclass(frozen=True)
@@ -139,7 +133,7 @@ def merge(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | No
 
     Under the registry lock. A refusal, a found conflict, or a plan without `yes` changes nothing. With `yes`, the
     order is: the real merge (skipped when the child's head is already in its parent, merged by hand), one registry
-    write that closes the entry and updates the parent's freeze and auto block, then the removal of the child's
+    write that closes the entry and updates the parent's freeze, then the removal of the child's
     worktree, its branch, and its local trace directory.
 
     Args:
@@ -203,8 +197,6 @@ def merge(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | No
         reg = registry.closed(reg, name, "merged", when, result, parent_head=result)
         if parent is not None:
             reg = registry.noted(reg, parent.name, f"merged {name}: {entry.why}", when)
-            summarized = workspace_summary.render_auto(workspace_summary.summary(parent_dir, parent.forked_at))
-            reg = registry.refreshed(reg, parent.name, summarized)
         workspace_store.save(reg, main)
         gitwt.remove_worktree(main, child_dir)
         gitwt.delete_branch(parent_dir, entry.branch)
@@ -257,100 +249,6 @@ def _branch_sha(main: Path, branch: str) -> str | None:
         return gitwt.run_git(main, ["rev-parse", "--verify", "--end-of-options", branch]).strip()
     except gitwt.GitError:
         return None
-
-
-def _discards_dir(main: Path) -> Path:
-    """
-    Return the directory that holds a marker file per workspace whose discard is in flight or was interrupted.
-
-    Args:
-        main (Path): The main checkout of the repository.
-
-    Returns:
-        Path: A directory inside `workspace_store.workspaces_dir`. It may not exist yet.
-    """
-    return workspace_store.workspaces_dir(main) / ".discards"
-
-
-def _discard_marker_path(main: Path, name: str) -> Path:
-    """Return the marker file that records the true last sha of the workspace `name` while its discard runs."""
-    return _discards_dir(main) / f"{name}.json"
-
-
-def _write_discard_marker(main: Path, name: str, last: str) -> None:
-    """
-    Durably record `last` as the workspace `name`'s true last sha before discard's destructive steps run.
-
-    Staged under a temporary name in the same directory and moved into place with `os.replace`, the way
-    `workspace_run._place_marker` writes a run marker, so a reader never sees a half written file. Called again on
-    a rerun, overwriting the marker with the same value it already holds.
-
-    Args:
-        main (Path): The main checkout of the repository.
-        name (str): The workspace being discarded.
-        last (str): The full sha `discard` must still be able to record if it crashes before the registry write.
-
-    Raises:
-        OSError: When the marker cannot be written, such as on a full disk.
-    """
-    directory = _discards_dir(main)
-    directory.mkdir(parents=True, exist_ok=True)
-    marker = _discard_marker_path(main, name)
-    staged = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
-    try:
-        staged.write_text(json.dumps({"last": last}))
-        os.replace(staged, marker)
-    finally:
-        staged.unlink(missing_ok=True)
-
-
-def _read_discard_marker(main: Path, name: str) -> str | None:
-    """
-    Return the true last sha a previous, interrupted discard of `name` recorded, or None when there is no marker.
-
-    A marker that is present but cannot be trusted stops discard rather than letting it silently fall back to a
-    guessed sha, the same way `workspace_store.load` stops rather than silently rebuilding a corrupt registry.
-
-    Args:
-        main (Path): The main checkout of the repository.
-        name (str): The workspace whose marker to read.
-
-    Returns:
-        str | None: The sha, or None when no marker file exists.
-
-    Raises:
-        WorkspaceError: When the marker file exists but is not readable, not valid JSON, not a JSON object, or its
-            `last` field is not a full sha. The message names the marker file and says to fix or remove it by hand.
-    """
-    path = _discard_marker_path(main, name)
-    try:
-        text = path.read_text()
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise workspace_store.WorkspaceError(
-            f"The discard marker {path} for {name!r} cannot be read: {str(error).rstrip('.')}. "
-            "Fix or remove it by hand, then run discard again."
-        ) from error
-    try:
-        data = json.loads(text)
-    except ValueError as error:
-        raise workspace_store.WorkspaceError(
-            f"The discard marker {path} for {name!r} is not valid JSON: {str(error).rstrip('.')}. "
-            "Fix or remove it by hand, then run discard again."
-        ) from error
-    last = data.get("last") if isinstance(data, dict) else None
-    if not isinstance(last, str) or not _SHA.fullmatch(last):
-        raise workspace_store.WorkspaceError(
-            f"The discard marker {path} for {name!r} does not hold a full commit sha. "
-            "Fix or remove it by hand, then run discard again."
-        )
-    return last
-
-
-def _clear_discard_marker(main: Path, name: str) -> None:
-    """Remove the marker that recorded the workspace `name`'s true last sha, now that `discard` closed its entry."""
-    _discard_marker_path(main, name).unlink(missing_ok=True)
 
 
 def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path) -> list[str]:
@@ -433,13 +331,12 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
     Discard the live dev workspace `name`, or report the plan without `yes`.
 
     Under the registry lock. A refusal, or a plan without `yes`, changes nothing. With `yes`, the order is: the sha
-    the branch points at (either already gone when an earlier, crashed call did it, in which case a marker left by
-    that call or the branch itself gives it instead), a durable marker recording that sha, the removal of the
-    worktree and of the branch, the removal of the local trace directory, then one registry write that closes the
-    entry and updates the parent's freeze, after which the marker is cleared. The registry is written last, the
-    opposite order from `merge`, so a crash leaves strays that `check` names and a rerun of `discard` finishes with
-    the same sha, read back from the marker rather than guessed from what the crash left behind. A commit that exists
-    only on the discarded branch becomes unreachable, which is why the plan lists them and why `--yes` is required.
+    the branch points at, the removal of the worktree and of the branch, the removal of the local trace directory,
+    then one registry write that closes the entry and updates the parent's freeze. The registry is written last,
+    the opposite order from `merge`. A crash between the destructive steps and the registry write leaves the entry
+    active and the worktree and branch gone, which `check` names as a stray. A rerun then records `forked_at` as
+    the result, since the branch that held the true tip is gone. A commit that exists only on the discarded branch
+    becomes unreachable and git collects it in time, which is why the plan lists them and why `--yes` is required.
 
     Args:
         name (str): A registered workspace, which must be active, a leaf, and with no running command. It may hold
@@ -452,8 +349,7 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         DiscardResult: The plan, whether it was done, and the sha the branch pointed at.
 
     Raises:
-        WorkspaceError: When `name` is not a live workspace, a precondition of `_discard_blockers` fails, or an
-            existing discard marker for `name` cannot be trusted.
+        WorkspaceError: When `name` is not a live workspace or a precondition of `_discard_blockers` fails.
         RegistryError: When the registry file cannot be read, or the registry is inconsistent.
         GitError: When a git command fails.
         PinError: When the local trace directory cannot be sized or removed.
@@ -479,8 +375,7 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
             last = branch_sha if branch_sha is not None else gitwt.head_of(tree)
             plan = _discard_plan(main, reg, entry, tree, last)
         else:
-            marker_last = _read_discard_marker(main, name)
-            last = marker_last or branch_sha or entry.forked_at
+            last = branch_sha or entry.forked_at
             if branch_sha is not None:
                 plan = (
                     f"The directory of {name!r} is already gone, but its branch {entry.branch!r} is still there "
@@ -494,7 +389,6 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
                 )
         if not yes:
             return DiscardResult(plan, False)
-        _write_discard_marker(main, name, last)
         if present:
             gitwt.remove_worktree(main, tree)
         if branch_sha is not None:
@@ -502,5 +396,4 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         pin.remove_scratch(name)
         reg = registry.closed(reg, name, "discarded", when, last)
         workspace_store.save(reg, main)
-        _clear_discard_marker(main, name)
     return DiscardResult(plan, True, last)

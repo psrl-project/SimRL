@@ -41,10 +41,12 @@ def test_new_from_root_makes_a_workspace_on_its_own_branch_at_the_head_of_root(r
     assert not registry.is_frozen(workspace_store.load(repo), "alpha")
 
 
-def test_new_dev_registers_the_entry_with_the_auto_block_of_a_fresh_fork(repo):
-    created = new(repo, "alpha")
+def test_new_dev_registers_the_entry_without_deriving_anything(repo):
+    workspace_dev.new_dev("alpha", source="root", why="try a bigger gate", root=repo)
     entry = registry.get(workspace_store.load(repo), "alpha")
-    assert entry.auto == f"no commits since the fork at {created.forked_at[:7]}"
+    assert entry.status == "active"
+    assert entry.notes == ()
+    assert not hasattr(entry, "auto")
 
 
 def test_a_new_workspace_holds_the_ignored_scripts_and_the_links_and_is_clean(repo):
@@ -108,7 +110,7 @@ def test_a_dirty_root_only_warns_and_its_changes_do_not_reach_the_child(repo):
     assert not (where(repo, "alpha") / "srl/wip.py").exists()
 
 
-@pytest.mark.parametrize("name", ["Bad Name", "root", "replay", "-x", ""])
+@pytest.mark.parametrize("name", ["Bad Name", "root", "-x", ""])
 def test_a_bad_name_is_refused(repo, name):
     with pytest.raises(workspace_store.WorkspaceError):
         new(repo, name)
@@ -568,49 +570,20 @@ def test_note_appends_a_stamped_line_and_refuses_an_unknown_workspace(repo):
         workspace_dev.note("ghost", "x", root=repo, now=at(11))
 
 
-def test_note_refreshes_the_auto_block_in_the_same_write_after_a_commit(repo):
+def test_note_on_a_workspace_whose_directory_is_missing_still_appends(repo):
     new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    write(alpha, "srl/new.py", "x = 1\n")
-    git(alpha, "add", "-A")
-    git(alpha, "commit", "-q", "-m", "add a module")
-    workspace_dev.note("alpha", "added a module", root=repo, now=at(11))
-    entry = registry.get(workspace_store.load(repo), "alpha")
-    assert entry.auto.startswith("1 commit since the fork")
-    assert "add a module" in entry.auto
-
-
-def test_note_on_a_workspace_whose_directory_is_missing_still_appends_and_leaves_auto_as_it_was(repo):
-    new(repo, "alpha")
-    before = registry.get(workspace_store.load(repo), "alpha").auto
     shutil.rmtree(where(repo, "alpha"))
     workspace_dev.note("alpha", "later", root=repo, now=at(11))
     entry = registry.get(workspace_store.load(repo), "alpha")
-    assert entry.auto == before
     assert entry.notes == ("2026-11-18T11:00:00+00:00 later",)
 
 
-def test_note_on_a_closed_entry_still_appends_and_leaves_auto_as_it_was(repo):
+def test_note_on_a_closed_entry_still_appends(repo):
     new(repo, "alpha")
-    before = registry.get(workspace_store.load(repo), "alpha").auto
     _close_by_hand(repo, "alpha")
     workspace_dev.note("alpha", "later", root=repo, now=at(11))
     entry = registry.get(workspace_store.load(repo), "alpha")
-    assert entry.auto == before
     assert entry.notes == ("2026-11-18T11:00:00+00:00 later",)
-
-
-def test_the_auto_refresh_of_note_changes_only_the_auto_and_notes_fields(repo):
-    new(repo, "alpha")
-    before = registry.get(workspace_store.load(repo), "alpha")
-    alpha = where(repo, "alpha")
-    write(alpha, "srl/new.py", "x = 1\n")
-    git(alpha, "add", "-A")
-    git(alpha, "commit", "-q", "-m", "work")
-    workspace_dev.note("alpha", "did work", root=repo, now=at(11))
-    after = registry.get(workspace_store.load(repo), "alpha")
-    assert replace(after, auto=before.auto, notes=before.notes) == before, "A field besides auto and notes changed."
-    assert after.auto != before.auto and after.notes != before.notes
 
 
 def test_new_ls_check_and_note_leave_the_registration_of_a_worktree_whose_directory_is_missing(repo, tmp_path):
@@ -650,66 +623,6 @@ def test_the_recovery_message_for_a_real_directory_keeps_the_double_force_text(t
     assert f"git worktree remove --force --force {shlex.quote(str(directory))}" in message, message
     assert "git branch -D ws/alpha" in message and "Never run git worktree prune." in message, message
     assert "symbolic link" not in message and "rm " not in message, message
-
-
-def test_refresh_with_no_name_refreshes_every_active_workspace_with_a_present_directory(repo):
-    new(repo, "alpha")
-    new(repo, "beta", source="alpha", hour=11)
-    beta = where(repo, "beta")
-    write(beta, "srl/new.py", "x = 1\n")
-    git(beta, "add", "-A")
-    git(beta, "commit", "-q", "-m", "beta work")
-    shutil.rmtree(where(repo, "alpha"))
-    assert sorted(workspace_dev.refresh(root=repo)) == ["beta"]
-    entry = registry.get(workspace_store.load(repo), "beta")
-    assert entry.auto.startswith("1 commit since the fork") and "beta work" in entry.auto
-
-
-def test_refresh_of_one_name_refreshes_only_that_one(repo):
-    new(repo, "alpha")
-    new(repo, "beta", source="alpha", hour=11)
-    beta_before = registry.get(workspace_store.load(repo), "beta").auto
-    alpha = where(repo, "alpha")
-    write(alpha, "srl/new.py", "x = 1\n")
-    git(alpha, "add", "-A")
-    git(alpha, "commit", "-q", "-m", "alpha work")
-    assert workspace_dev.refresh("alpha", root=repo) == ["alpha"]
-    reg = workspace_store.load(repo)
-    assert registry.get(reg, "alpha").auto.startswith("1 commit since the fork")
-    assert registry.get(reg, "beta").auto == beta_before
-
-
-def test_refresh_raises_for_an_unknown_name(repo):
-    with pytest.raises(workspace_store.WorkspaceError, match="ghost"):
-        workspace_dev.refresh("ghost", root=repo)
-
-
-def test_refresh_raises_for_a_closed_name(repo):
-    new(repo, "alpha")
-    _close_by_hand(repo, "alpha")
-    with pytest.raises(workspace_store.WorkspaceError, match="alpha"):
-        workspace_dev.refresh("alpha", root=repo)
-
-
-def test_refresh_skips_a_missing_directory_silently_when_refreshing_everything(repo):
-    new(repo, "alpha")
-    shutil.rmtree(where(repo, "alpha"))
-    assert workspace_dev.refresh(root=repo) == []
-
-
-def test_refresh_of_everything_holds_the_lock_for_the_whole_pass_and_saves_once(repo, monkeypatch):
-    new(repo, "alpha")
-    new(repo, "beta", source="alpha", hour=11)
-    calls = []
-    real_save = workspace_store.save
-
-    def save(*args):
-        calls.append(1)
-        return real_save(*args)
-
-    monkeypatch.setattr(workspace_store, "save", save)
-    assert sorted(workspace_dev.refresh(root=repo)) == ["alpha", "beta"]
-    assert calls == [1], "refresh must save the registry exactly once for the whole pass."
 
 
 # --- describe: notes, summary, can_fork, can_merge, already_in_parent ---

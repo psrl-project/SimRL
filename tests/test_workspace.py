@@ -171,18 +171,10 @@ def test_a_registry_error_is_a_message_and_exit_1(repo, capsys):
     assert "ghost" in capsys.readouterr().err
 
 
-def test_cli_refresh_prints_the_refreshed_names_and_exits_0(repo, capsys):
-    new(repo, "alpha")
-    new(repo, "beta", source="alpha")
-    assert _cli(repo, "refresh") == 0
-    assert sorted(capsys.readouterr().out.split()) == ["alpha", "beta"]
-    assert _cli(repo, "refresh", "alpha") == 0
-    assert capsys.readouterr().out.strip() == "alpha"
-
-
-def test_cli_refresh_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
-    assert _cli(repo, "refresh", "ghost") == 1
-    assert "ghost" in capsys.readouterr().err
+def test_cli_has_no_refresh_subcommand(repo, capsys):
+    with pytest.raises(SystemExit) as stop:
+        _cli(repo, "refresh")
+    assert stop.value.code == 2 and "invalid choice" in capsys.readouterr().err
 
 
 # --- merge: close a clean leaf into its direct parent ---

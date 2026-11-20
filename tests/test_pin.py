@@ -165,7 +165,7 @@ def test_remove_scratch_of_a_missing_directory_returns_zero_and_creates_nothing(
     assert not pin.SCRATCH_BASE.exists()
 
 
-@pytest.mark.parametrize("name", ["a/b", "..", "", "root", "replay", "Alpha", "-alpha", "0123456789ab"])
+@pytest.mark.parametrize("name", ["a/b", "..", "", "root", "Alpha", "-alpha"])
 def test_scratch_size_and_remove_scratch_refuse_a_name_that_is_not_registered(monkeypatch, tmp_path, name):
     monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
     with pytest.raises(pin.PinError, match="scratch directory"):

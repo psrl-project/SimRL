@@ -56,14 +56,8 @@ UNWRITABLE = [
     pytest.param(entry("a", notes=("x\ny",)), id="note-newline"),
     pytest.param(entry("a", notes=("",)), id="note-empty"),
     pytest.param(entry("a", notes=(" x",)), id="note-padded"),
-    pytest.param(entry("a", auto="\nx"), id="auto-leading-newline"),
-    pytest.param(entry("a", auto="x\n"), id="auto-trailing-newline"),
-    pytest.param(entry("a", auto="## h"), id="auto-heading"),
-    pytest.param(entry("a", auto="x\n## h"), id="auto-later-heading"),
-    pytest.param(entry("a", auto="x\n<!-- auto -->"), id="auto-marker"),
     *[pytest.param(entry("a", why=f"x{ch}y"), id=f"why-{ord(ch):#x}") for ch in LINE_BREAKS],
     *[pytest.param(entry("a", notes=(f"x{ch}y",)), id=f"note-{ord(ch):#x}") for ch in LINE_BREAKS],
-    *[pytest.param(entry("a", auto=f"x{ch}y"), id=f"auto-{ord(ch):#x}") for ch in LINE_BREAKS if ch != "\n"],
 ]
 
 WRITABLE = [
@@ -81,7 +75,6 @@ WRITABLE = [
         reg(entry("alpha", notes=("a - b", "- c", "## d", "<!-- auto -->"))), id="notes-that-look-like-markup"
     ),
     pytest.param(reg(entry("alpha", why="tab\tinside \u200b and \u4e2d"), max_live=1), id="inner-characters"),
-    pytest.param(reg(entry("a", auto="one\n\n  two  "), entry("b"), entry("c", auto="three")), id="auto-blocks"),
 ]
 
 
@@ -91,8 +84,9 @@ def test_an_empty_registry_renders_its_header_and_round_trips():
     assert registry.parse(text) == registry.Registry()
 
 
-def test_one_entry_renders_the_layout_a_person_reads():
-    only = entry("alpha", notes=(f"{T1} moved the gate",), auto="2 commits, srl/a.py")
+def test_an_entry_ends_after_its_notes_with_no_auto_marker():
+    """The auto block is derived data. It is computed on demand, never stored."""
+    only = entry("alpha", notes=(f"{T1} moved the gate",))
     assert registry.render(reg(only)) == (
         "# Workspaces\n"
         "max_live: 8\n"
@@ -112,14 +106,31 @@ def test_one_entry_renders_the_layout_a_person_reads():
         "\n"
         "### Changes relative to the parent\n"
         f"- {T1} moved the gate\n"
-        "<!-- auto -->\n"
-        "2 commits, srl/a.py\n"
     )
+
+
+def test_an_entry_with_no_notes_still_round_trips():
+    original = reg(entry("alpha"), entry("beta", parent="alpha", forked_at=SHA_B))
+    text = registry.render(original)
+    assert registry.parse(text) == original
+    assert registry.render(registry.parse(text)) == text
+
+
+def test_a_leftover_auto_marker_in_the_file_is_refused_by_name():
+    """An old registry file is not migrated. It is a format error that names the line."""
+    text = registry.render(reg(entry("alpha"))) + "<!-- auto -->\n2 commits\n"
+    with pytest.raises(registry.RegistryError, match="<!-- auto -->"):
+        registry.parse(text)
+
+
+def test_the_entry_has_no_auto_field():
+    assert not hasattr(entry("alpha"), "auto")
+    assert not hasattr(registry, "refreshed")
 
 
 def test_a_registry_with_several_entries_round_trips_both_ways():
     parent = entry("alpha", frozen_head=SHA_B)
-    child = entry("beta", parent="alpha", forked_at=SHA_B, notes=("one", "two"), auto="line 1\nline 2")
+    child = entry("beta", parent="alpha", forked_at=SHA_B, notes=("one", "two"))
     done = entry("gamma", status="merged", closed_at=T1, result=SHA_B)
     original = reg(parent, child, done, max_live=3)
     text = registry.render(original)
@@ -151,11 +162,6 @@ def test_whatever_render_writes_survives_a_default_text_mode_read(bad):
     assert registry.parse(read_back(text)) == reg(bad)
 
 
-def test_an_auto_block_keeps_its_own_newlines_through_a_default_text_mode_read():
-    original = reg(entry("alpha", auto="one\n\ntwo  \n  three"))
-    assert registry.parse(read_back(registry.render(original))) == original
-
-
 @pytest.mark.parametrize(
     ("text", "message"),
     [
@@ -167,7 +173,7 @@ def test_an_auto_block_keeps_its_own_newlines_through_a_default_text_mode_read()
         ("# Workspaces\nmax_live: 8\n\n## a\nstray text\n", "Line 5"),
         ("# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n- parent: root\n", "twice"),
         (
-            "# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n\n### Changes relative to the parent\n<!-- auto -->\n",
+            "# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n\n### Changes relative to the parent\n",
             "branch",
         ),
         ("# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n", "missing"),
@@ -198,9 +204,7 @@ def test_a_healthy_registry_has_no_problems():
         (reg(entry("a"), entry("a")), "The name 'a' is registered more than once."),
         (reg(entry("Bad Name")), "must be lowercase letters, digits and hyphens"),
         (reg(entry("root")), "The name 'root' is reserved."),
-        (reg(entry("replay")), "The name 'replay' is reserved."),
         (reg(entry("-leading")), "must be lowercase letters, digits and hyphens"),
-        (reg(entry("abcdef012345")), "reserved for the replay workspaces of commits"),
         (reg(entry("a", parent="nope")), "The parent 'nope' of 'a' is not registered."),
         (reg(entry("a", parent="a")), "'a' is its own parent."),
         (
@@ -232,8 +236,6 @@ def test_a_healthy_registry_has_no_problems():
         (reg(entry("a"), max_live=0), "max_live is 0, it must be at least 1."),
         (reg(entry("a", why=" x")), "The why of 'a' is ' x', it must be one line without padding."),
         (reg(entry("a", notes=("x\ny",))), "A note of 'a' is 'x\\ny', it must be one non-empty line without padding."),
-        (reg(entry("a", auto="## h")), "The auto block of 'a' would be read back as something else."),
-        (reg(entry("a", auto="x\ry")), "The auto block of 'a' has a line break other than a newline."),
     ],
 )
 def test_problems_names_each_broken_invariant(registry_under_test, fragment):
@@ -258,14 +260,8 @@ def test_name_problem_accepts_lowercase_words_joined_by_hyphens():
     assert registry.name_problem("") is not None
 
 
-@pytest.mark.parametrize("name", ["abcdef012345", "012345678901"])
-def test_a_name_of_twelve_hex_digits_is_reserved_for_replay_workspaces_and_says_the_pattern(name):
-    problem = registry.name_problem(name)
-    assert problem is not None and "[0-9a-f]{12}" in problem and "replay workspaces of commits" in problem, problem
-
-
-@pytest.mark.parametrize("name", ["abcdef01234", "abcdef0123456", "abcdef012345-x", "abcdef01234g", "x-abcdef012345"])
-def test_a_name_that_only_resembles_twelve_hex_digits_is_accepted(name):
+@pytest.mark.parametrize("name", ["replay", "abcdef012345", "012345678901", "abcdef01234", "x-abcdef012345"])
+def test_a_name_is_reserved_only_when_it_is_root_or_malformed(name):
     assert registry.name_problem(name) is None
 
 
@@ -317,7 +313,6 @@ def test_a_second_child_leaves_the_first_freeze_alone():
         entry("new", why="a\nb"),
         entry("new", why=" padded"),
         entry("new", notes=("a\rb",)),
-        entry("new", auto="## heading"),
     ],
 )
 def test_adding_refuses_what_would_break_an_invariant(bad):
@@ -455,47 +450,6 @@ def test_closed_refuses_an_entry_that_still_has_a_live_child():
     base = reg(entry("alpha", frozen_head=SHA_B), entry("beta", parent="alpha", forked_at=SHA_B))
     with pytest.raises(registry.RegistryError, match="active under a closed parent 'alpha'"):
         registry.closed(base, "alpha", "merged", T1, SHA)
-
-
-def test_refreshed_replaces_the_auto_block_of_one_entry_and_nothing_else():
-    base = reg(entry("alpha", auto="old"), entry("beta", auto="keep"))
-    after = registry.refreshed(base, "alpha", "2 commits\nsrl/a.py")
-    assert registry.get(after, "alpha") == entry("alpha", auto="2 commits\nsrl/a.py")
-    assert registry.get(after, "beta") == entry("beta", auto="keep")
-    assert registry.problems(after) == [] and registry.parse(registry.render(after)) == after
-
-
-@pytest.mark.parametrize("text", ["", "x  ", "one\n\n  two", "a <!-- auto -->", "#\n# h"])
-def test_refreshed_accepts_what_render_can_write(text):
-    after = registry.refreshed(reg(entry("alpha", auto="old")), "alpha", text)
-    assert registry.get(after, "alpha").auto == text
-    assert registry.parse(registry.render(after)) == after
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "a\rb",
-        "a\r\nb",
-        "a\x0bb",
-        "a\u2028b",
-        "\nx",
-        "x\n",
-        "\n",
-        "## x",
-        "a\n## x",
-        "<!-- auto -->",
-        "a\n<!-- auto -->",
-    ],
-)
-def test_refreshed_refuses_text_that_render_could_not_read_back(text):
-    with pytest.raises(registry.RegistryError, match="auto block"):
-        registry.refreshed(reg(entry("alpha")), "alpha", text)
-
-
-def test_refreshed_refuses_an_unknown_name():
-    with pytest.raises(registry.RegistryError, match="ghost"):
-        registry.refreshed(reg(entry("alpha")), "ghost", "text")
 
 
 def test_entries_are_immutable_values():

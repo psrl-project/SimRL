@@ -11,14 +11,12 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, write
-from workspace_fixtures import _entry, head, linked
+from workspace_fixtures import head, linked
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import registry  # noqa: E402
-import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
 
 PINNED_TIME = "2026-11-19T04:12:31+00:00"
@@ -325,7 +323,7 @@ def test_render_says_how_much_of_each_capped_list_is_left():
     ]
 
 
-def test_hostile_text_is_flattened_and_the_registry_keeps_it(fork, repo):
+def test_hostile_text_is_flattened(fork):
     tree, base = fork
     write(tree, os.fsdecode(b"bad\xffname.txt"), "x\n")
     write(tree, "## heading", "x\n")
@@ -343,9 +341,6 @@ def test_hostile_text_is_flattened_and_the_registry_keeps_it(fork, repo):
     text = workspace_summary.render_auto(data)
     assert not text.startswith("\n") and not text.endswith("\n")
     assert all(line.startswith(LINE_STARTS) for line in text.split("\n"))
-    reg = registry.refreshed(registry.Registry(entries=(_entry("alpha"),)), "alpha", text)
-    workspace_store.save(reg, repo)
-    assert workspace_store.load(repo).entries[0].auto == text
 
 
 def test_summary_changes_no_git_state(fork):
@@ -400,21 +395,6 @@ def test_the_time_of_the_last_commit_carries_no_line_break(fork, pinned_time):
     tree, base = fork
     commit(tree, "srl/new.py", "a = 1\n", "add new")
     assert workspace_summary.summary(tree, base)["last_commit_at"] == PINNED_TIME
-
-
-@pytest.mark.parametrize("names", [("trail ",), ("  ",), (" lead", "trail ")], ids=["trail", "spaces", "both"])
-def test_spaces_at_the_end_of_the_last_line_survive_the_registry(fork, repo, names):
-    tree, base = fork
-    for name in names:
-        write(tree, name, "x\n")
-    git(tree, "add", "-A")
-    git(tree, "commit", "-q", "-m", "edges")
-    text = workspace_summary.render_auto(workspace_summary.summary(tree, base))
-    assert text.endswith(" ")
-    reg = registry.refreshed(registry.Registry(entries=(_entry("alpha"),)), "alpha", text)
-    assert registry.parse(registry.render(reg)).entries[0].auto == text
-    workspace_store.save(reg, repo)
-    assert workspace_store.load(repo).entries[0].auto == text
 
 
 @pytest.mark.parametrize("after", ["rev-parse", "rev-list", "log"])
