@@ -202,9 +202,13 @@ class AgentProxy(Component):
         Env status always: both containers hold only trajectories whose turn
         has already ended. `Simulator` adds the generate-status sessions still
         resident on an instance, which this component cannot see.
+
+        `tool_returned` is what distinguishes the two containers: a `pending`
+        session is still waiting for its tool and cannot be continued yet; a
+        `hung` session's tool has returned and it is ready to run.
         """
         infos = []
-        for rid, traj in (*self.pending.items(), *self.hung.items()):
+        for rid, traj in self.pending.items():
             state = self.sessions[rid]
             infos.append(
                 SessionInfo(
@@ -213,6 +217,21 @@ class AgentProxy(Component):
                     status=STATUS_ENV,
                     hang_state=state.hang_state,
                     total_tokens=state.total_tokens,
+                    tool_returned=False,
+                    has_run=True,
+                )
+            )
+        for rid, traj in self.hung.items():
+            state = self.sessions[rid]
+            infos.append(
+                SessionInfo(
+                    session_id=rid,
+                    instance_id=traj.request.instance_id,
+                    status=STATUS_ENV,
+                    hang_state=state.hang_state,
+                    total_tokens=state.total_tokens,
+                    tool_returned=True,
+                    has_run=True,
                 )
             )
         return infos

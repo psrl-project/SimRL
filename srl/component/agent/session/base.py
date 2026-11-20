@@ -41,6 +41,14 @@ class SessionInfo:
     A session is one `Trajectory`, identified by its `rid`. `total_tokens` is a
     high-water mark of `prompt_len + generated`, not a running sum, matching
     PSRL's own session footprint.
+
+    `tool_returned` separates the two kinds of hung session. A session parked
+    in `AgentProxy.pending` is waiting for its tool call and cannot be resumed
+    yet; one in `AgentProxy.hung` has already returned and is ready to run.
+    `has_run` separates a brand-new unplaced session from one the engine
+    preempted back into the router: the latter has cache and belongs with the
+    ready tier. Both default to True so a scheduler built from an older
+    `SessionInfo` keeps its previous meaning.
     """
 
     session_id: int
@@ -48,6 +56,8 @@ class SessionInfo:
     status: str
     hang_state: str
     total_tokens: int
+    tool_returned: bool = True
+    has_run: bool = True
 
 
 class SessionScheduler(ABC):

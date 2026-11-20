@@ -1117,6 +1117,8 @@ class Simulator:
                         status=STATUS_GENERATE,
                         hang_state=SESSION_RUNNING,
                         total_tokens=state.total_tokens,
+                        tool_returned=True,
+                        has_run=True,
                     )
                 )
         return infos
@@ -1149,6 +1151,12 @@ class Simulator:
                         status=STATUS_GENERATE,
                         hang_state=SESSION_RUNNING,
                         total_tokens=state.total_tokens,
+                        tool_returned=True,
+                        # A preempted request keeps the instance it was evicted
+                        # from, even though it is queued here; a never-placed
+                        # one has no instance. This is what separates the
+                        # ready tier from the brand-new tier.
+                        has_run=req.instance_id is not None,
                     )
                 )
         return infos

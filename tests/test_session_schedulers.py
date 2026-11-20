@@ -32,6 +32,9 @@ def _session(
     total_tokens: int,
     status: str = STATUS_ENV,
     hang_state: str = SESSION_RUNNING,
+    *,
+    tool_returned: bool = True,
+    has_run: bool = True,
 ) -> SessionInfo:
     return SessionInfo(
         session_id=sid,
@@ -39,6 +42,8 @@ def _session(
         status=status,
         hang_state=hang_state,
         total_tokens=total_tokens,
+        tool_returned=tool_returned,
+        has_run=has_run,
     )
 
 
@@ -138,6 +143,116 @@ class TestThunderAgentHang:
             ThunderAgentScheduler(hang_generate_mode="made_up")
 
 
+class TestThunderAgentSplitBuffer:
+    def test_defaults_fall_back_to_the_single_buffer(self):
+        scheduler = ThunderAgentScheduler(buffer_per_session=100)
+        assert scheduler.buffer_per_generate == 100
+        assert scheduler.buffer_per_env == 100
+
+    def test_split_reserves_count_per_status(self):
+        """The same run that fits with no buffer overflows once a 10-token
+        generate reserve and a 100-token parked reserve are counted per
+        status. The parked session is the one hung."""
+        single = ThunderAgentScheduler(buffer_per_session=0, env_token_weight=1.0)
+        split = ThunderAgentScheduler(
+            buffer_per_session=0,
+            buffer_per_generate=10,
+            buffer_per_env=100,
+            env_token_weight=1.0,
+        )
+        instances = [_cap(0, total=200, used=50)]
+        sessions = [
+            _session(1, 0, total_tokens=50, status=STATUS_GENERATE),
+            _session(2, 0, total_tokens=50, status=STATUS_ENV),
+        ]
+        assert single.decide(instances, sessions)[0] == []
+        assert split.decide(instances, sessions)[0] == [2]
+
+    def test_split_env_reserve_blocks_a_continue(self):
+        """A 150-token parked session fits a 200-token instance with no
+        reserve, but not with the 100-token parked reserve."""
+        single = ThunderAgentScheduler(
+            buffer_per_session=0, continue_scope="bucketed"
+        )
+        split = ThunderAgentScheduler(
+            buffer_per_session=0,
+            buffer_per_generate=0,
+            buffer_per_env=100,
+            continue_scope="bucketed",
+        )
+        instances = [_cap(0, total=200, used=0)]
+        sessions = [
+            _session(1, 0, total_tokens=150, status=STATUS_ENV, hang_state=SESSION_HUNG)
+        ]
+        assert single.decide(instances, sessions)[1] == [(1, 0)]
+        assert split.decide(instances, sessions)[1] == []
+
+    def test_original_accepts_the_split_knobs(self):
+        scheduler = ThunderAgentOriginalScheduler(
+            buffer_per_session=100,
+            buffer_per_generate=10,
+            buffer_per_env=200,
+        )
+        assert scheduler.buffer_per_generate == 10
+        assert scheduler.buffer_per_env == 200
+
+
+class TestContinueModes:
+    def test_invalid_priority_raises(self):
+        with pytest.raises(ValueError, match="upstream or legacy"):
+            ThunderAgentScheduler(continue_priority="made_up")
+
+    def test_legacy_priority_puts_new_before_ready_hung(self):
+        """The pre-fix order: every unplaced session before every hung one."""
+        scheduler = ThunderAgentOriginalScheduler(
+            buffer_per_session=0,
+            continue_priority="legacy",
+            continue_on_miss=False,
+            filter_pending_hung=False,
+        )
+        instances = [_cap(0, total=100, used=0)]
+        sessions = [
+            _session(1, None, total_tokens=80, status=STATUS_GENERATE, has_run=False),
+            _session(2, 0, total_tokens=50, status=STATUS_ENV, hang_state=SESSION_HUNG),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(1, 0)]
+
+    def test_continue_on_miss_false_stops_at_the_first_miss(self):
+        scheduler = ThunderAgentOriginalScheduler(
+            buffer_per_session=0,
+            continue_on_miss=False,
+        )
+        instances = [_cap(0, total=8000, used=0)]
+        sessions = [
+            _session(1, 0, total_tokens=9000, status=STATUS_ENV, hang_state=SESSION_HUNG),
+            _session(2, None, total_tokens=1000, status=STATUS_GENERATE, has_run=False),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == []
+
+    def test_filter_pending_hung_off_includes_it(self):
+        scheduler = ThunderAgentScheduler(
+            buffer_per_session=0,
+            continue_scope="global",
+            continue_priority="legacy",
+            filter_pending_hung=False,
+        )
+        instances = [_cap(0, total=1000, used=0)]
+        sessions = [
+            _session(
+                1,
+                0,
+                total_tokens=50,
+                status=STATUS_ENV,
+                hang_state=SESSION_HUNG,
+                tool_returned=False,
+            )
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(1, 0)]
+
+
 class TestThunderAgentContinueBucketed:
     def test_readmits_a_hung_session_with_room_on_its_own_instance(self):
         scheduler = ThunderAgentScheduler(buffer_per_session=10, continue_scope="bucketed")
@@ -168,6 +283,23 @@ class TestThunderAgentContinueBucketed:
         _, to_continue = scheduler.decide(instances, sessions)
         assert to_continue == [(1, 0)]
 
+    def test_does_not_resume_a_pending_hung_session(self):
+        """The tool has not returned, so there is no request to enqueue yet."""
+        scheduler = ThunderAgentScheduler(buffer_per_session=0, continue_scope="bucketed")
+        instances = [_cap(0, total=1000, used=0)]
+        sessions = [
+            _session(
+                1,
+                0,
+                total_tokens=50,
+                status=STATUS_ENV,
+                hang_state=SESSION_HUNG,
+                tool_returned=False,
+            )
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == []
+
 
 class TestThunderAgentContinueGlobal:
     def test_places_the_largest_selected_session_on_the_emptiest_instance(self):
@@ -195,6 +327,25 @@ class TestThunderAgentContinueGlobal:
         _, to_continue = scheduler.decide(instances, sessions)
         assert to_continue == []
 
+    def test_ready_hung_outranks_pending_hung(self):
+        """A tool-returned hung session is resumable; one still waiting for its
+        tool is not, so it must not take the only slot."""
+        scheduler = ThunderAgentScheduler(buffer_per_session=0, continue_scope="global")
+        instances = [_cap(0, total=100, used=0)]
+        sessions = [
+            _session(1, 0, total_tokens=50, status=STATUS_ENV, hang_state=SESSION_HUNG),
+            _session(
+                2,
+                0,
+                total_tokens=10,
+                status=STATUS_ENV,
+                hang_state=SESSION_HUNG,
+                tool_returned=False,
+            ),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(1, 0)]
+
 
 class TestThunderAgentOriginal:
     def test_defaults_to_the_papers_tick_interval(self):
@@ -217,15 +368,57 @@ class TestThunderAgentOriginal:
         sessions = [_session(1, None, total_tokens=100, status=STATUS_GENERATE)]
         assert scheduler.peek_wants_tick(instances, sessions) is True
 
-    def test_new_trajectories_outrank_hung_ones_for_the_shared_capacity(self):
-        """The original's candidate order is new_program_group before
-        acting_group. One instance with room for only one of them, so the
-        order decides which one is admitted."""
+    def test_ready_hung_outranks_a_brand_new_trajectory(self):
+        """A tool-returned hung session has cache and can run now; a brand-new
+        unplaced one has neither. One slot, so the ready one wins."""
         scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
         instances = [_cap(0, total=100, used=0)]
         sessions = [
-            _session(1, None, total_tokens=80, status=STATUS_GENERATE),
+            _session(1, None, total_tokens=80, status=STATUS_GENERATE, has_run=False),
             _session(2, 0, total_tokens=50, status=STATUS_ENV, hang_state=SESSION_HUNG),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(2, 0)]
+
+    def test_pending_hung_is_not_a_continue_candidate(self):
+        """Its tool has not returned, so `apply_continue` would drop it; it
+        must not consume the BFD budget either."""
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
+        instances = [_cap(0, total=1000, used=0)]
+        sessions = [
+            _session(
+                1,
+                0,
+                total_tokens=50,
+                status=STATUS_ENV,
+                hang_state=SESSION_HUNG,
+                tool_returned=False,
+            )
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == []
+
+    def test_global_continue_skips_a_large_ready_candidate(self):
+        """A 9k ready-hung session does not fit an 8k instance, but a 1k new
+        session does. `continue` must reach the lower tier instead of stopping
+        at the first miss (the old `break`)."""
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
+        instances = [_cap(0, total=8000, used=0)]
+        sessions = [
+            _session(1, 0, total_tokens=9000, status=STATUS_ENV, hang_state=SESSION_HUNG),
+            _session(2, None, total_tokens=1000, status=STATUS_GENERATE, has_run=False),
+        ]
+        _, to_continue = scheduler.decide(instances, sessions)
+        assert to_continue == [(2, 0)]
+
+    def test_preempted_unplaced_is_in_the_ready_tier(self):
+        """A preempted request has cache; a never-run one does not. With room
+        for only the preempted one, it wins."""
+        scheduler = ThunderAgentOriginalScheduler(buffer_per_session=0)
+        instances = [_cap(0, total=60, used=0)]
+        sessions = [
+            _session(1, None, total_tokens=60, status=STATUS_GENERATE, has_run=True),
+            _session(2, None, total_tokens=10, status=STATUS_GENERATE, has_run=False),
         ]
         _, to_continue = scheduler.decide(instances, sessions)
         assert to_continue == [(1, 0)]

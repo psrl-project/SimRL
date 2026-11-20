@@ -43,13 +43,23 @@ class ThunderAgentOriginalScheduler(ThunderAgentScheduler):
         check_interval_in_ms: float = 5000.0,
         env_token_weight: float = 1.0,
         buffer_per_session: int = 100,
+        buffer_per_generate: int | None = None,
+        buffer_per_env: int | None = None,
+        continue_priority: str = "upstream",
+        continue_on_miss: bool = True,
+        filter_pending_hung: bool = True,
     ) -> None:
         super().__init__(
             check_interval_in_ms=check_interval_in_ms,
             env_token_weight=env_token_weight,
             buffer_per_session=buffer_per_session,
+            buffer_per_generate=buffer_per_generate,
+            buffer_per_env=buffer_per_env,
             continue_scope="global",
             hang_generate_mode="deferred",
+            continue_priority=continue_priority,
+            continue_on_miss=continue_on_miss,
+            filter_pending_hung=filter_pending_hung,
         )
 
     def peek_wants_tick(
