@@ -32,8 +32,7 @@ import registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 STAGED_PREFIX = ".carry-"
-"""Prefix of the name a script has while `workspace_placement.copy_ignored` copies it. It matches the experiment
-globs, so a tree hash that includes ignored files must skip it."""
+"""Prefix of the name `workspace_placement.copy_ignored` gives a file while it copies it."""
 MAX_UNTRACKED_BYTES = 20_000_000
 FINGERPRINT_EXCLUDE = ("docs", "notes", "tests", "*.md")
 """Paths a fingerprint drops. None of them can change what a run does, and the main checkout is shared, so a note
@@ -55,34 +54,11 @@ class CodeMismatch(PinError):
     """A recorded run and the process reading it are pinned to different code."""
 
 
-def _overlay_entries(root: Path, patterns: Sequence[str]) -> list[Path]:
-    """Return every entry under `root` that matches any of `patterns`, whatever its kind, but a staging leftover.
-
-    A file whose name starts with `STAGED_PREFIX` is skipped. `workspace_placement.copy_ignored` stages a copy under
-    that name and removes it on every failure it can see, but a `kill -9` leaves it, and it matches `patterns`, so
-    without this it would change the hash of the checkout it sits in.
-    """
-    return [path for pattern in patterns for path in root.glob(pattern) if not path.name.startswith(STAGED_PREFIX)]
-
-
-def _overlay_paths(root: Path, patterns: Sequence[str]) -> list[str]:
-    """Return the files under `root` that match any of `patterns`, relative and sorted, but a staging leftover."""
-    return sorted({path.relative_to(root).as_posix() for path in _overlay_entries(root, patterns) if path.is_file()})
-
-
-def _add_ignored(root: Path, paths: Sequence[str], env: Mapping[str, str]) -> None:
-    """Add the ignored files `paths` of the checkout `root` to the index in `env`."""
-    if paths:
-        args = ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"]
-        gitwt.run_git(root, args, env, "\0".join(paths) + "\0")
-
-
 def working_tree(
     root: Path,
     *,
     index_file: Path | None = None,
     object_dir: Path | None = None,
-    overlay: Sequence[str] = (),
     exclude: Sequence[str] = (),
 ) -> str:
     """
@@ -94,7 +70,6 @@ def working_tree(
             None means a throwaway one.
         object_dir (Path | None): Where new objects go, so the repository's own object store is left alone.
             None writes into the store.
-        overlay (Sequence[str]): Globs of ignored files to include anyway, relative to `root`.
         exclude (Sequence[str]): Git pathspecs dropped from the tree whether or not git tracks them, so the hash
             cannot change when one of them does.
 
@@ -111,7 +86,6 @@ def working_tree(
         # An empty index would drop a tracked file that also matches `.gitignore`.
         gitwt.run_git(root, ["read-tree", "HEAD"], env)
         gitwt.run_git(root, ["add", "-A"], env)
-        _add_ignored(root, _overlay_paths(root, overlay), env)
         if exclude:
             # After `add -A`, so a path is dropped whether it came from HEAD or from the working tree.
             gitwt.run_git(root, ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *exclude], env)
@@ -234,8 +208,8 @@ def scratch_root() -> Path:
     Return the local-disk directory this process writes analysis replay traces to.
 
     It is named after the code root, so two workspaces replaying the same row never overwrite each other. A dev
-    workspace gives its name, a replay workspace the 12 hex digits of its commit, and a process not started by `pin`
-    the name of the checkout it runs in.
+    workspace gives its name, the main checkout gives its own directory name, and a process not started by `pin`
+    gives the name of the checkout it runs in.
 
     Returns:
         Path: `SCRATCH_BASE` joined with the directory name of the resolved code root.
