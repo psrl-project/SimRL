@@ -2,7 +2,7 @@
 
 A workspace is a git worktree that holds the code at one commit, the gitignored scripts of its owner, and links
 to the data every workspace shares. A dev workspace has a branch and an entry in the registry and is removed only
-when a person agrees. A replay workspace is detached at one commit and is removed by age.
+when a person agrees.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ import registry  # noqa: E402
 import workspace_close  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_guard  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 from workspace_dev import WorkspaceLimit  # noqa: E402
 from workspace_store import ROOT, WorkspaceError  # noqa: E402
@@ -51,9 +50,8 @@ def _parser() -> argparse.ArgumentParser:
     noter.add_argument("text")
     refresher = sub.add_parser("refresh", help="Recompute the auto block of a workspace, or of every active one.")
     refresher.add_argument("name", nargs="?", help="A live workspace, or every active one when left out.")
-    runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace, root, or a commit.")
-    runner.add_argument("target", nargs="?", help="'root' for the main checkout's current state.")
-    runner.add_argument("--commit", help="Run an existing commit instead.")
+    runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace or to root.")
+    runner.add_argument("target", help="'root' for the main checkout.")
     merger = sub.add_parser("merge", help="Merge a dev workspace into its parent, or print the plan.")
     merger.add_argument("name")
     merger.add_argument("--yes", action="store_true", help="Also do it, after the user agreed to the plan.")
@@ -65,8 +63,6 @@ def _parser() -> argparse.ArgumentParser:
     )
     guard.add_argument("--cwd", type=Path, required=True, help="The working directory of the agent.")
     guard.add_argument("paths", nargs="+", metavar="PATH", help="A path relative to --cwd, or an absolute one.")
-    collect = sub.add_parser("gc", help="Delete replay workspaces not run recently.")
-    collect.add_argument("--older-than-days", type=float, required=True)
     return parser
 
 
@@ -96,9 +92,8 @@ def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
         result = workspace_run.run(
             args.target,
             command,
-            commit=args.commit,
             root=args.root,
-            announce=lambda sha: print(f"workspace: running on {sha}", file=sys.stderr),
+            announce=lambda fingerprint: print(f"workspace: running on {fingerprint}", file=sys.stderr),
         )
     except FileNotFoundError as error:
         print(f"Cannot start the command: {error}.", file=sys.stderr)
@@ -110,8 +105,8 @@ def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
         shown = ", ".join(result.changed[:5])
         more = f", and {len(result.changed) - 5} more" if len(result.changed) > 5 else ""
         print(
-            f"The workspace changed while the command ran: {shown}{more}. "
-            f"The results are not tied to {result.commit}. Write results under outputs/.",
+            f"The code changed while the command ran: {shown}{more}. "
+            f"The results are not tied to {result.fingerprint}. Write results under outputs/.",
             file=sys.stderr,
         )
         return workspace_run.EXIT_CHANGED
@@ -128,7 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Returns:
         int: The exit code of the command for `run`, where a signal `n` gives `128 + n`. It is `EXIT_CHANGED` when the
-            command changed the workspace it ran in, whatever the command returned, 127 when the command is not
+            command changed the code it ran on, whatever the command returned, 127 when the command is not
             found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails, which for a step
             after the command ran is said in the message together with what the command returned. `new` gives 3
             when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 0
@@ -193,10 +188,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "discard":
             result = workspace_close.discard(args.name, yes=args.yes, root=args.root)
             print(result.plan)
-            return 0
-        if args.command == "gc":
-            for path in workspace_replay.gc_replays(args.older_than_days, args.root):
-                print(path)
             return 0
         if not command:
             parser.error("run needs a command after --.")

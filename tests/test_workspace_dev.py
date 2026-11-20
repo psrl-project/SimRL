@@ -24,7 +24,6 @@ import registry  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_guard  # noqa: E402
 import workspace_placement  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
@@ -342,20 +341,19 @@ def test_two_callers_making_the_same_name_get_one_workspace(repo):
     assert [e.name for e in workspace_store.load(repo).entries] == ["alpha"]
 
 
-def test_ls_lists_root_dev_and_replay_workspaces(repo):
+def test_ls_lists_root_and_dev_workspaces(repo):
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     write(alpha, "srl/new.py", "x = 1\n")
     git(alpha, "add", "srl/new.py")
     git(alpha, "commit", "-q", "-m", "work")
     new(repo, "beta", source="alpha")
-    replay = workspace_replay.ensure_replay(head(repo), repo)
     rows = {row["name"]: row for row in workspace_dev.describe(repo, now=at(12))}
     assert rows["root"]["kind"] == "root"
     assert rows["alpha"]["kind"] == "dev" and rows["alpha"]["frozen"] and rows["alpha"]["clean"]
     assert rows["alpha"]["ahead"] == 1 and rows["alpha"]["idle_days"] == pytest.approx(2 / 24, abs=0.01)
     assert rows["beta"]["parent"] == "alpha" and rows["beta"]["ahead"] == 0 and not rows["beta"]["frozen"]
-    assert rows[replay.name]["kind"] == "replay"
+    assert set(rows) == {"root", "alpha", "beta"}
 
 
 def test_ls_reports_an_uncommitted_change_as_not_clean(repo):

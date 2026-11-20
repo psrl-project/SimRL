@@ -1,8 +1,7 @@
-"""Running a command pinned to the code of a workspace, the main checkout, or a commit.
+"""Running a command pinned to the code of a dev workspace or of the main checkout.
 
-`run` pins the code a command sees before it starts: a dev workspace runs where it stands, pinned to a snapshot of
-it, while the main checkout and a commit run in a replay workspace. After the command, `run` reports what the
-command left in that workspace. A marker in `runs_dir` names the commands still running in a dev workspace.
+`run` runs a command where its code stands, with that tree first on `PYTHONPATH`, and fingerprints the code before and
+after it. A marker in `runs_dir` names the commands still running in a dev workspace.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_placement  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
@@ -42,19 +40,16 @@ class RunResult:
 
     Attributes:
         returncode (int): The exit code of the command.
-        commit (str): The commit the command was pinned to.
-        changed (tuple[str, ...]): Paths the command left changed in the workspace, a renamed file under both names,
-            empty when the workspace held still. For a dev workspace these are the paths whose content differs
-            between the snapshot before the command and the one after it, and held still means the content is
-            unchanged, not that its HEAD is: a command that only commits what the workspace held leaves it held
-            still. For a replay workspace these are the files git reports as modified, deleted or new, leaving out
-            what `carry` and `link_shared` place, and the experiment drivers that differ from the commit, which git
-            ignores. They are sorted. An edit that the same command reverts is not seen, and neither is any other
-            file that git ignores.
+        fingerprint (str): The fingerprint of the code the command ran on, taken before it started.
+        changed (tuple[str, ...]): Paths whose content differs between the fingerprint before the command and the
+            one after it, sorted, empty when the tree held still. Held still means the content is unchanged, not
+            that `HEAD` is: a command that only commits what the tree already held leaves it held still. An edit the
+            same command reverts is not seen, nor is any path `pin.FINGERPRINT_EXCLUDE` drops, nor any other file
+            git ignores.
     """
 
     returncode: int
-    commit: str
+    fingerprint: str
     changed: tuple[str, ...] = ()
 
 
@@ -74,13 +69,18 @@ def runs_dir(root: Path = ROOT) -> Path:
     return workspace_store.workspaces_dir(root) / ".runs"
 
 
-def _place_marker(main: Path, name: str, commit: str) -> Path:
-    """Write a marker saying a command runs in the workspace `name` on `commit`, and return its path."""
+def _place_marker(main: Path, name: str, fingerprint: str) -> Path:
+    """Write a marker saying a command runs in the workspace `name` on `fingerprint`, and return its path."""
     directory = runs_dir(main)
     directory.mkdir(parents=True, exist_ok=True)
     marker = directory / f"{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.json"
     staged = marker.with_name(f"{marker.name}.tmp")
-    stamp = {"pid": os.getpid(), "host": socket.gethostname(), "commit": commit, "started": workspace_store.iso(None)}
+    stamp = {
+        "pid": os.getpid(),
+        "host": socket.gethostname(),
+        "fingerprint": fingerprint,
+        "started": workspace_store.iso(None),
+    }
     try:
         staged.write_text(json.dumps(stamp))
         os.replace(staged, marker)
@@ -149,8 +149,8 @@ def live_runs(name: str, root: Path = ROOT) -> list[dict]:
         root (Path): Any checkout of the repository.
 
     Returns:
-        list[dict]: One dict per marker, with `pid` (the process that supervises the command), `host`, `commit`
-            (the snapshot the command is pinned to) and `started` (an ISO time).
+        list[dict]: One dict per marker, with `pid` (the process that supervises the command), `host`, `fingerprint`
+            (the code the command is pinned to) and `started` (an ISO time).
 
     Raises:
         GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
@@ -267,10 +267,10 @@ def _run_in_place(
     main: Path, name: str, argv: Sequence[str], announce: Callable[[str], None] | None, now: datetime | None
 ) -> RunResult:
     """
-    Run `argv` in the dev workspace `name` where it stands, pinned to a snapshot of it taken first.
+    Run `argv` in the dev workspace `name` where it stands, pinned to its own code.
 
     The shared data the workspace lacks, such as an `outputs` directory the main checkout made after the workspace
-    was, is linked before the snapshot, so a command that writes there writes into the main checkout. The setup
+    was, is linked before the fingerprint, so a command that writes there writes into the main checkout. The setup
     is done inside one `registry_lock` acquisition, held only for that, so it is exclusive with a `merge`'s or a
     `discard`'s blocker check: whichever acquires the lock first completes its own check-then-act atomically, so
     either this run sees the entry already closed and refuses to start, or the closer sees the freshly placed
@@ -285,8 +285,7 @@ def _run_in_place(
             if not gitwt.is_linked_worktree(tree):
                 raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
             workspace_placement.link_shared(main, tree)
-            workspace_placement.carry(main, tree, workspace_placement.PLUGINS)
-            before = pin.snap(tree)
+            before = pin.fingerprint(tree)
             marker = _place_marker(main, name, before)
         if announce is not None:
             announce(before)
@@ -296,7 +295,7 @@ def _run_in_place(
         with contextlib.suppress(OSError):
             marker.unlink(missing_ok=True)
         raise
-    # A failure to record the run is raised only after the snapshot after the command was taken. When the workspace
+    # A failure to record the run is raised only after the fingerprint after the command was taken. When the code
     # also changed, that result is returned and the failure is dropped: exit 70 wins over exit 1 because it carries
     # the more useful information.
     recording: workspace_store.WorkspaceError | None = None
@@ -311,77 +310,78 @@ def _run_in_place(
                 marker.unlink(missing_ok=True)
     except workspace_store.WorkspaceError as error:
         recording = error
-    with _reported("checking whether the workspace held still", returncode):
-        after = pin.snap(tree)
-        changed: tuple[str, ...] = ()
-        if after != before:
-            names = gitwt.run_git(tree, ["diff", "--name-only", "--no-renames", "-z", before, after])
-            changed = tuple(filter(None, names.split("\0")))
-    if recording is not None and not changed:
+    result = _held_still(tree, before, returncode)
+    if recording is not None and not result:
         raise recording
-    return RunResult(returncode, before, changed)
+    return RunResult(returncode, before, result)
+
+
+def _held_still(tree: Path, before: str, returncode: int) -> tuple[str, ...]:
+    """Return the paths whose content changed in `tree` while the command ran, empty when it held still."""
+    with _reported("checking whether the code held still", returncode):
+        after = pin.fingerprint(tree)
+        if after == before:
+            return ()
+        names = gitwt.run_git(tree, ["diff", "--name-only", "--no-renames", "-z", before, after])
+        return tuple(sorted(filter(None, names.split("\0"))))
+
+
+def _run_root(main: Path, argv: Sequence[str], announce: Callable[[str], None] | None) -> RunResult:
+    """
+    Run `argv` in the main checkout itself, pinned to its own code.
+
+    The main checkout has no registry entry, so there is no `last_used` to record and no auto block to refresh,
+    and it is shared, so another session editing code during the command is what the fingerprint after it catches.
+    """
+    with _reported("preparing the run"):
+        before = pin.fingerprint(main)
+        if announce is not None:
+            announce(before)
+    returncode = pin.launch(main, before, argv).returncode
+    return RunResult(returncode, before, _held_still(main, before, returncode))
 
 
 def run(
-    target: str | None,
+    target: str,
     argv: Sequence[str],
     *,
-    commit: str | None = None,
     root: Path = ROOT,
     announce: Callable[[str], None] | None = None,
     now: datetime | None = None,
 ) -> RunResult:
     """
-    Run `argv` pinned to the code of a workspace, of the main checkout, or of a commit.
+    Run `argv` pinned to the code of a dev workspace or of the main checkout.
 
-    A dev workspace runs where it stands, pinned to a snapshot of it taken before the command, after `link_shared`
-    gave it the links it lacks, with a marker in `runs_dir` for the duration. The registry lock is not held while
-    the command runs. Recording the run, which sets `last_used` and refreshes the auto block of the registry
-    entry, happens in the one registry write made under that lock afterward. A second snapshot after the command
-    tells whether the workspace held still, which means its content is unchanged, not that its HEAD is: a command
-    that only commits what the workspace held changed nothing, and an edit the command reverts is not seen.
-    The main checkout and a commit run in a replay workspace, which `ensure_replay` hands over clean and holding the
-    drivers of that commit alone. After the command, whatever `git status` shows there beyond what the plugins and
-    `link_shared` place is reported as changed, and so is any experiment driver that differs from the commit. Any
-    other file that git ignores is not seen.
+    Either way the command runs where the code stands, with that tree first on `PYTHONPATH`, and a fingerprint is
+    taken before and after it. A dev workspace also gets the shared links it lacks, a marker in `runs_dir` for the
+    duration, and one registry write afterward that sets `last_used` and refreshes its auto block. The registry
+    lock is not held while the command runs. Held still means the content is unchanged, not that `HEAD` is: a
+    command that only commits what the tree held changed nothing, and an edit the command reverts is not seen.
 
     Args:
-        target (str | None): `root` to run the main checkout's current state, which cannot be held still and so runs
-            in a replay workspace of its snapshot, or the name of a live dev workspace. None when `commit` is given.
+        target (str): `root` for the main checkout, or the name of a live dev workspace.
         argv (Sequence[str]): The command.
-        commit (str | None): Run an existing commit, in its replay workspace.
         root (Path): Any checkout of the repository.
-        announce (Callable[[str], None] | None): Called with the commit once it is known and before the command
-            starts, so a caller can say what the command will run on.
+        announce (Callable[[str], None] | None): Called with the fingerprint once it is known and before the
+            command starts, so a caller can say what the command will run on.
         now (datetime | None): The time recorded as `last_used` of a dev workspace. None means the current time.
 
     Returns:
-        RunResult: The exit code, the commit, and the paths the command changed in the workspace.
+        RunResult: The exit code, the fingerprint, and the paths that changed while the command ran.
 
     Raises:
-        WorkspaceError: When both or neither of `target` and `commit` are given, or `target` is not `root` and names
-            no live workspace, or its directory is missing, or a step before the command starts fails with an
-            OSError. Also when a step after the command ran fails, such as recording the run or checking whether the
-            workspace held still, and then the message says that the command ran and what it returned. A failure to
-            record the run is not raised when the workspace also changed, since the result reports that.
+        WorkspaceError: When `target` is not `root` and names no live workspace, or its directory is missing, or a
+            step before the command starts fails with an OSError. Also when a step after the command ran fails,
+            such as recording the run or checking whether the code held still, and then the message says that the
+            command ran and what it returned. A failure to record the run is not raised when the code also changed,
+            since the result reports that.
         GitError: When git fails before the command starts.
-        PinError: When a file in the workspace is too large for the snapshot before the command starts.
+        PinError: When a file in the tree is too large to fingerprint.
         RegistryError: When the registry cannot be read before the command starts.
         FileNotFoundError: When the command cannot be started.
         PermissionError: When the command cannot be executed.
     """
-    if (target is None) == (commit is None):
-        raise workspace_store.WorkspaceError("Name exactly one of a workspace and --commit.")
     main = gitwt.main_checkout(root)
-    if commit is None and target != registry.ROOT:
-        return _run_in_place(main, target, argv, announce, now)
-    with _reported("preparing the run"):
-        sha = pin.resolve_commit(main, commit) if commit is not None else pin.snap(main)
-        tree = workspace_replay.ensure_replay(sha, main)
-        if announce is not None:
-            announce(sha)
-    returncode = pin.launch(tree, sha, argv).returncode
-    with _reported("checking whether the workspace held still", returncode):
-        shown = workspace_placement.unplaced_paths(tree, workspace_placement.REPLAY_PLACED)
-        changed = tuple(sorted({*shown, *pin.overlay_deviations(tree, sha)}))
-    return RunResult(returncode, sha, changed)
+    if target == registry.ROOT:
+        return _run_root(main, argv, announce)
+    return _run_in_place(main, target, argv, announce, now)

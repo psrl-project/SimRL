@@ -651,56 +651,14 @@ def test_the_discard_plan_uses_the_singular_verb_for_a_single_commit(repo):
     assert "1 commit exists only on 'ws/alpha':" in result.plan, result.plan
 
 
-def test_the_discard_plan_says_every_commit_is_reachable_when_a_snapshot_covers_the_only_one(repo):
+def test_the_discard_plan_says_the_commits_become_unreachable(repo):
+    """No snapshot keeps a commit alive any more, so the plan must not promise one does."""
     new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    _commit(alpha)
-    pin.snap(alpha)
+    _commit(where(repo, "alpha"), "srl/extra.py", "a commit only on alpha")
     result = workspace_close.discard("alpha", root=repo)
-    assert "Every one of the commits above is kept reachable" in result.plan, result.plan
-
-
-def test_the_discard_plan_names_which_commit_a_snapshot_covers_when_only_one_of_two_is_snapshotted(repo):
-    new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    older = _commit(alpha, "srl/first.py", "alpha one")
-    pin.snap(alpha)
-    newer = _commit(alpha, "srl/second.py", "alpha two")
-    result = workspace_close.discard("alpha", root=repo)
-    kept = result.plan.index("kept reachable by a code snapshot")
-    lost = result.plan.index("Not reachable once the branch is removed")
-    assert kept < lost, result.plan
-    assert f"{older[:7]} alpha one" in result.plan[kept:lost], result.plan
-    assert f"{newer[:7]} alpha two" in result.plan[lost:], result.plan
-
-
-def test_the_discard_plan_says_every_commit_is_reachable_when_a_later_snapshot_covers_both(repo):
-    new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    _commit(alpha, "srl/first.py", "alpha one")
-    _commit(alpha, "srl/second.py", "alpha two")
-    pin.snap(alpha)
-    result = workspace_close.discard("alpha", root=repo)
-    assert "Every one of the commits above is kept reachable" in result.plan, result.plan
-
-
-def test_the_discard_plan_says_none_are_reachable_when_nothing_was_snapshotted(repo):
-    new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    _commit(alpha, "srl/first.py", "alpha one")
-    _commit(alpha, "srl/second.py", "alpha two")
-    result = workspace_close.discard("alpha", root=repo)
-    assert "None of the commits above are kept reachable" in result.plan, result.plan
-
-
-def test_the_discard_plan_names_the_cap_when_the_commit_list_is_truncated(repo, monkeypatch):
-    monkeypatch.setattr(workspace_close, "_SNAPSHOT_CAP", 1)
-    new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    _commit(alpha, "srl/first.py", "first change")
-    _commit(alpha, "srl/second.py", "second change")
-    result = workspace_close.discard("alpha", root=repo)
-    assert "the first 1 of 2 commits above" in result.plan, result.plan
+    assert "unreachable" in result.plan
+    assert "refs/simrl" not in result.plan
+    assert "snapshot" not in result.plan
 
 
 def test_the_discard_plan_states_the_size_of_the_local_trace_directory(repo):
@@ -746,20 +704,6 @@ def test_a_dirty_workspace_is_discarded_with_its_uncommitted_files_lost(repo):
     assert not alpha.exists()
     entry = registry.get(workspace_store.load(repo), "alpha")
     assert entry.status == "discarded"
-
-
-def test_discard_keeps_the_unmerged_commit_reachable_through_a_code_snapshot(repo):
-    new(repo, "alpha")
-    alpha = where(repo, "alpha")
-    commit = _commit(alpha)
-    snapshot = pin.snap(alpha)
-    assert snapshot == commit, "A clean working tree equal to HEAD must snapshot to HEAD itself."
-
-    workspace_close.discard("alpha", root=repo, yes=True)
-
-    assert git(repo, "branch", "--list", "ws/alpha").strip() == "", "The branch must be gone."
-    assert git(repo, "rev-parse", f"refs/simrl/code/{snapshot}").strip() == commit
-    assert git(repo, "for-each-ref", "--format=%(refname)", "refs/simrl/").strip() != ""
 
 
 def test_discarding_the_last_live_child_unfreezes_the_dev_parent(repo):

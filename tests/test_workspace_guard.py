@@ -23,7 +23,6 @@ import registry  # noqa: E402
 import workspace_close  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_guard  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 
@@ -485,13 +484,10 @@ def test_a_directory_of_root_allows_nothing(repo):
     assert len(_allows(repo, workspace_store.workspaces_dir(repo), "alpha/x.py")) == 1
 
 
-def test_a_cwd_inside_a_replay_workspace_allows_nothing(repo):
-    new(repo, "alpha")
-    replay = workspace_replay.ensure_replay(head(repo), repo)
-    (reason,) = _allows(repo, replay, "srl/x.py")
-    assert "replay" in reason, reason
-    (inner,) = _allows(repo, replay / "srl", "x.py")
-    assert "replay" in inner, inner
+def test_a_directory_in_the_main_checkout_is_refused_without_mentioning_a_replay(repo):
+    reasons = workspace_guard.allows(repo, [repo / "srl" / "__init__.py"], root=repo)
+    assert reasons
+    assert not any("replay" in reason for reason in reasons)
 
 
 def test_a_cwd_outside_every_workspace_allows_nothing(repo, tmp_path):

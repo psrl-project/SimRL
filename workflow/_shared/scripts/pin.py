@@ -325,13 +325,13 @@ def resolve_commit(root: Path, ref: str) -> str:
     return gitwt.run_git(Path(root), ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
 
 
-def launch(tree: Path, commit: str, argv: Sequence[str], **run_kwargs) -> subprocess.CompletedProcess:
+def launch(tree: Path, fingerprint: str, argv: Sequence[str], **run_kwargs) -> subprocess.CompletedProcess:
     """
-    Run `argv` with `tree` as its working directory and first on `PYTHONPATH`, pinned to `commit`.
+    Run `argv` with `tree` as its working directory and first on `PYTHONPATH`, pinned to `fingerprint`.
 
     Args:
         tree (Path): The checkout the code comes from, recorded as `SIMRL_CODE_ROOT`.
-        commit (str): The commit `tree` holds, recorded as `SIMRL_CODE_COMMIT`.
+        fingerprint (str): The fingerprint of `tree`, recorded as `SIMRL_CODE_FINGERPRINT`.
         argv (Sequence[str]): The command.
         **run_kwargs: Passed to `subprocess.run`. An `env` mapping is merged over the parent's environment.
 
@@ -341,7 +341,7 @@ def launch(tree: Path, commit: str, argv: Sequence[str], **run_kwargs) -> subpro
     tree = Path(tree).resolve()
     env = {**os.environ, **(run_kwargs.pop("env", None) or {})}
     env["PYTHONPATH"] = os.pathsep.join([str(tree), *filter(None, [env.get("PYTHONPATH")])])
-    env[ENV_COMMIT] = commit
+    env[ENV_FINGERPRINT] = fingerprint
     env[ENV_ROOT] = str(tree)
     return subprocess.run(list(argv), cwd=tree, env=env, check=False, **run_kwargs)
 

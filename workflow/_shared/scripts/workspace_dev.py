@@ -22,11 +22,9 @@ import gitwt  # noqa: E402
 import registry  # noqa: E402
 import workspace_guard  # noqa: E402
 import workspace_placement  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
-from workspace_replay import REPLAY  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
 
 
@@ -282,7 +280,7 @@ def _active_row(main: Path, reg: registry.Registry, entry: registry.Entry, path:
 
 def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
     """
-    Return one JSON-ready row per workspace: root first, then the registered ones, then the replay workspaces.
+    Return one JSON-ready row per workspace: root first, then the registered ones.
 
     A dev row has `parent`, `status`, `frozen`, `why`, `note` (the last note), `notes` (every note, oldest first),
     and for a live one whose directory is there also `head`, `clean`, `ahead` (commits since the fork), `idle_days`
@@ -323,13 +321,6 @@ def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
         if entry.status == "active":
             row.update(_active_row(main, reg, entry, path, moment))
         rows.append(row)
-    replays = workspace_replay.replays_dir(main)
-    if replays.is_dir():
-        rows += [
-            {"name": tree.name, "kind": "replay", "path": str(tree), "head": gitwt.head_of(tree) or ""}
-            for tree in sorted(replays.iterdir())
-            if workspace_replay.is_own_replay(replays, tree)
-        ]
     return rows
 
 
@@ -472,7 +463,7 @@ def _stray_problems(
                 f"The worktree {tree.path} is under the workspaces directory but not registered. "
                 + _recovery(tree.path, f"ws/{tree.path.name}")
             )
-        elif path.parent != base / REPLAY:
+        else:
             foreign.append(path)
     for branch in sorted(branches - {f"ws/{entry.name}" for entry in live}):
         found.append(

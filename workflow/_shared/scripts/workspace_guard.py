@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gitwt  # noqa: E402
 import registry  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
@@ -244,9 +243,7 @@ def _links_inside(base: Path, info: os.stat_result) -> int:
 
 
 def _unowned(main: Path, here: Path) -> str:
-    """Return why a directory in no dev workspace allows nothing, saying whether it is in a replay or in root."""
-    if here.is_relative_to(workspace_replay.replays_dir(main).resolve()):
-        return f"The directory {here} is in a replay workspace, where no agent writes. Work in a dev workspace."
+    """Return why a directory in no dev workspace allows nothing, saying whether it is in root."""
     if here.is_relative_to(main.resolve()) and not here.is_relative_to(workspace_store.workspaces_dir(main).resolve()):
         return f"The directory {here} is in the main checkout, root, where no agent writes. Work in a dev workspace."
     return f"The directory {here} is in no live dev workspace."

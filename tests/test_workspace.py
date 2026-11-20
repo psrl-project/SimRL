@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 from git_fixtures import git, write
 from workspace_fixtures import (
-    _aged,
     _quota,
     _registry_fails,
     _save_fails,
@@ -31,8 +30,6 @@ import registry  # noqa: E402
 import workspace  # noqa: E402
 import workspace_dev  # noqa: E402
 import workspace_guard  # noqa: E402
-import workspace_placement  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 
@@ -44,7 +41,7 @@ def test_no_module_of_the_shared_scripts_directory_is_named_like_a_standard_libr
     )
 
 
-# --- workspace.main: the CLI wrapper around run and gc ---
+# --- workspace.main: the CLI wrapper around run ---
 
 
 def _cli(repo, *args):
@@ -57,9 +54,12 @@ def test_cli_run_needs_a_command(repo, capsys):
     assert stop.value.code == 2 and "needs a command" in capsys.readouterr().err, "The exit is not from the check."
 
 
-def test_cli_run_refuses_an_unknown_commit(repo, capsys):
-    assert _cli(repo, "run", "--commit", "deadbeef", "--", "true") == 1
-    assert "deadbeef" in capsys.readouterr().err
+def test_the_cli_has_no_commit_flag_and_no_gc_command(capsys):
+    """Both belonged to replay workspaces, which are gone."""
+    with pytest.raises(SystemExit):
+        workspace.main(["run", "root", "--commit", "abc", "--", "true"])
+    with pytest.raises(SystemExit):
+        workspace.main(["gc", "--older-than-days", "0"])
 
 
 def test_cli_run_reports_a_signal_kill_with_the_shell_convention(repo):
@@ -90,15 +90,6 @@ def test_cli_run_reports_a_command_the_kernel_cannot_execute_without_a_traceback
 
 def test_cli_run_passes_the_exit_code_of_the_command_through(repo):
     assert _cli(repo, "run", "root", "--", sys.executable, "-c", "import sys; sys.exit(3)") == 3
-
-
-def test_cli_gc_prints_what_it_removed_and_exits_0(repo, capsys):
-    commit = pin.snap(repo)
-    tree = workspace_replay.ensure_replay(commit, repo)
-    _aged(repo, commit)
-    assert _cli(repo, "gc", "--older-than-days", "0") == 0
-    assert capsys.readouterr().out.strip() == str(tree)
-    assert not tree.exists()
 
 
 def test_a_foreign_worktree_alone_is_listed_and_is_not_a_problem(repo, capsys):
@@ -269,41 +260,21 @@ def test_a_changed_workspace_exits_70_whatever_the_command_returned(repo):
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", script) == workspace_run.EXIT_CHANGED
 
 
-@pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])
-def test_a_replay_run_that_left_a_file_exits_70_whatever_the_command_returned_and_names_it(repo, capsys, which):
+def test_a_root_run_that_left_a_file_exits_70_whatever_the_command_returned_and_names_it(repo, capsys):
     script = "import sys; open('stray.txt', 'w').write('x'); sys.exit(4)"
-    code = _cli(repo, "run", *which, "--", sys.executable, "-c", script)
+    code = _cli(repo, "run", "root", "--", sys.executable, "-c", script)
     err = capsys.readouterr().err
     assert code == workspace_run.EXIT_CHANGED and "stray.txt" in err and "workspace: running on" in err, err
 
 
-@pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])
-def test_a_replay_run_that_wrote_an_ignored_driver_exits_70_and_names_it(repo, capsys, which):
-    rel = "workflow/validate/experiments/evil.py"
-    code = _cli(repo, "run", *which, "--", sys.executable, "-c", f"open({rel!r}, 'w').write('x = 1\\n')")
-    err = capsys.readouterr().err
-    assert code == workspace_run.EXIT_CHANGED and rel in err and "workspace: running on" in err, err
+def test_a_root_run_that_left_nothing_returns_the_exit_code_of_the_command(repo):
+    assert _cli(repo, "run", "root", "--", sys.executable, "-c", "import sys; sys.exit(4)") == 4
 
 
-def test_a_driver_written_to_main_after_a_commit_does_not_run_on_that_commit(repo, capsys, tmp_path):
-    commit = git(repo, "rev-parse", "HEAD").strip()
-    rel = "workflow/validate/experiments/late.py"
-    ran = tmp_path / "ran"
-    write(repo, rel, f"open({str(ran)!r}, 'w').write('ran')\n")
-    code = _cli(repo, "run", "--commit", commit, "--", sys.executable, rel)
-    assert not ran.exists(), "A driver that is not in the commit ran on it."
-    assert code != 0 and f"workspace: running on {commit}" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("which", [["root"], ["--commit", "HEAD"]])
-def test_a_replay_run_that_left_nothing_returns_the_exit_code_of_the_command(repo, which):
-    assert _cli(repo, "run", *which, "--", sys.executable, "-c", "import sys; sys.exit(4)") == 4
-
-
-@pytest.mark.parametrize("which", [["root", "--commit", "HEAD"], []])
-def test_naming_both_or_neither_of_a_workspace_and_a_commit_is_a_workspace_error_and_exits_1(repo, capsys, which):
-    assert _cli(repo, "run", *which, "--", "true") == 1
-    assert "exactly one" in capsys.readouterr().err
+def test_a_run_without_a_target_is_a_usage_error(repo):
+    with pytest.raises(SystemExit) as stop:
+        _cli(repo, "run", "--", "true")
+    assert stop.value.code == 2
 
 
 def test_the_run_command_returns_the_exit_code_of_an_unchanging_command(repo):
@@ -347,10 +318,10 @@ def test_a_changed_workspace_is_reported_even_when_recording_the_run_failed(repo
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", "open('x.txt', 'w').write('1')") == 70
 
 
-def test_a_failure_to_build_the_replay_workspace_exits_1_and_does_not_say_a_command_ran(
+def test_a_failure_to_fingerprint_before_the_command_exits_1_and_does_not_say_a_command_ran(
     repo, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(workspace_placement, "carry", _quota)
+    monkeypatch.setattr(pin, "fingerprint", _quota)
     ran = tmp_path / "ran"
     assert _cli(repo, "run", "root", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
     err = capsys.readouterr().err
@@ -368,7 +339,7 @@ def test_a_run_that_cannot_write_its_marker_exits_1_without_starting_the_command
     assert not ran.exists()
 
 
-def test_a_file_too_large_for_the_snapshot_before_the_command_exits_1_without_starting_it(
+def test_a_file_too_large_for_the_fingerprint_before_the_command_exits_1_without_starting_it(
     repo, tmp_path, monkeypatch, capsys
 ):
     new(repo, "alpha")

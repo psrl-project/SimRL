@@ -385,24 +385,3 @@ def delete_branch(root: Path, branch: str, *, force: bool = False) -> None:
         GitError: When the branch does not exist, is checked out in a worktree, or is not merged and `force` is false.
     """
     run_git(Path(root), ["branch", "-D" if force else "-d", "--end-of-options", branch])
-
-
-def for_each_ref_containing(root: Path, prefix: str, commits: Sequence[str]) -> list[str]:
-    """
-    Return the refs under `prefix` that contain at least one of `commits`.
-
-    Args:
-        root (Path): Any checkout of the repository.
-        prefix (str): The ref namespace to list, for example `refs/simrl/code`.
-        commits (Sequence[str]): The commits to look for. None lists nothing, not every ref.
-
-    Returns:
-        list[str]: The full ref names, sorted.
-
-    Raises:
-        GitError: When git refuses, for example because a commit is unknown.
-    """
-    if not commits:
-        return []
-    args = ["for-each-ref", "--format=%(refname)", *[f"--contains={commit}" for commit in commits], prefix]
-    return sorted(filter(None, run_git(Path(root), args).split("\n")))

@@ -2,9 +2,9 @@
 
 `merge` is the one way a dev workspace ends successfully: its branch lands in its direct parent with a merge commit
 a person can revert with one command, the registry entry is closed, and the worktree, the branch and the local trace
-directory it used are removed. `discard` is the other way it ends: the branch is deleted, keeping unmerged commits
-reachable only through a `refs/simrl/code/` snapshot that already contains one. Every refusal changes nothing, and
-neither closing changes anything without `yes`, reporting the plan instead.
+directory it used are removed. `discard` is the other way it ends: the branch is deleted, and a commit only it held
+becomes unreachable. Every refusal changes nothing, and neither closing changes anything without `yes`, reporting
+the plan instead.
 """
 
 from __future__ import annotations
@@ -28,9 +28,6 @@ import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
 from workspace_store import ROOT  # noqa: E402
-
-_SNAPSHOT_CAP = 500
-"""The most commits `discard` passes to `gitwt.for_each_ref_containing` in one call."""
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 """A full, lowercase hex commit sha, the only form `_read_discard_marker` trusts from its `last` field."""
@@ -408,52 +405,11 @@ def _only_commits(main: Path, parent_head: str, child_head: str) -> list[tuple[s
     return commits
 
 
-def _snapshot_line(main: Path, only: list[tuple[str, str]], capped: list[str], truncated: bool) -> str:
-    """
-    Return the plan line naming exactly which of `only`'s commits a `refs/simrl/code/` snapshot keeps reachable.
-
-    `gitwt.for_each_ref_containing` reports whether a ref contains at least one of several commits given together,
-    so it is called once per commit here. Calling it once for every commit at once would tell only whether some ref
-    covers at least one of them, which wrongly implies every commit survives when only one of several does.
-
-    Args:
-        main (Path): The main checkout of the repository.
-        only (list[tuple[str, str]]): The commits that exist only on the branch being discarded, sha and subject.
-        capped (list[str]): The shas of `only`, truncated to `_SNAPSHOT_CAP`, the ones checked individually.
-        truncated (bool): Whether `only` holds more commits than `capped` checked.
-
-    Returns:
-        str: One line. A single sentence when every checked commit is covered, or when none is. Otherwise, which
-            commits are covered and which are not, by sha and subject.
-
-    Raises:
-        GitError: When git refuses, for example because a commit is unknown.
-    """
-    by_subject = dict(only)
-    covered = {sha for sha in capped if gitwt.for_each_ref_containing(main, "refs/simrl/code/", [sha])}
-    scope = "the commits above" if not truncated else f"the first {len(capped)} of {len(by_subject)} commits above"
-    if len(covered) == len(capped):
-        return f"Every one of {scope} is kept reachable by a code snapshot under refs/simrl/code/."
-    if not covered:
-        return (
-            f"None of {scope} are kept reachable by a code snapshot under refs/simrl/code/. "
-            "They will become unreachable once the branch is removed."
-        )
-    reachable = ", ".join(f"{sha[:7]} {by_subject[sha]}" for sha in capped if sha in covered)
-    lost = ", ".join(f"{sha[:7]} {by_subject[sha]}" for sha in capped if sha not in covered)
-    return (
-        f"Of {scope}, kept reachable by a code snapshot under refs/simrl/code/: {reachable}. "
-        f"Not reachable once the branch is removed: {lost}."
-    )
-
-
 def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path, child_head: str) -> str:
     """Return the plan `discard` prints when the workspace directory is present, built before anything changes."""
     uncommitted = gitwt.changes(tree)
     _, _, parent_head = _parent_state(main, reg, entry)
     only = _only_commits(main, parent_head or entry.forked_at, child_head)
-    shas = [sha for sha, _ in only]
-    capped = shas[:_SNAPSHOT_CAP]
     trace_size = pin.scratch_size(entry.name)
     lines = [
         f"{len(uncommitted)} uncommitted path(s) will be lost: {', '.join(uncommitted)}."
@@ -465,7 +421,7 @@ def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tre
         verb = "exists" if len(only) == 1 else "exist"
         lines.append(f"{len(only)} {noun} {verb} only on {entry.branch!r}:")
         lines += [f"  {sha[:7]} {subject}" for sha, subject in only]
-        lines.append(_snapshot_line(main, only, capped, len(shas) > len(capped)))
+        lines.append("They become unreachable once the branch is removed.")
     else:
         lines.append(f"No commits exist only on {entry.branch!r}.")
     lines.append(f"{trace_size} bytes of local trace data at {pin.SCRATCH_BASE / entry.name} will be removed.")
@@ -482,9 +438,8 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
     worktree and of the branch, the removal of the local trace directory, then one registry write that closes the
     entry and updates the parent's freeze, after which the marker is cleared. The registry is written last, the
     opposite order from `merge`, so a crash leaves strays that `check` names and a rerun of `discard` finishes with
-    the same sha, read back from the marker rather than guessed from what the crash left behind. No `refs/simrl/*`
-    ref is ever touched, so a row recorded on a snapshot of this workspace stays replayable, and any commit a
-    snapshot still contains stays reachable through it.
+    the same sha, read back from the marker rather than guessed from what the crash left behind. A commit that exists
+    only on the discarded branch becomes unreachable, which is why the plan lists them and why `--yes` is required.
 
     Args:
         name (str): A registered workspace, which must be active, a leaf, and with no running command. It may hold

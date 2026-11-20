@@ -1,4 +1,4 @@
-"""Running a command pinned to the code of a workspace, the main checkout, or a commit."""
+"""Running a command pinned to the code of a dev workspace or of the main checkout."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, write
-from workspace_fixtures import SCRIPTS_IGNORED, _save_fails, at, linked, new, plant, where
+from git_fixtures import write
+from workspace_fixtures import _save_fails, _second_snapshot_fails, at, linked, new, where
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -26,19 +26,20 @@ import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_close  # noqa: E402
-import workspace_placement  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 import workspace_summary  # noqa: E402
 
-LATE = "workflow/validate/experiments/late.py"
-EVIL = "workflow/validate/experiments/evil.py"
-DRIVERS = ["workflow/validate/experiments/driver.py", "workflow/analysis/experiments/run_row.py"]
+
+def test_running_root_runs_in_the_main_checkout_itself(repo):
+    """There is no replay workspace to run in any more, so root runs where it stands."""
+    write(repo, "where.py", "from pathlib import Path\nprint(Path.cwd())\n")
+    result = workspace_run.run("root", [sys.executable, "where.py"], root=repo)
+    assert result.returncode == 0
+    assert not (workspace_store.workspaces_dir(repo) / "replay").exists()
 
 
-def test_run_root_from_a_linked_worktree_runs_the_snapshot_of_the_main_checkout(repo, capfd):
-    plant(repo)
+def test_root_run_from_a_linked_worktree_runs_in_the_main_checkout(repo, capfd):
     write(repo, "outputs/keep.txt", "shared\n")
     write(repo, "srl/__init__.py", 'WHO = "dirty main"\n')
     other = linked(repo, "other")
@@ -46,63 +47,56 @@ def test_run_root_from_a_linked_worktree_runs_the_snapshot_of_the_main_checkout(
     show = [
         sys.executable,
         "-c",
-        "import os; print(open('srl/__init__.py').read().strip()); print(open('outputs/keep.txt').read().strip());"
-        " print(os.path.exists('workflow/validate/experiments/driver.py'))",
+        "import os; print(os.getcwd()); print(open('srl/__init__.py').read().strip());"
+        " print(open('outputs/keep.txt').read().strip())",
     ]
     done = workspace_run.run("root", show, root=other)
-    assert capfd.readouterr().out.splitlines() == ['WHO = "dirty main"', "shared", "True"]
-    assert done.commit == pin.snap(repo)
-    assert (workspace_replay.replays_dir(repo) / done.commit[:12]).is_dir()
+    cwd, content, shared = capfd.readouterr().out.splitlines()
+    assert Path(cwd).resolve() == repo.resolve()
+    assert (content, shared) == ('WHO = "dirty main"', "shared")
+    assert done.fingerprint == pin.fingerprint(repo)
 
 
-# --- run: pinning a command to root, a commit, or a dev workspace ---
-
-
-def test_run_root_runs_the_snapshot_of_the_main_checkout_in_a_replay_workspace(repo, capfd):
-    write(repo, "srl/__init__.py", 'WHO = "dirty"\n')
-    show = [sys.executable, "-c", "import os; print(os.getcwd()); print(open('srl/__init__.py').read().strip())"]
-    done = workspace_run.run("root", show, root=repo)
-    expected = workspace_replay.replays_dir(repo) / done.commit[:12]
-    cwd, content = capfd.readouterr().out.splitlines()
-    assert expected.is_dir() and done.returncode == 0
-    assert Path(cwd).resolve() == expected.resolve(), "The command did not run in the replay workspace."
-    assert content == 'WHO = "dirty"', "The command did not see the edited file of the main checkout."
-    assert done.commit == pin.snap(repo)
-
-
-def test_a_run_from_root_sees_the_commit_root_and_scratch_plugins_of_the_main_checkout(repo, capfd):
-    plant(repo)
-    script = (
-        "import os; print(os.environ['SIMRL_CODE_COMMIT']); print(os.environ['SIMRL_CODE_ROOT']);"
-        " print(os.path.exists('workflow/analysis/experiments/probes/p.py'))"
-    )
+def test_a_root_run_sees_the_fingerprint_and_root_of_the_main_checkout(repo, capfd):
+    script = "import os; print(os.environ['SIMRL_CODE_FINGERPRINT']); print(os.environ['SIMRL_CODE_ROOT'])"
     done = workspace_run.run("root", [sys.executable, "-c", script], root=repo)
-    commit, code_root, plugin = capfd.readouterr().out.split()
-    assert commit == done.commit and code_root == str(workspace_replay.replays_dir(repo) / done.commit[:12])
-    assert plugin == "True", "The scratch plugin of the main checkout did not reach the replay workspace."
+    fingerprint, code_root = capfd.readouterr().out.split()
+    assert fingerprint == done.fingerprint == pin.fingerprint(repo)
+    assert Path(code_root).resolve() == repo.resolve()
 
 
-def test_a_second_run_from_root_refreshes_a_plugin_that_changed_without_changing_the_commit(repo, capfd):
-    plant(repo)
-    show = [sys.executable, "-c", "print(open('workflow/analysis/experiments/probes/p.py').read().strip())"]
-    first = workspace_run.run("root", show, root=repo)
-    write(repo, "workflow/analysis/experiments/probes/p.py", "p = 2\n")
-    second = workspace_run.run("root", show, root=repo)
-    assert first.commit == second.commit, "A plugin changed the code identity."
-    assert capfd.readouterr().out.split("\n")[:2] == ["p = 1", "p = 2"]
+def test_a_run_reports_the_fingerprint_it_pinned(repo):
+    result = workspace_run.run("root", [sys.executable, "-c", "print('ran')"], root=repo)
+    assert result.fingerprint == pin.fingerprint(repo)
+    assert result.changed == ()
 
 
-def test_run_commit_runs_that_commit(repo, capfd):
-    head = git(repo, "rev-parse", "HEAD").strip()
-    done = workspace_run.run(None, [sys.executable, "-c", "print(1)"], commit=head, root=repo)
-    assert done.commit == head and capfd.readouterr().out.strip() == "1"
+def test_a_run_that_changes_the_code_names_the_file(repo):
+    new(repo, "alpha")
+    script = "from pathlib import Path\nPath('srl/__init__.py').write_text('WHO = \"moved\"\\n')\n"
+    write(repo, "mover.py", script)
+    result = workspace_run.run("alpha", [sys.executable, str(repo / "mover.py")], root=repo)
+    assert result.changed == ("srl/__init__.py",)
 
 
-def test_run_needs_exactly_one_of_a_target_and_a_commit(repo):
-    with pytest.raises(workspace_store.WorkspaceError, match="exactly one"):
-        workspace_run.run(None, ["true"], root=repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="exactly one"):
-        workspace_run.run("root", ["true"], commit="HEAD", root=repo)
+def test_a_run_that_only_writes_a_note_holds_still(repo):
+    """The fingerprint excludes notes, so another session's note during a run does not void it."""
+    new(repo, "alpha")
+    write(
+        repo,
+        "writer.py",
+        "from pathlib import Path\nPath('notes').mkdir(exist_ok=True)\nPath('notes/n.md').write_text('hi\\n')\n",
+    )
+    result = workspace_run.run("alpha", [sys.executable, str(repo / "writer.py")], root=repo)
+    assert result.changed == ()
+
+
+def test_run_no_longer_takes_a_commit(repo):
+    with pytest.raises(TypeError):
+        workspace_run.run("root", [sys.executable, "-c", "pass"], commit="abc", root=repo)
+
+
+# --- run in a dev workspace, where it stands ---
 
 
 def test_run_names_a_workspace_that_does_not_exist(repo):
@@ -110,46 +104,20 @@ def test_run_names_a_workspace_that_does_not_exist(repo):
         workspace_run.run("ghost", ["true"], root=repo)
 
 
-# --- run in a dev workspace, where it stands ---
-
-
-def test_run_in_a_dev_workspace_runs_there_pinned_to_the_snapshot_of_that_workspace(repo, capfd):
+def test_run_in_a_dev_workspace_runs_there_pinned_to_the_fingerprint_of_that_workspace(repo, capfd):
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     write(alpha, "srl/__init__.py", 'WHO = "alpha edit"\n')
     script = (
         "import os\n"
-        "print(os.getcwd()); print(os.environ['SIMRL_CODE_COMMIT']); print(os.environ['SIMRL_CODE_ROOT'])\n"
+        "print(os.getcwd()); print(os.environ['SIMRL_CODE_FINGERPRINT']); print(os.environ['SIMRL_CODE_ROOT'])\n"
         "print(os.environ['PYTHONPATH'].split(os.pathsep)[0]); print(open('srl/__init__.py').read().strip())\n"
     )
     done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
-    cwd, commit, code_root, first, text = capfd.readouterr().out.strip().split("\n")
+    cwd, fingerprint, code_root, first, text = capfd.readouterr().out.strip().split("\n")
     assert Path(cwd).resolve() == Path(code_root).resolve() == Path(first).resolve() == alpha.resolve()
-    assert commit == done.commit == pin.snap(alpha)
+    assert fingerprint == done.fingerprint == pin.fingerprint(alpha)
     assert text == 'WHO = "alpha edit"' and done.returncode == 0 and done.changed == ()
-    assert not workspace_replay.replays_dir(repo).exists(), "A run in place built a replay workspace."
-
-
-def test_a_dev_workspace_run_gets_a_plugin_written_after_the_workspace_was_made(repo, capfd):
-    """A probe written in the main checkout must attach to a run in a live dev workspace."""
-    new(repo, "alpha")
-    write(repo, "workflow/analysis/experiments/probes/later.py", "later = 1\n")
-    tree = where(repo, "alpha")
-    assert not (tree / "workflow/analysis/experiments/probes/later.py").is_file()
-    workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
-    assert (tree / "workflow/analysis/experiments/probes/later.py").read_text() == "later = 1\n"
-
-
-def test_refreshing_the_plugins_does_not_change_the_snapshot_the_run_is_pinned_to(repo):
-    """PLUGINS are not in the snapshot overlay, so refreshing them cannot change code identity."""
-    new(repo, "alpha")
-    first = workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
-    write(repo, "workflow/analysis/experiments/probes/later.py", "later = 1\n")
-    second = workspace_run.run("alpha", [sys.executable, "-c", "print('ran')"], root=repo)
-    assert second.commit == first.commit, (
-        "A plugin refresh changed the snapshot sha, so it altered recorded code identity."
-    )
-    assert second.changed == (), f"A plugin refresh tripped the held-still check: {second.changed}."
 
 
 def test_a_run_in_a_workspace_returns_the_exit_code_of_the_command(repo):
@@ -222,7 +190,7 @@ def test_a_live_run_leaves_a_marker_for_its_duration_and_none_after(repo, capfd)
     assert list(runs.glob("alpha.*")) == []
 
 
-def test_the_marker_of_a_live_run_names_its_process_host_and_commit(repo, capfd):
+def test_the_marker_of_a_live_run_names_its_process_host_and_fingerprint(repo, capfd):
     new(repo, "alpha")
     script = (
         "import glob, json; print(json.dumps([json.load(open(p)) for p in "
@@ -230,7 +198,11 @@ def test_the_marker_of_a_live_run_names_its_process_host_and_commit(repo, capfd)
     )
     done = workspace_run.run("alpha", [sys.executable, "-c", script], root=repo)
     (marker,) = json.loads(capfd.readouterr().out)
-    assert (marker["pid"], marker["host"], marker["commit"]) == (os.getpid(), socket.gethostname(), done.commit)
+    assert (marker["pid"], marker["host"], marker["fingerprint"]) == (
+        os.getpid(),
+        socket.gethostname(),
+        done.fingerprint,
+    )
     assert marker["started"]
 
 
@@ -248,19 +220,19 @@ def test_live_runs_lists_running_processes_and_other_hosts_but_not_dead_ones_on_
     gone.wait()
     here = socket.gethostname()
     markers = {
-        "alpha.1.aaaa.json": {"pid": os.getpid(), "host": here, "commit": "c1", "started": "t"},
-        "alpha.2.bbbb.json": {"pid": gone.pid, "host": here, "commit": "c2", "started": "t"},
-        "alpha.3.cccc.json": {"pid": gone.pid, "host": "another-host", "commit": "c3", "started": "t"},
-        "beta.4.dddd.json": {"pid": os.getpid(), "host": here, "commit": "c4", "started": "t"},
-        "alpha.6.ffff.json": {"pid": 0, "host": here, "commit": "c6", "started": "t"},
-        "alpha.7.gggg.json": {"pid": True, "host": here, "commit": "c7", "started": "t"},
-        "alpha.9.iiii.json": {"pid": 2**70, "host": here, "commit": "c9", "started": "t"},
+        "alpha.1.aaaa.json": {"pid": os.getpid(), "host": here, "fingerprint": "c1", "started": "t"},
+        "alpha.2.bbbb.json": {"pid": gone.pid, "host": here, "fingerprint": "c2", "started": "t"},
+        "alpha.3.cccc.json": {"pid": gone.pid, "host": "another-host", "fingerprint": "c3", "started": "t"},
+        "beta.4.dddd.json": {"pid": os.getpid(), "host": here, "fingerprint": "c4", "started": "t"},
+        "alpha.6.ffff.json": {"pid": 0, "host": here, "fingerprint": "c6", "started": "t"},
+        "alpha.7.gggg.json": {"pid": True, "host": here, "fingerprint": "c7", "started": "t"},
+        "alpha.9.iiii.json": {"pid": 2**70, "host": here, "fingerprint": "c9", "started": "t"},
     }
     for name, data in markers.items():
         (runs / name).write_text(json.dumps(data))
     (runs / "alpha.5.eeee.json").write_text("not json")
     (runs / "alpha.8.hhhh.json").write_text("[1, 2]")
-    assert {run["commit"] for run in workspace_run.live_runs("alpha", repo)} == {"c1", "c3"}
+    assert {run["fingerprint"] for run in workspace_run.live_runs("alpha", repo)} == {"c1", "c3"}
     assert workspace_run.live_runs("nobody", repo) == []
 
 
@@ -268,9 +240,10 @@ def test_live_runs_takes_the_name_literally_and_not_as_a_pattern(repo):
     runs = workspace_run.runs_dir(repo)
     runs.mkdir(parents=True)
     here = socket.gethostname()
-    for file, commit in (("ab.1.aaaa.json", "other"), ("a*.2.bbbb.json", "star")):
-        (runs / file).write_text(json.dumps({"pid": os.getpid(), "host": here, "commit": commit, "started": "t"}))
-    assert [run["commit"] for run in workspace_run.live_runs("a*", repo)] == ["star"]
+    for file, fingerprint in (("ab.1.aaaa.json", "other"), ("a*.2.bbbb.json", "star")):
+        stamp = {"pid": os.getpid(), "host": here, "fingerprint": fingerprint, "started": "t"}
+        (runs / file).write_text(json.dumps(stamp))
+    assert [run["fingerprint"] for run in workspace_run.live_runs("a*", repo)] == ["star"]
 
 
 def test_live_runs_is_empty_when_no_run_ever_started(repo):
@@ -496,19 +469,19 @@ def test_the_failure_after_a_command_keeps_its_cause_for_a_caller_of_run(repo, m
 
 
 @pytest.mark.parametrize("target", ["alpha", "root"])
-def test_announce_is_called_once_with_the_commit_before_the_command_starts(repo, tmp_path, target):
+def test_announce_is_called_once_with_the_fingerprint_before_the_command_starts(repo, tmp_path, target):
     new(repo, "alpha")
     order = tmp_path / "order"
     seen = []
 
-    def announce(commit: str) -> None:
-        seen.append(commit)
+    def announce(fingerprint: str) -> None:
+        seen.append(fingerprint)
         with order.open("a") as handle:
             handle.write("announce\n")
 
     script = f"open({str(order)!r}, 'a').write('command\\n')"
     done = workspace_run.run(target, [sys.executable, "-c", script], root=repo, announce=announce)
-    assert seen == [done.commit]
+    assert seen == [done.fingerprint]
     assert order.read_text().split() == ["announce", "command"]
 
 
@@ -519,208 +492,39 @@ def test_a_renamed_file_is_reported_under_both_names(repo):
     assert set(done.changed) == {"srl/__init__.py", "srl/renamed.py"}
 
 
-# --- every run is checked: a replay workspace holds nothing the command left ---
-
-REPLAYS = pytest.mark.parametrize("how", ["root", "commit"])
+# --- a run in the main checkout is checked the same way ---
 
 
-def _run_replay(repo, how, script):
-    """Run the Python `script` from root or by commit, the two ways to get a replay workspace."""
-    argv = [sys.executable, "-c", script]
-    if how == "root":
-        return workspace_run.run("root", argv, root=repo)
-    return workspace_run.run(None, argv, commit=git(repo, "rev-parse", "HEAD").strip(), root=repo)
-
-
-@REPLAYS
-def test_a_command_that_writes_a_new_file_into_a_replay_workspace_is_reported(repo, how):
-    done = _run_replay(repo, how, "import sys; open('stray.txt', 'w').write('x'); sys.exit(4)")
+def test_a_root_run_that_writes_a_new_file_is_reported(repo):
+    script = "import sys; open('stray.txt', 'w').write('x'); sys.exit(4)"
+    done = workspace_run.run("root", [sys.executable, "-c", script], root=repo)
     assert done.changed == ("stray.txt",) and done.returncode == 4
 
 
-@REPLAYS
-def test_a_command_that_edits_a_tracked_file_in_a_replay_workspace_is_reported(repo, how):
-    done = _run_replay(repo, how, "open('srl/__init__.py', 'a').write('# edited\\n')")
-    assert done.changed == ("srl/__init__.py",)
+def test_a_root_run_that_edits_a_tracked_file_is_reported(repo):
+    script = "open('srl/__init__.py', 'a').write('# edited\\n')"
+    assert workspace_run.run("root", [sys.executable, "-c", script], root=repo).changed == ("srl/__init__.py",)
 
 
-@REPLAYS
-def test_a_command_that_renames_a_tracked_file_in_a_replay_workspace_is_reported_under_both_names(repo, how):
-    script = "import subprocess; subprocess.run(['git', 'mv', 'srl/__init__.py', 'srl/moved.py'])"
-    done = _run_replay(repo, how, script)
-    assert set(done.changed) == {"srl/__init__.py", "srl/moved.py"}
-
-
-@REPLAYS
-def test_a_command_that_writes_only_under_outputs_or_an_ignored_file_leaves_a_replay_workspace_as_it_was(repo, how):
+def test_a_root_run_that_only_writes_outputs_or_an_ignored_file_holds_still(repo):
     write(repo, "outputs/.keep", "x\n")
-    done = _run_replay(repo, how, "open('outputs/row.json', 'w').write('{}'); open('trace.jsonl', 'w').write('{}')")
+    script = "open('outputs/row.json', 'w').write('{}'); open('trace.jsonl', 'w').write('{}')"
+    done = workspace_run.run("root", [sys.executable, "-c", script], root=repo)
     assert done.changed == () and (repo / "outputs" / "row.json").is_file()
 
 
-@REPLAYS
-def test_a_command_that_writes_nothing_leaves_a_replay_workspace_as_it_was_though_it_holds_carried_scripts(repo, how):
-    plant(repo)
-    assert _run_replay(repo, how, "pass").changed == ()
-
-
-def test_a_replay_of_a_commit_that_predates_the_ignore_rules_reports_nothing_when_the_command_wrote_nothing(
-    old_commit,
-):
-    repo, old = old_commit
-    done = workspace_run.run(None, [sys.executable, "-c", "pass"], commit=old, root=repo)
-    tree = workspace_replay.replays_dir(repo) / old[:12]
-    assert git(tree, "status", "--porcelain") != "", "The commit must predate the rules for this test to mean much."
-    assert done.changed == ()
-
-
-def test_a_replay_of_a_commit_that_predates_the_ignore_rules_reports_only_what_the_command_wrote(old_commit):
-    repo, old = old_commit
-    script = "open('result.json', 'w').write('{}')"
-    done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
-    assert done.changed == ("result.json",)
-
-
-@REPLAYS
-def test_the_next_run_of_a_replay_workspace_that_holds_a_stray_file_is_refused(repo, how):
-    _run_replay(repo, how, "open('stray.txt', 'w').write('x')")
-    with pytest.raises(workspace_store.WorkspaceError, match=r"holds changes: \?\? stray\.txt"):
-        _run_replay(repo, how, "pass")
-
-
-@REPLAYS
-def test_a_failure_of_the_check_after_a_replay_run_says_the_command_ran_and_what_it_returned(repo, monkeypatch, how):
-    def broken(*args):
-        raise gitwt.GitError("git exploded")
-
-    monkeypatch.setattr(workspace_placement, "unplaced_paths", broken)
+def test_a_failure_of_the_check_after_a_root_run_says_the_command_ran_and_what_it_returned(repo, monkeypatch):
+    _second_snapshot_fails(monkeypatch)
     with pytest.raises(workspace_store.WorkspaceError, match="The command ran and exited with 3, but ") as refused:
-        _run_replay(repo, how, "import sys; sys.exit(3)")
+        workspace_run.run("root", [sys.executable, "-c", "import sys; sys.exit(3)"], root=repo)
     assert "git exploded" in str(refused.value) and isinstance(refused.value.__cause__, gitwt.GitError)
-
-
-@REPLAYS
-def test_a_failure_to_compare_the_drivers_after_a_replay_run_says_the_command_ran_and_what_it_returned(
-    repo, monkeypatch, how
-):
-    def broken(*args):
-        raise gitwt.GitError("git exploded")
-
-    real = pin.overlay_deviations
-    calls = []
-
-    def after_the_build(*args):
-        calls.append(args)
-        return real(*args) if len(calls) == 1 else broken()
-
-    monkeypatch.setattr(pin, "overlay_deviations", after_the_build)
-    with pytest.raises(workspace_store.WorkspaceError, match="The command ran and exited with 3, but ") as refused:
-        _run_replay(repo, how, "import sys; sys.exit(3)")
-    assert "git exploded" in str(refused.value) and isinstance(refused.value.__cause__, gitwt.GitError)
-    assert len(calls) == 2, "The drivers were compared once in the build and once after the command."
-
-
-# --- a replay workspace is the commit it is named after, so a run neither gets nor leaves a driver ---
-
-
-def test_run_commit_does_not_run_a_driver_that_only_the_main_checkout_holds(repo, tmp_path):
-    commit = git(repo, "rev-parse", "HEAD").strip()
-    ran = tmp_path / "ran"
-    write(repo, LATE, f"open({str(ran)!r}, 'w').write('ran')\n")
-    done = workspace_run.run(None, [sys.executable, LATE], commit=commit, root=repo)
-    assert not ran.exists(), "A driver that is not in the commit ran on it."
-    assert done.returncode != 0 and done.commit == commit and done.changed == ()
-
-
-def test_run_root_of_a_main_checkout_that_holds_drivers_snapshots_replays_and_accepts_them(repo):
-    plant(repo)
-    first = workspace_run.run("root", [sys.executable, "-c", "pass"], root=repo)
-    tracked = git(repo, "ls-tree", "-r", "--name-only", first.commit).split()
-    tree = workspace_replay.replays_dir(repo) / first.commit[:12]
-    for rel in DRIVERS:
-        assert rel in tracked, f"The snapshot does not hold {rel}."
-        assert (tree / rel).read_text() == SCRIPTS_IGNORED[rel], f"The replay does not hold {rel}."
-    assert pin.overlay_deviations(tree, first.commit) == []
-    second = workspace_run.run("root", [sys.executable, "-c", "pass"], root=repo)
-    assert second.commit == first.commit and second.changed == () and first.changed == ()
-
-
-@REPLAYS
-def test_a_command_that_writes_an_ignored_driver_into_a_replay_workspace_is_reported(repo, how):
-    done = _run_replay(repo, how, f"open({EVIL!r}, 'w').write('x = 1\\n')")
-    assert done.changed == (EVIL,)
-
-
-@REPLAYS
-def test_the_next_run_of_a_replay_workspace_that_holds_an_ignored_driver_is_refused(repo, how):
-    done = _run_replay(repo, how, f"open({EVIL!r}, 'w').write('x = 1\\n')")
-    tree = workspace_replay.replays_dir(repo) / done.commit[:12]
-    with pytest.raises(workspace_store.WorkspaceError, match="experiment drivers") as refused:
-        _run_replay(repo, how, "pass")
-    assert EVIL in str(refused.value) and f"git worktree remove --force {tree}" in str(refused.value)
-    assert (tree / EVIL).is_file()
-
-
-def test_gc_keeps_the_replay_workspace_a_run_left_an_ignored_driver_in(repo):
-    done = _run_replay(repo, "commit", f"open({EVIL!r}, 'w').write('x = 1\\n')")
-    tree = workspace_replay.replays_dir(repo) / done.commit[:12]
-    old = time.time() - 10 * 86400
-    os.utime(workspace_replay.replays_dir(repo) / f".used-{done.commit[:12]}", (old, old))
-    assert workspace_replay.gc_replays(0.0, repo) == []
-    assert (tree / EVIL).is_file()
-
-
-@REPLAYS
-def test_a_command_that_edits_a_driver_the_commit_holds_is_reported(repo, how):
-    plant(repo)
-    if how == "commit":
-        git(repo, "add", "-f", DRIVERS[0])
-        git(repo, "commit", "-q", "-m", "track the driver")
-    done = _run_replay(repo, how, f"open({DRIVERS[0]!r}, 'a').write('# edited\\n')")
-    assert done.changed == (DRIVERS[0],)
-
-
-def test_the_changes_of_a_replay_run_are_the_sorted_union_without_repeats(bare_old_commit):
-    repo, old = bare_old_commit
-    script = (
-        f"open({EVIL!r}, 'w').write('x = 1\\n'); open('stray.txt', 'w').write('x'); "
-        "open('srl/__init__.py', 'a').write('#')"
-    )
-    done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
-    assert done.changed == tuple(sorted({"srl/__init__.py", "stray.txt", EVIL}))
-
-
-def test_a_driver_left_untracked_in_the_replay_of_a_commit_with_no_ignore_rule_is_reported(bare_old_commit):
-    repo, old = bare_old_commit
-    assert workspace_run.run(None, [sys.executable, "-c", "pass"], commit=old, root=repo).changed == ()
-    done = workspace_run.run(
-        None, [sys.executable, "-c", f"open({EVIL!r}, 'w').write('x = 1\\n')"], commit=old, root=repo
-    )
-    assert done.changed == (EVIL,)
-
-
-def test_a_regular_file_written_at_outputs_of_a_replay_is_reported_without_an_outputs_rule(
-    old_commit,
-):
-    """On a commit whose `.gitignore` ignores `outputs`, git never shows the path and the change is not seen."""
-    repo, old = old_commit
-    shutil.rmtree(repo / "outputs")
-    done = workspace_run.run(None, [sys.executable, "-c", "open('outputs', 'w').write('x')"], commit=old, root=repo)
-    assert done.changed == ("outputs",)
-
-
-def test_a_command_that_writes_through_the_outputs_link_of_a_replay_workspace_reports_nothing(old_commit):
-    repo, old = old_commit
-    script = "open('outputs/row.json', 'w').write('{}')"
-    done = workspace_run.run(None, [sys.executable, "-c", script], commit=old, root=repo)
-    assert done.changed == () and (repo / "outputs" / "row.json").is_file()
 
 
 # --- markers and stale_markers: which markers no longer describe a running command ---
 
 
 def _stamp(host, pid, started):
-    return {"pid": pid, "host": host, "commit": "c", "started": started}
+    return {"pid": pid, "host": host, "fingerprint": "c", "started": started}
 
 
 def _plant_marker(repo, file, data):

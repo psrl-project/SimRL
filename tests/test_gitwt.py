@@ -308,7 +308,6 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     gitwt.changes(tree)
     gitwt.git_result(tree, ["status"])
     gitwt.is_ancestor(repo, "wt/y", "HEAD")
-    gitwt.for_each_ref_containing(repo, "refs/heads", [head])
     gitwt.create_branch(tree, "wt/done", "HEAD")
     gitwt.delete_branch(tree, "wt/done")
     _topic(tree, "wt/topic", {"a.txt": "theirs\n"})
@@ -329,7 +328,6 @@ def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
         "changes": ["--no-optional-locks", "status", "--porcelain"],
         "create_branch": ["branch", "--end-of-options", "wt/y", head],
         "is_ancestor": ["merge-base", "--is-ancestor", "--end-of-options", "wt/y", "HEAD"],
-        "for_each_ref_containing": ["for-each-ref", "--format=%(refname)", f"--contains={head}", "refs/heads"],
         "merge_conflicts": ["merge-tree", "--write-tree", "--name-only", "-z", "--end-of-options", "HEAD", "wt/topic"],
         "merge_no_ff": ["merge", "--no-ff", "-m", "Merge wt/topic", "--end-of-options", "wt/topic"],
         "abort_merge": ["merge", "--abort"],
@@ -600,29 +598,9 @@ def test_create_branch_refuses_a_new_name_that_looks_like_an_option_as_a_name(re
     assert git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/-*").strip() == ""
 
 
-def test_for_each_ref_containing_lists_the_refs_under_the_prefix_that_hold_a_commit(repo):
-    base = _head(repo)
-    left = _topic(repo, "left", {"l.txt": "l\n"})
-    right = _topic(repo, "right", {"r.txt": "r\n"})
-    git(repo, "update-ref", "refs/simrl/code/z", right)
-    git(repo, "update-ref", "refs/simrl/code/b", left)
-    git(repo, "update-ref", "refs/simrl/code/a", base)
-    git(repo, "update-ref", "refs/other/c", left)
-    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", [left]) == ["refs/simrl/code/b"]
-    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", [left, right]) == [
-        "refs/simrl/code/b",
-        "refs/simrl/code/z",
-    ]
-    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", [base]) == [
-        "refs/simrl/code/a",
-        "refs/simrl/code/b",
-        "refs/simrl/code/z",
-    ]
-
-
-def test_for_each_ref_containing_lists_nothing_for_no_commits(repo):
-    git(repo, "update-ref", "refs/simrl/code/a", _head(repo))
-    assert gitwt.for_each_ref_containing(repo, "refs/simrl/code", []) == []
+def test_gitwt_has_no_ref_containment_helper():
+    """It existed only so discard could cite code snapshots, which no longer exist."""
+    assert not hasattr(gitwt, "for_each_ref_containing")
 
 
 def _odd_file(repo: Path, tail: bytes = b"") -> str:

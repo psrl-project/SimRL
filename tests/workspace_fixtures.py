@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import errno
 import json
-import os
 import socket
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,7 +20,6 @@ import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
 import workspace_dev  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_run  # noqa: E402
 import workspace_store  # noqa: E402
 
@@ -147,15 +144,15 @@ def _registry_fails(monkeypatch) -> str:
 
 
 def _second_snapshot_fails(monkeypatch) -> str:
-    real, calls = pin.snap, []
+    real, calls = pin.fingerprint, []
 
-    def snap(*args, **kwargs):
+    def fingerprint(*args, **kwargs):
         calls.append(1)
         if len(calls) > 1:
             raise gitwt.GitError("git exploded")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(pin, "snap", snap)
+    monkeypatch.setattr(pin, "fingerprint", fingerprint)
     return "git exploded"
 
 
@@ -165,13 +162,7 @@ def dead_marker(repo: Path, name: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     gone = subprocess.Popen(["true"])
     gone.wait()
-    stamp = {"pid": gone.pid, "host": socket.gethostname(), "commit": "c", "started": "2026-11-19T00:00:00+00:00"}
+    stamp = {"pid": gone.pid, "host": socket.gethostname(), "fingerprint": "c", "started": "2026-11-19T00:00:00+00:00"}
     marker = directory / f"{name}.{gone.pid}.dead.json"
     marker.write_text(json.dumps(stamp))
     return marker
-
-
-def _aged(repo: Path, commit: str) -> None:
-    """Make the replay workspace of `commit` look as if it was last run ten days ago."""
-    old = time.time() - 10 * 86400
-    os.utime(workspace_replay.replays_dir(repo) / f".used-{commit[:12]}", (old, old))

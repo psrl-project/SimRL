@@ -315,7 +315,7 @@ def test_launch_puts_the_tree_ahead_of_the_parents_pythonpath_and_records_the_pi
     assert who == "tree", "The decoy srl on the parent's PYTHONPATH won over the tree."
     assert env["PYTHONPATH"].split(os.pathsep) == [tree, str(decoy)]
     assert cwd == tree and env[pin.ENV_ROOT] == tree, "A relative tree was not resolved to an absolute path."
-    assert env[pin.ENV_COMMIT] == "abc123"
+    assert env[pin.ENV_FINGERPRINT] == "abc123"
     assert env["FROM_CALLER"] == "caller" and env["FROM_PARENT"] == "parent", "env= did not merge over the parent's."
 
 

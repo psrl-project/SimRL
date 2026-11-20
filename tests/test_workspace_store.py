@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from git_fixtures import git, init_repo, write
-from workspace_fixtures import _entry, head, linked, new
+from workspace_fixtures import _entry, linked, new
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -18,7 +18,6 @@ sys.path.insert(0, str(SCRIPTS))
 import gitwt  # noqa: E402
 import pin  # noqa: E402
 import registry  # noqa: E402
-import workspace_replay  # noqa: E402
 import workspace_store  # noqa: E402
 
 
@@ -28,7 +27,6 @@ def test_the_workspaces_directory_is_inside_the_main_checkout_from_any_of_its_wo
     assert workspace_store.workspaces_dir(repo).resolve() == expected
     assert workspace_store.workspaces_dir(tree).resolve() == expected
     assert workspace_store.registry_path(tree).resolve() == repo.resolve() / "workflow" / "_shared" / "WORKSPACES.md"
-    assert workspace_replay.replays_dir(tree).resolve() == expected / "replay"
 
 
 def test_loading_a_registry_that_does_not_exist_gives_an_empty_one(repo):
@@ -142,7 +140,6 @@ def test_the_registry_lock_excludes_a_second_holder(repo):
     "path",
     [
         "workflow/_shared/workspaces/alpha",
-        "workflow/_shared/workspaces/replay/0123456789ab",
         "workflow/_shared/workspaces/.runs/alpha.1.abcd.json",
         "workflow/_shared/WORKSPACES.md",
         "workflow/_shared/WORKSPACES.md.bak",
@@ -167,7 +164,6 @@ def test_a_snapshot_of_the_main_checkout_does_not_take_the_workspaces_inside_it(
     git(main, "add", "-A")
     git(main, "commit", "-q", "-m", "init")
     before = pin.snap(main)
-    workspace_replay.ensure_replay(head(main), main)
     new(main, "alpha")
     assert workspace_store.registry_path(main).exists()
     assert (workspace_store.workspaces_dir(main) / "alpha" / ".git").is_file()
