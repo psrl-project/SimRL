@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -857,3 +858,115 @@ def test_a_discard_crash_before_the_marker_is_written_falls_back_to_the_existing
 
     result = workspace_close.discard("alpha", root=repo, yes=True)
     assert result.discarded is True and result.last == head_before
+
+
+def test_a_discard_crash_then_an_invalid_json_marker_raises_instead_of_silently_falling_back(repo, monkeypatch):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha)
+    head_before = head(alpha)
+    real_save = workspace_store.save
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_store, "save", boom)
+    with pytest.raises(OSError, match="disk exploded"):
+        workspace_close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(workspace_store, "save", real_save)
+
+    marker = workspace_close._discard_marker_path(repo, "alpha")
+    assert marker.exists()
+    assert json.loads(marker.read_text())["last"] == head_before
+
+    marker.write_text("{not valid json!!")
+
+    with pytest.raises(workspace_store.WorkspaceError, match=re.escape(str(marker))):
+        workspace_close.discard("alpha", root=repo, yes=True)
+
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "active"
+    assert registry.problems(workspace_store.load(repo)) == []
+
+
+def test_a_discard_crash_then_a_marker_with_a_non_string_last_raises_cleanly(repo, monkeypatch):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha)
+    real_save = workspace_store.save
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_store, "save", boom)
+    with pytest.raises(OSError, match="disk exploded"):
+        workspace_close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(workspace_store, "save", real_save)
+
+    marker = workspace_close._discard_marker_path(repo, "alpha")
+    marker.write_text(json.dumps({"last": 123}))
+
+    with pytest.raises(workspace_store.WorkspaceError):
+        workspace_close.discard("alpha", root=repo, yes=True)
+
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "active"
+
+
+def test_a_discard_crash_then_a_marker_that_is_a_json_array_raises_the_same_way(repo, monkeypatch):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha)
+    real_save = workspace_store.save
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_store, "save", boom)
+    with pytest.raises(OSError, match="disk exploded"):
+        workspace_close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(workspace_store, "save", real_save)
+
+    marker = workspace_close._discard_marker_path(repo, "alpha")
+    marker.write_text(json.dumps(["not", "a", "dict"]))
+
+    with pytest.raises(workspace_store.WorkspaceError, match=re.escape(str(marker))):
+        workspace_close.discard("alpha", root=repo, yes=True)
+
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "active"
+    assert registry.problems(workspace_store.load(repo)) == []
+
+
+def test_fixing_a_corrupt_marker_by_hand_lets_the_rerun_succeed(repo, monkeypatch):
+    new(repo, "alpha")
+    alpha = where(repo, "alpha")
+    _commit(alpha)
+    head_before = head(alpha)
+    real_save = workspace_store.save
+
+    def boom(*args, **kwargs):
+        raise OSError("disk exploded")
+
+    monkeypatch.setattr(workspace_store, "save", boom)
+    with pytest.raises(OSError, match="disk exploded"):
+        workspace_close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(workspace_store, "save", real_save)
+
+    marker = workspace_close._discard_marker_path(repo, "alpha")
+    marker.write_text("{not valid json!!")
+    with pytest.raises(workspace_store.WorkspaceError):
+        workspace_close.discard("alpha", root=repo, yes=True)
+
+    marker.write_text(json.dumps({"last": head_before}))
+
+    result = workspace_close.discard("alpha", root=repo, yes=True)
+    assert result.discarded is True and result.last == head_before
+    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert entry.status == "discarded" and entry.result == head_before
+    assert not marker.exists()
+
+
+def test_read_discard_marker_returns_none_for_a_name_with_no_marker_ever_written(repo):
+    name = "nonexistent-name-with-no-marker-ever-written"
+    assert workspace_close._read_discard_marker(repo, name) is None

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,6 +31,9 @@ from workspace_store import ROOT  # noqa: E402
 
 _SNAPSHOT_CAP = 500
 """The most commits `discard` passes to `gitwt.for_each_ref_containing` in one call."""
+
+_SHA = re.compile(r"[0-9a-f]{40}")
+"""A full, lowercase hex commit sha, the only form `_read_discard_marker` trusts from its `last` field."""
 
 
 @dataclass(frozen=True)
@@ -306,13 +310,47 @@ def _write_discard_marker(main: Path, name: str, last: str) -> None:
 
 
 def _read_discard_marker(main: Path, name: str) -> str | None:
-    """Return the `last` sha a previous, interrupted discard of `name` recorded, or None when there is none."""
+    """
+    Return the true last sha a previous, interrupted discard of `name` recorded, or None when there is no marker.
+
+    A marker that is present but cannot be trusted stops discard rather than letting it silently fall back to a
+    guessed sha, the same way `workspace_store.load` stops rather than silently rebuilding a corrupt registry.
+
+    Args:
+        main (Path): The main checkout of the repository.
+        name (str): The workspace whose marker to read.
+
+    Returns:
+        str | None: The sha, or None when no marker file exists.
+
+    Raises:
+        WorkspaceError: When the marker file exists but is not readable, not valid JSON, not a JSON object, or its
+            `last` field is not a full sha. The message names the marker file and says to fix or remove it by hand.
+    """
+    path = _discard_marker_path(main, name)
     try:
-        data = json.loads(_discard_marker_path(main, name).read_text())
-    except (OSError, ValueError):
+        text = path.read_text()
+    except FileNotFoundError:
         return None
+    except OSError as error:
+        raise workspace_store.WorkspaceError(
+            f"The discard marker {path} for {name!r} cannot be read: {str(error).rstrip('.')}. "
+            "Fix or remove it by hand, then run discard again."
+        ) from error
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise workspace_store.WorkspaceError(
+            f"The discard marker {path} for {name!r} is not valid JSON: {str(error).rstrip('.')}. "
+            "Fix or remove it by hand, then run discard again."
+        ) from error
     last = data.get("last") if isinstance(data, dict) else None
-    return last or None
+    if not isinstance(last, str) or not _SHA.fullmatch(last):
+        raise workspace_store.WorkspaceError(
+            f"The discard marker {path} for {name!r} does not hold a full commit sha. "
+            "Fix or remove it by hand, then run discard again."
+        )
+    return last
 
 
 def _clear_discard_marker(main: Path, name: str) -> None:
@@ -456,7 +494,8 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         DiscardResult: The plan, whether it was done, and the sha the branch pointed at.
 
     Raises:
-        WorkspaceError: When `name` is not a live workspace or a precondition of `_discard_blockers` fails.
+        WorkspaceError: When `name` is not a live workspace, a precondition of `_discard_blockers` fails, or an
+            existing discard marker for `name` cannot be trusted.
         RegistryError: When the registry file cannot be read, or the registry is inconsistent.
         GitError: When a git command fails.
         PinError: When the local trace directory cannot be sized or removed.
