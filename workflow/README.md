@@ -112,10 +112,10 @@ A dev workspace has its own branch and a registry entry, and stays until a perso
   workspace does not get. At most `max_live` workspaces are live, 8 unless the header of `WORKSPACES.md` says
   otherwise.
 - `workspace.py ls [--json]` lists root, the registered workspaces with their parent, status, whether they are clean,
-  how many commits they are ahead and how long they have been idle, and the replay workspaces. With `--json`, each
-  active workspace's row also holds `notes` (every note, oldest first), `summary` (what `workspace_summary.summary`
-  returns), `can_fork` and `can_merge` (each `{"ok", "reasons"}`, the cheap checks `workspace_guard` runs), and
-  `already_in_parent` (whether its head already sits in its parent's head).
+  how many commits they are ahead and how long they have been idle, and the replay workspaces. With `--json`, every
+  dev workspace's row also holds `notes` (every note, oldest first); an active workspace's row additionally holds
+  `summary` (what `workspace_summary.summary` returns), `can_fork` and `can_merge` (each `{"ok", "reasons"}`, the
+  cheap checks `workspace_guard` runs), and `already_in_parent` (whether its head already sits in its parent's head).
 - `workspace.py check` compares the registry with git and the disk, repairs nothing, and exits 1 when it found a
   problem. Each problem is a sentence. A worktree or a branch that no registry entry owns comes with the commands that
   clear it. It also counts the other worktrees of the repository, which it never touches.
@@ -130,9 +130,10 @@ A dev workspace has its own branch and a registry entry, and stays until a perso
   is left out.
 - `workspace.py merge <name> [--yes]` merges the live dev workspace `name` into its direct parent with a merge commit
   or prints the plan without `--yes`. With `--yes`, the order is: the merge itself (skipped when the child's head is
-  already in its parent through a merge made outside the tool), one registry write that closes the entry and updates the parent's freeze and
-  auto block, then the removal of the child's worktree, its branch, and its local trace directory. A refusal or a
-  found conflict changes nothing.
+  already an ancestor of the parent's head, either because it has made no commit since the fork or because it reached
+  the parent some other way, such as a merge made outside the tool), one registry write that closes the entry and
+  updates the parent's freeze and auto block, then the removal of the child's worktree, its branch, and its local
+  trace directory. A refusal or a found conflict changes nothing.
 - `workspace.py discard <name> [--yes]` discards the live dev workspace `name`, or prints the plan without `--yes`.
   With `--yes`, the order is: the sha the branch points at, a durable marker recording that sha, the removal of the
   worktree and of the branch, the removal of the local trace directory, then one registry write that closes the entry
@@ -159,10 +160,10 @@ first, show the plan, and only run it again with `--yes` once the user agreed to
 `merge <name> [--yes]` merges a leaf into its direct parent with a merge commit a person can revert with one command.
 It refuses when the workspace is not a leaf, its directory is missing, another branch is checked out, it holds an
 uncommitted change, a command is running in it, or the parent cannot take the merge (root needs a clean checkout with
-a branch, a workspace parent needs the same plus its frozen head). A merge that would conflict is refused with the
-git command needed to resolve it in a separate session. When the child's head is already an ancestor of the parent's
-head, nothing is merged and the entry is closed as already merged. Either way, closing removes the worktree, the
-branch, and the workspace's local trace directory under `/tmp/simrl_analysis/`.
+a branch, a workspace parent needs the same plus its frozen head and no command running in it). A merge that would
+conflict is refused with the git command needed to resolve it in a separate session. When the child's head is already
+an ancestor of the parent's head, nothing is merged and the entry is closed as already merged. Either way, closing
+removes the worktree, the branch, and the workspace's local trace directory under `/tmp/simrl_analysis/`.
 
 `discard <name> [--yes]` throws a leaf away. It asks less than `merge`: the workspace may hold any uncommitted
 change and need not be on its own branch, but it must still be a leaf with no command running in it. The plan names
@@ -243,7 +244,9 @@ exits with:
 - When the child's head is already an ancestor of the parent's head, `merge` trusts that ancestry as proof the
   merge already happened and closes the entry without checking the parent is clean or looking for a conflict. A
   child merged through some other route that leaves its head reachable from the parent, such as a cherry-pick or a
-  rebase onto the parent, is accepted on that basis alone.
+  rebase onto the parent, is accepted on that basis alone. This includes a workspace that has made no commit since
+  its fork: merging it closes the record as already merged without creating a commit, the same as for one merged by
+  another route.
 - `run <name>` leaves a marker in `workflow/_shared/workspaces/.runs/` for the duration of the command and removes
   it afterward. It is advice, not a lock: nothing stops a write while a marker exists, it only makes `merge`,
   `discard` and forking a child refuse while one is there. A marker made on this machine stops refusing once its

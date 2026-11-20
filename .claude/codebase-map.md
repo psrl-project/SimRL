@@ -303,7 +303,7 @@ workflow/                    # Agent-oriented workflow units
         ├── workspace_summary.py   # What a workspace changed relative to a commit. Renders auto block
         ├── workspace_replay.py    # Replay workspaces of old commits: ensure_replay, gc_replays
         ├── workspace_run.py       # run: a command pinned to a dev workspace, root or a commit, live-run markers
-        ├── workspace_guard.py     # Why a child cannot be forked, why merge/discard refuse, where an agent may write
+        ├── workspace_guard.py     # Why a child cannot be forked, why a workspace cannot be merged, where an agent may write
         ├── workspace_close.py     # merge and discard: close a leaf into its parent or remove its branch
         ├── workspace_dev.py       # Dev workspaces: new_dev, describe, check, candidates, note
         └── workspace.py           # The command line: new, ls, check, candidates, note, refresh, run, merge, discard, allows, gc
