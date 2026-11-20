@@ -65,20 +65,20 @@ def gate_differs(result: Mapping[str, Any], control: Mapping[str, Any], keys: Se
 
 
 def gate_same_code(rows: Sequence[Mapping[str, Any]]) -> Gate:
-    """Check every row ran on the same commit of the code."""
+    """Check every row ran on the same code, by fingerprint."""
     if not rows:
         return Gate("same_code", False, "no rows")
-    by_commit: dict[str | None, list[str]] = {}
+    by_code: dict[str | None, list[str]] = {}
     for row in rows:
-        found = (_get(row, "code") or {}).get("commit") or None
-        by_commit.setdefault(found, []).append(str(_get(row, "row_id", "?")))
-    if None in by_commit:
-        return Gate("same_code", False, f"no code identity on {sorted(by_commit[None])}")
-    if len(by_commit) == 1:
-        (only,) = by_commit
-        return Gate("same_code", True, f"commit {only[:12]} on {len(rows)} rows")
-    spread = {key[:12]: sorted(ids) for key, ids in by_commit.items()}
-    return Gate("same_code", False, f"{len(by_commit)} different commits: {spread}")
+        found = (_get(row, "code") or {}).get("fingerprint") or None
+        by_code.setdefault(found, []).append(str(_get(row, "row_id", "?")))
+    if None in by_code:
+        return Gate("same_code", False, f"no code identity on {sorted(by_code[None])}")
+    if len(by_code) == 1:
+        (only,) = by_code
+        return Gate("same_code", True, f"code {only[:12]} on {len(rows)} rows")
+    spread = {key[:12]: sorted(ids) for key, ids in by_code.items()}
+    return Gate("same_code", False, f"{len(by_code)} different fingerprints: {spread}")
 
 
 SOFT_KEYS = ("span", "consumed_tokens", "mean_concurrency", "peak_concurrency")

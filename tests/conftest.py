@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def pytest_configure(config):
     import srl
 
-    # Hand-built rows and manifests in tests carry a commit. A run under pin keeps its real one.
-    os.environ.setdefault("SIMRL_CODE_COMMIT", "test-commit")
+    # Hand-built rows and manifests in tests carry a fingerprint. A run under pin keeps its real one.
+    os.environ.setdefault("SIMRL_CODE_FINGERPRINT", "test-fingerprint")
     imported = Path(srl.__file__).resolve()
     if not imported.is_relative_to(ROOT):
         raise pytest.UsageError(
@@ -77,8 +77,8 @@ def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
 
     `prepare.py` pins each side in a real subprocess so it can run on that side's own commit.
     Paying for a real git-pinned subprocess on every test that calls `prepare()` would be slow,
-    and a hand-built row in this suite carries `SIMRL_CODE_COMMIT`'s sentinel value, which real
-    git cannot resolve to a commit at all. This runs `prepare_side.py`'s or `diff_briefs.py`'s own
+    and a hand-built row in this suite carries `SIMRL_CODE_FINGERPRINT`'s sentinel value, which real
+    git cannot resolve to a tree at all. This runs `prepare_side.py`'s or `diff_briefs.py`'s own
     build directly instead, against the real `srl` this test process already imports, so
     `prepare.py`'s own orchestration (which facets become which flags, where each side's `--out`
     points, how the results are assembled into `session.json`) is exercised against a real build.

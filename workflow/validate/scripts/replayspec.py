@@ -3,7 +3,7 @@
 A sweep keeps telemetry off because the per-instance streams dominate disk and
 most rows are never inspected. The analysis unit therefore re-runs the few rows
 it wants with logging on, which is exact because the simulator is
-deterministic, and gates the replay by comparing it against the original row.
+deterministic, and gates the re-run by comparing it against the original row.
 
 Every experiment driver exposes:
 
@@ -35,9 +35,9 @@ def row_id(point: str, arm: str) -> str:
     return f"{point}/{arm}"
 
 
-def replay_field(script: Path, spec: dict[str, Any], root: Path) -> dict[str, Any]:
+def rerun_field(script: Path, spec: dict[str, Any], root: Path) -> dict[str, Any]:
     """
-    Return the `replay` field for a row.
+    Return the `rerun` field for a row.
 
     Args:
         script (Path): The driver that can rebuild this row.
@@ -49,12 +49,12 @@ def replay_field(script: Path, spec: dict[str, Any], root: Path) -> dict[str, An
 
     Raises:
         ValueError: When `script` is not inside `root`, since a row must stay
-            replayable from a fresh checkout.
+            re-runnable from a fresh checkout.
     """
     try:
         relative = Path(script).resolve().relative_to(Path(root).resolve())
     except ValueError as error:
-        raise ValueError(f"Replay script {script} is outside the repository at {root}.") from error
+        raise ValueError(f"Rerun script {script} is outside the repository at {root}.") from error
     return {"script": relative.as_posix(), "spec": dict(spec)}
 
 
@@ -66,7 +66,7 @@ def attach(
     code: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """
-    Add `row_id`, `replay` and `code` to every row.
+    Add `row_id`, `rerun` and `code` to every row.
 
     Args:
         rows (list[dict]): Rows carrying at least `point` and `arm`.
@@ -76,19 +76,19 @@ def attach(
         code (dict): The identity of the code that produced the rows, from `pin.launched_identity()`.
 
     Returns:
-        list[dict]: New rows, each with `row_id`, `replay` and `code` added.
+        list[dict]: New rows, each with `row_id`, `rerun` and `code` added.
 
     Raises:
-        KeyError: When a row has no spec, since an unreplayable row cannot be
+        KeyError: When a row has no spec, since a row that cannot be re-run cannot be
             diagnosed later and silently dropping it would hide that.
-        ValueError: When `code` carries no commit, so no replay could be checked against it.
+        ValueError: When `code` carries no fingerprint, so no re-run could be checked against it.
     """
-    if not code or not code.get("commit"):
-        raise ValueError(f"Rows need the identity from pin.launched_identity, got {code!r}.")
+    if not code or not code.get("fingerprint"):
+        raise ValueError(f"Rows need a code fingerprint from pin.launched_identity, got {code!r}.")
     out = []
     for row in rows:
         key = row_id(row["point"], row["arm"])
         if key not in specs:
-            raise KeyError(f"No replay spec for row {key}.")
-        out.append({**row, "row_id": key, "replay": replay_field(script, specs[key], root), "code": dict(code)})
+            raise KeyError(f"No rerun spec for row {key}.")
+        out.append({**row, "row_id": key, "rerun": rerun_field(script, specs[key], root), "code": dict(code)})
     return out

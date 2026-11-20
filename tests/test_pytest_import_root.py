@@ -22,8 +22,8 @@ def test_srl_is_the_one_next_to_the_tests():
     assert pathlib.Path(srl.__file__).resolve().is_relative_to(here), srl.__file__
 
 
-def test_a_stand_in_commit_is_set():
-    assert os.environ.get("SIMRL_CODE_COMMIT"), "Tests would write manifests that carry no commit."
+def test_a_stand_in_fingerprint_is_set():
+    assert os.environ.get("SIMRL_CODE_FINGERPRINT"), "Tests would write manifests that carry no fingerprint."
 """
 
 

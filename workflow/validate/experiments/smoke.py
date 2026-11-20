@@ -1,7 +1,7 @@
-"""Smallest experiment that exercises both arms, every gate, and the replay contract.
+"""Smallest experiment that exercises both arms, every gate, and the rerun contract.
 
 Copy this file, change the point, the arms, and the flags, then run it. It drives the in-process
-harness, measures each arm with `collect.measure`, attaches the replay field each row needs, and
+harness, measures each arm with `collect.measure`, attaches the rerun field each row needs, and
 prints the gate verdicts.
 
 Usage:

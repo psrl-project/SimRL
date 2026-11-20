@@ -1,4 +1,4 @@
-"""Gate G5: every row of a comparison ran on the same commit."""
+"""Gate G5: every row of a comparison ran on the same code."""
 
 from __future__ import annotations
 
@@ -21,16 +21,16 @@ def _load():
 gates = _load()
 
 
-def _row(row_id, commit):
-    return {"row_id": row_id, "code": {"commit": commit}}
+def _row(row_id, fingerprint):
+    return {"row_id": row_id, "code": {"fingerprint": fingerprint}}
 
 
-def test_rows_on_the_same_commit_pass():
+def test_rows_on_the_same_fingerprint_pass():
     gate = gates.gate_same_code([_row("p/a", "a" * 40), _row("p/b", "a" * 40)])
     assert gate.ok and gate.name == "same_code", gate
 
 
-def test_rows_on_different_commits_fail_and_name_the_rows():
+def test_rows_on_different_fingerprints_fail_and_name_the_rows():
     gate = gates.gate_same_code([_row("p/a", "a" * 40), _row("p/b", "b" * 40)])
     assert not gate.ok and "p/a" in gate.detail and "p/b" in gate.detail, gate
 
@@ -47,4 +47,15 @@ def test_no_rows_fails():
 
 def test_rows_whose_commit_is_the_empty_string_have_no_code_identity():
     gate = gates.gate_same_code([_row("p/a", ""), _row("p/b", "")])
+    assert not gate.ok and "no code identity" in gate.detail, gate
+
+
+def test_g5_reports_the_shared_fingerprint():
+    gate = gates.gate_same_code([_row("p/a", "abc123"), _row("p/b", "abc123")])
+    assert gate.ok and "abc123"[:12] in gate.detail, gate
+
+
+def test_g5_fails_on_a_row_with_a_commit_but_no_fingerprint():
+    """An old summary.json is not comparable, and must fail rather than read as identity-free."""
+    gate = gates.gate_same_code([{"row_id": "p/a", "code": {"commit": "abc123"}}])
     assert not gate.ok and "no code identity" in gate.detail, gate

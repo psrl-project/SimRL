@@ -13,6 +13,7 @@ import pytest
 from git_fixtures import git, init_repo, write
 
 import srl
+import srl.telemetry.manifest as manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
@@ -89,10 +90,10 @@ def test_a_tracked_file_whose_name_is_not_utf8_does_not_stop_a_fingerprint(repo)
     assert pin.fingerprint(repo) == git(repo, "rev-parse", "HEAD^{tree}").strip()
 
 
-def test_the_commit_variable_name_matches_the_one_the_manifest_reads():
-    from srl.telemetry.manifest import CODE_COMMIT_ENV
+def test_the_fingerprint_variable_name_matches_the_one_the_manifest_reads():
+    from srl.telemetry.manifest import CODE_FINGERPRINT_ENV
 
-    assert pin.ENV_COMMIT == CODE_COMMIT_ENV, "launch sets a variable the manifest does not read."
+    assert pin.ENV_FINGERPRINT == CODE_FINGERPRINT_ENV, "launch sets a variable the manifest does not read."
 
 
 def test_the_root_variable_name_matches_the_one_the_manifest_reads():
@@ -198,9 +199,10 @@ def test_scratch_size_does_not_follow_a_symlinked_subdirectory(monkeypatch, tmp_
     assert outside.is_dir(), "A symlinked subdirectory was followed and its target removed."
 
 
-def test_identity_reports_the_commit_and_file_of_the_imported_srl(monkeypatch):
-    monkeypatch.setenv(pin.ENV_COMMIT, "abc123")
-    assert pin.identity() == {"commit": "abc123", "srl_file": str(Path(srl.__file__).resolve())}
+def test_identity_reports_the_fingerprint_and_file_of_the_imported_srl(monkeypatch):
+    monkeypatch.setenv(pin.ENV_FINGERPRINT, "abc123")
+    monkeypatch.delenv(pin.ENV_ROOT, raising=False)
+    assert pin.identity() == {"fingerprint": "abc123", "root": None, "srl_file": str(Path(srl.__file__).resolve())}
 
 
 def test_launch_puts_the_tree_ahead_of_the_parents_pythonpath_and_records_the_pin(tmp_path, monkeypatch):
@@ -268,13 +270,13 @@ def test_launched_identity_refuses_an_engine_imported_from_elsewhere(monkeypatch
         pin.launched_identity()
 
 
-@pytest.mark.xfail(reason="code_state returns a fingerprint in Task 4", strict=True)
 def test_launched_identity_accepts_a_main_script_from_another_checkout(repo, monkeypatch):
     """The analysis tooling now runs from the main checkout against a workspace's srl, by design."""
     monkeypatch.setenv(pin.ENV_ROOT, str(repo))
     monkeypatch.setenv(pin.ENV_FINGERPRINT, "abc123")
     monkeypatch.setattr(pin, "_srl_file", lambda: str(repo / "srl" / "__init__.py"))
     monkeypatch.setattr(pin, "_engine_file", lambda: None)
+    monkeypatch.setattr(manifest, "__file__", str(repo / "srl" / "telemetry" / "manifest.py"))
     assert pin.launched_identity()["fingerprint"] == "abc123"
 
 
