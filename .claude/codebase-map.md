@@ -83,8 +83,10 @@ srl/
 │   │       │                        #   build_session_scheduler. Importing the package registers both
 │   │       ├── passthrough.py       # passthrough (default, hangs nothing)
 │   │       ├── thunder_agent.py     # thunder_agent, PSRL's corrected variant of the paper's policy
-│   │       └── thunder_agent_original.py  # thunder_agent_original: the paper's own algorithm,
-│   │                                      #   first placement included; needs the paired strategy
+│   │       ├── thunder_agent_original.py  # thunder_agent_original: the paper's own algorithm,
+│   │       │                              #   first placement included; needs the paired strategy
+│   │       └── shadow_length_agent.py # shadow_length_agent: the same policy pricing each session
+│   │                                  #   by its planned next turn under an explicit watermark
 │   ├── recompute/cost.py    # Fixed, Analytical, TrainingForward recompute models
 │   ├── rollout/
 │   │   ├── backend.py        # RolloutBackend protocol, build_rollout_fleet (one place a fleet is built)
@@ -415,8 +417,8 @@ Renamed from `NativeInstance`. The C++ backend's equivalent is `CppRolloutInstan
   `request_num_balance` (default), `round_robin`, `random`, `kv_cache_aware`, `prefix_aware`,
   `cache_aware_v1` (new, ported from PSRL's smg policy of the same name), `throughput_balance`,
   `length_aware`, `inventory_deadline`, three lane/tier strategies: `slack_lane`, `length_lane`,
-  `tier_threshold`, and `thunder_agent_original` (an executor: places only the sessions the
-  scheduler of the same name pinned, and refuses to run behind an admission cap).
+  `tier_threshold`, and `session_pinned` (an executor: places only the sessions the paired session
+  scheduler pinned, and refuses to run behind an admission cap).
 
 ### EvictionStrategy (`srl/component/rollout/engine/eviction/strategy.py`)
 4 registered strategies (`grep -rn "@register_eviction" srl/component/rollout/engine/eviction/`):
@@ -429,11 +431,15 @@ the proxy's own containers directly.
 - `decide(instances, sessions) -> (session_ids_to_hang, [(session_id, continue_instance_id), ...])`
 - `check_interval_in_ms`: how often `Simulator` ticks this scheduler. 0, `passthrough`'s value,
   means never.
-- 3 registered schedulers (`grep -rn "@register_session_scheduler" srl/component/agent/session/`):
+- 4 registered schedulers (`grep -rn "@register_session_scheduler" srl/component/agent/session/`):
   `passthrough` (default, hangs nothing), `thunder_agent` (PSRL's corrected variant of the
-  paper's hang/continue policy), and `thunder_agent_original` (the paper's own algorithm:
-  first placement, two-tier global BFD resume; must be paired with the strategy of the same
-  name, which places only what the scheduler pinned).
+  paper's hang/continue policy), `thunder_agent_original` (the paper's own algorithm:
+  first placement, two-tier global BFD resume), and `shadow_length_agent` (the same policy with
+  each session priced by `SessionInfo.remaining_gen` under an explicit occupancy watermark).
+  The last two decide first placement, so both must be paired with `router.strategy:
+  session_pinned`, which places only what the scheduler pinned.
+- `decides_tool_return` / `admit_at_return`: a scheduler may also take over the engine's
+  unconditional placement at a tool return. Only `shadow_length_agent` sets it today.
 
 ### StalenessPolicy (`srl/policy/base.py`)
 - `admit_quota(st) -> int` and `peek_batch(st) / take_batch(st)` are abstract

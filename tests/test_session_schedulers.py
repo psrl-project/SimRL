@@ -16,6 +16,7 @@ from srl.component.agent.session import (
     InstanceCapacity,
     PassthroughScheduler,
     SessionInfo,
+    ShadowLengthAgentScheduler,
     ThunderAgentOriginalScheduler,
     ThunderAgentScheduler,
     build_session_scheduler,
@@ -35,6 +36,7 @@ def _session(
     *,
     tool_returned: bool = True,
     has_run: bool = True,
+    remaining_gen: int = 0,
 ) -> SessionInfo:
     return SessionInfo(
         session_id=sid,
@@ -44,6 +46,7 @@ def _session(
         total_tokens=total_tokens,
         tool_returned=tool_returned,
         has_run=has_run,
+        remaining_gen=remaining_gen,
     )
 
 
@@ -51,6 +54,7 @@ class TestRegistry:
     def test_every_built_in_scheduler_is_registered(self):
         assert set(SESSION_SCHEDULER_REGISTRY) == {
             "passthrough",
+            "shadow_length_agent",
             "thunder_agent",
             "thunder_agent_original",
         }
@@ -61,6 +65,10 @@ class TestRegistry:
         assert isinstance(
             build_session_scheduler("thunder_agent_original"),
             ThunderAgentOriginalScheduler,
+        )
+        assert isinstance(
+            build_session_scheduler("shadow_length_agent"),
+            ShadowLengthAgentScheduler,
         )
 
     def test_unknown_name_raises_listing_available(self):
@@ -445,3 +453,135 @@ class TestThunderAgentOriginal:
         ]
         _, to_continue = scheduler.decide(instances, sessions)
         assert to_continue == [(2, 1)]
+
+
+class TestShadowLengthAgent:
+    """The shadow scheduler, against the arm it exists to be compared with."""
+
+    @staticmethod
+    def _battery():
+        """Snapshots on which the reserve, not the tier order, decides.
+
+        A complete equivalence is not the claim -- the two schedulers differ in
+        `_budget` and `_order_key` by construction. The claim is that with the
+        shadow switched off and the watermark open, nothing else moved.
+        """
+        return [
+            (
+                [_cap(0, total=10_000, used=0)],
+                [
+                    _session(1, 0, 1000, status=STATUS_GENERATE, remaining_gen=700),
+                    _session(2, 0, 2000, status=STATUS_ENV, hang_state=SESSION_HUNG),
+                    _session(3, None, 0, status=STATUS_GENERATE, has_run=False),
+                ],
+            ),
+            (
+                [_cap(0, total=5_000, used=4900), _cap(1, total=5_000, used=100)],
+                [
+                    _session(4, 0, 4900, status=STATUS_GENERATE, remaining_gen=40),
+                    _session(5, 0, 800, status=STATUS_ENV, hang_state=SESSION_HUNG),
+                    _session(6, 1, 900, status=STATUS_ENV, hang_state=SESSION_HUNG),
+                    _session(7, 1, 0, status=STATUS_GENERATE, has_run=False),
+                ],
+            ),
+            (
+                [_cap(0, total=2_000, used=1_000)],
+                [
+                    _session(8, 0, 600, status=STATUS_ENV, hang_state=SESSION_HUNG),
+                    _session(9, 0, 500, status=STATUS_ENV, tool_returned=False),
+                ],
+            ),
+        ]
+
+    def test_the_equivalence_battery_is_not_vacuous(self):
+        """A battery of snapshots on which nothing happens would make the
+        identity below pass while proving nothing."""
+        for instances, sessions in self._battery():
+            to_hang, to_continue = ThunderAgentOriginalScheduler(
+                buffer_per_session=3000
+            ).decide(instances, sessions)
+            assert to_hang or to_continue
+
+    def test_is_the_original_decision_for_decision_at_watermark_one_and_no_shadow(self):
+        original = ThunderAgentOriginalScheduler(buffer_per_session=3000)
+        shadow = ShadowLengthAgentScheduler(
+            buffer_per_session=3000,
+            watermark=1.0,
+            shadow_weight=0.0,
+            order_by="tokens",
+        )
+        for instances, sessions in self._battery():
+            assert shadow.decide(instances, sessions) == original.decide(instances, sessions)
+
+    def test_the_watermark_is_the_level_and_closes_independently_of_the_reserve(self):
+        instances = [_cap(0, total=1000, used=0)]
+        sessions = [
+            _session(1, 0, 600, status=STATUS_ENV, hang_state=SESSION_HUNG),
+        ]
+        open_pool = ShadowLengthAgentScheduler(buffer_per_session=0, watermark=1.0)
+        half_pool = ShadowLengthAgentScheduler(buffer_per_session=0, watermark=0.5)
+        assert open_pool.decide(instances, sessions)[1] == [(1, 0)]
+        assert half_pool.decide(instances, sessions)[1] == []
+
+    def test_an_exact_shadow_prices_a_finishing_session_below_a_starting_one(self):
+        scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, shadow_weight=1.0)
+        finishing = _session(1, 0, total_tokens=9000, remaining_gen=10)
+        starting = _session(2, 0, total_tokens=9000, remaining_gen=5000)
+        assert scheduler._reserve_for(finishing) == 10
+        assert scheduler._reserve_for(starting) == 5000
+
+    def test_the_tool_allowance_survives_the_shadow(self):
+        """`buffer_per_env` is what remains for the output the plan cannot see,
+        so it is added, not replaced."""
+        scheduler = ShadowLengthAgentScheduler(
+            buffer_per_session=0, buffer_per_env=1000, shadow_weight=1.0
+        )
+        parked = _session(1, 0, 500, status=STATUS_ENV, remaining_gen=200)
+        assert scheduler._reserve_for(parked) == 1200
+
+    def test_footprint_order_admits_the_cheap_future_first(self):
+        """The one thing a flat reserve cannot do.
+
+        Under a constant reserve the order key is current size shifted by a
+        constant, so the session that is small now but about to grow eight-fold
+        wins the slot over the one that is nearly finished.
+        """
+        instances = [_cap(0, total=1000, used=0)]
+        sessions = [
+            # 100 now, 1000 by the end of the turn.
+            _session(1, 0, 100, status=STATUS_ENV, hang_state=SESSION_HUNG, remaining_gen=900),
+            # 400 now, 410 by the end.
+            _session(2, 0, 400, status=STATUS_ENV, hang_state=SESSION_HUNG, remaining_gen=10),
+        ]
+        by_footprint = ShadowLengthAgentScheduler(
+            buffer_per_session=0, shadow_weight=1.0, order_by="footprint"
+        )
+        by_tokens = ShadowLengthAgentScheduler(
+            buffer_per_session=0, shadow_weight=1.0, order_by="tokens"
+        )
+        assert by_footprint.decide(instances, sessions)[1] == [(2, 0)]
+        assert by_tokens.decide(instances, sessions)[1] == [(1, 0)]
+
+    def test_the_return_gate_holds_a_session_whose_footprint_does_not_fit(self):
+        scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, shadow_weight=1.0)
+        instances = [_cap(0, total=1000, used=900)]
+        returning = _session(9, 0, total_tokens=300, remaining_gen=50)
+        crowded = [_session(1, 0, 900, status=STATUS_GENERATE)]
+        roomy = [_session(1, 0, 100, status=STATUS_GENERATE)]
+        assert scheduler.admit_at_return(instances, crowded, returning) is False
+        assert scheduler.admit_at_return(instances, roomy, returning) is True
+
+    def test_the_return_gate_can_be_switched_off(self):
+        scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, return_gate=False)
+        instances = [_cap(0, total=1000, used=900)]
+        returning = _session(9, 0, total_tokens=300, remaining_gen=50)
+        crowded = [_session(1, 0, 900, status=STATUS_GENERATE)]
+        assert scheduler.admit_at_return(instances, crowded, returning) is True
+
+    def test_invalid_knobs_raise(self):
+        with pytest.raises(ValueError, match="watermark"):
+            ShadowLengthAgentScheduler(watermark=1.5)
+        with pytest.raises(ValueError, match="shadow_weight"):
+            ShadowLengthAgentScheduler(shadow_weight=0.5)
+        with pytest.raises(ValueError, match="footprint or tokens"):
+            ShadowLengthAgentScheduler(order_by="made_up")

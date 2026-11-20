@@ -81,10 +81,10 @@ srl rollout.n_instances=4 rollout.router.strategy=length_aware \
 | `inventory_deadline` | forecasts the training pipeline, see below | see below |
 | `slack_lane` | plans the whole fleet's placement at every dispatch burst, see below | see below |
 | `length_lane` | `slack_lane`'s static ablation: a fixed fast instance set behind one length threshold, see below | see below |
-| `thunder_agent_original` | places only the request the paired session scheduler pinned, plus the run's first placement. Chooses nothing on its own. Python engine only | none |
+| `session_pinned` | places only the request the paired session scheduler pinned, plus the run's first placement. Chooses nothing on its own | none |
 
-`thunder_agent_original` must be paired with
-`rollout.session_scheduler: thunder_agent_original`, which decides first placement as well as
+`session_pinned` must be paired with a `rollout.session_scheduler` that decides first placement
+(`thunder_agent_original` or `shadow_length_agent`), which does so as well as
 hang and continue ({doc}`/pipeline/simulation/how-it-works/agent`).
 
 `imbalanced` in `prefix_aware` means the load gap exceeds both the absolute and the relative

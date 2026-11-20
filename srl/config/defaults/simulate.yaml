@@ -106,7 +106,11 @@ rollout:
   #   thunder_agent  hold a session when its instance's KV reservation overflows,
   #                  continue it when room reappears. See component/agent/session/.
   #   thunder_agent_original  the paper's own algorithm, first placement included;
-  #                  pair it with router.strategy: thunder_agent_original.
+  #                  pair it with router.strategy: session_pinned.
+  #   shadow_length_agent     the same hang/continue policy, with each session
+  #                  priced by the generation its plan already fixed and the
+  #                  level stated as a `watermark` instead of a per-session
+  #                  constant; pair it with router.strategy: session_pinned.
   session_scheduler: passthrough
 
   # Per-scheduler keyword arguments, e.g. buffer_per_session for thunder_agent.

@@ -16,11 +16,12 @@ from .session import (
     PassthroughScheduler,
     SessionInfo,
     SessionScheduler,
+    ShadowLengthAgentScheduler,
     ThunderAgentScheduler,
     build_session_scheduler,
     register_session_scheduler,
 )
-from .trajectory import PendingToolCall, Trajectory
+from .trajectory import PendingToolCall, Trajectory, remaining_generation
 
 __all__ = [
     "SESSION_SCHEDULER_REGISTRY",
@@ -34,8 +35,10 @@ __all__ = [
     "SessionInfo",
     "SessionScheduler",
     "SessionState",
+    "ShadowLengthAgentScheduler",
     "ThunderAgentScheduler",
     "Trajectory",
     "build_session_scheduler",
     "register_session_scheduler",
+    "remaining_generation",
 ]

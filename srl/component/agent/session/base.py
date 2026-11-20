@@ -49,6 +49,25 @@ class SessionInfo:
     preempted back into the router: the latter has cache and belongs with the
     ready tier. Both default to True so a scheduler built from an older
     `SessionInfo` keeps its previous meaning.
+
+    `remaining_gen` is the **generation** left in the session's current turn,
+    and nothing else. It is the workload plan's own `next_gen_len`, taken from
+    the trajectory rather than predicted, so a scheduler may treat it as exact.
+    It deliberately excludes a tool output the session has not received yet: a
+    parked session's next request brings one, and that length is not in this
+    field. A scheduler that wants a full footprint must add its own tool
+    allowance to it.
+
+    Meaning by status, all of them the next turn's generation:
+
+    - `generate`: decode still to run in the turn now on the instance.
+    - `hung`: the tool already returned, so `total_tokens` holds it and this is
+      the turn the continue would start.
+    - `env` with the tool still out: the turn that starts when the tool fires.
+    - unplaced: the whole first turn when the session has never run.
+
+    Defaults to 0, which is only correct for a scheduler that does not read it:
+    it is not a safe stand-in for "no growth".
     """
 
     session_id: int
@@ -58,6 +77,7 @@ class SessionInfo:
     total_tokens: int
     tool_returned: bool = True
     has_run: bool = True
+    remaining_gen: int = 0
 
 
 class SessionScheduler(ABC):
@@ -117,6 +137,45 @@ class SessionScheduler(ABC):
         False costs responsiveness rather than correctness. The default is True
         because that is always sound, and a scheduler whose trigger is not
         expressible as a cheap read simply does not override it.
+        """
+        return True
+
+    decides_tool_return: ClassVar[bool] = False
+    """Whether `admit_at_return` says anything this scheduler would not guess.
+
+    A scheduler that leaves this False never has its hook called, so the
+    simulator does not build a snapshot for it at every tool return. That
+    matters: a turn boundary is far more frequent than a tick (110k returns
+    against a few thousand ticks on the 9B run), and a snapshot is a full pass
+    over the fleet.
+
+    A scheduler that sets it True takes over a decision the engine otherwise
+    makes unconditionally: a session the scheduler never hung goes straight
+    back to the instance it parked on, with no capacity check at all.
+    """
+
+    def admit_at_return(
+        self,
+        instances: list[InstanceCapacity],
+        sessions: list[SessionInfo],
+        session: SessionInfo,
+    ) -> bool:
+        """Whether a resumed session may go back out on its instance right now.
+
+        Called only when `decides_tool_return` is True, and only for a session
+        the scheduler did not already hang. `sessions` is every session on the
+        candidate instances, excluding `session` itself.
+
+        Answering False withholds the session until a later tick continues it,
+        which is the same hold a hang produces, reached from the other side.
+
+        Args:
+            instances: One `InstanceCapacity` per fleet member.
+            sessions: Sessions resident on or parked against those instances.
+            session: The one whose tool call just returned.
+
+        Returns:
+            True to place it now, False to hold it.
         """
         return True
 

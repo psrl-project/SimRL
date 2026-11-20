@@ -27,7 +27,7 @@ from ..base import Component, QueueEntry
 from ..rollout.engine import ComponentKind, Request
 from .session.base import SESSION_HUNG, SESSION_RUNNING, STATUS_ENV, SessionInfo, SessionScheduler
 from .session.passthrough import PassthroughScheduler
-from .trajectory import Trajectory
+from .trajectory import Trajectory, remaining_generation
 
 
 class AgentEventKind(Enum):
@@ -196,7 +196,7 @@ class AgentProxy(Component):
         """
         self._next_tick = t
 
-    def held_session_infos(self) -> list[SessionInfo]:
+    def held_session_infos(self, instance_id: int | None = None) -> list[SessionInfo]:
         """Every session this component itself holds, parked or hung.
 
         Env status always: both containers hold only trajectories whose turn
@@ -206,35 +206,50 @@ class AgentProxy(Component):
         `tool_returned` is what distinguishes the two containers: a `pending`
         session is still waiting for its tool and cannot be continued yet; a
         `hung` session's tool has returned and it is ready to run.
+
+        `instance_id` narrows the answer to the sessions that would return to
+        one instance, which is what a decision about that instance alone needs;
+        the simulator's return gate asks that way at every tool return, too
+        often to afford a whole-fleet pass.
         """
         infos = []
         for rid, traj in self.pending.items():
-            state = self.sessions[rid]
-            infos.append(
-                SessionInfo(
-                    session_id=rid,
-                    instance_id=traj.request.instance_id,
-                    status=STATUS_ENV,
-                    hang_state=state.hang_state,
-                    total_tokens=state.total_tokens,
-                    tool_returned=False,
-                    has_run=True,
-                )
-            )
+            if instance_id is not None and traj.request.instance_id != instance_id:
+                continue
+            infos.append(self.session_info(rid, traj, tool_returned=False))
         for rid, traj in self.hung.items():
-            state = self.sessions[rid]
-            infos.append(
-                SessionInfo(
-                    session_id=rid,
-                    instance_id=traj.request.instance_id,
-                    status=STATUS_ENV,
-                    hang_state=state.hang_state,
-                    total_tokens=state.total_tokens,
-                    tool_returned=True,
-                    has_run=True,
-                )
-            )
+            if instance_id is not None and traj.request.instance_id != instance_id:
+                continue
+            infos.append(self.session_info(rid, traj, tool_returned=True))
         return infos
+
+    def session_info(self, rid: int, traj: Trajectory, *, tool_returned: bool) -> SessionInfo:
+        """One env-status `SessionInfo`, with the shadow resolved by container.
+
+        `remaining_gen` comes from two different places, and only one of them is
+        on the request. A trajectory whose tool has returned has already run
+        `Trajectory.resume()`, which folded the tool output into `generated` and
+        the next turn's budget into `target_len`, so the subtraction is the next
+        turn's generation. One still waiting for its tool has not been resumed,
+        so its `target_len` still describes the turn that just ended and its plan
+        for the next one lives on `tool_wait`.
+        """
+        state = self.sessions[rid]
+        remaining_gen = (
+            remaining_generation(traj.request)
+            if tool_returned
+            else traj.tool_wait.next_gen_len
+        )
+        return SessionInfo(
+            session_id=rid,
+            instance_id=traj.request.instance_id,
+            status=STATUS_ENV,
+            hang_state=state.hang_state,
+            total_tokens=state.total_tokens,
+            tool_returned=tool_returned,
+            has_run=True,
+            remaining_gen=remaining_gen,
+        )
 
     def apply_hang(self, sids: list[int]) -> HangResult:
         """PSRL's `/control/hang`.
@@ -342,6 +357,23 @@ class AgentProxy(Component):
             return None
         self.held_request = None
         return traj.request
+
+    def hold(self, traj: Trajectory) -> None:
+        """Withhold a trajectory whose tool call has just returned.
+
+        The mirror of `apply_hang` for a session that was not marked before its
+        call fired, and the only way to reach the hung container from a commit:
+        `commit` has already removed the trajectory from `pending` and folded
+        the tool output into it, so by this point it is in neither container and
+        `apply_hang` would only set `marked_for_hang`, which no `accept` is
+        coming to honour.
+
+        `hang_state` moves to hung, so a later `apply_continue` can release it;
+        its tool has returned, which is what puts it in the ready continue tier.
+        """
+        state = self.sessions[traj.tid]
+        state.hang_state = SESSION_HUNG
+        self.hung[traj.tid] = traj
 
     def rollback(self) -> None:
         """`speculate` has no side effects to roll back."""

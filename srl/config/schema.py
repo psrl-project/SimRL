@@ -501,13 +501,13 @@ class RolloutConfig:
     because admission is atomic per prompt group.
     """
     session_scheduler: str = "passthrough"
-    """passthrough | thunder_agent | thunder_agent_original.
+    """passthrough | thunder_agent | thunder_agent_original | shadow_length_agent.
 
     Which sessions the agent proxy hangs and continues between turns. The
     default hangs nothing, so the agent proxy behaves exactly as it did
-    before this knob existed. `thunder_agent_original` also decides first
-    placement and must be paired with `router.strategy:
-    thunder_agent_original`. See `component/agent/session/`.
+    before this knob existed. `thunder_agent_original` and
+    `shadow_length_agent` also decide first placement and must be paired with
+    `router.strategy: session_pinned`. See `component/agent/session/`.
     """
     session_scheduler_args: dict = field(default_factory=dict)
     """Per-scheduler keyword arguments, e.g. `buffer_per_session` for `thunder_agent`."""

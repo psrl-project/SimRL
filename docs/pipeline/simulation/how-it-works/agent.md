@@ -148,9 +148,19 @@ re-prefill when it later continues.
 `thunder_agent_original` is the paper's algorithm. Its scheduler also decides
 first placement, so it reports a registered session that is still in the router
 queue and pins it before dispatch. That pin is executed by the paired
-`thunder_agent_original` router strategy, which places nothing the scheduler did
+`session_pinned` router strategy, which places nothing the scheduler did
 not name ({doc}`/pipeline/simulation/routing`). The pairing is required because
 each half is meaningless alone.
+
+`shadow_length_agent` is the same policy with the reservation priced per
+session instead of per active session. `SessionInfo.remaining_gen` carries the
+generation the workload plan already fixed for the session's current turn, so
+the scheduler knows how much each session will still grow rather than charging
+everyone the same constant. The level that constant used to supply implicitly
+is stated directly as `watermark`, a share of the pool the scheduler refuses to
+commit. At `watermark=1.0, shadow_weight=0` it reduces to
+`thunder_agent_original` decision for decision, which is what makes the two a
+controlled pair. It pairs with `session_pinned` as well.
 
 ## What a pause does to the KV cache
 

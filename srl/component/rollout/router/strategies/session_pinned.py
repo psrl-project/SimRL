@@ -1,10 +1,14 @@
 """Execute placement decisions the paired session scheduler already made.
 
-`thunder_agent_original`'s scheduler decides where every trajectory goes, first
-placement included, the way ThunderAgent's `MultiBackendRouter` does. This
-strategy chooses nothing on its own: it holds the scheduler's one-shot pin table
-and refuses every request the scheduler did not name. The one exception is the
-run's very first placement, which a run has to make before any tick has run.
+Every scheduler that decides first placement -- `thunder_agent_original` and
+`shadow_length_agent` today -- decides where every trajectory goes, the way
+ThunderAgent's `MultiBackendRouter` does. This strategy chooses nothing on its
+own: it holds the scheduler's one-shot pin table and refuses every request the
+scheduler did not name. The one exception is the run's very first placement,
+which a run has to make before any tick has run.
+
+The strategy is named for its role rather than for either algorithm: which
+scheduler pinned a request is not something this half can or should know.
 
 A pin's life:
 - `set_pin` writes it during a session tick, or at a tool return for a session
@@ -31,11 +35,11 @@ from ...engine import InstanceView, Request
 from ..strategy import register_strategy
 
 
-@register_strategy("thunder_agent_original")
-class ThunderAgentOriginalStrategy:
+@register_strategy("session_pinned")
+class SessionPinnedStrategy:
     """Place only what the paired session scheduler pinned."""
 
-    name = "thunder_agent_original"
+    name = "session_pinned"
     python_engine_only = False
     """The pin table is Python-side and the router runs in Python on both backends,
     so the C++ engine reproduces this arm rather than approximating it. Verified on
@@ -113,9 +117,9 @@ class ThunderAgentOriginalStrategy:
     def validate_gate(self, gate) -> None:
         """Refuse to run behind a router-level admission cap.
 
-        The original has no such cap: its own capacity accounting is the only
-        admission rule. Letting one stay enabled would silently turn this arm
-        into a different algorithm.
+        A scheduler that decides first placement has no such cap: its own
+        capacity accounting is the only admission rule. Letting one stay enabled
+        would silently turn this arm into a different algorithm.
         """
         if (
             gate.max_concurrent_seqs_per_instance
@@ -123,7 +127,7 @@ class ThunderAgentOriginalStrategy:
             or gate.reject_preempted_on_waiting
         ):
             raise ValueError(
-                "thunder_agent_original requires every AdmissionGate cap disabled: "
-                "the scheduler's own capacity accounting is the only admission rule "
-                "the original algorithm has."
+                "session_pinned requires every AdmissionGate cap disabled: the "
+                "paired scheduler's own capacity accounting is the only admission "
+                "rule it has."
             )

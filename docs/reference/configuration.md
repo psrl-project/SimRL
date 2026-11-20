@@ -65,17 +65,18 @@ Notes that the comments do not carry:
   group, so the cap must be 0 or at least `job.group_size`.
 
 `rollout.session_scheduler`
-: `passthrough` (default), `thunder_agent` or `thunder_agent_original`. Decides which sessions
-  the agent proxy withholds from the router between turns. `session_scheduler_args` passes its
-  keyword arguments, for example `buffer_per_session` for `thunder_agent`.
-  `thunder_agent_original` also decides first placement, so it must be paired with
-  `rollout.router.strategy: thunder_agent_original`. See
+: `passthrough` (default), `thunder_agent`, `thunder_agent_original` or
+  `shadow_length_agent`. Decides which sessions the agent proxy withholds from the router
+  between turns. `session_scheduler_args` passes its keyword arguments, for example
+  `buffer_per_session` for `thunder_agent`. `thunder_agent_original` and `shadow_length_agent`
+  also decide first placement, so they must be paired with
+  `rollout.router.strategy: session_pinned`. See
   {doc}`/pipeline/simulation/how-it-works/agent`.
 
 `rollout.router.strategy`
 : Every name, its rule and its arguments are in {doc}`/pipeline/simulation/routing`. The default
-  is `request_num_balance`. `thunder_agent_original` must be paired with the session scheduler of
-  the same name.
+  is `request_num_balance`. `session_pinned` must be paired with a session scheduler that decides
+  first placement: `thunder_agent_original` or `shadow_length_agent`.
 
 `rollout.router.eviction`
 : One of `vllm_lru`, `longest_ctx` or `latest_deadline`. `latest_deadline` needs the Python engine.

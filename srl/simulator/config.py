@@ -253,10 +253,11 @@ class SimConfig:
     session_scheduler: str = "passthrough"
     """Which sessions the agent proxy hangs and continues between turns.
 
-    passthrough | thunder_agent | thunder_agent_original. The default hangs
-    nothing, so the agent proxy behaves exactly as it did before this knob
-    existed. `thunder_agent_original` also decides first placement and must be
-    paired with `router.strategy: thunder_agent_original`. See
+    passthrough | thunder_agent | thunder_agent_original | shadow_length_agent.
+    The default hangs nothing, so the agent proxy behaves exactly as it did
+    before this knob existed. `thunder_agent_original` and
+    `shadow_length_agent` also decide first placement and must be paired with
+    `router.strategy: session_pinned`. See
     `component/agent/session/`.
     """
     session_scheduler_args: dict = field(default_factory=dict)

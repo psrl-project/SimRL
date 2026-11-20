@@ -15,7 +15,7 @@ from typing import get_args
 
 from tqdm import tqdm
 
-from ..component.agent import AgentEventKind, AgentProxy, Trajectory
+from ..component.agent import AgentEventKind, AgentProxy, Trajectory, remaining_generation
 from ..component.agent.session import (
     SESSION_RUNNING,
     STATUS_GENERATE,
@@ -1077,6 +1077,12 @@ class Simulator:
                 self.telemetry.write_request("hold", t_event, self.agent_proxy.held_request)
             self._emit_agent(t_event)
             return
+        if not self._admit_at_tool_return(resumed):
+            self._session_hangs += 1
+            if self.telemetry.turns:
+                self.telemetry.write_request("hold", t_event, resumed)
+            self._emit_agent(t_event)
+            return
         if self.telemetry.turns:
             self.telemetry.write_request("resume", t_event, resumed)
         self._emit_agent(t_event)
@@ -1090,6 +1096,42 @@ class Simulator:
             set_pin(resumed.rid, resumed.instance_id)
         self.router.enqueue([resumed], self.t)
 
+    def _admit_at_tool_return(self, resumed: Request) -> bool:
+        """Whether the scheduler lets a resumed session go straight back out.
+
+        False here means the trajectory has been moved to `agent_proxy.hung`,
+        the same container a hang puts it in, so a later tick's continue is what
+        releases it. Nothing is enqueued or pinned in that case.
+
+        Only a scheduler that sets `decides_tool_return` is consulted, and only
+        it pays for the snapshot: a turn boundary happens far more often than a
+        tick, and every other scheduler's answer is the engine's own
+        unconditional placement.
+        """
+        scheduler = self.agent_proxy.scheduler
+        if not scheduler.decides_tool_return:
+            return True
+        traj = self.inv.trajectories.get(resumed.rid)
+        if traj is None:
+            return True
+        instances = [
+            InstanceCapacity(
+                instance_id=inst.instance_id,
+                total_kv_tokens=inst.kv_blocks * inst.block_size,
+                used_tokens=inst.blocks_used() * inst.block_size,
+            )
+            for inst in self.instances
+        ]
+        target = next((i for i in self.instances if i.instance_id == resumed.instance_id), None)
+        sessions = self.agent_proxy.held_session_infos(instance_id=resumed.instance_id)
+        if target is not None:
+            sessions += self._instance_session_infos(target)
+        info = self.agent_proxy.session_info(resumed.rid, traj, tool_returned=True)
+        if scheduler.admit_at_return(instances, sessions, info):
+            return True
+        self.agent_proxy.hold(traj)
+        return False
+
     def _generate_status_session_infos(self) -> list[SessionInfo]:
         """Sessions still resident on an instance, PSRL's generate status.
 
@@ -1100,27 +1142,40 @@ class Simulator:
         a scheduler can hang or continue, it is simply a request about to
         complete.
         """
+        return [
+            info
+            for inst in self.instances
+            for info in self._instance_session_infos(inst)
+        ]
+
+    def _instance_session_infos(self, inst) -> list[SessionInfo]:
+        """The generate-status sessions resident on one instance.
+
+        Split out of `_generate_status_session_infos` because the return gate
+        prices a single instance many times more often than a tick prices the
+        whole fleet.
+        """
         infos = []
-        for inst in self.instances:
-            for req in (*inst.waiting, *inst.running):
-                traj = self.inv.trajectories.get(req.rid)
-                if traj is None or not traj.has_next_turn:
-                    continue
-                state = self.agent_proxy.sessions.get(req.rid)
-                if state is None:
-                    continue
-                state.total_tokens = max(state.total_tokens, req.prompt_len + req.generated)
-                infos.append(
-                    SessionInfo(
-                        session_id=req.rid,
-                        instance_id=inst.instance_id,
-                        status=STATUS_GENERATE,
-                        hang_state=SESSION_RUNNING,
-                        total_tokens=state.total_tokens,
-                        tool_returned=True,
-                        has_run=True,
-                    )
+        for req in (*inst.waiting, *inst.running):
+            traj = self.inv.trajectories.get(req.rid)
+            if traj is None or not traj.has_next_turn:
+                continue
+            state = self.agent_proxy.sessions.get(req.rid)
+            if state is None:
+                continue
+            state.total_tokens = max(state.total_tokens, req.prompt_len + req.generated)
+            infos.append(
+                SessionInfo(
+                    session_id=req.rid,
+                    instance_id=inst.instance_id,
+                    status=STATUS_GENERATE,
+                    hang_state=SESSION_RUNNING,
+                    total_tokens=state.total_tokens,
+                    tool_returned=True,
+                    has_run=True,
+                    remaining_gen=remaining_generation(req),
                 )
+            )
         return infos
 
     def _unplaced_session_infos(self) -> list[SessionInfo]:
@@ -1157,6 +1212,7 @@ class Simulator:
                         # one has no instance. This is what separates the
                         # ready tier from the brand-new tier.
                         has_run=req.instance_id is not None,
+                        remaining_gen=remaining_generation(req),
                     )
                 )
         return infos

@@ -95,3 +95,19 @@ class Trajectory:
         self.request.generated += pending.tool_tokens
         self.request.target_len += pending.tool_tokens + pending.next_gen_len
         self.tool_wait = None
+
+
+def remaining_generation(request: Request) -> int:
+    """The generation this request has left in its current turn.
+
+    `target_len` is the turn's own budget and `generated` what it has already
+    emitted, so the difference is what is still to run. Every turn's budget is
+    written into `target_len` exactly once, by `begin_tool_call`'s `resume()`
+    partner, which is what makes this the planned length of the turn rather than
+    an estimate.
+
+    Clamped at zero: a turn can run past its budget when the engine's
+    length accounting and the plan disagree, and a negative reserve is not a
+    thing a scheduler can use.
+    """
+    return max(0, request.target_len - request.generated)

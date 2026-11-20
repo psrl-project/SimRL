@@ -234,7 +234,7 @@ def _original_arm(trajectories, **kwargs):
     return _agentic_sim(
         trajectories,
         session_scheduler="thunder_agent_original",
-        routing_strategy="thunder_agent_original",
+        routing_strategy="session_pinned",
         session_scheduler_args={"check_interval_in_ms": 20.0, "buffer_per_session": 0},
         **kwargs,
     )
@@ -291,7 +291,7 @@ def test_a_starved_original_arm_hangs_continues_and_still_completes():
     sim = _agentic_sim(
         [traj, traj],
         session_scheduler="thunder_agent_original",
-        routing_strategy="thunder_agent_original",
+        routing_strategy="session_pinned",
         session_scheduler_args={
             "check_interval_in_ms": 50.0,
             "env_token_weight": 1000.0,
@@ -312,8 +312,103 @@ def test_the_original_arm_resumes_an_unhung_session_without_a_tick():
     result = _agentic_sim(
         [_two_turn_trajectory()],
         session_scheduler="thunder_agent_original",
-        routing_strategy="thunder_agent_original",
+        routing_strategy="session_pinned",
         session_scheduler_args={"check_interval_in_ms": 1e8, "buffer_per_session": 0},
     ).run()
     assert len(result.consumed) == 1
     assert result.consumed[0].generated == 103
+
+
+def _shadow_arm(trajectories, **kwargs):
+    args = {"check_interval_in_ms": 20.0, "buffer_per_session": 0}
+    args.update(kwargs.pop("session_scheduler_args", {}))
+    return _agentic_sim(
+        trajectories,
+        session_scheduler="shadow_length_agent",
+        routing_strategy="session_pinned",
+        session_scheduler_args=args,
+        **kwargs,
+    )
+
+
+def test_the_shadow_arm_completes_a_two_turn_run():
+    """A livelock guard on the pin path and the return gate together: a run that
+    never places anything returns with nothing consumed."""
+    baseline = _agentic_sim([_two_turn_trajectory()]).run()
+    arm = _shadow_arm([_two_turn_trajectory()]).run()
+    assert len(arm.consumed) == len(baseline.consumed) == 1
+    assert arm.consumed[0].generated == baseline.consumed[0].generated
+
+
+def test_the_shadow_arm_is_the_original_run_at_watermark_one_without_the_shadow():
+    """The control arm of the comparison, end to end.
+
+    With the shadow switched off, the watermark open, the packing order back on
+    current size and the return gate closed, the two runs must agree on every
+    number the comparison reads. If this ever fails, a later result attributed
+    to the shadow is measuring the refactor instead.
+    """
+    baseline = _original_arm([_two_turn_trajectory(), _two_turn_trajectory()]).run()
+    arm = _shadow_arm(
+        [_two_turn_trajectory(), _two_turn_trajectory()],
+        session_scheduler_args={
+            "buffer_per_session": 0,
+            "watermark": 1.0,
+            "shadow_weight": 0.0,
+            "order_by": "tokens",
+            "return_gate": False,
+        },
+    ).run()
+    assert arm.sim_time == baseline.sim_time
+    assert [r.generated for r in arm.consumed] == [r.generated for r in baseline.consumed]
+
+
+def test_a_tight_watermark_holds_at_a_tool_return_and_a_tick_releases_it(tmp_path):
+    """The gate is the only difference between these two runs, so the holds it
+    adds are the ones the engine never makes on its own."""
+
+    def plan(first, tool_latency):
+        return AgenticTrajectory(
+            first_gen_len=first,
+            turns=tuple(
+                ToolTurn(tool_tokens=24, tool_latency=tool_latency, next_gen_len=40)
+                for _ in range(6)
+            ),
+        )
+
+    def run(return_gate):
+        root = tmp_path / ("gate" if return_gate else "open")
+        store = JsonlStore(root, overwrite=True)
+        sim = _shadow_arm(
+            [plan(30 + 11 * i, 0.3 + 0.17 * i) for i in range(8)],
+            n_instances=3,
+            kv_blocks=60,
+            store=store,
+            telemetry_level="full",
+            session_scheduler_args={
+                "check_interval_in_ms": 40.0,
+                "buffer_per_session": 20,
+                "watermark": 0.9,
+                "return_gate": return_gate,
+            },
+        )
+        result = sim.run()
+        store.close()
+        rows = list(JsonlStore(root).iter("request"))
+        return result, [r for r in rows if r["event"] == "hold"], rows
+
+    result, holds, rows = run(return_gate=True)
+    _, holds_open, _ = run(return_gate=False)
+    assert len(result.consumed) == 8, "The gated run dropped work rather than delaying it."
+    assert len(holds) > len(holds_open), (
+        f"The gate added no hold at a tool return: {len(holds)} against {len(holds_open)}."
+    )
+    by_rid: dict[int, list[dict]] = {}
+    for row in rows:
+        by_rid.setdefault(row["rid"], []).append(row)
+    for hold in holds:
+        events = by_rid[hold["rid"]]
+        i = events.index(hold)
+        assert events[i - 1]["event"] == "park" and events[i - 1]["t"] <= hold["t"]
+        later = [r for r in events[i + 1 :] if r["event"] == "resume"]
+        assert later and later[0]["t"] >= hold["t"], f"A hold that never resumed: {hold!r}."
