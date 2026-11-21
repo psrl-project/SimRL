@@ -245,7 +245,7 @@ def add_worktree(root: Path, tree: Path, ref: str, *, detach: bool = True) -> No
         ref (str): The commit to check out detached, or the existing branch to check out when `detach` is false.
         detach (bool): Whether to check `ref` out detached. False checks out the branch `ref`, which must exist. The
             double force then also takes a branch that another worktree has checked out, which plain git refuses, so
-            the caller must own the branch. `workspace_dev` creates it with `create_branch` immediately before.
+            the caller must own the branch. `dev.new_dev` creates it with `create_branch` immediately before.
 
     Raises:
         GitError: When git refuses.

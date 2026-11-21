@@ -36,10 +36,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE = ROOT / "workflow" / "_shared" / "scripts" / "workspace"
-# Absolute, into this checkout. The analysis tool is this checkout's tool, only the `srl` under study comes from
-# the side's workspace, through the `PYTHONPATH` that `workspace run` sets. `pin.launched_identity` checks only
-# that `srl` came from the pinned tree, so a driver script from here is correct rather than refused, and a side can
-# therefore be a workspace or a commit that predates this script.
+# Absolute, into the checkout this script lives in. The analysis tool is that checkout's tool, only the `srl` under
+# study comes from the side's workspace, through the `PYTHONPATH` that `workspace run` sets.
+# `identity.launched_identity` checks only that `srl` came from the pinned tree, so a driver script from here is
+# correct rather than refused, and a side can be any workspace.
 PREPARE_SIDE = ROOT / "workflow" / "analysis" / "scripts" / "prepare_side.py"
 DIFF_BRIEFS = ROOT / "workflow" / "analysis" / "scripts" / "diff_briefs.py"
 

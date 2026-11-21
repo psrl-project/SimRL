@@ -30,7 +30,7 @@ from workspace import registry
 
 ROOT = Path(__file__).resolve().parents[4]
 STAGED_PREFIX = ".carry-"
-"""Prefix of the name `workspace_placement.copy_ignored` gives a file while it copies it."""
+"""Prefix of the name `placement.copy_ignored` gives a file while it copies it."""
 MAX_UNTRACKED_BYTES = 20_000_000
 FINGERPRINT_EXCLUDE = ("docs", "notes", "tests", "*.md")
 """Paths a fingerprint drops. None of them can change what a run does, and the main checkout is shared, so a note
@@ -171,11 +171,11 @@ def identity() -> dict[str, str | None]:
 
 def launched_identity() -> dict[str, str | None]:
     """
-    Return `identity()` after checking that `pin` started this process and its `srl` came from the pinned tree.
+    Return `identity()` after checking that `launch` started this process and its `srl` came from the pinned tree.
 
     Only `srl` and its compiled engine are checked. The tooling that drives a run deliberately comes from the main
     checkout and is applied to whichever tree holds the `srl` under study, so a main script, this module and
-    `gitwt` all legitimately lie outside the pinned tree.
+    `git` all legitimately lie outside the pinned tree.
 
     Raises:
         PinError: When the process was not started by `launch`, or `srl` came from outside the pinned tree.
@@ -195,7 +195,7 @@ def launched_identity() -> dict[str, str | None]:
 
 
 def code_root(default: Path) -> Path:
-    """Return the pinned tree this process runs in when `pin` started it, otherwise `default`."""
+    """Return the pinned tree this process runs in when `launch` started it, otherwise `default`."""
     value = os.environ.get(ENV_ROOT)
     return Path(value) if value else Path(default)
 
@@ -205,7 +205,7 @@ def scratch_root() -> Path:
     Return the local-disk directory this process writes analysis replay traces to.
 
     It is named after the code root, so two workspaces replaying the same row never overwrite each other. A dev
-    workspace gives its name, the main checkout gives its own directory name, and a process not started by `pin`
+    workspace gives its name, the main checkout gives its own directory name, and a process not started by `launch`
     gives the name of the checkout it runs in.
 
     Returns:

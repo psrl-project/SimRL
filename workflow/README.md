@@ -162,12 +162,20 @@ closes the entry.
 
 #### When a command cannot finish
 
-A `kill -9` can still leave a worktree and a branch that no registry entry owns: between `new` creating them and saving
-the registry entry, or between `discard` removing them and closing the entry. `check` names each such worktree and branch
-and prints the exact commands that clear them: `git worktree remove --force --force <path>`, then `git branch -D
-<branch>`. Never run `git worktree prune` instead, which deregisters every worktree whose directory is missing on the
-machine running it, including those of other machines. Run `merge` or `discard` again first when the registry still shows
-the workspace as active. The commands above are for what is left once it does not.
+Each command writes in a fixed order, so a `kill -9` leaves a state that depends on where it landed.
+
+- `new` creates the branch, then the worktree, and saves the registry entry last. A kill in between leaves a branch
+  or a worktree that no entry owns, and `new` refuses the same name until they are cleared.
+- `merge` merges, saves the registry entry as closed, and only then removes the worktree, the branch and the local
+  trace directory. A kill after the save leaves a worktree and a branch that no active entry owns.
+- `discard` removes the worktree, the branch and the local trace directory first and saves the registry entry as
+  closed last. A kill in between leaves an active entry whose directory is gone. Run `discard <name> --yes` again to
+  finish it, and `check` reports it as a missing directory until then.
+
+For a worktree and a branch that no entry owns, `check` names each and prints the exact commands that clear them:
+`git worktree remove --force --force <path>`, then `git branch -D <branch>`. Never run `git worktree prune` instead,
+which deregisters every worktree whose directory is missing on the machine running it, including those of other
+machines.
 
 ### Exit codes
 
@@ -224,6 +232,8 @@ git fails. `run` also exits with:
   marker on disk. `check` reports it as stale, with the command needed to remove it, once its process is gone on this
   host, it cannot be read, or it was made on another machine more than 48 hours ago. A foreign marker younger than that
   still blocks `merge`, `discard` and forking without being reported as stale. `run root` leaves no marker.
+- A `kill -9` inside `new`, `merge` or `discard` leaves a partial state. "When a command cannot finish" above says which
+  one each command leaves and what clears it.
 - Nothing deletes a scratch directory by itself. `/tmp/simrl_analysis/` grows one directory per dev workspace and one for
   root, named after the directory of the main checkout. Closing a workspace with `merge` or `discard` removes only the
   trace directory on the machine that runs the command. A trace directory the same workspace left on another machine is

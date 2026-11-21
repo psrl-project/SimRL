@@ -36,7 +36,7 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   `import subprocess` or `import matplotlib` can resolve to that sibling instead and break. For an
   ad hoc driver that needs a sibling script (hit again on 2026-10-24 via `sys.path.insert` +
   `import replay`), load it with `importlib.util.spec_from_file_location` and never touch
-  `sys.path`; `replay.py` and `workflow/validate/scripts/collect.py` have no cross-file imports of
+  `sys.path`; `rerun.py` and `workflow/validate/scripts/collect.py` have no cross-file imports of
   their own, so that works for both.
 - 2026-10-24: `FixedTrainingCost`/`FixedTrainingLatency` raises `ValueError` on `latency_s <= 0`
   (`srl/cost/training/fixed.py`). To isolate a pure-rollout span (no training/sync tax) use a

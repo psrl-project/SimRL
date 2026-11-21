@@ -279,8 +279,8 @@ def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
 
     A dev row has `parent`, `status`, `frozen`, `why`, `note` (the last note), `notes` (every note, oldest first),
     and for a live one whose directory is there also `head`, `clean`, `ahead` (commits since the fork), `idle_days`
-    (left out when `last_used` is not a time), `summary` (what `workspace_summary.summary` returns), `can_fork` and
-    `can_merge` (each `{"ok", "reasons"}`, the cheap checks `workspace_guard` runs) and `already_in_parent` (whether
+    (left out when `last_used` is not a time), `summary` (what `summary.summary` returns), `can_fork` and
+    `can_merge` (each `{"ok", "reasons"}`, the cheap checks `guard` runs) and `already_in_parent` (whether
     its head already sits in its parent's head). A live one whose directory is missing, or that git cannot read,
     has a `problem` instead, and then lacks `summary`, `can_fork`, `can_merge` and `already_in_parent` too, as a
     closed row always does.

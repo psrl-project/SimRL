@@ -78,8 +78,8 @@ observation to cite.
 
 1. Build the bundle(s) with `python workflow/analysis/scripts/prepare.py`, run directly, never
    wrapped in `workspace run`: it runs unpinned and runs each side itself, in that side's own
-   `workspace run` subprocess, which starts `prepare_side.py` by its absolute path in the main checkout, so a side
-   can be any workspace whatever its code predates. The subject side needs at least one of four facets, each mirrored
+   `workspace run` subprocess, which starts `prepare_side.py` by absolute path from the checkout `prepare.py` is run from, so a side
+   can be any workspace whatever its code lacks. The subject side needs at least one of four facets, each mirrored
    for the optional reference side with a `--ref-` prefix:
 
    - `--row <summary.json>#<row_id>` re-runs the row through `rerun.run`, full telemetry, on the current
@@ -102,7 +102,7 @@ observation to cite.
    is the asymmetry with `validate`: `analysis` is forbidden from claiming a speedup (non-negotiable
    #1), so explaining a difference across two codebases cannot smuggle in an unguarded performance
    comparison the way a validated speedup would; in `validate` itself, G5 `gate_same_code` still
-   refuses a comparison whose rows carry two fingerprints, unchanged.
+   refuses a comparison whose rows carry two fingerprints.
 
    This writes `session.json` naming `question`; each side's bundle directory, script, and
    workspace/fingerprint (`bundle`/`bundle_script`/`bundle_workspace`/`bundle_fingerprint`, mirrored as
