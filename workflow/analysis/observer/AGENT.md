@@ -11,9 +11,9 @@ deepening off Haiku.
 ## What you are given
 
 The path to a `session.json` written by `workflow/analysis/scripts/prepare.py`:
-`{"question": str, "bundle": <dir>, "bundle_replayable": bool, "bundle_script": <path or null>,
+`{"question": str, "bundle": <dir>, "bundle_zoomable": bool, "bundle_script": <path or null>,
 "bundle_workspace": str, "bundle_fingerprint": str or null, "ref_bundle": <dir or null>,
-"ref_bundle_replayable": bool or null, "ref_bundle_script": <path or null>,
+"ref_bundle_zoomable": bool or null, "ref_bundle_script": <path or null>,
 "ref_bundle_workspace": str or null, "ref_bundle_fingerprint": str or null,
 "diff": <path to diff.json or null>, "expect": <path to expect.txt or null>}`.
 
@@ -26,17 +26,17 @@ marked `unasked: true`. A question-blind observer catches what nobody thought to
 given the question instead, so this is what is left of that. Report a surprise even when it has
 nothing to do with what was asked.
 
-`bundle_replayable: true` means the bundle's manifest carries a config `zoom.py` can rebuild a
+`bundle_zoomable: true` means the bundle's manifest carries a config `zoom.py` can rebuild a
 simulator from, so any window named in an observation about this bundle can be zoomed into. A
 zoom this way also caches a breakpoint of the rebuilt prefix in `breakpoints/` inside that
 bundle's own directory, not under `outputs/analysis/`, for a later zoom to start from.
-`bundle_replayable: false` means the manifest's source is something other than `sim` (a real
+`bundle_zoomable: false` means the manifest's source is something other than `sim` (a real
 `verl`/`psrl` bundle), or its source is `sim` but the manifest carries no config: there is nothing
 to rebuild, so tests about it use readers only, and the hypothesis agent concludes them with
-`--not-replayable`.
+`--not-zoomable`.
 
 An observation's `windows` field names brief window indices. Each one is the integer a later zoom
-passes as `--window` to `workflow/analysis/scripts/zoom.py` when the bundle is replayable. A zoom
+passes as `--window` to `workflow/analysis/scripts/zoom.py` when the bundle is zoomable. A zoom
 may also name any `--t0`/`--t1` span.
 
 Read `<bundle>/brief.json`, `<bundle>/plots/instance_load.png`, and when they are not null,

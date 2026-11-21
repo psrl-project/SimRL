@@ -46,7 +46,7 @@ def import_plugin_files(directory: Path | str, namespace: str) -> list[str]:
     Import every `*.py` file in `directory`, so the plugins in it register themselves.
 
     A file is imported once per process. Calling this again returns nothing for files already
-    loaded, which lets the replay and the diagnosis each call it without registering anything twice.
+    loaded, which lets the re-run and the diagnosis each call it without registering anything twice.
     Files whose name starts with an underscore are skipped. A file that fails to import does not
     stop the others in the same directory: every working file still registers, and the failures are
     all named together once every file has been tried.

@@ -109,8 +109,8 @@ observation to cite.
    This writes `session.json` naming `question`; each side's bundle directory, script, and
    workspace/fingerprint (`bundle`/`bundle_script`/`bundle_workspace`/`bundle_fingerprint`, mirrored as
    `ref_bundle`/`ref_bundle_script`/`ref_bundle_workspace`/`ref_bundle_fingerprint`, each `None` when
-   there is no reference side); whether each bundle is zoomable (`bundle_replayable`/
-   `ref_bundle_replayable`); `diff.json` when there is a reference side; and `expect`. A bundle's
+   there is no reference side); whether each bundle is zoomable (`bundle_zoomable`/
+   `ref_bundle_zoomable`); `diff.json` when there is a reference side; and `expect`. A bundle's
    `brief.json` and `plots/instance_load.png` are found under its directory by convention.
 
    **Naming a workspace.** When a side names `--workspace <name>`, get that name by describing the
@@ -131,7 +131,7 @@ is rewritten with real pointers.
 
 ## Zooming
 
-`scripts/zoom.py` reruns any span of a replayable bundle alone, with probes, readers and a telemetry
+`scripts/zoom.py` reruns any span of a zoomable bundle alone, with probes, readers and a telemetry
 level of the hypothesis agent's choosing. Which spans to zoom, how long and how often is that agent's
 call, written in each test it designs. Run each test as written.
 
@@ -149,7 +149,7 @@ call, written in each test it designs. Run each test as written.
    landed where it asked. A step already running at `t0` is not in the span's rows.
 2. The same span may be zoomed in both arms of a pair, at several levels, or again with other probes.
    Each zoom answers a test, and the test says why that span was chosen.
-3. A bundle `session.json` reports `bundle_replayable: false` cannot be zoomed. Its tests run readers
+3. A bundle `session.json` reports `bundle_zoomable: false` cannot be zoomed. Its tests run readers
    on its streams only.
 4. On a span that starts mid-run, a reader that needs the phase reconstruction may fail its
    cross-source checks. `diagnosis.json` then holds that reader's message in `readers_failed`. Report it

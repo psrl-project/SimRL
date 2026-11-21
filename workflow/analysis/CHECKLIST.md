@@ -25,7 +25,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 ## Zooming (each one runs a test the hypothesis agent designed)
 
-- [ ] `session.json` reports the bundle `bundle_replayable: true` before `zoom.py` runs against it
+- [ ] `session.json` reports the bundle `bundle_zoomable: true` before `zoom.py` runs against it
 - [ ] The zoom used the span, level, probes and readers the test named
 - [ ] The zoom's fidelity is `ok`, or the evidence file says exactly how it failed
 - [ ] `diagnosis.json`'s `readers_failed`, when non-empty, is reported as it is and no tolerance was widened

@@ -1,4 +1,4 @@
-"""A sweep that logs nothing and a replay that logs everything must run the same simulation."""
+"""A sweep that logs nothing and a re-run that logs everything must run the same simulation."""
 
 from __future__ import annotations
 
@@ -105,20 +105,20 @@ SCENARIOS = [
 
 
 @pytest.mark.parametrize(("policy", "n_instances", "kv_blocks", "staleness"), SCENARIOS)
-def test_a_sweep_that_logs_nothing_equals_a_replay_that_logs_everything(
+def test_a_sweep_that_logs_nothing_equals_a_rerun_that_logs_everything(
     tmp_path, policy, n_instances, kv_blocks, staleness
 ):
     shape = {"n_instances": n_instances, "kv_blocks": kv_blocks, "policy": policy, "staleness": staleness}
     sweep = _sim(None, level="off", **shape)
     store = JsonlStore(tmp_path, overwrite=True)
-    replay = _sim(store, level="full", **shape)
+    rerun = _sim(store, level="full", **shape)
 
     swept = sweep.run()
-    replayed = replay.run()
+    rerun_result = rerun.run()
     store.close()
 
-    assert _batches(sweep) and not _batches(replay), "The two runs did not take the two engine paths."
-    assert _fingerprint(swept) == _fingerprint(replayed), "Logging changed the simulation."
+    assert _batches(sweep) and not _batches(rerun), "The two runs did not take the two engine paths."
+    assert _fingerprint(swept) == _fingerprint(rerun_result), "Logging changed the simulation."
     disturbed = sum(r.num_aborts + r.num_preemptions for r in swept.consumed)
     assert disturbed > 0, "No request was aborted or preempted, so the scenario proves little."
 

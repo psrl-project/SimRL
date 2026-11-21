@@ -8,7 +8,7 @@ Three things make a probe unable to change the run it watches. It receives froze
 the simulator's own objects. It writes only through an `emit` bound to its own stream. And it is
 attached by wrapping methods on the simulator instance, after the original returns, so it runs
 after a state change and never before or in place of one. None of this proves a probe harmless: a
-probe can still reach the simulator through `RunSnapshot.raw`. The proof is that the replay with the
+probe can still reach the simulator through `RunSnapshot.raw`. The proof is that the re-run with the
 probe attached reproduces the original sweep row on every gated field.
 
 Adding a probe is adding a file under `srl/diagnosis/probes/`, which is imported without an edit to
@@ -105,7 +105,7 @@ class RunSnapshot:
     keeps one and calls it later sees the later state. Every accessor returns frozen copies, so
     nothing a probe holds can alter the run. Keep the copies, not the handle. `raw` is the
     exception, kept for the observation the accessors do not cover. A probe that uses it is
-    trusted only as far as its replay reproduces the sweep row.
+    trusted only as far as its re-run reproduces the sweep row.
     """
 
     def __init__(self, sim: Any) -> None:

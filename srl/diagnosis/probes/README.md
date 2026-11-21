@@ -1,6 +1,6 @@
 # Diagnosis probes
 
-A probe records something during a replay that the built-in streams do not hold. It writes its own stream
+A probe records something during a re-run that the built-in streams do not hold. It writes its own stream
 `probe/<name>`, which a reader can then use. The protocol is in `docs/development/diagnosis-extensions.md`.
 Importing this package registers every probe in it, so adding a probe is adding a file here.
 
@@ -16,7 +16,7 @@ a new probe, check the table below. If one of these records what you need, use i
 | `session_capacity` | `probe/session_capacity` | The held sessions that would individually fit on their own instance under the scheduler's own capacity rule, and each tick that acted. | `dispatch_router` |
 
 Both read `agent_proxy` through `RunSnapshot.raw` and write nothing through it. Both are for a run with a session
-scheduler such as `thunder_agent`. On a run without one the held set is always empty, and a replay that attached
+scheduler such as `thunder_agent`. On a run without one the held set is always empty, and a re-run that attached
 them will refuse a probe that wrote no record unless `allow_silent_probes=True`.
 
 ## `session_hung`

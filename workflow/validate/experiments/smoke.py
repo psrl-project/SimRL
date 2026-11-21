@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
 
 import collect  # noqa: E402
 import gates  # noqa: E402
-import replayspec  # noqa: E402
+import rerunspec  # noqa: E402
 from workspace import identity  # noqa: E402
 
 CAP = 24
@@ -95,10 +95,10 @@ def main() -> int:
         sim, n_instances = build(spec)
         result = sim.run()
         rows.append({"point": POINT["name"], "arm": arm, **collect.measure(sim, result, n_instances)})
-        specs[replayspec.row_id(POINT["name"], arm)] = spec
+        specs[rerunspec.row_id(POINT["name"], arm)] = spec
 
     rows = collect.compare_rows(rows, "control")
-    rows = replayspec.attach(rows, Path(__file__), specs, ROOT, code)
+    rows = rerunspec.attach(rows, Path(__file__), specs, ROOT, code)
     control = next(row for row in rows if row["arm"] == "control")
     broken = [
         gate

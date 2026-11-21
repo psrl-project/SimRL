@@ -1,4 +1,4 @@
-"""Check that this session can produce a diagnosis, before any replay.
+"""Check that this session can produce a diagnosis, before any re-run.
 
 Every check is deterministic and read-only. Exit code is non-zero when a blocking check fails, so
 an agent can gate on it.
@@ -71,7 +71,7 @@ def _check_matplotlib_agg(blocking: list[str], report: dict) -> None:
 
 
 def _check_scratch_root(blocking: list[str], report: dict) -> None:
-    """Confirm the local scratch root of this code root, where replay traces go, is writable."""
+    """Confirm the local scratch root of this code root, where re-run traces go, is writable."""
     scratch_root = _import_identity().scratch_root()
     report["scratch_root"] = str(scratch_root)
     try:

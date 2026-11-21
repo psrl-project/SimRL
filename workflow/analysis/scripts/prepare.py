@@ -107,7 +107,7 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
         root (Path): Any checkout of the repository, forwarded to `workspace --root`.
 
     Returns:
-        dict: the `session.json` payload: `question`, `bundle`, `bundle_replayable`,
+        dict: the `session.json` payload: `question`, `bundle`, `bundle_zoomable`,
             `bundle_script`, `bundle_workspace`, `bundle_fingerprint`, the same six with a `ref_`
             prefix (each `None` when there is no reference side), `diff` and `expect`, each a
             path (as `str`) or `None`.
@@ -132,12 +132,12 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
     session = {
         "question": args.question,
         "bundle": subject["bundle"],
-        "bundle_replayable": subject["replayable"],
+        "bundle_zoomable": subject["zoomable"],
         "bundle_script": subject["script"],
         "bundle_workspace": args.workspace or "root",
         "bundle_fingerprint": subject["fingerprint"],
         "ref_bundle": ref["bundle"] if ref else None,
-        "ref_bundle_replayable": ref["replayable"] if ref else None,
+        "ref_bundle_zoomable": ref["zoomable"] if ref else None,
         "ref_bundle_script": ref["script"] if ref else None,
         "ref_bundle_workspace": (args.ref_workspace or "root") if ref else None,
         "ref_bundle_fingerprint": ref["fingerprint"] if ref else None,

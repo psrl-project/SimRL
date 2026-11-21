@@ -24,13 +24,13 @@ def _load():
 prepare_side = _load()
 
 
-def test_a_side_built_from_a_bundle_records_the_bundle_and_its_replayability(tmp_path):
+def test_a_side_built_from_a_bundle_records_the_bundle_and_its_zoomability(tmp_path):
     bundle_dir = _make_bundle(tmp_path, "a")
     out = tmp_path / "side"
     prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
     side = json.loads((out / "side.json").read_text())
     assert side["bundle"] == str(bundle_dir)
-    assert side["replayable"] is False
+    assert side["zoomable"] is False
     assert side["script"] is None
 
 
@@ -51,7 +51,7 @@ def test_a_side_needs_at_least_one_of_a_script_an_output_and_a_row(tmp_path):
         prepare_side.main(["--out", str(tmp_path / "side")])
 
 
-def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
+def test_a_side_built_from_a_row_is_zoomable_and_records_no_script(tmp_path):
     # `main()` has no --root flag, so it always resolves a row's driver script against the real
     # repository root. Call `build_side` directly with `root=tmp_path` instead, the way
     # `prepare.py`'s tests build a row-based side directly too, for the same reason: `prepare.py`
@@ -62,7 +62,7 @@ def test_a_side_built_from_a_row_is_replayable_and_records_no_script(tmp_path):
     args = argparse.Namespace(row=f"{summary_path}#r1", script=None, output=None, bundle_source=None,
                                override=[], out=out)
     side = prepare_side.build_side(args, root=tmp_path)
-    assert side["replayable"] is True
+    assert side["zoomable"] is True
     assert side["script"] is None
     assert Path(side["bundle"], "brief.json").is_file()
     # Regression: `_build_from_row` once passed `out_dir` itself to `rerun.run` as the trace

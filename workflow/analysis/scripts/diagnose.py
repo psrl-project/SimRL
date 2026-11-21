@@ -1,6 +1,6 @@
-"""Turn a replayed run into a diagnosis: numbers, figures, and a report.
+"""Turn a re-run into a diagnosis: numbers, figures, and a report.
 
-Runs in the same process as the replay so it can price bounds with the very
+Runs in the same process as the re-run so it can price bounds with the very
 cost models the engine used, rather than rebuilding an approximation of them.
 """
 
@@ -44,11 +44,11 @@ def load_scratch(plugin_dir: Path | None = None) -> None:
 
 def context(sim, trace_dir: Path) -> ReaderContext:
     """
-    Reconstruct a replayed run once, for every reader to read.
+    Reconstruct a re-run once, for every reader to read.
 
     Args:
         sim: The finished `Simulator`, still holding its cost models.
-        trace_dir (Path): Directory holding the replay's telemetry streams.
+        trace_dir (Path): Directory holding the re-run's telemetry streams.
 
     Returns:
         ReaderContext: The reconstruction and what is derived from it.
@@ -99,11 +99,11 @@ def build(
     sim, trace_dir: Path, readers: Sequence[str] | None = None, plugin_dir: Path | None = None
 ) -> dict[str, Any]:
     """
-    Compute the whole diagnosis for one replayed run.
+    Compute the whole diagnosis for one re-run.
 
     Args:
         sim: The finished `Simulator`, still holding its cost models.
-        trace_dir (Path): Directory holding the replay's telemetry streams.
+        trace_dir (Path): Directory holding the re-run's telemetry streams.
         readers (Sequence[str] | None): Registered reader names to run. None runs the defaults.
         plugin_dir (Path | None): Where scratch plugins live. None means `workflow/analysis/experiments/`
             under the code root, a workspace.
@@ -129,7 +129,7 @@ def write(
 
     Args:
         sim: The finished `Simulator`.
-        trace_dir (Path): Replay telemetry directory.
+        trace_dir (Path): Re-run telemetry directory.
         out_dir (Path): Where `diagnosis.json` and `figures/` go.
         row (dict): The original summary row.
         reason (str): Why this row was selected.

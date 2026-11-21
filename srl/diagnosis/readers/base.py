@@ -71,7 +71,7 @@ class ReaderContext:
             if not any(stream.startswith("instance_detail") for stream in self.store.list_streams()):
                 error = MissingTelemetry(
                     "Phase reconstruction reads instance_detail/*, but this run wrote none. "
-                    "Replay at telemetry.level=full."
+                    "Re-run at telemetry.level=full."
                 )
                 self._reconstruction_error = error
                 raise error

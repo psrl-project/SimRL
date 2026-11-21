@@ -1,6 +1,6 @@
 # Diagnosis readers
 
-A reader turns streams a replay already wrote into one section of `diagnosis.json`. The protocol is in
+A reader turns streams a re-run already wrote into one section of `diagnosis.json`. The protocol is in
 `docs/development/diagnosis-extensions.md`. Importing this package registers every reader in it, so adding a
 reader is adding a file here.
 
@@ -23,7 +23,7 @@ citable hypothesis root. See `workflow/analysis/observer/AGENT.md` and
 
 ## For agentic runs (parked and resumed sessions), name them to run them
 
-They read `request`, `rollout_step`, `instance` and sometimes `instance_detail`. Run the replay with
+They read `request`, `rollout_step`, `instance` and sometimes `instance_detail`. Re-run it with
 `telemetry.level=full`. A run that never parks has nothing for them to report.
 
 | Reader | Section | Needs | Answers |

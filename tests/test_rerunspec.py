@@ -13,10 +13,10 @@ CODE = {"fingerprint": "abc", "srl_file": "/tree/srl/__init__.py"}
 
 
 def _load():
-    path = ROOT / "workflow" / "validate" / "scripts" / "replayspec.py"
-    spec = importlib.util.spec_from_file_location("replayspec", path)
+    path = ROOT / "workflow" / "validate" / "scripts" / "rerunspec.py"
+    spec = importlib.util.spec_from_file_location("rerunspec", path)
     module = importlib.util.module_from_spec(spec)
-    sys.modules["replayspec"] = module
+    sys.modules["rerunspec"] = module
     spec.loader.exec_module(module)
     return module
 
@@ -83,7 +83,6 @@ def test_a_row_carries_a_rerun_field_and_a_fingerprint():
     )
     assert out[0]["rerun"] == {"script": "workflow/validate/experiments/smoke.py", "spec": {"n": 1}}
     assert out[0]["code"] == {"fingerprint": "abc123"}
-    assert "replay" not in out[0]
 
 
 def test_attach_refuses_rows_with_no_fingerprint():

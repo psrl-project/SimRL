@@ -33,7 +33,7 @@ workflow/
 │   │   ├── simulate.md          ← simulate.sh 的环境变量表、输出目录布局、已知缺口
 │   │   ├── reading-results.md   ← SimResult 字段、可复用分析脚本一览
 │   │   └── report.md            ← 报告模板（5 节固定结构）
-│   ├── scripts/                 ← 确定性代码：preflight / run_sim / gates / collect / replayspec
+│   ├── scripts/                 ← 确定性代码：preflight / run_sim / gates / collect / rerunspec
 │   ├── experiments/              ← 每次任务生成的实验脚本（gitignored，smoke.py 是种子模板）
 │   ├── memory/lessons.md         ← 跨任务记忆，只记"坑"，不记结果数字
 │   └── reports/                  ← 产出的报告（这个在 git 里能看到，不是 gitignored）
@@ -95,7 +95,7 @@ workflow/
 → 5 跑 gates.py,修或丢掉没过的点 → 6 填报告模板,领头数字是门禁通过点的几何均值
 ```
 
-`experiments/<name>.py` 是执行单元,约定暴露 `build(spec, output_dir=None) -> (Simulator, n_instances)`;每个 `summary.json` 行必须通过 `scripts/replayspec.attach` 带上 `row_id`、`rerun` 和 `code` 字段——这是和 `analysis` 单元对接的唯一契约,下面第 5 节细讲。
+`experiments/<name>.py` 是执行单元,约定暴露 `build(spec, output_dir=None) -> (Simulator, n_instances)`;每个 `summary.json` 行必须通过 `scripts/rerunspec.attach` 带上 `row_id`、`rerun` 和 `code` 字段——这是和 `analysis` 单元对接的唯一契约,下面第 5 节细讲。
 
 ### 3.4 成本控制上的模型分工
 
@@ -151,7 +151,7 @@ main 读诊断结果,设计下一个改动,回到 validate
 ```
 
 - `validate` 完全不知道 `analysis` 存在;`analysis` 也从不重跑 sweep,只重放被给定的行。
-- 唯一的数据契约是 `summary.json` 里每一行必须带 `row_id`、`rerun` 和 `code`(由 `validate/scripts/replayspec.attach` 生成)。没有这三个字段,这一行就是"死链接",`analysis` 没法诊断它——这条规则在 `validate/AGENT.md` 的 Output 部分被反复强调("a row without it is a dead end")。
+- 唯一的数据契约是 `summary.json` 里每一行必须带 `row_id`、`rerun` 和 `code`(由 `validate/scripts/rerunspec.attach` 生成)。没有这三个字段,这一行就是"死链接",`analysis` 没法诊断它——这条规则在 `validate/AGENT.md` 的 Output 部分被反复强调("a row without it is a dead end")。
 - 调度这个循环的是**主会话(main)**,不是某个单元自己决定要不要调另一个。换句话说,"要不要诊断、诊断完要不要再验证一次"这个决策权被有意保留在人(或驱动整个研究的那个顶层 agent)手里,两个子代理都不被允许互相触发。
 
 这个设计的核心权衡是:**牺牲自动化程度,换取每一步都可审查、可停止**。如果 `validate` 跑完直接自动触发 `analysis`,再自动触发下一轮 `validate`,会更"自动化",但也会让"为什么选这几行诊断""诊断完给出的下一个改动是不是真的对题"这些判断力密集的决策消失在后台。当前设计选择把这些决策强制交回主会话。

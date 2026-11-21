@@ -71,7 +71,7 @@ directory, so pass `hydra.sweep.dir=outputs/<name>`.
 A process that calls `identity.launched_identity()` refuses when it was not started by `run`, or when `srl` or its
 compiled engine came from outside the tree it is pinned to, so an installed `pytest` is fine. A process that writes a
 manifest refuses when `srl` came from outside that tree. A `validate` driver calls `launched_identity()` itself, as
-`smoke.py` does, because `replayspec.attach` only accepts the identity it returns. A plain script that does none of
+`smoke.py` does, because `rerunspec.attach` only accepts the identity it returns. A plain script that does none of
 this is not stopped, so always use paths relative to the workspace. A `validate` row records `code`, a run bundle's
 manifest records the same, and `rerun` and `zoom` refuse a row or bundle whose `code.fingerprint` differs from the one
 the process is pinned to. The `code` of a converted real run (`verl` or `psrl`) names the fingerprint of the process

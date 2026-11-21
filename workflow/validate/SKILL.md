@@ -94,7 +94,7 @@ through uncaught.
    and the treatment arm differs. Read `reference/gates.md` before trusting anything.
 5. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
    `workspace run <workspace> -- python workflow/validate/experiments/<name>.py`, and pass
-   `identity.launched_identity()` to `replayspec.attach` so every row names the code it ran on.
+   `identity.launched_identity()` to `rerunspec.attach` so every row names the code it ran on.
 6. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
 7. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
    across points, the concurrency the treatment chose for itself, and every gate that failed.

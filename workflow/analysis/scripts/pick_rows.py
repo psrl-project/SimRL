@@ -1,6 +1,6 @@
-"""Choose which sweep rows are worth a full-telemetry replay.
+"""Choose which sweep rows are worth a full-telemetry re-run.
 
-A sweep has many rows and a replay costs a full re-run, so the selection is
+A sweep has many rows and a re-run is a full simulation, so the selection is
 fixed rather than ad hoc: the best control row at every point, plus the
 treatment rows that are clearly bad, clearly good, and typical. Those four
 answer different questions, and picking them by rule keeps one run's choice
@@ -24,12 +24,12 @@ def _gated(summary: dict[str, Any]) -> list[dict[str, Any]]:
 
 def pick(summary: dict[str, Any], control_arm: str, limit: int = 6) -> list[dict[str, Any]]:
     """
-    Return the rows to replay, each with the reason it was chosen.
+    Return the rows to re-run, each with the reason it was chosen.
 
     Args:
         summary (dict): A `validate` `summary.json`, already loaded.
         control_arm (str): Name of the control arm.
-        limit (int): Hard cap on replays, since each one is a full re-run.
+        limit (int): Hard cap on re-runs, since each one is a full simulation.
 
     Returns:
         list[dict]: `{"row_id": str, "reason": str}` entries, deduplicated and

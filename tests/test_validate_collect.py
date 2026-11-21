@@ -1,4 +1,4 @@
-"""The measurement the gates and the replay fidelity check both stand on must read a real run."""
+"""The measurement the gates and the re-run fidelity check both stand on must read a real run."""
 
 from __future__ import annotations
 

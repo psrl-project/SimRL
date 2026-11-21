@@ -20,7 +20,7 @@ Usage:
     python workflow/analysis/scripts/hypotheses.py add-test --file <hypotheses.json> --id H1 --test ...
     python workflow/analysis/scripts/hypotheses.py conclude --file <hypotheses.json> --id H1 \\
         --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> \\
-        [--tool probe:name] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]
+        [--tool probe:name] [--drop-test T2::<reason>] [--fidelity-failed] [--not-zoomable]
     python workflow/analysis/scripts/hypotheses.py erratum --file <hypotheses.json> --id H1 --text ...
     python workflow/analysis/scripts/hypotheses.py close-question --file <hypotheses.json> --id Q6 \\
         --reason ...
@@ -406,7 +406,7 @@ def conclude(
     tools: list[dict[str, str]] | None = None,
     dropped: dict[str, str] | None = None,
     fidelity_ok: bool = True,
-    replayable: bool = True,
+    zoomable: bool = True,
     root: Path = ROOT,
 ) -> list[Node]:
     """
@@ -423,8 +423,8 @@ def conclude(
             A hypothesis with none is capped at `UNEVIDENCED_CAP`.
         tools (list[dict]): `{"kind": "reader" | "probe" | "figure", "name": ...}` items used.
         dropped (dict[str, str]): Test id to the reason it was not run. Every other test needs its file.
-        fidelity_ok (bool): Whether the replay behind this conclusion passed the fidelity gate.
-        replayable (bool): False when the evidence comes from a bundle that cannot be rerun.
+        fidelity_ok (bool): Whether the re-run behind this conclusion passed the fidelity gate.
+        zoomable (bool): False when the evidence comes from a bundle that cannot be rerun.
         root (Path): What a relative evidence pointer is resolved against.
 
     Returns:
@@ -434,7 +434,7 @@ def conclude(
         ValueError: The node is a question or not open, its question has fewer than `MIN_COMPETING`
             hypotheses, the status or a tool kind is unknown, the confidence is outside 0 to 1, a test
             has neither an evidence file nor a dropped reason, a dropped test is unknown or has no reason,
-            an evidence pointer names a missing file, or a non-reader tool is used when not replayable.
+            an evidence pointer names a missing file, or a non-reader tool is used when not zoomable.
     """
     node = _find(nodes, node_id)
     if not isinstance(node, Hypothesis):
@@ -456,7 +456,7 @@ def conclude(
     for item in tools:
         if item.get("kind") not in TOOL_KINDS:
             raise ValueError(f"A tool kind must be one of {TOOL_KINDS}, not {item.get('kind')!r}.")
-    if not replayable and any(item.get("kind") != "reader" for item in tools):
+    if not zoomable and any(item.get("kind") != "reader" for item in tools):
         raise ValueError(
             "This node's evidence comes from a bundle that cannot be rerun (source is not sim), "
             "so only reader tools are allowed."
@@ -638,7 +638,7 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
     Decide whether the tree may grow or conclude further.
 
     Returns:
-        Decision: `kind` is "invalid" when a replay failed the fidelity gate, "converged" when nothing is
+        Decision: `kind` is "invalid" when a re-run failed the fidelity gate, "converged" when nothing is
             open, no hypothesis is weak and unaccepted, and every question is answered or has been
             explicitly closed as unresolved, "cap" when nothing more can be added and the tree has not
             converged, and "continue" otherwise. `invalid` and `cap` are mechanical. `converged` is a
@@ -668,7 +668,7 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
     if broken:
         return Decision(
             False,
-            f"Hypotheses {broken} replayed to a different run than their row, so their numbers are invalid.",
+            f"Hypotheses {broken} re-ran as a different run than their row, so their numbers are invalid.",
             "invalid",
             conclusion=state,
         )
@@ -803,7 +803,7 @@ def main(argv: list[str] | None = None) -> int:
     ender.add_argument("--tool", action="append", default=[], help="<kind>:<name>, repeatable")
     ender.add_argument("--drop-test", action="append", default=[], help="<test id>::<reason>, repeatable")
     ender.add_argument("--fidelity-failed", action="store_true")
-    ender.add_argument("--not-replayable", action="store_true")
+    ender.add_argument("--not-zoomable", action="store_true")
     fixer = sub.choices["erratum"]
     fixer.add_argument("--id", required=True)
     fixer.add_argument("--text", required=True)
@@ -867,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
             tools=_tools(args.tool),
             dropped=_dropped(args.drop_test),
             fidelity_ok=not args.fidelity_failed,
-            replayable=not args.not_replayable,
+            zoomable=not args.not_zoomable,
         )
         save(args.file, nodes, conclusion)
         print(_find(nodes, args.id).status)

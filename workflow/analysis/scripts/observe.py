@@ -1,7 +1,7 @@
-"""Replay one validate row with probes attached, gate it, and run the readers you name on its trace.
+"""Re-run one validate row with probes attached, gate it, and run the readers you name on its trace.
 
-Two modes. `run` replays the row, so the fidelity gate decides whether the trace describes the row. `read` runs
-more readers on the trace of a replay that already passed, without replaying again. A reader that needs the
+Two modes. `run` re-runs the row, so the fidelity gate decides whether the trace describes the row. `read` runs
+more readers on the trace of a re-run that already passed, without re-running again. A reader that needs the
 cost model or the phase reconstruction needs `run`. A reader that reads only streams works in either.
 
 Every run records the row's `rerun.spec` in `fidelity_<tag>.json`, so each re-run can be shown to use the same
@@ -90,7 +90,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"[{args.row_id}] rerun {wall:.1f}s fidelity_ok={ok}", flush=True)
     record = {
         "ok": ok,
-        "replay_wall_s": wall,
+        "rerun_wall_s": wall,
         "probes": probes,
         "spec": row["rerun"]["spec"],
         "kv_blocks": sim.cfg.kv_blocks,
@@ -113,13 +113,13 @@ def run(args: argparse.Namespace) -> int:
 
 def read(args: argparse.Namespace) -> int:
     """
-    Run readers on the trace of a replay that passed its gate.
+    Run readers on the trace of a re-run that passed its gate.
 
     The gate record lives in `outputs/`, which every workspace shares, but the trace lives in the scratch directory
-    of the code root that replayed it. Nothing is created or merged unless that trace directory exists.
+    of the code root that re-ran it. Nothing is created or merged unless that trace directory exists.
 
     Returns:
-        int: 0 after the readers ran, 2 when there is no passing replay or its trace is not in this code root's
+        int: 0 after the readers ran, 2 when there is no passing re-run or its trace is not in this code root's
             scratch directory.
     """
     diagnose = _load("observe_diagnose", SCRIPTS / "diagnose.py")
@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.choices["run"].add_argument("--probes", default="")
     sub.choices["run"].add_argument("--allow-silent", action="store_true", help="Accept a probe that wrote nothing.")
     sub.choices["read"].add_argument(
-        "--gate-tag", required=True, help="The tag of the passing replay whose trace to read."
+        "--gate-tag", required=True, help="The tag of the passing re-run whose trace to read."
     )
     args = parser.parse_args(argv)
     return run(args) if args.command == "run" else read(args)

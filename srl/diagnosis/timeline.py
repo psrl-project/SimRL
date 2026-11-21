@@ -237,7 +237,7 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
     if not streams:
         raise ValueError(
             "Phase reconstruction reads `instance_detail/*`, but this run wrote none. "
-            "Replay at telemetry.level=full."
+            "Re-run at telemetry.level=full."
         )
     for stream in streams:
         for earlier, later in pairwise(store.iter(stream)):

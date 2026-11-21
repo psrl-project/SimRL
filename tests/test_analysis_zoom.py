@@ -34,8 +34,8 @@ from srl.telemetry.manifest import write_manifest  # noqa: E402
 def parent_bundle(tmp_path: Path) -> Path:
     """A real coarse bundle, built the way `prepare.py --row` builds one.
 
-    `_row_summary` writes a replay driver and a `summary.json` row under `tmp_path`, and
-    `prepare` replays it, so the bundle's manifest config is `{"script": "driver.py", "spec": {}}`
+    `_row_summary` writes a driver and a `summary.json` row under `tmp_path`, and
+    `prepare` re-runs it, so the bundle's manifest config is `{"script": "driver.py", "spec": {}}`
     and zoom must resolve that script relative to `tmp_path`, not the repository root.
     """
     summary = _row_summary(tmp_path)

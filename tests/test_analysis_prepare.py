@@ -99,7 +99,7 @@ def test_an_existing_bundle_is_used_in_place_and_gains_a_brief_and_a_plot(tmp_pa
     assert session["bundle"] == str(bundle_dir)
     assert (bundle_dir / "brief.json").is_file()
     assert (bundle_dir / "plots" / "instance_load.png").is_file()
-    assert session["bundle_replayable"] is False
+    assert session["bundle_zoomable"] is False
     assert session["ref_bundle"] is None and session["diff"] is None
 
 
@@ -108,7 +108,7 @@ def test_a_bundle_whose_manifest_carries_a_config_is_zoomable(tmp_path):
     bundle_dir = _make_bundle(tmp_path, "a", config=config)
     assert read_manifest(bundle_dir)["config"] == config
     session = prepare_mod.prepare(_args(output=bundle_dir, out=tmp_path / "session1"))
-    assert session["bundle_replayable"] is True
+    assert session["bundle_zoomable"] is True
 
 
 def test_two_bundles_produce_a_diff_and_a_complete_session(tmp_path):
@@ -118,7 +118,7 @@ def test_two_bundles_produce_a_diff_and_a_complete_session(tmp_path):
     out = tmp_path / "session"
     session = prepare_mod.prepare(_args(output=a, ref_output=b, out=out))
     assert session["ref_bundle"] == str(b)
-    assert session["ref_bundle_replayable"] is False
+    assert session["ref_bundle_zoomable"] is False
     diff = json.loads((out / "diff.json").read_text())
     assert diff["run"]["span_s"]["a"] == 50.0 and diff["run"]["span_s"]["b"] == 60.0
     assert json.loads((out / "session.json").read_text()) == session
@@ -148,16 +148,16 @@ def test_an_expect_file_path_is_read_not_copied_verbatim(tmp_path):
     assert Path(session["expect"]).read_text() == "the KV gate should bind in every window"
 
 
-def test_a_converted_real_bundle_is_not_replayable(tmp_path):
+def test_a_converted_real_bundle_is_not_zoomable(tmp_path):
     # A psrl-sourced bundle: write_manifest with source="psrl" directly, bypassing the real
-    # converter (covered by Stage 1's own tests), to check prepare's own replayable flag.
+    # converter (covered by Stage 1's own tests), to check prepare's own zoomable flag.
     bundle_dir = tmp_path / "real"
     bundle_dir.mkdir()
     (bundle_dir / "logs").mkdir()
     write_manifest(bundle_dir, source="psrl", level=None, config=None, n_instances=1, span_s=10.0, gated=None)
     assert read_manifest(bundle_dir)["source"] == "psrl"
     session = prepare_mod.prepare(_args(output=bundle_dir, out=tmp_path / "session"))
-    assert session["bundle_replayable"] is False
+    assert session["bundle_zoomable"] is False
 
 
 def test_the_question_is_required(tmp_path):
@@ -275,7 +275,7 @@ def test_prepare_passes_each_sides_own_out_directly_to_prepare_side(tmp_path, mo
         out_dir = Path(command[command.index("--out") + 1])
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "side.json").write_text(
-            json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "fingerprint": None})
+            json.dumps({"bundle": str(out_dir), "zoomable": False, "script": None, "fingerprint": None})
         )
         return subprocess.CompletedProcess(argv, 0)
 
@@ -305,7 +305,7 @@ def test_run_side_passes_prepare_side_and_diff_briefs_by_an_absolute_path_into_t
             out_dir = Path(command[command.index("--out") + 1])
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "side.json").write_text(
-                json.dumps({"bundle": str(out_dir), "replayable": False, "script": None, "fingerprint": None})
+                json.dumps({"bundle": str(out_dir), "zoomable": False, "script": None, "fingerprint": None})
             )
         return subprocess.CompletedProcess(argv, 0)
 

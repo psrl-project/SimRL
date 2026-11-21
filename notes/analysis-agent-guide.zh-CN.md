@@ -144,9 +144,9 @@ zoom 结果的 `brief.json`，挂了 probe 的话再读 `<目录>/logs` 下的 `
 明理由：段越长 log 越庞杂，越难读出东西，早期宽问题可以看整窗，假设越具体段越窄。`--level standard`
 可以先用较少的行扫宽段，`--reader` 可以直接在这一段上跑 reader。
 
-什么时候不要用它：`session.json` 里这个 bundle 的 `bundle_replayable` 是 `false`，就说明它的
+什么时候不要用它：`session.json` 里这个 bundle 的 `bundle_zoomable` 是 `false`，就说明它的
 manifest 的 source 不是 `sim`（真实的 verl/psrl bundle），或者 source 是 `sim` 但没记 config，
-没有东西可以重建，关于它的测试只能用 reader，由 hypothesis subagent 用 `--not-replayable` 下结论。
+没有东西可以重建，关于它的测试只能用 reader，由 hypothesis subagent 用 `--not-zoomable` 下结论。
 
 ---
 

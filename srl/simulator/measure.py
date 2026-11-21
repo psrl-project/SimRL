@@ -1,4 +1,4 @@
-"""The values that identify one finished run. A replay that does not reproduce them describes another run."""
+"""The values that identify one finished run. A re-run that does not reproduce them describes another run."""
 
 from __future__ import annotations
 

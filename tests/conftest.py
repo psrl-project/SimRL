@@ -32,7 +32,7 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def unpinned_tree(monkeypatch):
-    """Run every test as if `workspace run` had pinned no tree, so replay and zoom read drivers from `root`."""
+    """Run every test as if `workspace run` had pinned no tree, so re-run and zoom read drivers from `root`."""
     monkeypatch.delenv("SIMRL_CODE_ROOT", raising=False)
 
 
@@ -56,7 +56,7 @@ def _run_prepare_side_at_root(module, rest: list[str], root: Path) -> int:
     """
     Replicate `prepare_side.main`, but build at `root` instead of its own hardcoded checkout root.
 
-    `prepare_side.py`'s own CLI has no `--root` flag: in production a row is always replayed
+    `prepare_side.py`'s own CLI has no `--root` flag: in production a row is always re-run
     against the commit it is pinned to, found through the environment `identity.launch` sets, never
     through an argument. A test that fabricates a row under `tmp_path` instead calls `build_side`
     directly with a custom `root`; this does the same on the row-based side's behalf so that a

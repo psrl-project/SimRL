@@ -29,7 +29,7 @@ The caller names:
   `rounds/`, and `evidence/`.
 - The `session.json` from `workflow/analysis/scripts/prepare.py`. It records the question
   (`question`) as a field, not only as prose in the dispatch; names each bundle and its reference
-  (`bundle`/`ref_bundle`); says whether each is replayable; and records each side's own workspace
+  (`bundle`/`ref_bundle`); says whether each is zoomable; and records each side's own workspace
   and fingerprint (`bundle_workspace`/`bundle_fingerprint`, `ref_bundle_workspace`/`ref_bundle_fingerprint`). The
   two sides may be different codebases, so a mechanism cited for one side's behavior must be read
   in that side's own workspace, not the other side's and not your own working copy.
@@ -253,9 +253,9 @@ more than anyone can read row by row, and it buries the few rows that answer the
   burst, chosen from what earlier evidence showed.
 - Write in the round file why each span and each length were chosen.
 
-A bundle `session.json` reports as `bundle_replayable: false` (a real run, or a run with no config)
+A bundle `session.json` reports as `bundle_zoomable: false` (a real run, or a run with no config)
 cannot be zoomed. Its tests use readers on its streams only, and its hypotheses are concluded with
-`--not-replayable`.
+`--not-zoomable`.
 
 ## Commands
 
@@ -267,7 +267,7 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `add-question --text ... --motivation ... --parent H2` | a child question under a confirmed or inconclusive hypothesis |
 | `add-hypothesis --parent Q1 --claim ... --prediction ... --refutes-if ... --mechanism <dir>/mechanisms.md#<row> --test ... [--test ...]` | a competing hypothesis, frozen |
 | `add-test --id H3 --test ...` | one more test for an open hypothesis |
-| `conclude --id H3 --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> [--tool probe:<name>] [--drop-test T2::<reason>] [--fidelity-failed] [--not-replayable]` | judge it |
+| `conclude --id H3 --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> [--tool probe:<name>] [--drop-test T2::<reason>] [--fidelity-failed] [--not-zoomable]` | judge it |
 | `erratum --id H3 --text ...` | correct a concluded hypothesis |
 | `close-question --id Q6 --reason ...` | close a genuinely unanswered question so it stops blocking convergence, only after judging no further hypothesis would resolve it |
 | `accept-unresolved --id H24 --reason ...` | accept a concluded, weak hypothesis as permanently unresolved so it stops blocking convergence, only after judging no further evidence would move it past 0.8 |

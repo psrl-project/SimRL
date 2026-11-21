@@ -37,7 +37,7 @@ def _read(observe, tmp_path, readers="kv_pool"):
 
 
 def _passing_gate(observe, tmp_path) -> Path:
-    """Write the fidelity record a passing replay leaves in `outputs/`, and return its directory."""
+    """Write the fidelity record a passing re-run leaves in `outputs/`, and return its directory."""
     out_dir = tmp_path / "checkout" / "outputs" / "analysis" / "exp" / ROW_KEY
     out_dir.mkdir(parents=True)
     (out_dir / "fidelity_base.json").write_text(json.dumps({"ok": True, "kv_blocks": 100, "block_size": 16}))
@@ -53,7 +53,7 @@ def test_the_trace_directory_of_a_row_is_under_the_scratch_root_of_the_code_root
     assert out_dir == tmp_path / "checkout" / "outputs" / "analysis" / "exp" / ROW_KEY
 
 
-def test_two_code_roots_replaying_one_row_write_to_different_trace_directories(observe, monkeypatch, tmp_path):
+def test_two_code_roots_rerunning_one_row_write_to_different_trace_directories(observe, monkeypatch, tmp_path):
     summary = tmp_path / "exp" / "summary.json"
     monkeypatch.setenv(identity.ENV_ROOT, str(tmp_path / "alpha"))
     first, _ = observe._paths(summary, ROW_ID)

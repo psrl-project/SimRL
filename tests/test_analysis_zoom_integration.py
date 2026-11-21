@@ -55,7 +55,7 @@ def test_the_real_path_prepare_observe_zoom_and_hypothesize_converges(tmp_path):
     session_path = tmp_path / "session" / "session.json"
     assert session_path.is_file(), "prepare did not write session.json."
     session = json.loads(session_path.read_text())
-    assert session["bundle_replayable"] is True, "The row bundle prepare built is not reported as zoomable."
+    assert session["bundle_zoomable"] is True, "The row bundle prepare built is not reported as zoomable."
 
     brief = json.loads((parent / "brief.json").read_text())
     assert len(brief["windows"]) >= 3, "Too few windows in the real fixture to pick window 1 meaningfully."
@@ -97,11 +97,11 @@ def test_the_real_path_prepare_observe_zoom_and_hypothesize_converges(tmp_path):
     (tree / "mechanisms.md").write_text("## breakpoint\n")
     mechanism = f"{tree / 'mechanisms.md'}#breakpoint"
     nodes = hyp.add_question(
-        [], text="does window 1 replay deterministically off its parent's prefix", motivation="O1",
+        [], text="does window 1 re-run deterministically off its parent's prefix", motivation="O1",
         observation="O1", observations=[{"id": "O1", "source": "brief"}],
     )
     nodes = hyp.add_hypothesis(
-        nodes, parent="Q1", claim="window 1 replays deterministically off its parent's prefix",
+        nodes, parent="Q1", claim="window 1 re-runs deterministically off its parent's prefix",
         prediction="the zoom's train row for that version equals the parent's",
         refutes_if="any shared field between the two rows differs",
         mechanism=mechanism, tests=["zoom window 1 with session_hung and compare train rows"],
@@ -169,7 +169,7 @@ def build(spec, output_dir=None):
 
 
 def _cpp_row_summary(workspace: Path) -> Path:
-    """A summary.json whose one row replays through a driver built with backend="cpp"."""
+    """A summary.json whose one row re-runs through a driver built with backend="cpp"."""
     (workspace / "driver_cpp.py").write_text(CPP_DRIVER)
     store = JsonlStore(workspace / "sweep_cpp", overwrite=True)
     sim = _sim(store, level="full", n_instances=1, kv_blocks=120, backend="cpp")

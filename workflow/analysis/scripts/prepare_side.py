@@ -176,7 +176,7 @@ def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
 
     Output is authoritative: when both a script and an output are given, the output is the
     bundle and the script is only recorded, never run. A script alone is run once. A row is
-    replayed and gated against itself.
+    re-run and gated against itself.
     """
     from srl.telemetry.manifest import read_manifest
 
@@ -207,7 +207,7 @@ def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
         code_fingerprint = identity.launched_identity().get("fingerprint") if pinned else None
     return {
         "bundle": str(bundle_dir),
-        "replayable": _zoomable(manifest),
+        "zoomable": _zoomable(manifest),
         "script": str(args.script) if args.script else None,
         "fingerprint": code_fingerprint,
     }
