@@ -99,7 +99,7 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
 
     The two sides are built independently and no check compares their fingerprints: analysis never
     claims a speedup, so comparing two codebases here cannot produce an unguarded performance
-    claim. `pin.same_code` still runs inside each side, against that side's own code.
+    claim. `identity.same_code` still runs inside each side, against that side's own code.
 
     Args:
         args (argparse.Namespace): Parsed arguments, both sides' facets plus `question`, `expect`
@@ -182,7 +182,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _resolve_paths(args: argparse.Namespace) -> None:
     """Resolve every path-shaped argument to absolute, in place.
 
-    Each side's subprocess runs with that side's own pinned tree as its `cwd` (`pin.launch`), not
+    Each side's subprocess runs with that side's own pinned tree as its `cwd` (`identity.launch`), not
     this orchestrator's `cwd`, so a relative path means a different place depending on which side
     resolves it. Resolving here, right after parsing and before any side is pinned, gives every
     side one unambiguous location regardless of whose tree it executes in.

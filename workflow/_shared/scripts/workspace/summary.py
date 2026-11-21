@@ -11,7 +11,7 @@ from __future__ import annotations
 import unicodedata
 from pathlib import Path
 
-from workspace import git as gitwt
+from workspace import git
 
 COMMIT_CAP = 20
 """The most commits `summary` lists."""
@@ -46,16 +46,16 @@ def summary(tree: Path, forked_at: str) -> dict:
         GitError: When git fails in `tree`, such as for a `forked_at` it does not know.
     """
     # A commit that lands on the branch while `summary` runs must not reach only some of the git calls below.
-    tip = _line(gitwt.run_git(tree, ["rev-parse", "HEAD"]))
+    tip = _line(git.run_git(tree, ["rev-parse", "HEAD"]))
     span = f"{forked_at}..{tip}"
-    count = int(gitwt.run_git(tree, ["rev-list", "--count", span]))
-    log = gitwt.run_git(tree, ["log", "-z", "--format=%H%x1f%s", "-n", str(COMMIT_CAP), span])
+    count = int(git.run_git(tree, ["rev-list", "--count", span]))
+    log = git.run_git(tree, ["log", "-z", "--format=%H%x1f%s", "-n", str(COMMIT_CAP), span])
     commits = []
     for record in filter(None, log.split("\0")):
         sha, _, subject = record.partition(_FIELD_SEPARATOR)
         commits.append({"sha": sha, "subject": _clean(subject)})
-    last = _line(gitwt.run_git(tree, ["log", "-1", "--format=%cI", tip]))
-    names = gitwt.run_git(tree, ["diff", "--name-status", "--no-renames", "-z", forked_at, tip]).split("\0")[:-1]
+    last = _line(git.run_git(tree, ["log", "-1", "--format=%cI", tip]))
+    names = git.run_git(tree, ["diff", "--name-status", "--no-renames", "-z", forked_at, tip]).split("\0")[:-1]
     # `diff --name-status` lists paths in git's tree order, which equals the order of the full path strings: no sort.
     files = [{"status": status, "path": _clean(path)} for status, path in zip(names[0::2], names[1::2])]
     uncommitted = _uncommitted(tree)
@@ -119,7 +119,7 @@ def _uncommitted(tree: Path) -> list[str]:
         GitError: When git fails in `tree`.
     """
     # `status` rewrites the index to refresh stale stat data unless told not to.
-    out = gitwt.run_git(tree, ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"])
+    out = git.run_git(tree, ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"])
     fields = iter(filter(None, out.split("\0")))
     entries = []
     for field in fields:

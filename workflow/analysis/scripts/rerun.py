@@ -20,7 +20,7 @@ _SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-from workspace import identity as pin  # noqa: E402
+from workspace import identity  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -44,7 +44,7 @@ def run(
 
     Args:
         row (dict): A summary row carrying `rerun`.
-        root (Path): Repository root the driver's `script` is relative to. A process that `pin` started
+        root (Path): Repository root the driver's `script` is relative to. A process that `workspace run` started
             looks it up in the workspace it runs in instead.
         trace_dir (Path): Where the re-run writes its streams. Use a local
             disk: the shared filesystem runs near its quota.
@@ -65,8 +65,8 @@ def run(
         CodeMismatch: When the row carries no code identity, or the code of this workspace changed after the
             row was recorded.
     """
-    pin.same_code(row.get("code"), f"Row {row.get('row_id', '?')}")
-    script = pin.code_root(root) / row["rerun"]["script"]
+    identity.same_code(row.get("code"), f"Row {row.get('row_id', '?')}")
+    script = identity.code_root(root) / row["rerun"]["script"]
     driver = _load(f"rerun_driver_{abs(hash(script))}", script)
     trace_dir.mkdir(parents=True, exist_ok=True)
     sim, n_instances = driver.build(row["rerun"]["spec"], trace_dir)
@@ -81,7 +81,7 @@ def run(
         from srl._discovery import import_plugin_files
         from srl.telemetry.probe import attach_probes, build_probe
 
-        scratch = plugin_dir or pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
+        scratch = plugin_dir or identity.code_root(identity.ROOT) / "workflow" / "analysis" / "experiments"
         import_plugin_files(scratch / "probes", "analysis_scratch.probes")
 
         bus = attach_probes(sim, [build_probe(name) for name in probes])

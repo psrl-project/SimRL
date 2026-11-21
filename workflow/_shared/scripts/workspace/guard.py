@@ -12,10 +12,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import registry
-from workspace import run as workspace_run
-from workspace import store as workspace_store
+from workspace import git, registry, run, store
 from workspace.store import ROOT
 
 NAMED_FILES = 5
@@ -26,7 +23,7 @@ def _worktree_blockers(entry: registry.Entry, tree: Path, *, wrong_branch: str, 
     """
     Return why the checkout of the live workspace `entry` cannot be used as it stands.
 
-    A symbolic link at the path is checked first, since `gitwt.is_linked_worktree` would otherwise follow it and
+    A symbolic link at the path is checked first, since `git.is_linked_worktree` would otherwise follow it and
     wrongly call the link a normal, present workspace. A missing directory is otherwise the only reason, since git
     cannot be asked about it. Otherwise each of the other reasons is listed on its own: another branch checked out,
     uncommitted changes, and a head that moved from the frozen head `entry` holds, which only a workspace with a
@@ -48,32 +45,32 @@ def _worktree_blockers(entry: registry.Entry, tree: Path, *, wrong_branch: str, 
     name = entry.name
     if tree.is_symlink():
         return [f"The directory of {name!r} is a symlink: {tree}. Run check."]
-    if not gitwt.is_linked_worktree(tree):
+    if not git.is_linked_worktree(tree):
         return [f"The directory of {name!r} is gone: {tree}. Run check."]
     found = []
-    current = gitwt.run_git(tree, ["branch", "--show-current"]).strip()
+    current = git.run_git(tree, ["branch", "--show-current"]).strip()
     if current != entry.branch:
         has = repr(current) if current else "no branch"
         found.append(
             f"The workspace {name!r} has {has} checked out but is registered on {entry.branch!r}, {wrong_branch}. "
             f"Check out {entry.branch!r} again."
         )
-    if changed := gitwt.changes(tree):
+    if changed := git.changes(tree):
         found.append(
             f"The workspace {name!r} holds uncommitted changes ({', '.join(changed[:NAMED_FILES])}), {dirty}. "
             "Commit or remove them first."
         )
-    if entry.frozen_head and gitwt.run_git(tree, ["rev-parse", "HEAD"]).strip() != entry.frozen_head:
+    if entry.frozen_head and git.run_git(tree, ["rev-parse", "HEAD"]).strip() != entry.frozen_head:
         found.append(f"The workspace {name!r} moved from its frozen head {entry.frozen_head[:12]}. Run check.")
     return found
 
 
 def _run_blockers(main: Path, name: str) -> list[str]:
     """Return the one reason a command running in the workspace `name` gives, or nothing when none runs."""
-    running = workspace_run.live_runs(name, main)
+    running = run.live_runs(name, main)
     if not running:
         return []
-    who = ", ".join(f"{run.get('pid')} on {run.get('host')}" for run in running)
+    who = ", ".join(f"{marker.get('pid')} on {marker.get('host')}" for marker in running)
     return [
         f"A command is running in {name!r} (process {who}), so the workspace must not change under it. "
         "Wait for it to end, or run check when it was killed."
@@ -110,12 +107,12 @@ def fork_blockers(main: Path, reg: registry.Registry, entry: registry.Entry) -> 
 def _root_blockers(main: Path) -> list[str]:
     """Return why a merge into the main checkout cannot start: no branch to land on, or any uncommitted change."""
     found = []
-    if not gitwt.run_git(main, ["branch", "--show-current"]).strip():
+    if not git.run_git(main, ["branch", "--show-current"]).strip():
         found.append(
             "The main checkout has no branch checked out, so a merge into root has no branch to land on. "
             "Check out a branch there first."
         )
-    if changed := gitwt.changes(main):
+    if changed := git.changes(main):
         found.append(
             f"The main checkout holds uncommitted changes ({', '.join(changed[:NAMED_FILES])}), "
             "and a merge into root needs a clean root. Commit or stash them first."
@@ -201,7 +198,7 @@ def _owner(main: Path, reg: registry.Registry, here: Path) -> tuple[registry.Ent
     """
     for entry in reg.entries:
         tree = main / entry.path
-        if tree.is_symlink() or not gitwt.is_linked_worktree(tree):
+        if tree.is_symlink() or not git.is_linked_worktree(tree):
             continue
         base = tree.resolve()
         if here.is_relative_to(base):
@@ -241,7 +238,7 @@ def _links_inside(base: Path, info: os.stat_result) -> int:
 
 def _unowned(main: Path, here: Path) -> str:
     """Return why a directory in no dev workspace allows nothing, saying whether it is in root."""
-    if here.is_relative_to(main.resolve()) and not here.is_relative_to(workspace_store.workspaces_dir(main).resolve()):
+    if here.is_relative_to(main.resolve()) and not here.is_relative_to(store.workspaces_dir(main).resolve()):
         return f"The directory {here} is in the main checkout, root, where no agent writes. Work in a dev workspace."
     return f"The directory {here} is in no live dev workspace."
 
@@ -284,12 +281,12 @@ def allows(cwd: Path, paths: Sequence[str | Path], root: Path = ROOT) -> list[st
     """
     if not Path(cwd).is_absolute():
         return [f"The directory {cwd!r} must be given as an absolute path."]
-    main = gitwt.main_checkout(root)
+    main = git.main_checkout(root)
     try:
         here = Path(cwd).resolve()
     except (OSError, RuntimeError, ValueError) as error:
         return [f"The directory {cwd} cannot be resolved: {str(error).rstrip('.')}."]
-    reg = workspace_store.load(main)
+    reg = store.load(main)
     owner = _owner(main, reg, here)
     if owner is None:
         return [_unowned(main, here)]

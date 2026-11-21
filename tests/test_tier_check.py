@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from git_fixtures import git as _git
 from git_fixtures import init_repo
+from git_fixtures import run_git as _git
 from git_fixtures import write as _write
 
 ROOT = Path(__file__).resolve().parents[1]

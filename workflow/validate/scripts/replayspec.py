@@ -73,7 +73,7 @@ def attach(
         script (Path): The driver that built them.
         specs (dict): `build` spec per row id.
         root (Path): Repository root.
-        code (dict): The identity of the code that produced the rows, from `pin.launched_identity()`.
+        code (dict): The identity of the code that produced the rows, from `identity.launched_identity()`.
 
     Returns:
         list[dict]: New rows, each with `row_id`, `rerun` and `code` added.
@@ -84,7 +84,7 @@ def attach(
         ValueError: When `code` carries no fingerprint, so no re-run could be checked against it.
     """
     if not code or not code.get("fingerprint"):
-        raise ValueError(f"Rows need a code fingerprint from pin.launched_identity, got {code!r}.")
+        raise ValueError(f"Rows need a code fingerprint from identity.launched_identity, got {code!r}.")
     out = []
     for row in rows:
         key = row_id(row["point"], row["arm"])

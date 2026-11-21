@@ -17,11 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import identity as pin
-from workspace import placement as workspace_placement
-from workspace import registry
-from workspace import store as workspace_store
+from workspace import git, identity, placement, registry, store
 from workspace.store import ROOT
 
 EXIT_CHANGED = 70
@@ -40,7 +36,7 @@ class RunResult:
         changed (tuple[str, ...]): Paths whose content differs between the fingerprint before the command and the
             one after it, sorted, empty when the tree held still. Held still means the content is unchanged, not
             that `HEAD` is: a command that only commits what the tree already held leaves it held still. An edit the
-            same command reverts is not seen, nor is any path `pin.FINGERPRINT_EXCLUDE` drops, nor any other file
+            same command reverts is not seen, nor is any path `identity.FINGERPRINT_EXCLUDE` drops, nor any other file
             git ignores.
     """
 
@@ -62,7 +58,7 @@ def runs_dir(root: Path = ROOT) -> Path:
     Raises:
         GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
     """
-    return workspace_store.workspaces_dir(root) / ".runs"
+    return store.workspaces_dir(root) / ".runs"
 
 
 def _place_marker(main: Path, name: str, fingerprint: str) -> Path:
@@ -75,7 +71,7 @@ def _place_marker(main: Path, name: str, fingerprint: str) -> Path:
         "pid": os.getpid(),
         "host": socket.gethostname(),
         "fingerprint": fingerprint,
-        "started": workspace_store.iso(None),
+        "started": store.iso(None),
     }
     try:
         staged.write_text(json.dumps(stamp))
@@ -106,14 +102,14 @@ def _reported(step: str, returncode: int | None = None) -> Iterator[None]:
     Raises:
         WorkspaceError: When the step fails with one of those errors. The error is its cause.
     """
-    caught = (OSError,) if returncode is None else (OSError, registry.RegistryError, pin.PinError, gitwt.GitError)
+    caught = (OSError,) if returncode is None else (OSError, registry.RegistryError, identity.PinError, git.GitError)
     try:
         yield
     except caught as error:
         detail = f"{str(error).rstrip('.')}."
         if returncode is None:
-            raise workspace_store.WorkspaceError(f"{step.capitalize()} failed: {detail}") from error
-        raise workspace_store.WorkspaceError(
+            raise store.WorkspaceError(f"{step.capitalize()} failed: {detail}") from error
+        raise store.WorkspaceError(
             f"The command ran and exited with {returncode}, but {step} failed: {detail}"
         ) from error
 
@@ -273,20 +269,20 @@ def _run_in_place(
     marker and refuses to proceed.
     """
     with _reported("preparing the run"):
-        with workspace_store.registry_lock(main):
-            entry = registry.get(workspace_store.load(main), name)
+        with store.registry_lock(main):
+            entry = registry.get(store.load(main), name)
             if entry is None or entry.status != "active":
-                raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r}.")
+                raise store.WorkspaceError(f"There is no live workspace named {name!r}.")
             tree = main / entry.path
-            if not gitwt.is_linked_worktree(tree):
-                raise workspace_store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
-            workspace_placement.link_shared(main, tree)
-            before = pin.fingerprint(tree)
+            if not git.is_linked_worktree(tree):
+                raise store.WorkspaceError(f"The directory of {name!r} is missing: {tree}. Run check.")
+            placement.link_shared(main, tree)
+            before = identity.fingerprint(tree)
             marker = _place_marker(main, name, before)
         if announce is not None:
             announce(before)
     try:
-        returncode = pin.launch(tree, before, argv).returncode
+        returncode = identity.launch(tree, before, argv).returncode
     except BaseException:
         with contextlib.suppress(OSError):
             marker.unlink(missing_ok=True)
@@ -294,17 +290,15 @@ def _run_in_place(
     # A failure to record the run is raised only after the fingerprint after the command was taken. When the code
     # also changed, that result is returned and the failure is dropped: exit 70 wins over exit 1 because it carries
     # the more useful information.
-    recording: workspace_store.WorkspaceError | None = None
+    recording: store.WorkspaceError | None = None
     try:
         with _reported("recording the run", returncode):
             try:
-                with workspace_store.registry_lock(main):
-                    workspace_store.save(
-                        registry.touched(workspace_store.load(main), name, workspace_store.iso(now)), main
-                    )
+                with store.registry_lock(main):
+                    store.save(registry.touched(store.load(main), name, store.iso(now)), main)
             finally:
                 marker.unlink(missing_ok=True)
-    except workspace_store.WorkspaceError as error:
+    except store.WorkspaceError as error:
         recording = error
     changed = _held_still(tree, before, returncode)
     if recording is not None and not changed:
@@ -315,10 +309,10 @@ def _run_in_place(
 def _held_still(tree: Path, before: str, returncode: int) -> tuple[str, ...]:
     """Return the paths whose content changed in `tree` while the command ran, empty when it held still."""
     with _reported("checking whether the code held still", returncode):
-        after = pin.fingerprint(tree)
+        after = identity.fingerprint(tree)
         if after == before:
             return ()
-        names = gitwt.run_git(tree, ["diff", "--name-only", "--no-renames", "-z", before, after])
+        names = git.run_git(tree, ["diff", "--name-only", "--no-renames", "-z", before, after])
         return tuple(sorted(filter(None, names.split("\0"))))
 
 
@@ -330,10 +324,10 @@ def _run_root(main: Path, argv: Sequence[str], announce: Callable[[str], None] |
     and it is shared, so another session editing code during the command is what the fingerprint after it catches.
     """
     with _reported("preparing the run"):
-        before = pin.fingerprint(main)
+        before = identity.fingerprint(main)
         if announce is not None:
             announce(before)
-    returncode = pin.launch(main, before, argv).returncode
+    returncode = identity.launch(main, before, argv).returncode
     return RunResult(returncode, before, _held_still(main, before, returncode))
 
 
@@ -377,7 +371,7 @@ def run(
         FileNotFoundError: When the command cannot be started.
         PermissionError: When the command cannot be executed.
     """
-    main = gitwt.main_checkout(root)
+    main = git.main_checkout(root)
     if target == registry.ROOT:
         return _run_root(main, argv, announce)
     return _run_in_place(main, target, argv, announce, now)

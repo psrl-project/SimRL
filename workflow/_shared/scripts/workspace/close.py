@@ -14,13 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import guard as workspace_guard
-from workspace import identity as pin
-from workspace import registry
-from workspace import run as workspace_run
-from workspace import store as workspace_store
-from workspace import summary as workspace_summary
+from workspace import git, guard, identity, registry, run, store, summary
 from workspace.store import ROOT
 
 
@@ -43,7 +37,7 @@ class MergeResult:
 
 def _head(tree: Path) -> str:
     """Return the commit at HEAD of `tree`, which must be a readable checkout."""
-    return gitwt.run_git(tree, ["rev-parse", "HEAD"]).strip()
+    return git.run_git(tree, ["rev-parse", "HEAD"]).strip()
 
 
 def _parent_state(
@@ -68,13 +62,13 @@ def _parent_state(
         return None, main, _head(main)
     parent = registry.get(reg, entry.parent)
     parent_dir = main / parent.path
-    return parent, parent_dir, gitwt.head_of(parent_dir)
+    return parent, parent_dir, git.head_of(parent_dir)
 
 
 def _parent_label(main: Path, parent: registry.Entry | None) -> tuple[str, str]:
     """Return the name and the checked-out branch of a merge's parent, root or a dev workspace."""
     if parent is None:
-        return registry.ROOT, gitwt.run_git(main, ["branch", "--show-current"]).strip()
+        return registry.ROOT, git.run_git(main, ["branch", "--show-current"]).strip()
     return parent.name, parent.branch
 
 
@@ -101,10 +95,10 @@ def _plan(
     """Return the plan `merge` prints, built before anything changes."""
     parent_name, parent_branch = _parent_label(main, parent)
     siblings = [child.name for child in registry.children(reg, entry.parent) if child.name != entry.name]
-    trace_size = pin.scratch_size(entry.name)
+    trace_size = identity.scratch_size(entry.name)
     tail = (
         f"Siblings of {entry.name!r} that stay frozen: {', '.join(siblings) if siblings else 'none'}. "
-        f"{trace_size} bytes of local trace data at {pin.SCRATCH_BASE / entry.name} will be removed."
+        f"{trace_size} bytes of local trace data at {identity.SCRATCH_BASE / entry.name} will be removed."
     )
     if done_by_hand:
         if child_head == entry.forked_at:
@@ -115,9 +109,9 @@ def _plan(
             f"{head_line} Running merge {entry.name} --yes closes the record as merged into {parent_name!r} "
             f"({parent_branch!r}) with result {parent_head}. {tail}"
         )
-    moved = int(gitwt.run_git(parent_dir, ["rev-list", "--count", f"{entry.forked_at}..{parent_head}"]))
+    moved = int(git.run_git(parent_dir, ["rev-list", "--count", f"{entry.forked_at}..{parent_head}"]))
     noun = "commit" if moved == 1 else "commits"
-    summarized = workspace_summary.render_auto(workspace_summary.summary(main / entry.path, entry.forked_at))
+    summarized = summary.render_auto(summary.summary(main / entry.path, entry.forked_at))
     return (
         f"Merge {entry.branch!r} into {parent_name!r} ({parent_branch!r}), which moved {moved} {noun} since the "
         f"fork at {entry.forked_at[:7]}. What {entry.name!r} would bring in:\n{summarized}\n{tail}"
@@ -144,37 +138,37 @@ def merge(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | No
         MergeResult: The plan, whether it was done, and the resulting commit.
 
     Raises:
-        WorkspaceError: When `name` is not a live workspace, a precondition of `workspace_guard.merge_blockers`
+        WorkspaceError: When `name` is not a live workspace, a precondition of `guard.merge_blockers`
             fails, a conflict is found, or the merge itself fails despite a clean probe.
         RegistryError: When the registry file cannot be read, or the registry is inconsistent.
         GitError: When a git command other than the merge itself fails.
         PinError: When the local trace directory cannot be sized or removed.
     """
-    main = gitwt.main_checkout(root)
-    when = workspace_store.iso(now)
-    with workspace_store.registry_lock(main):
-        reg = workspace_store.load(main)
+    main = git.main_checkout(root)
+    when = store.iso(now)
+    with store.registry_lock(main):
+        reg = store.load(main)
         if inconsistent := registry.problems(reg):
-            raise workspace_store.WorkspaceError(
+            raise store.WorkspaceError(
                 f"The registry is inconsistent: {' '.join(inconsistent)} Run check and fix it first."
             )
         entry = registry.get(reg, name)
         if entry is None or entry.status != "active":
-            raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r} to merge.")
+            raise store.WorkspaceError(f"There is no live workspace named {name!r} to merge.")
         child_dir = main / entry.path
-        child_head = gitwt.head_of(child_dir)
+        child_head = git.head_of(child_dir)
         parent, parent_dir, parent_head = _parent_state(main, reg, entry)
         done_by_hand = (
-            child_head is not None and parent_head is not None and gitwt.is_ancestor(main, child_head, parent_head)
+            child_head is not None and parent_head is not None and git.is_ancestor(main, child_head, parent_head)
         )
-        blockers = workspace_guard.merge_blockers(main, reg, entry, check_parent=not done_by_hand)
+        blockers = guard.merge_blockers(main, reg, entry, check_parent=not done_by_hand)
         if blockers:
-            raise workspace_store.WorkspaceError(" ".join(blockers))
+            raise store.WorkspaceError(" ".join(blockers))
         parent_name, _ = _parent_label(main, parent)
         if not done_by_hand:
-            conflicts = gitwt.merge_conflicts(main, parent_head, child_head)
+            conflicts = git.merge_conflicts(main, parent_head, child_head)
             if conflicts:
-                raise workspace_store.WorkspaceError(_conflict_message(name, entry.branch, parent_name, conflicts))
+                raise store.WorkspaceError(_conflict_message(name, entry.branch, parent_name, conflicts))
         plan = _plan(main, reg, entry, parent, parent_dir, parent_head, child_head, done_by_hand=done_by_hand)
         if not yes:
             return MergeResult(plan, False)
@@ -183,21 +177,21 @@ def merge(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | No
         else:
             message = f"Merge {entry.branch}: {entry.why}"
             try:
-                gitwt.merge_no_ff(parent_dir, entry.branch, message)
-            except gitwt.GitError as error:
-                with contextlib.suppress(gitwt.GitError):
-                    gitwt.abort_merge(parent_dir)
-                raise workspace_store.WorkspaceError(
+                git.merge_no_ff(parent_dir, entry.branch, message)
+            except git.GitError as error:
+                with contextlib.suppress(git.GitError):
+                    git.abort_merge(parent_dir)
+                raise store.WorkspaceError(
                     f"Merging {entry.branch!r} into {parent_name!r} failed: {error}."
                 ) from error
             result = _head(parent_dir)
         reg = registry.closed(reg, name, "merged", when, result, parent_head=result)
         if parent is not None:
             reg = registry.noted(reg, parent.name, f"merged {name}: {entry.why}", when)
-        workspace_store.save(reg, main)
-        gitwt.remove_worktree(main, child_dir)
-        gitwt.delete_branch(parent_dir, entry.branch)
-        pin.remove_scratch(name)
+        store.save(reg, main)
+        git.remove_worktree(main, child_dir)
+        git.delete_branch(parent_dir, entry.branch)
+        identity.remove_scratch(name)
     return MergeResult(plan, True, result)
 
 
@@ -222,7 +216,7 @@ def _stray_worktree(main: Path, tree: Path) -> bool:
     """
     Return whether git still lists `tree` as a worktree although its directory is gone.
 
-    `gitwt.remove_worktree` deregisters the worktree it removes along with its directory, so this never holds for a
+    `git.remove_worktree` deregisters the worktree it removes along with its directory, so this never holds for a
     directory discard itself removed, whatever step after that failed: it only holds for a directory that went
     missing some other way, which discard refuses to touch.
 
@@ -237,14 +231,14 @@ def _stray_worktree(main: Path, tree: Path) -> bool:
         GitError: When git cannot list the worktrees of `main`.
     """
     resolved = Path(tree).resolve()
-    return any(entry.path.resolve() == resolved for entry in gitwt.list_worktrees(main))
+    return any(entry.path.resolve() == resolved for entry in git.list_worktrees(main))
 
 
 def _branch_sha(main: Path, branch: str) -> str | None:
     """Return the full sha `branch` points at, or None when it does not exist."""
     try:
-        return gitwt.run_git(main, ["rev-parse", "--verify", "--end-of-options", branch]).strip()
-    except gitwt.GitError:
+        return git.run_git(main, ["rev-parse", "--verify", "--end-of-options", branch]).strip()
+    except git.GitError:
         return None
 
 
@@ -254,9 +248,9 @@ def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry,
 
     Discarding asks less than merging: the workspace must still be a leaf with no command running in it, but it may
     hold any uncommitted change and need not be on its own branch. A symbolic link at the path blocks discard too,
-    checked before the missing-directory case, since `gitwt.is_linked_worktree` would otherwise follow it and
+    checked before the missing-directory case, since `git.is_linked_worktree` would otherwise follow it and
     wrongly call the link present. A missing directory blocks discard only when git still lists a worktree there,
-    since that is not a state discard itself can leave: `gitwt.remove_worktree` deregisters the directory along
+    since that is not a state discard itself can leave: `git.remove_worktree` deregisters the directory along
     with the worktree, whichever later step of a discard then fails.
 
     Args:
@@ -279,10 +273,10 @@ def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry,
         )
     if tree.is_symlink():
         found.append(f"The directory of {entry.name!r} is a symlink: {tree}. Run check.")
-    elif not gitwt.is_linked_worktree(tree) and _stray_worktree(main, tree):
+    elif not git.is_linked_worktree(tree) and _stray_worktree(main, tree):
         found.append(f"The directory of {entry.name!r} is gone: {tree}. Run check.")
-    if running := workspace_run.live_runs(entry.name, main):
-        who = ", ".join(f"{run.get('pid')} on {run.get('host')}" for run in running)
+    if running := run.live_runs(entry.name, main):
+        who = ", ".join(f"{marker.get('pid')} on {marker.get('host')}" for marker in running)
         found.append(
             f"A command is running in {entry.name!r} (process {who}), so the workspace must not change under it. "
             "Wait for it to end, or run check when it was killed."
@@ -292,7 +286,7 @@ def _discard_blockers(main: Path, reg: registry.Registry, entry: registry.Entry,
 
 def _only_commits(main: Path, parent_head: str, child_head: str) -> list[tuple[str, str]]:
     """Return the commits reachable from `child_head` but not `parent_head`, newest first, sha and subject."""
-    log = gitwt.run_git(main, ["log", "-z", "--format=%H\x1f%s", f"{parent_head}..{child_head}"])
+    log = git.run_git(main, ["log", "-z", "--format=%H\x1f%s", f"{parent_head}..{child_head}"])
     commits = []
     for record in filter(None, log.split("\0")):
         sha, _, subject = record.partition("\x1f")
@@ -302,10 +296,10 @@ def _only_commits(main: Path, parent_head: str, child_head: str) -> list[tuple[s
 
 def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tree: Path, child_head: str) -> str:
     """Return the plan `discard` prints when the workspace directory is present, built before anything changes."""
-    uncommitted = gitwt.changes(tree)
+    uncommitted = git.changes(tree)
     _, _, parent_head = _parent_state(main, reg, entry)
     only = _only_commits(main, parent_head or entry.forked_at, child_head)
-    trace_size = pin.scratch_size(entry.name)
+    trace_size = identity.scratch_size(entry.name)
     lines = [
         f"{len(uncommitted)} uncommitted path(s) will be lost: {', '.join(uncommitted)}."
         if uncommitted
@@ -319,7 +313,7 @@ def _discard_plan(main: Path, reg: registry.Registry, entry: registry.Entry, tre
         lines.append("They become unreachable once the branch is removed.")
     else:
         lines.append(f"No commits exist only on {entry.branch!r}.")
-    lines.append(f"{trace_size} bytes of local trace data at {pin.SCRATCH_BASE / entry.name} will be removed.")
+    lines.append(f"{trace_size} bytes of local trace data at {identity.SCRATCH_BASE / entry.name} will be removed.")
     return "\n".join(lines)
 
 
@@ -351,25 +345,25 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         GitError: When a git command fails.
         PinError: When the local trace directory cannot be sized or removed.
     """
-    main = gitwt.main_checkout(root)
-    when = workspace_store.iso(now)
-    with workspace_store.registry_lock(main):
-        reg = workspace_store.load(main)
+    main = git.main_checkout(root)
+    when = store.iso(now)
+    with store.registry_lock(main):
+        reg = store.load(main)
         if inconsistent := registry.problems(reg):
-            raise workspace_store.WorkspaceError(
+            raise store.WorkspaceError(
                 f"The registry is inconsistent: {' '.join(inconsistent)} Run check and fix it first."
             )
         entry = registry.get(reg, name)
         if entry is None or entry.status != "active":
-            raise workspace_store.WorkspaceError(f"There is no live workspace named {name!r} to discard.")
+            raise store.WorkspaceError(f"There is no live workspace named {name!r} to discard.")
         tree = main / entry.path
         blockers = _discard_blockers(main, reg, entry, tree)
         if blockers:
-            raise workspace_store.WorkspaceError(" ".join(blockers))
-        present = gitwt.is_linked_worktree(tree)
+            raise store.WorkspaceError(" ".join(blockers))
+        present = git.is_linked_worktree(tree)
         branch_sha = _branch_sha(main, entry.branch)
         if present:
-            last = branch_sha if branch_sha is not None else gitwt.head_of(tree)
+            last = branch_sha if branch_sha is not None else git.head_of(tree)
             plan = _discard_plan(main, reg, entry, tree, last)
         else:
             last = branch_sha or entry.forked_at
@@ -387,10 +381,10 @@ def discard(name: str, *, yes: bool = False, root: Path = ROOT, now: datetime | 
         if not yes:
             return DiscardResult(plan, False)
         if present:
-            gitwt.remove_worktree(main, tree)
+            git.remove_worktree(main, tree)
         if branch_sha is not None:
-            gitwt.delete_branch(main, entry.branch, force=True)
-        pin.remove_scratch(name)
+            git.delete_branch(main, entry.branch, force=True)
+        identity.remove_scratch(name)
         reg = registry.closed(reg, name, "discarded", when, last)
-        workspace_store.save(reg, main)
+        store.save(reg, main)
     return DiscardResult(plan, True, last)

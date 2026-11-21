@@ -34,7 +34,7 @@ _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-from workspace import identity as pin  # noqa: E402
+from workspace import identity  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -53,7 +53,7 @@ def _names(text: str) -> list[str]:
 def _paths(summary: Path, row_id: str) -> tuple[Path, Path]:
     """Return the trace directory and the output directory of a row."""
     experiment, key = summary.parent.name, row_id.replace("/", "_")
-    return pin.scratch_root() / experiment / key, ROOT / "outputs" / "analysis" / experiment / key
+    return identity.scratch_root() / experiment / key, ROOT / "outputs" / "analysis" / experiment / key
 
 
 def _merge(path: Path, diagnosis: dict) -> None:
@@ -135,7 +135,7 @@ def read(args: argparse.Namespace) -> int:
     if not trace_dir.is_dir():
         print(
             f"The trace directory {trace_dir} does not exist, so there is no trace to read. "
-            f"This code root scratches under the workspace name {pin.scratch_root().name!r}, and a trace is only "
+            f"This code root scratches under the workspace name {identity.scratch_root().name!r}, and a trace is only "
             "found by the workspace that wrote it. Run read in the same dev workspace as the run that wrote the "
             "trace, through workspace run <workspace>."
         )

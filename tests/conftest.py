@@ -11,7 +11,7 @@ import types
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, init_repo, write
+from git_fixtures import init_repo, run_git, write
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def pytest_configure(config):
     import srl
 
-    # Hand-built rows and manifests in tests carry a fingerprint. A run under pin keeps its real one.
+    # Hand-built rows and manifests in tests carry a fingerprint. A run under `workspace run` keeps its real one.
     os.environ.setdefault("SIMRL_CODE_FINGERPRINT", "test-fingerprint")
     imported = Path(srl.__file__).resolve()
     if not imported.is_relative_to(ROOT):
@@ -32,7 +32,7 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def unpinned_tree(monkeypatch):
-    """Run every test as if `pin` had pinned no tree, because replay and zoom then read drivers from `root`."""
+    """Run every test as if `workspace run` had pinned no tree, so replay and zoom read drivers from `root`."""
     monkeypatch.delenv("SIMRL_CODE_ROOT", raising=False)
 
 
@@ -57,7 +57,7 @@ def _run_prepare_side_at_root(module, rest: list[str], root: Path) -> int:
     Replicate `prepare_side.main`, but build at `root` instead of its own hardcoded checkout root.
 
     `prepare_side.py`'s own CLI has no `--root` flag: in production a row is always replayed
-    against the commit it is pinned to, found through the environment `pin.launch` sets, never
+    against the commit it is pinned to, found through the environment `identity.launch` sets, never
     through an argument. A test that fabricates a row under `tmp_path` instead calls `build_side`
     directly with a custom `root`; this does the same on the row-based side's behalf so that a
     full `prepare()` call started from a custom `root` reaches it.
@@ -151,6 +151,6 @@ def repo(tmp_path):
     write(root, "srl/__init__.py", 'WHO = "head"\n')
     write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
     write(root, "third_party/pins.json", "{}\n")
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "init")
+    run_git(root, "add", "-A")
+    run_git(root, "commit", "-q", "-m", "init")
     return root

@@ -14,17 +14,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import guard as workspace_guard
-from workspace import placement as workspace_placement
-from workspace import registry
-from workspace import run as workspace_run
-from workspace import store as workspace_store
-from workspace import summary as workspace_summary
+from workspace import git, guard, placement, registry, run, store, summary
 from workspace.store import ROOT
 
 
-class WorkspaceLimit(workspace_store.WorkspaceError):
+class WorkspaceLimit(store.WorkspaceError):
     """The number of live workspaces is at `max_live`, so no new one is made."""
 
 
@@ -45,7 +39,7 @@ class Created:
 
 
 def _head(tree: Path) -> str:
-    return gitwt.run_git(tree, ["rev-parse", "HEAD"]).strip()
+    return git.run_git(tree, ["rev-parse", "HEAD"]).strip()
 
 
 def _idle_days(stamp: str, moment: datetime) -> float | None:
@@ -63,7 +57,7 @@ def _idle_days(stamp: str, moment: datetime) -> float | None:
 
 def _ws_branches(main: Path) -> set[str]:
     """Return the names of the local branches under `ws/`, such as `ws/alpha`."""
-    refs = gitwt.run_git(main, ["for-each-ref", "--format=%(refname)", "refs/heads/ws/"]).splitlines()
+    refs = git.run_git(main, ["for-each-ref", "--format=%(refname)", "refs/heads/ws/"]).splitlines()
     return {ref.removeprefix("refs/heads/") for ref in refs}
 
 
@@ -98,7 +92,7 @@ def _recovery(path: Path, branch: str) -> str:
 def _fork_source(reg: registry.Registry, main: Path, source: str) -> tuple[Path, list[str]]:
     """Return the checkout a new workspace forks from and what to warn about, or raise when it cannot be forked."""
     if source == registry.ROOT:
-        dirty = gitwt.changes(main)
+        dirty = git.changes(main)
         warnings = (
             [f"The main checkout holds {len(dirty)} uncommitted paths that the new workspace does not get."]
             if dirty
@@ -107,19 +101,19 @@ def _fork_source(reg: registry.Registry, main: Path, source: str) -> tuple[Path,
         return main, warnings
     parent = registry.get(reg, source)
     if parent is None or parent.status != "active":
-        raise workspace_store.WorkspaceError(f"There is no live workspace named {source!r} to fork from.")
-    if blockers := workspace_guard.fork_blockers(main, reg, parent):
-        raise workspace_store.WorkspaceError(blockers[0])
+        raise store.WorkspaceError(f"There is no live workspace named {source!r} to fork from.")
+    if blockers := guard.fork_blockers(main, reg, parent):
+        raise store.WorkspaceError(blockers[0])
     return main / parent.path, []
 
 
 def _undo_new(main: Path, path: Path, branch: str) -> None:
     """Remove the worktree and the branch of a workspace whose creation failed. The caller made the branch."""
     try:
-        gitwt.remove_worktree(main, path)
+        git.remove_worktree(main, path)
     finally:
-        with contextlib.suppress(gitwt.GitError):
-            gitwt.run_git(main, ["branch", "-D", branch])
+        with contextlib.suppress(git.GitError):
+            git.run_git(main, ["branch", "-D", branch])
 
 
 def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetime | None = None) -> Created:
@@ -149,22 +143,20 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
         RegistryError: When the registry file cannot be read.
         GitError: When git fails.
     """
-    main = gitwt.main_checkout(root)
-    stamp = workspace_store.iso(now)
+    main = git.main_checkout(root)
+    stamp = store.iso(now)
     if not why or not registry.is_line(why):
-        raise workspace_store.WorkspaceError(f"The reason {why!r} must be one non-empty line without padding.")
-    with workspace_store.registry_lock(main):
-        reg = workspace_store.load(main)
+        raise store.WorkspaceError(f"The reason {why!r} must be one non-empty line without padding.")
+    with store.registry_lock(main):
+        reg = store.load(main)
         if inconsistent := registry.problems(reg):
-            raise workspace_store.WorkspaceError(
+            raise store.WorkspaceError(
                 f"The registry is inconsistent: {' '.join(inconsistent)} Run check and fix it first."
             )
         if problem := registry.name_problem(name):
-            raise workspace_store.WorkspaceError(problem)
+            raise store.WorkspaceError(problem)
         if registry.get(reg, name) is not None:
-            raise workspace_store.WorkspaceError(
-                f"A workspace named {name!r} is already registered, closed ones included."
-            )
+            raise store.WorkspaceError(f"A workspace named {name!r} is already registered, closed ones included.")
         living = registry.live(reg)
         if len(living) >= reg.max_live:
             listed = _candidate_rows(main, reg, now or datetime.now(timezone.utc))
@@ -179,14 +171,14 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
         path = main / registry.WORKSPACES_REL / name
         branch = f"ws/{name}"
         if branch in _ws_branches(main):
-            raise workspace_store.WorkspaceError(f"The branch {branch!r} already exists. {_recovery(path, branch)}")
+            raise store.WorkspaceError(f"The branch {branch!r} already exists. {_recovery(path, branch)}")
         if path.exists() or path.is_symlink():
-            raise workspace_store.WorkspaceError(f"{path} already exists. {_recovery(path, branch)}")
-        gitwt.create_branch(main, branch, forked_at)
+            raise store.WorkspaceError(f"{path} already exists. {_recovery(path, branch)}")
+        git.create_branch(main, branch, forked_at)
         try:
-            gitwt.add_worktree(main, path, branch, detach=False)
-            workspace_placement.link_shared(main, path)
-            workspace_placement.copy_ignored(parent_tree, path)
+            git.add_worktree(main, path, branch, detach=False)
+            placement.link_shared(main, path)
+            placement.copy_ignored(parent_tree, path)
             entry = registry.Entry(
                 name=name,
                 parent=source,
@@ -198,7 +190,7 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
                 forked_at=forked_at,
                 why=why,
             )
-            workspace_store.save(registry.adding(reg, entry), main)
+            store.save(registry.adding(reg, entry), main)
         except BaseException:
             _undo_new(main, path, branch)
             raise
@@ -207,15 +199,15 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
 
 def _live_state(entry: registry.Entry, path: Path, moment: datetime) -> dict:
     """Return what `describe` says about the live workspace `entry` at `path`, or a `problem` when it cannot."""
-    if not gitwt.is_linked_worktree(path):
+    if not git.is_linked_worktree(path):
         return {"problem": "The directory is missing or is not a worktree."}
     try:
         state = {
             "head": _head(path),
-            "clean": not gitwt.changes(path),
-            "ahead": int(gitwt.run_git(path, ["rev-list", "--count", f"{entry.forked_at}..HEAD"])),
+            "clean": not git.changes(path),
+            "ahead": int(git.run_git(path, ["rev-list", "--count", f"{entry.forked_at}..HEAD"])),
         }
-    except gitwt.GitError as error:
+    except git.GitError as error:
         return {"problem": str(error)}
     if (idle := _idle_days(entry.last_used, moment)) is not None:
         state["idle_days"] = idle
@@ -252,7 +244,7 @@ def _already_in_parent(main: Path, reg: registry.Registry, entry: registry.Entry
         return False
     parent = None if entry.parent == registry.ROOT else registry.get(reg, entry.parent)
     parent_head = _head(main) if parent is None else _head(main / parent.path)
-    return gitwt.is_ancestor(main, head_sha, parent_head)
+    return git.is_ancestor(main, head_sha, parent_head)
 
 
 def _active_row(main: Path, reg: registry.Registry, entry: registry.Entry, path: Path, moment: datetime) -> dict:
@@ -263,12 +255,12 @@ def _active_row(main: Path, reg: registry.Registry, entry: registry.Entry, path:
     try:
         already = _already_in_parent(main, reg, entry, state["head"], state["ahead"])
         fields = {
-            "summary": workspace_summary.summary(path, entry.forked_at),
-            "can_fork": _verdict(workspace_guard.fork_blockers(main, reg, entry)),
-            "can_merge": _verdict(workspace_guard.merge_blockers(main, reg, entry, check_parent=not already)),
+            "summary": summary.summary(path, entry.forked_at),
+            "can_fork": _verdict(guard.fork_blockers(main, reg, entry)),
+            "can_merge": _verdict(guard.merge_blockers(main, reg, entry, check_parent=not already)),
             "already_in_parent": already,
         }
-    except gitwt.GitError as error:
+    except git.GitError as error:
         return {**state, "problem": str(error)}
     return {**state, **fields}
 
@@ -296,8 +288,8 @@ def describe(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
         RegistryError: When the registry file cannot be read.
         GitError: When git cannot list the worktrees of `root`.
     """
-    main = gitwt.main_checkout(root)
-    reg = workspace_store.load(main)
+    main = git.main_checkout(root)
+    reg = store.load(main)
     moment = now or datetime.now(timezone.utc)
     rows: list[dict] = [{"name": registry.ROOT, "kind": "root", "path": str(main)}]
     for entry in reg.entries:
@@ -370,8 +362,8 @@ def candidates(root: Path = ROOT, now: datetime | None = None) -> list[dict]:
         RegistryError: When the registry file cannot be read.
         GitError: When git cannot list the worktrees of `root`.
     """
-    main = gitwt.main_checkout(root)
-    reg = workspace_store.load(main)
+    main = git.main_checkout(root)
+    reg = store.load(main)
     moment = now or datetime.now(timezone.utc)
     return _candidate_rows(main, reg, moment)
 
@@ -418,28 +410,28 @@ def format_candidates(rows: list[dict]) -> str:
 
 
 def _live_problems(
-    main: Path, entry: registry.Entry, listed: dict[Path, gitwt.Worktree], branches: set[str]
+    main: Path, entry: registry.Entry, listed: dict[Path, git.Worktree], branches: set[str]
 ) -> list[str]:
     """Return how the live workspace `entry` differs from what git and the disk hold."""
     found = []
     if entry.branch not in branches:
         found.append(f"The branch {entry.branch!r} of {entry.name!r} does not exist.")
     path = (main / entry.path).resolve()
-    if not gitwt.is_linked_worktree(path):
+    if not git.is_linked_worktree(path):
         return [*found, f"The directory of {entry.name!r} is missing or is not a worktree: {path}."]
     git_entry = listed.get(path)
     if git_entry is None:
         found.append(f"{entry.name!r} at {path} is not a worktree git knows.")
     elif git_entry.branch != entry.branch:
         found.append(f"{entry.name!r} has {git_entry.branch!r} checked out, the registry says {entry.branch!r}.")
-    moved = gitwt.head_of(path)
+    moved = git.head_of(path)
     if entry.frozen_head and moved != entry.frozen_head:
         found.append(f"{entry.name!r} is frozen at {entry.frozen_head[:12]} but its head is {(moved or '?')[:12]}.")
     return found
 
 
 def _stray_problems(
-    main: Path, reg: registry.Registry, listed: dict[Path, gitwt.Worktree], branches: set[str]
+    main: Path, reg: registry.Registry, listed: dict[Path, git.Worktree], branches: set[str]
 ) -> tuple[list[str], list[Path]]:
     """
     Return the leftovers no live registry entry owns, and the worktrees of the repository that are not workspaces.
@@ -471,13 +463,13 @@ def _stray_problems(
 def _merged_problem(main: Path, reg: registry.Registry, entry: registry.Entry) -> list[str]:
     """Return the report that the active workspace `entry` is already in its parent, empty when it is not."""
     tree = main / entry.path
-    if not gitwt.is_linked_worktree(tree):
+    if not git.is_linked_worktree(tree):
         return []
     try:
         head_sha = _head(tree)
-        ahead = int(gitwt.run_git(tree, ["rev-list", "--count", f"{entry.forked_at}..HEAD"]))
+        ahead = int(git.run_git(tree, ["rev-list", "--count", f"{entry.forked_at}..HEAD"]))
         already = _already_in_parent(main, reg, entry, head_sha, ahead)
-    except gitwt.GitError:
+    except git.GitError:
         return []
     if not already:
         return []
@@ -490,7 +482,7 @@ def _merged_problem(main: Path, reg: registry.Registry, entry: registry.Entry) -
 def _stale_marker_problems(main: Path) -> list[str]:
     """Return one report per run marker that no longer describes a running command. Nothing is removed."""
     found = []
-    for marker, reason in workspace_run.stale_markers(main):
+    for marker, reason in run.stale_markers(main):
         found.append(
             f"A run marker no longer describes a running command: {marker} ({reason.rstrip('.')}). "
             f"Remove it with rm {shlex.quote(str(marker))} when no command is running there."
@@ -515,10 +507,10 @@ def check(root: Path = ROOT) -> tuple[list[str], list[Path]]:
         RegistryError: When the registry file cannot be read.
         GitError: When git cannot list the worktrees of `root`.
     """
-    main = gitwt.main_checkout(root)
-    with workspace_store.registry_lock(main):
-        reg = workspace_store.load(main)
-        listed = {entry.path.resolve(): entry for entry in gitwt.list_worktrees(main)}
+    main = git.main_checkout(root)
+    with store.registry_lock(main):
+        reg = store.load(main)
+        listed = {entry.path.resolve(): entry for entry in git.list_worktrees(main)}
         branches = _ws_branches(main)
         found = registry.problems(reg)
         for entry in reg.entries:
@@ -543,8 +535,8 @@ def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None
     Raises:
         RegistryError: When `name` is not registered or `text` is not one line, or the registry file cannot be read.
     """
-    main = gitwt.main_checkout(root)
-    with workspace_store.registry_lock(main):
-        reg = workspace_store.load(main)
-        reg = registry.noted(reg, name, text, workspace_store.iso(now))
-        workspace_store.save(reg, main)
+    main = git.main_checkout(root)
+    with store.registry_lock(main):
+        reg = store.load(main)
+        reg = registry.noted(reg, name, text, store.iso(now))
+        store.save(reg, main)

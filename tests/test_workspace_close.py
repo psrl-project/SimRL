@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, write
+from git_fixtures import run_git, write
 from workspace_fixtures import head, new, where
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,47 +17,40 @@ SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from workspace import __main__ as workspace_cli  # noqa: E402
-from workspace import close as workspace_close  # noqa: E402
-from workspace import dev as workspace_dev  # noqa: E402
-from workspace import git as gitwt  # noqa: E402
-from workspace import guard as workspace_guard  # noqa: E402
-from workspace import identity as pin  # noqa: E402
-from workspace import registry  # noqa: E402
-from workspace import run as workspace_run  # noqa: E402
-from workspace import store as workspace_store  # noqa: E402
+from workspace import close, dev, git, guard, identity, registry, run, store  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def scratch_base(monkeypatch, tmp_path):
     """Keep every test away from the real /tmp/simrl_analysis."""
-    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    monkeypatch.setattr(identity, "SCRATCH_BASE", tmp_path / "scratch")
 
 
 def _state(repo: Path) -> tuple:
     """Return the git and registry state that a refused merge must leave byte for byte unchanged."""
-    path = workspace_store.registry_path(repo)
+    path = store.registry_path(repo)
     return (
         path.read_text() if path.exists() else None,
-        git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
-        git(repo, "status", "--porcelain"),
+        run_git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
+        run_git(repo, "status", "--porcelain"),
     )
 
 
 def _close(repo: Path, name: str, status: str = "discarded") -> None:
     """Close the entry `name` in the registry and leave its directory where it is."""
-    reg = registry.closed(workspace_store.load(repo), name, status, "2026-11-19T12:00:00+00:00", head(repo))
-    workspace_store.save(reg, repo)
+    reg = registry.closed(store.load(repo), name, status, "2026-11-19T12:00:00+00:00", head(repo))
+    store.save(reg, repo)
 
 
 def _commit(tree: Path, rel: str = "srl/more.py", message: str = "add more") -> str:
     write(tree, rel, "x = 1\n")
-    git(tree, "add", "-A")
-    git(tree, "commit", "-q", "-m", message)
+    run_git(tree, "add", "-A")
+    run_git(tree, "commit", "-q", "-m", message)
     return head(tree)
 
 
 def _running(repo: Path, name: str):
-    return workspace_run._place_marker(repo, name, head(where(repo, name)))
+    return run._place_marker(repo, name, head(where(repo, name)))
 
 
 # --- refusals: the git state and the registry are byte for byte unchanged ---
@@ -66,8 +59,8 @@ def _running(repo: Path, name: str):
 def test_an_unknown_name_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="ghost"):
-        workspace_close.merge("ghost", root=repo)
+    with pytest.raises(store.WorkspaceError, match="ghost"):
+        close.merge("ghost", root=repo)
     assert _state(repo) == before
 
 
@@ -75,8 +68,8 @@ def test_a_closed_workspace_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     _close(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="alpha"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="alpha"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -84,8 +77,8 @@ def test_a_workspace_with_a_live_child_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     new(repo, "beta", source="alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="leaf"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="leaf"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -93,17 +86,17 @@ def test_a_missing_directory_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     shutil.rmtree(where(repo, "alpha"))
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="is gone"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="is gone"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
 def test_the_wrong_branch_checked_out_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
-    git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
+    run_git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="wrong commits"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="wrong commits"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -111,8 +104,8 @@ def test_an_uncommitted_change_in_the_child_is_refused_and_changes_nothing(repo)
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/__init__.py", "changed = 1\n")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="uncommitted"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="uncommitted"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -120,8 +113,8 @@ def test_an_untracked_file_in_the_child_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/untracked.py", "x = 1\n")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="srl/untracked.py"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="srl/untracked.py"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -129,8 +122,8 @@ def test_a_live_run_marker_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     marker = _running(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="running"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="running"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
     marker.unlink()
 
@@ -140,18 +133,18 @@ def test_a_dirty_root_blocks_a_merge_into_it_and_names_the_file(repo):
     _commit(where(repo, "alpha"))
     write(repo, "srl/unsaved.py", "x = 1\n")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="srl/unsaved.py"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="srl/unsaved.py"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
 def test_a_detached_root_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    git(repo, "switch", "-q", "--detach")
+    run_git(repo, "switch", "-q", "--detach")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="no branch"):
-        workspace_close.merge("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="no branch"):
+        close.merge("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -161,8 +154,8 @@ def test_a_dirty_dev_parent_blocks_the_merge_and_changes_nothing(repo):
     _commit(where(repo, "beta"))
     write(where(repo, "alpha"), "srl/dirty.py", "x = 1\n")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError):
-        workspace_close.merge("beta", root=repo)
+    with pytest.raises(store.WorkspaceError):
+        close.merge("beta", root=repo)
     assert _state(repo) == before
 
 
@@ -170,10 +163,10 @@ def test_a_dev_parent_on_the_wrong_branch_blocks_the_merge_and_changes_nothing(r
     new(repo, "alpha")
     new(repo, "beta", source="alpha")
     _commit(where(repo, "beta"))
-    git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
+    run_git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError):
-        workspace_close.merge("beta", root=repo)
+    with pytest.raises(store.WorkspaceError):
+        close.merge("beta", root=repo)
     assert _state(repo) == before
 
 
@@ -183,8 +176,8 @@ def test_a_dev_parent_moved_from_its_frozen_head_blocks_the_merge_and_changes_no
     _commit(where(repo, "beta"), "srl/beta-only.py", "beta work")
     _commit(where(repo, "alpha"), "srl/alpha-only.py", "alpha work")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError):
-        workspace_close.merge("beta", root=repo)
+    with pytest.raises(store.WorkspaceError):
+        close.merge("beta", root=repo)
     assert _state(repo) == before
 
 
@@ -194,8 +187,8 @@ def test_a_dev_parent_running_a_command_blocks_the_merge_and_changes_nothing(rep
     _commit(where(repo, "beta"))
     marker = _running(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError):
-        workspace_close.merge("beta", root=repo)
+    with pytest.raises(store.WorkspaceError):
+        close.merge("beta", root=repo)
     assert _state(repo) == before
     marker.unlink()
 
@@ -207,7 +200,7 @@ def test_without_yes_nothing_changes(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
     before = _state(repo)
-    result = workspace_close.merge("alpha", root=repo)
+    result = close.merge("alpha", root=repo)
     assert result.merged is False and result.commit == ""
     assert _state(repo) == before
 
@@ -215,17 +208,17 @@ def test_without_yes_nothing_changes(repo):
 def test_the_plan_names_the_parent_and_its_branch(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    result = workspace_close.merge("alpha", root=repo)
+    result = close.merge("alpha", root=repo)
     assert "'alpha'" in result.plan
     assert "root" in result.plan
-    assert git(repo, "branch", "--show-current").strip() in result.plan
+    assert run_git(repo, "branch", "--show-current").strip() in result.plan
 
 
 def test_the_plan_names_a_dev_parent_and_its_branch(repo):
     new(repo, "alpha")
     new(repo, "beta", source="alpha")
     _commit(where(repo, "beta"))
-    result = workspace_close.merge("beta", root=repo)
+    result = close.merge("beta", root=repo)
     assert "'alpha'" in result.plan and "'ws/alpha'" in result.plan
 
 
@@ -233,7 +226,7 @@ def test_the_plan_states_how_far_the_parent_moved_since_the_fork(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
     _commit(repo, "root-only.py", "root moved once")
-    result = workspace_close.merge("alpha", root=repo)
+    result = close.merge("alpha", root=repo)
     assert "1 commit" in result.plan
 
 
@@ -242,7 +235,7 @@ def test_the_plan_lists_the_commits_to_merge_newest_first_and_the_files(repo):
     alpha = where(repo, "alpha")
     _commit(alpha, "srl/first.py", "first change")
     _commit(alpha, "srl/second.py", "second change")
-    result = workspace_close.merge("alpha", root=repo)
+    result = close.merge("alpha", root=repo)
     assert "srl/first.py" in result.plan and "srl/second.py" in result.plan
     assert result.plan.index("second change") < result.plan.index("first change"), result.plan
 
@@ -252,24 +245,24 @@ def test_the_plan_lists_the_siblings_that_stay_frozen(repo):
     new(repo, "beta", source="alpha")
     new(repo, "gamma", source="alpha")
     _commit(where(repo, "beta"))
-    result = workspace_close.merge("beta", root=repo)
+    result = close.merge("beta", root=repo)
     assert "gamma" in result.plan
 
 
 def test_the_plan_says_none_when_there_are_no_siblings(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    result = workspace_close.merge("alpha", root=repo)
+    result = close.merge("alpha", root=repo)
     assert "none" in result.plan
 
 
 def test_the_plan_states_the_size_of_the_local_trace_directory(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    write(pin.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
-    result = workspace_close.merge("alpha", root=repo)
+    write(identity.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
+    result = close.merge("alpha", root=repo)
     assert "10 bytes" in result.plan
-    assert str(pin.SCRATCH_BASE / "alpha") in result.plan
+    assert str(identity.SCRATCH_BASE / "alpha") in result.plan
 
 
 # --- conflict: the probe finds it before touching the parent ---
@@ -279,14 +272,14 @@ def test_a_conflict_is_found_by_the_probe_and_touches_nothing(repo):
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     write(alpha, "srl/__init__.py", 'WHO = "alpha"\n')
-    git(alpha, "add", "-A")
-    git(alpha, "commit", "-q", "-m", "alpha edit")
+    run_git(alpha, "add", "-A")
+    run_git(alpha, "commit", "-q", "-m", "alpha edit")
     write(repo, "srl/__init__.py", 'WHO = "rootedit"\n')
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "root edit")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "root edit")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError) as failed:
-        workspace_close.merge("alpha", root=repo, yes=True)
+    with pytest.raises(store.WorkspaceError) as failed:
+        close.merge("alpha", root=repo, yes=True)
     message = str(failed.value)
     assert "srl/__init__.py" in message
     assert "git merge ws/alpha" in message and "merge alpha again" in message
@@ -301,28 +294,28 @@ def test_merge_into_root_makes_a_two_parent_commit_that_git_revert_undoes(repo):
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
-    write(pin.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
-    before_tree = git(repo, "rev-parse", "HEAD^{tree}").strip()
+    write(identity.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
+    before_tree = run_git(repo, "rev-parse", "HEAD^{tree}").strip()
 
-    result = workspace_close.merge("alpha", root=repo, yes=True)
+    result = close.merge("alpha", root=repo, yes=True)
 
     assert result.merged is True
     head_sha = head(repo)
     assert result.commit == head_sha
-    parents = git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    parents = run_git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split()
     assert len(parents) == 3, f"The merge commit must have exactly two parents, got {parents!r}."
-    assert git(repo, "log", "-1", "--format=%s", "HEAD").strip() == "Merge ws/alpha: why alpha"
+    assert run_git(repo, "log", "-1", "--format=%s", "HEAD").strip() == "Merge ws/alpha: why alpha"
 
-    git(repo, "revert", "-m", "1", "--no-edit", "HEAD")
-    assert git(repo, "rev-parse", "HEAD^{tree}").strip() == before_tree
+    run_git(repo, "revert", "-m", "1", "--no-edit", "HEAD")
+    assert run_git(repo, "rev-parse", "HEAD^{tree}").strip() == before_tree
 
     assert not alpha.exists()
-    assert git(repo, "branch", "--list", "ws/alpha").strip() == ""
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert run_git(repo, "branch", "--list", "ws/alpha").strip() == ""
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "merged" and entry.closed_at and entry.result == head_sha
-    assert not (pin.SCRATCH_BASE / "alpha").exists()
+    assert not (identity.SCRATCH_BASE / "alpha").exists()
     assert workspace_cli.main(["--root", str(repo), "check"]) == 0
-    rows = {row["name"]: row for row in workspace_dev.describe(repo)}
+    rows = {row["name"]: row for row in dev.describe(repo)}
     assert rows["alpha"]["status"] == "merged"
 
 
@@ -335,15 +328,15 @@ def test_merge_into_a_dev_parent_updates_frozen_head_and_notes_and_keeps_a_sibli
     new(repo, "gamma", source="alpha")
     _commit(where(repo, "beta"))
 
-    result = workspace_close.merge("beta", root=repo, yes=True)
+    result = close.merge("beta", root=repo, yes=True)
     assert result.merged is True
 
-    reg = workspace_store.load(repo)
+    reg = store.load(repo)
     alpha_entry = registry.get(reg, "alpha")
     assert alpha_entry.frozen_head == head(where(repo, "alpha"))
     assert alpha_entry.notes[-1].endswith("merged beta: why beta")
 
-    assert workspace_guard.fork_blockers(repo, reg, alpha_entry) == []
+    assert guard.fork_blockers(repo, reg, alpha_entry) == []
     new(repo, "delta", source="alpha")
     assert where(repo, "delta").exists()
 
@@ -353,9 +346,9 @@ def test_merging_the_last_live_child_unfreezes_the_dev_parent(repo):
     new(repo, "beta", source="alpha")
     _commit(where(repo, "beta"))
 
-    workspace_close.merge("beta", root=repo, yes=True)
+    close.merge("beta", root=repo, yes=True)
 
-    reg = workspace_store.load(repo)
+    reg = store.load(repo)
     alpha_entry = registry.get(reg, "alpha")
     assert alpha_entry.frozen_head == ""
     assert registry.is_frozen(reg, "alpha") is False
@@ -367,10 +360,10 @@ def test_the_merged_branch_is_deleted_from_the_parents_directory_which_the_main_
     _commit(where(repo, "beta"))
 
     with pytest.raises(subprocess.CalledProcessError):
-        git(repo, "branch", "-d", "ws/beta")
+        run_git(repo, "branch", "-d", "ws/beta")
 
-    workspace_close.merge("beta", root=repo, yes=True)
-    assert git(repo, "branch", "--list", "ws/beta").strip() == ""
+    close.merge("beta", root=repo, yes=True)
+    assert run_git(repo, "branch", "--list", "ws/beta").strip() == ""
 
 
 # --- already merged by hand ---
@@ -379,28 +372,28 @@ def test_the_merged_branch_is_deleted_from_the_parents_directory_which_the_main_
 def test_a_child_already_merged_by_hand_closes_without_a_second_merge_commit_and_ignores_a_dirty_root(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    git(repo, "merge", "-q", "--ff-only", "ws/alpha")
+    run_git(repo, "merge", "-q", "--ff-only", "ws/alpha")
     write(repo, "srl/dirty.py", "x = 1\n")
     head_before = head(repo)
 
-    result = workspace_close.merge("alpha", root=repo, yes=True)
+    result = close.merge("alpha", root=repo, yes=True)
 
     assert result.merged is True and result.commit == head_before
     assert head(repo) == head_before, "A second merge commit was made though the child was already merged by hand."
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "merged" and entry.result == head_before
     assert not where(repo, "alpha").exists()
-    assert git(repo, "branch", "--list", "ws/alpha").strip() == ""
+    assert run_git(repo, "branch", "--list", "ws/alpha").strip() == ""
 
 
 def test_a_fresh_child_with_no_commit_takes_the_already_merged_path_and_the_plan_says_nothing_to_merge(repo):
     new(repo, "alpha")
     write(repo, "srl/dirty.py", "x = 1\n")
 
-    plan_only = workspace_close.merge("alpha", root=repo)
+    plan_only = close.merge("alpha", root=repo)
     assert "nothing to merge" in plan_only.plan
 
-    result = workspace_close.merge("alpha", root=repo, yes=True)
+    result = close.merge("alpha", root=repo, yes=True)
     assert result.merged is True
     assert not where(repo, "alpha").exists()
 
@@ -409,21 +402,21 @@ def test_merge_never_half_closes_when_forked_at_left_the_parents_history(repo):
     base = head(repo)
     _commit(repo, "srl/r1.py", "root one")
     new(repo, "alpha")  # zero commits of its own, forked at "root one"
-    git(repo, "reset", "-q", "--hard", base)  # the user drops "root one" from root's history
+    run_git(repo, "reset", "-q", "--hard", base)  # the user drops "root one" from root's history
     _commit(repo, "srl/r2.py", "root two, replacing root one")
-    forked = registry.get(workspace_store.load(repo), "alpha").forked_at
-    assert not gitwt.is_ancestor(repo, forked, head(repo)), "The setup must really drop forked_at from history."
+    forked = registry.get(store.load(repo), "alpha").forked_at
+    assert not git.is_ancestor(repo, forked, head(repo)), "The setup must really drop forked_at from history."
 
     before = _state(repo)
     try:
-        result = workspace_close.merge("alpha", root=repo, yes=True)
-    except workspace_store.WorkspaceError:
+        result = close.merge("alpha", root=repo, yes=True)
+    except store.WorkspaceError:
         assert _state(repo) == before, "A clean refusal must change nothing."
     else:
         assert result.merged is True
-        assert git(repo, "branch", "--list", "ws/alpha").strip() == ""
-        assert registry.problems(workspace_store.load(repo)) == []
-        problems, _ = workspace_dev.check(repo)
+        assert run_git(repo, "branch", "--list", "ws/alpha").strip() == ""
+        assert registry.problems(store.load(repo)) == []
+        problems, _ = dev.check(repo)
         assert problems == [], problems
 
 
@@ -433,23 +426,23 @@ def test_merge_never_half_closes_when_forked_at_left_the_parents_history(repo):
 def test_a_crash_after_the_merge_but_before_the_registry_write_is_recovered_by_a_rerun(repo, monkeypatch):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    real_save = workspace_store.save
+    real_save = store.save
 
     def boom(*args, **kwargs):
         raise OSError("disk exploded")
 
-    monkeypatch.setattr(workspace_store, "save", boom)
+    monkeypatch.setattr(store, "save", boom)
     with pytest.raises(OSError, match="disk exploded"):
-        workspace_close.merge("alpha", root=repo, yes=True)
-    monkeypatch.setattr(workspace_store, "save", real_save)
+        close.merge("alpha", root=repo, yes=True)
+    monkeypatch.setattr(store, "save", real_save)
 
-    assert registry.problems(workspace_store.load(repo)) == []
-    problems, _ = workspace_dev.check(repo)
+    assert registry.problems(store.load(repo)) == []
+    problems, _ = dev.check(repo)
     assert any("The head of 'alpha' is already in 'root'" in p and "merge alpha --yes" in p for p in problems), (
         problems
     )
 
-    result = workspace_close.merge("alpha", root=repo, yes=True)
+    result = close.merge("alpha", root=repo, yes=True)
     assert result.merged is True
     assert not where(repo, "alpha").exists()
 
@@ -458,24 +451,24 @@ def test_a_crash_after_the_registry_write_but_before_worktree_removal_leaves_a_s
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
-    real_remove = gitwt.remove_worktree
+    real_remove = git.remove_worktree
 
     def boom(*args, **kwargs):
-        raise gitwt.GitError("could not remove")
+        raise git.GitError("could not remove")
 
-    monkeypatch.setattr(gitwt, "remove_worktree", boom)
-    with pytest.raises(gitwt.GitError, match="could not remove"):
-        workspace_close.merge("alpha", root=repo, yes=True)
-    monkeypatch.setattr(gitwt, "remove_worktree", real_remove)
+    monkeypatch.setattr(git, "remove_worktree", boom)
+    with pytest.raises(git.GitError, match="could not remove"):
+        close.merge("alpha", root=repo, yes=True)
+    monkeypatch.setattr(git, "remove_worktree", real_remove)
 
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "merged"
-    assert registry.problems(workspace_store.load(repo)) == []
-    problems, _ = workspace_dev.check(repo)
+    assert registry.problems(store.load(repo)) == []
+    problems, _ = dev.check(repo)
     assert any("not registered" in p and str(alpha) in p for p in problems), problems
 
     real_remove(repo, alpha)
-    git(repo, "branch", "-D", "ws/alpha")
+    run_git(repo, "branch", "-D", "ws/alpha")
 
 
 def test_a_crash_after_worktree_removal_but_before_branch_deletion_leaves_a_stray_branch_check_names(
@@ -484,21 +477,21 @@ def test_a_crash_after_worktree_removal_but_before_branch_deletion_leaves_a_stra
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
-    real_delete = gitwt.delete_branch
+    real_delete = git.delete_branch
 
     def boom(*args, **kwargs):
-        raise gitwt.GitError("could not delete")
+        raise git.GitError("could not delete")
 
-    monkeypatch.setattr(gitwt, "delete_branch", boom)
-    with pytest.raises(gitwt.GitError, match="could not delete"):
-        workspace_close.merge("alpha", root=repo, yes=True)
-    monkeypatch.setattr(gitwt, "delete_branch", real_delete)
+    monkeypatch.setattr(git, "delete_branch", boom)
+    with pytest.raises(git.GitError, match="could not delete"):
+        close.merge("alpha", root=repo, yes=True)
+    monkeypatch.setattr(git, "delete_branch", real_delete)
 
     assert not alpha.exists()
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "merged"
-    assert registry.problems(workspace_store.load(repo)) == []
-    problems, _ = workspace_dev.check(repo)
+    assert registry.problems(store.load(repo)) == []
+    problems, _ = dev.check(repo)
     assert any("ws/alpha" in p and "belongs to no registered workspace" in p for p in problems), problems
 
     real_delete(repo, "ws/alpha", force=True)
@@ -510,15 +503,15 @@ def test_a_crash_during_the_merge_itself_aborts_and_leaves_everything_as_it_was(
     before = _state(repo)
 
     def boom(*args, **kwargs):
-        raise gitwt.GitError("boom")
+        raise git.GitError("boom")
 
-    monkeypatch.setattr(gitwt, "merge_no_ff", boom)
-    with pytest.raises(workspace_store.WorkspaceError, match="boom"):
-        workspace_close.merge("alpha", root=repo, yes=True)
+    monkeypatch.setattr(git, "merge_no_ff", boom)
+    with pytest.raises(store.WorkspaceError, match="boom"):
+        close.merge("alpha", root=repo, yes=True)
 
     assert _state(repo) == before
     assert not (repo / ".git" / "MERGE_HEAD").exists()
-    assert registry.problems(workspace_store.load(repo)) == []
+    assert registry.problems(store.load(repo)) == []
 
 
 # ============================================================================
@@ -531,8 +524,8 @@ def test_a_crash_during_the_merge_itself_aborts_and_leaves_everything_as_it_was(
 def test_discard_of_an_unknown_name_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="ghost"):
-        workspace_close.discard("ghost", root=repo)
+    with pytest.raises(store.WorkspaceError, match="ghost"):
+        close.discard("ghost", root=repo)
     assert _state(repo) == before
 
 
@@ -540,8 +533,8 @@ def test_discard_of_a_closed_workspace_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     _close(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="alpha"):
-        workspace_close.discard("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="alpha"):
+        close.discard("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -549,8 +542,8 @@ def test_discard_of_a_workspace_with_a_live_child_is_refused_and_changes_nothing
     new(repo, "alpha")
     new(repo, "beta", source="alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="leaf"):
-        workspace_close.discard("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="leaf"):
+        close.discard("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -558,8 +551,8 @@ def test_discard_of_a_directory_removed_outside_discard_is_refused_and_changes_n
     new(repo, "alpha")
     shutil.rmtree(where(repo, "alpha"))
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="is gone"):
-        workspace_close.discard("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="is gone"):
+        close.discard("alpha", root=repo)
     assert _state(repo) == before
 
 
@@ -577,13 +570,13 @@ def test_discard_of_a_symlinked_workspace_directory_refuses_cleanly(repo):
     real, moved = _symlinked(repo, "alpha")
     before = _state(repo)
 
-    with pytest.raises(workspace_store.WorkspaceError, match="symlink") as refused:
-        workspace_close.discard("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="symlink") as refused:
+        close.discard("alpha", root=repo)
     assert "symlink" in str(refused.value) and str(real) in str(refused.value)
     assert _state(repo) == before
 
-    with pytest.raises(workspace_store.WorkspaceError, match="symlink"):
-        workspace_close.discard("alpha", root=repo, yes=True)
+    with pytest.raises(store.WorkspaceError, match="symlink"):
+        close.discard("alpha", root=repo, yes=True)
     assert _state(repo) == before
     assert real.is_symlink() and Path(os.readlink(real)) == moved, "The symlink itself must stay untouched."
 
@@ -592,8 +585,8 @@ def test_discard_with_a_live_run_marker_is_refused_and_changes_nothing(repo):
     new(repo, "alpha")
     marker = _running(repo, "alpha")
     before = _state(repo)
-    with pytest.raises(workspace_store.WorkspaceError, match="running"):
-        workspace_close.discard("alpha", root=repo)
+    with pytest.raises(store.WorkspaceError, match="running"):
+        close.discard("alpha", root=repo)
     assert _state(repo) == before
     marker.unlink()
 
@@ -602,7 +595,7 @@ def test_a_dirty_workspace_is_not_refused_by_discard(repo):
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/untracked.py", "x = 1\n")
     before = _state(repo)
-    result = workspace_close.discard("alpha", root=repo)
+    result = close.discard("alpha", root=repo)
     assert result.discarded is False
     assert "srl/untracked.py" in result.plan
     assert _state(repo) == before
@@ -616,7 +609,7 @@ def test_discard_without_yes_nothing_changes(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
     before = _state(repo)
-    result = workspace_close.discard("alpha", root=repo)
+    result = close.discard("alpha", root=repo)
     assert result.discarded is False and result.last == ""
     assert _state(repo) == before
 
@@ -626,7 +619,7 @@ def test_the_discard_plan_lists_every_uncommitted_path_uncapped(repo):
     alpha = where(repo, "alpha")
     for n in range(12):
         write(alpha, f"srl/u{n}.py", "x = 1\n")
-    result = workspace_close.discard("alpha", root=repo)
+    result = close.discard("alpha", root=repo)
     assert all(f"srl/u{n}.py" in result.plan for n in range(12)), result.plan
 
 
@@ -635,7 +628,7 @@ def test_the_discard_plan_lists_the_commits_that_exist_only_on_this_branch(repo)
     alpha = where(repo, "alpha")
     _commit(alpha, "srl/first.py", "first change")
     _commit(alpha, "srl/second.py", "second change")
-    result = workspace_close.discard("alpha", root=repo)
+    result = close.discard("alpha", root=repo)
     assert "first change" in result.plan and "second change" in result.plan
     assert result.plan.index("second change") < result.plan.index("first change"), result.plan
     assert "2 commits exist only on 'ws/alpha':" in result.plan, result.plan
@@ -644,7 +637,7 @@ def test_the_discard_plan_lists_the_commits_that_exist_only_on_this_branch(repo)
 def test_the_discard_plan_uses_the_singular_verb_for_a_single_commit(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    result = workspace_close.discard("alpha", root=repo)
+    result = close.discard("alpha", root=repo)
     assert "1 commit exists only on 'ws/alpha':" in result.plan, result.plan
 
 
@@ -652,7 +645,7 @@ def test_the_discard_plan_says_the_commits_become_unreachable(repo):
     """No snapshot keeps a commit alive any more, so the plan must not promise one does."""
     new(repo, "alpha")
     _commit(where(repo, "alpha"), "srl/extra.py", "a commit only on alpha")
-    result = workspace_close.discard("alpha", root=repo)
+    result = close.discard("alpha", root=repo)
     assert "unreachable" in result.plan
     assert "refs/simrl" not in result.plan
     assert "snapshot" not in result.plan
@@ -661,10 +654,10 @@ def test_the_discard_plan_says_the_commits_become_unreachable(repo):
 def test_the_discard_plan_states_the_size_of_the_local_trace_directory(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    write(pin.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
-    result = workspace_close.discard("alpha", root=repo)
+    write(identity.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
+    result = close.discard("alpha", root=repo)
     assert "10 bytes" in result.plan
-    assert str(pin.SCRATCH_BASE / "alpha") in result.plan
+    assert str(identity.SCRATCH_BASE / "alpha") in result.plan
 
 
 # --- with --yes: the worktree and the branch are gone, the record closes last ---
@@ -674,17 +667,17 @@ def test_discard_removes_the_worktree_and_the_branch_and_closes_the_registry_ent
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
-    write(pin.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
+    write(identity.SCRATCH_BASE, "alpha/trace.bin", "0123456789")
     head_before = head(alpha)
 
-    result = workspace_close.discard("alpha", root=repo, yes=True)
+    result = close.discard("alpha", root=repo, yes=True)
 
     assert result.discarded is True and result.last == head_before
     assert not alpha.exists()
-    assert git(repo, "branch", "--list", "ws/alpha").strip() == ""
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert run_git(repo, "branch", "--list", "ws/alpha").strip() == ""
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "discarded" and entry.closed_at and entry.result == head_before
-    assert not (pin.SCRATCH_BASE / "alpha").exists()
+    assert not (identity.SCRATCH_BASE / "alpha").exists()
     assert workspace_cli.main(["--root", str(repo), "check"]) == 0
 
 
@@ -693,13 +686,13 @@ def test_a_dirty_workspace_is_discarded_with_its_uncommitted_files_lost(repo):
     alpha = where(repo, "alpha")
     write(alpha, "srl/untracked.py", "x = 1\n")
 
-    plan_only = workspace_close.discard("alpha", root=repo)
+    plan_only = close.discard("alpha", root=repo)
     assert "srl/untracked.py" in plan_only.plan
 
-    result = workspace_close.discard("alpha", root=repo, yes=True)
+    result = close.discard("alpha", root=repo, yes=True)
     assert result.discarded is True
     assert not alpha.exists()
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "discarded"
 
 
@@ -708,9 +701,9 @@ def test_discarding_the_last_live_child_unfreezes_the_dev_parent(repo):
     new(repo, "beta", source="alpha")
     _commit(where(repo, "beta"))
 
-    workspace_close.discard("beta", root=repo, yes=True)
+    close.discard("beta", root=repo, yes=True)
 
-    reg = workspace_store.load(repo)
+    reg = store.load(repo)
     alpha_entry = registry.get(reg, "alpha")
     assert alpha_entry.frozen_head == ""
     assert registry.is_frozen(reg, "alpha") is False
@@ -721,11 +714,11 @@ def test_discarding_one_of_several_children_keeps_the_parent_frozen_at_the_same_
     new(repo, "beta", source="alpha")
     new(repo, "gamma", source="alpha")
     _commit(where(repo, "beta"))
-    frozen_before = registry.get(workspace_store.load(repo), "alpha").frozen_head
+    frozen_before = registry.get(store.load(repo), "alpha").frozen_head
 
-    workspace_close.discard("beta", root=repo, yes=True)
+    close.discard("beta", root=repo, yes=True)
 
-    reg = workspace_store.load(repo)
+    reg = store.load(repo)
     alpha_entry = registry.get(reg, "alpha")
     assert alpha_entry.frozen_head == frozen_before
     assert registry.is_frozen(reg, "alpha") is True
@@ -738,26 +731,26 @@ def test_discarding_one_of_several_children_keeps_the_parent_frozen_at_the_same_
 def test_discard_names_the_branchs_own_tip_when_something_else_is_checked_out(repo, mode):
     new(repo, "alpha")
     alpha = where(repo, "alpha")
-    forked = registry.get(workspace_store.load(repo), "alpha").forked_at
+    forked = registry.get(store.load(repo), "alpha").forked_at
     own1 = _commit(alpha, "srl/own1.py", "own work one")
     own2 = _commit(alpha, "srl/own2.py", "own work two")
     if mode == "other-branch":
-        git(alpha, "checkout", "-q", "-b", "side", forked)
+        run_git(alpha, "checkout", "-q", "-b", "side", forked)
     else:
-        git(alpha, "checkout", "-q", "--detach", forked)
+        run_git(alpha, "checkout", "-q", "--detach", forked)
     _commit(alpha, "srl/side.py", "side work")
 
-    plan_only = workspace_close.discard("alpha", root=repo)
+    plan_only = close.discard("alpha", root=repo)
     assert own1[:7] in plan_only.plan and own2[:7] in plan_only.plan, plan_only.plan
     assert "side work" not in plan_only.plan, plan_only.plan
 
-    result = workspace_close.discard("alpha", root=repo, yes=True)
+    result = close.discard("alpha", root=repo, yes=True)
 
     assert result.discarded is True and result.last == own2
-    reachable = git(repo, "log", "--all", "--format=%H").split()
+    reachable = run_git(repo, "log", "--all", "--format=%H").split()
     assert own1 not in reachable and own2 not in reachable, "ws/alpha's own commits must really be gone."
     if mode == "other-branch":
-        side = git(repo, "rev-parse", "side").strip()
+        side = run_git(repo, "rev-parse", "side").strip()
         assert side in reachable, "git must never destroy a ref discard does not own."
 
 
@@ -768,21 +761,21 @@ def test_a_discard_crash_on_remove_worktree_leaves_the_entry_active_and_a_rerun_
     new(repo, "alpha")
     alpha = where(repo, "alpha")
     _commit(alpha)
-    real_remove = gitwt.remove_worktree
+    real_remove = git.remove_worktree
 
     def boom(*args, **kwargs):
-        raise gitwt.GitError("could not remove")
+        raise git.GitError("could not remove")
 
-    monkeypatch.setattr(gitwt, "remove_worktree", boom)
-    with pytest.raises(gitwt.GitError, match="could not remove"):
-        workspace_close.discard("alpha", root=repo, yes=True)
-    monkeypatch.setattr(gitwt, "remove_worktree", real_remove)
+    monkeypatch.setattr(git, "remove_worktree", boom)
+    with pytest.raises(git.GitError, match="could not remove"):
+        close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(git, "remove_worktree", real_remove)
 
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "active"
     assert alpha.exists()
 
-    result = workspace_close.discard("alpha", root=repo, yes=True)
+    result = close.discard("alpha", root=repo, yes=True)
     assert result.discarded is True
     assert not alpha.exists()
 
@@ -792,27 +785,27 @@ def test_a_discard_crash_after_worktree_removal_but_before_branch_deletion_lets_
     alpha = where(repo, "alpha")
     _commit(alpha)
     head_before = head(alpha)
-    real_delete = gitwt.delete_branch
+    real_delete = git.delete_branch
 
     def boom(*args, **kwargs):
-        raise gitwt.GitError("could not delete")
+        raise git.GitError("could not delete")
 
-    monkeypatch.setattr(gitwt, "delete_branch", boom)
-    with pytest.raises(gitwt.GitError, match="could not delete"):
-        workspace_close.discard("alpha", root=repo, yes=True)
-    monkeypatch.setattr(gitwt, "delete_branch", real_delete)
+    monkeypatch.setattr(git, "delete_branch", boom)
+    with pytest.raises(git.GitError, match="could not delete"):
+        close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(git, "delete_branch", real_delete)
 
     assert not alpha.exists()
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "active"
-    assert registry.problems(workspace_store.load(repo)) == []
-    problems, _ = workspace_dev.check(repo)
+    assert registry.problems(store.load(repo)) == []
+    problems, _ = dev.check(repo)
     assert any("directory of 'alpha' is missing" in p for p in problems), problems
 
-    result = workspace_close.discard("alpha", root=repo, yes=True)
+    result = close.discard("alpha", root=repo, yes=True)
     assert result.discarded is True and result.last == head_before
-    assert git(repo, "branch", "--list", "ws/alpha").strip() == ""
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    assert run_git(repo, "branch", "--list", "ws/alpha").strip() == ""
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "discarded" and entry.result == head_before
 
 
@@ -820,22 +813,22 @@ def test_a_discard_crash_before_the_registry_write_records_the_fork_point_on_a_r
     """No marker recovers the true tip. The record of discarded work may name the fork point instead."""
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
-    real_save = workspace_close.workspace_store.save
+    real_save = close.store.save
 
     def boom(*args, **kwargs):
         raise OSError("disk exploded")
 
-    monkeypatch.setattr(workspace_close.workspace_store, "save", boom)
+    monkeypatch.setattr(close.store, "save", boom)
     with pytest.raises(OSError, match="disk exploded"):
-        workspace_close.discard("alpha", root=repo, yes=True)
-    monkeypatch.setattr(workspace_close.workspace_store, "save", real_save)
+        close.discard("alpha", root=repo, yes=True)
+    monkeypatch.setattr(close.store, "save", real_save)
 
-    assert registry.problems(workspace_store.load(repo)) == []
-    problems, _ = workspace_dev.check(repo)
+    assert registry.problems(store.load(repo)) == []
+    problems, _ = dev.check(repo)
     assert any("directory of 'alpha' is missing" in p for p in problems), problems
 
-    result = workspace_close.discard("alpha", root=repo, yes=True)
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    result = close.discard("alpha", root=repo, yes=True)
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "discarded"
     assert entry.result == entry.forked_at, (
         "With the branch already gone and no marker, the fork point is the only sha left to record."

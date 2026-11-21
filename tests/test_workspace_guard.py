@@ -12,46 +12,41 @@ import time
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, index_state, stale_stat, write
+from git_fixtures import index_state, run_git, stale_stat, write
 from workspace_fixtures import head, new, where
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from workspace import close as workspace_close  # noqa: E402
-from workspace import dev as workspace_dev  # noqa: E402
-from workspace import guard as workspace_guard  # noqa: E402
-from workspace import registry  # noqa: E402
-from workspace import run as workspace_run  # noqa: E402
-from workspace import store as workspace_store  # noqa: E402
+from workspace import close, dev, guard, registry, run, store  # noqa: E402
 
 
 def _entry(repo, name):
-    return registry.get(workspace_store.load(repo), name)
+    return registry.get(store.load(repo), name)
 
 
 def _fork(repo, name):
-    return workspace_guard.fork_blockers(repo, workspace_store.load(repo), _entry(repo, name))
+    return guard.fork_blockers(repo, store.load(repo), _entry(repo, name))
 
 
 def _merge(repo, name, **kwargs):
-    return workspace_guard.merge_blockers(repo, workspace_store.load(repo), _entry(repo, name), **kwargs)
+    return guard.merge_blockers(repo, store.load(repo), _entry(repo, name), **kwargs)
 
 
 def _commit(tree, rel="srl/more.py"):
     write(tree, rel, "x = 1\n")
-    git(tree, "add", rel)
-    git(tree, "commit", "-q", "-m", f"add {rel}")
+    run_git(tree, "add", rel)
+    run_git(tree, "commit", "-q", "-m", f"add {rel}")
 
 
 def _running(repo, name):
     """Place the marker of a command that runs now in `name`, and return its path."""
-    return workspace_run._place_marker(repo, name, head(where(repo, name)))
+    return run._place_marker(repo, name, head(where(repo, name)))
 
 
 def _dead_marker(repo, name):
-    runs = workspace_run.runs_dir(repo)
+    runs = run.runs_dir(repo)
     runs.mkdir(parents=True, exist_ok=True)
     gone = subprocess.Popen(["true"])
     gone.wait()
@@ -61,8 +56,8 @@ def _dead_marker(repo, name):
 
 def _close(repo, name, status="discarded"):
     """Close the entry `name` in the registry and leave its directory where it is."""
-    reg = registry.closed(workspace_store.load(repo), name, status, "2026-11-19T12:00:00+00:00", head(repo))
-    workspace_store.save(reg, repo)
+    reg = registry.closed(store.load(repo), name, status, "2026-11-19T12:00:00+00:00", head(repo))
+    store.save(reg, repo)
 
 
 def _symlinked(repo, name):
@@ -74,7 +69,7 @@ def _symlinked(repo, name):
     return real, moved
 
 
-# --- fork_blockers: the four reasons a child cannot be forked, worded as workspace_dev._fork_source words them ---
+# --- fork_blockers: the four reasons a child cannot be forked, worded as dev._fork_source words them ---
 
 
 def test_a_clean_leaf_on_its_branch_has_no_fork_blocker(repo):
@@ -115,7 +110,7 @@ def test_a_symlinked_workspace_directory_is_the_one_fork_blocker(repo):
 )
 def test_another_branch_checked_out_names_both_branches(repo, switch, named):
     new(repo, "alpha")
-    git(where(repo, "alpha"), *switch)
+    run_git(where(repo, "alpha"), *switch)
     (reason,) = _fork(repo, "alpha")
     assert named in reason and "'ws/alpha'" in reason and "wrong commits" in reason, reason
 
@@ -147,7 +142,7 @@ def test_a_workspace_without_a_frozen_head_may_have_moved(repo):
 def test_independent_fork_blockers_are_all_listed(repo):
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/dirty.py", "x = 1\n")
-    git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
+    run_git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
     assert len(_fork(repo, "alpha")) == 2
 
 
@@ -159,14 +154,14 @@ def test_fork_blockers_are_the_messages_the_fork_source_raises(repo, case):
     if case == "gone":
         shutil.rmtree(tree)
     elif case == "branch":
-        git(tree, "switch", "-q", "-c", "elsewhere")
+        run_git(tree, "switch", "-q", "-c", "elsewhere")
     elif case == "dirty":
         write(tree, "srl/dirty.py", "x = 1\n")
     else:
         _commit(tree)
     (reason,) = _fork(repo, "alpha")
-    with pytest.raises(workspace_store.WorkspaceError) as refused:
-        workspace_dev._fork_source(workspace_store.load(repo), repo, "alpha")
+    with pytest.raises(store.WorkspaceError) as refused:
+        dev._fork_source(store.load(repo), repo, "alpha")
     assert str(refused.value) == reason
 
 
@@ -189,7 +184,7 @@ def test_fork_blockers_reads_the_workspaces_index_without_refreshing_it(repo):
     time.sleep(0.05)
     assert _fork(repo, "alpha") == []
     assert index_state(tree) == before, "fork_blockers rewrote the index to refresh its stat data."
-    git(tree, "status", "--porcelain")
+    run_git(tree, "status", "--porcelain")
     assert index_state(tree) != before, "The setup left the stat data fresh, so the check above proves nothing."
 
 
@@ -234,18 +229,18 @@ def test_a_symlinked_workspace_blocks_merge_before_any_git_state_changes(repo):
     new(repo, "alpha")
     _commit(where(repo, "alpha"))
     _symlinked(repo, "alpha")
-    before_head = git(repo, "rev-parse", "HEAD").strip()
-    before_registry = workspace_store.registry_path(repo).read_text()
-    with pytest.raises(workspace_store.WorkspaceError, match="symlink"):
-        workspace_close.merge("alpha", root=repo, yes=True)
-    assert git(repo, "rev-parse", "HEAD").strip() == before_head, "A refused merge must not make a merge commit."
-    assert workspace_store.registry_path(repo).read_text() == before_registry
+    before_head = run_git(repo, "rev-parse", "HEAD").strip()
+    before_registry = store.registry_path(repo).read_text()
+    with pytest.raises(store.WorkspaceError, match="symlink"):
+        close.merge("alpha", root=repo, yes=True)
+    assert run_git(repo, "rev-parse", "HEAD").strip() == before_head, "A refused merge must not make a merge commit."
+    assert store.registry_path(repo).read_text() == before_registry
     assert not (repo / ".git" / "MERGE_HEAD").exists()
 
 
 def test_the_wrong_branch_blocks_the_merge_and_names_both(repo):
     new(repo, "alpha")
-    git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
+    run_git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
     (reason,) = _merge(repo, "alpha")
     assert "'elsewhere'" in reason and "'ws/alpha'" in reason, reason
 
@@ -262,7 +257,7 @@ def test_a_staged_and_a_modified_file_block_the_merge(repo):
     tree = where(repo, "alpha")
     write(tree, "srl/__init__.py", "changed = 1\n")
     assert len(_merge(repo, "alpha")) == 1
-    git(tree, "add", "srl/__init__.py")
+    run_git(tree, "add", "srl/__init__.py")
     assert len(_merge(repo, "alpha")) == 1
 
 
@@ -311,7 +306,7 @@ def test_merge_blockers_reads_the_workspaces_index_without_refreshing_it(repo):
     time.sleep(0.05)
     assert _merge(repo, "alpha", check_parent=False) == []
     assert index_state(tree) == before, "merge_blockers rewrote the index to refresh its stat data."
-    git(tree, "status", "--porcelain")
+    run_git(tree, "status", "--porcelain")
     assert index_state(tree) != before, "The setup left the stat data fresh, so the check above proves nothing."
 
 
@@ -320,7 +315,7 @@ def test_merge_blockers_reads_the_workspaces_index_without_refreshing_it(repo):
 
 def test_a_detached_root_blocks_a_merge_into_it(repo):
     new(repo, "alpha")
-    git(repo, "switch", "-q", "--detach")
+    run_git(repo, "switch", "-q", "--detach")
     (reason,) = _merge(repo, "alpha")
     assert "no branch" in reason and "root" in reason, reason
     assert _merge(repo, "alpha", check_parent=False) == []
@@ -384,7 +379,7 @@ def test_a_dev_parent_with_a_missing_directory_blocks_the_merge(repo):
 def test_a_dev_parent_on_the_wrong_branch_blocks_the_merge(repo):
     new(repo, "alpha")
     new(repo, "beta", source="alpha")
-    git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
+    run_git(where(repo, "alpha"), "switch", "-q", "-c", "elsewhere")
     (reason,) = _merge(repo, "beta")
     assert "'alpha'" in reason and "'elsewhere'" in reason and "'ws/alpha'" in reason, reason
 
@@ -418,7 +413,7 @@ def test_a_live_run_marker_in_the_dev_parent_blocks_the_merge(repo):
 
 
 def _allows(repo, cwd, *paths):
-    return workspace_guard.allows(Path(cwd), list(paths), repo)
+    return guard.allows(Path(cwd), list(paths), repo)
 
 
 def test_a_relative_path_under_the_workspace_is_allowed(repo):
@@ -481,11 +476,11 @@ def test_a_cwd_that_is_root_allows_nothing(repo):
 def test_a_directory_of_root_allows_nothing(repo):
     new(repo, "alpha")
     assert len(_allows(repo, repo / "srl", "x.py")) == 1
-    assert len(_allows(repo, workspace_store.workspaces_dir(repo), "alpha/x.py")) == 1
+    assert len(_allows(repo, store.workspaces_dir(repo), "alpha/x.py")) == 1
 
 
 def test_a_directory_in_the_main_checkout_is_refused_without_mentioning_a_replay(repo):
-    reasons = workspace_guard.allows(repo, [repo / "srl" / "__init__.py"], root=repo)
+    reasons = guard.allows(repo, [repo / "srl" / "__init__.py"], root=repo)
     assert reasons
     assert not any("replay" in reason for reason in reasons)
 
@@ -500,7 +495,7 @@ def test_a_cwd_outside_every_workspace_allows_nothing(repo, tmp_path):
 
 def test_a_plain_directory_beside_the_workspaces_allows_nothing(repo):
     new(repo, "alpha")
-    plain = workspace_store.workspaces_dir(repo) / "alpha-extra"
+    plain = store.workspaces_dir(repo) / "alpha-extra"
     plain.mkdir()
     (reason,) = _allows(repo, plain, "x.py")
     assert "no live dev workspace" in reason and "main checkout" not in reason, reason
@@ -745,31 +740,31 @@ def _listing(*roots):
 def test_allows_writes_nothing_not_even_a_missing_directory(repo, tmp_path):
     write(repo, "outputs/keep.txt", "shared\n")
     new(repo, "alpha")
-    (workspace_store.registry_path(repo).parent / ".workspaces.lock").unlink()
+    (store.registry_path(repo).parent / ".workspaces.lock").unlink()
     before = _listing(tmp_path)
     _allows(repo, where(repo, "alpha"), "a/b/c.py", "outputs/x", "../escape", ".git/config")
     _allows(repo, repo, "x")
-    assert not workspace_run.runs_dir(repo).exists()
+    assert not run.runs_dir(repo).exists()
     assert _listing(tmp_path) == before
 
 
 def test_a_workspace_that_was_not_made_by_the_registry_allows_nothing(repo):
-    git(repo, "worktree", "add", "-q", "-b", "ws/stray", str(workspace_store.workspaces_dir(repo) / "stray"))
-    assert len(_allows(repo, workspace_store.workspaces_dir(repo) / "stray", "x.py")) == 1
+    run_git(repo, "worktree", "add", "-q", "-b", "ws/stray", str(store.workspaces_dir(repo) / "stray"))
+    assert len(_allows(repo, store.workspaces_dir(repo) / "stray", "x.py")) == 1
 
 
 # --- allows: cwd must be absolute, and a path must not be empty or the workspace itself ---
 
 
 def test_an_empty_cwd_is_refused_before_git_or_the_registry_is_touched(repo, monkeypatch):
-    monkeypatch.setattr(workspace_store, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("touched")))
-    (reason,) = workspace_guard.allows("", ["x.py"], repo)
+    monkeypatch.setattr(store, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("touched")))
+    (reason,) = guard.allows("", ["x.py"], repo)
     assert "absolute path" in reason, reason
 
 
 def test_a_relative_cwd_is_refused_before_git_or_the_registry_is_touched(repo, monkeypatch):
-    monkeypatch.setattr(workspace_store, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("touched")))
-    (reason,) = workspace_guard.allows("relative/dir", ["x.py"], repo)
+    monkeypatch.setattr(store, "load", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("touched")))
+    (reason,) = guard.allows("relative/dir", ["x.py"], repo)
     assert "absolute path" in reason, reason
 
 

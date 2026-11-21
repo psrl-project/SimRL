@@ -30,8 +30,7 @@ _SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-from workspace import git as gitwt  # noqa: E402
-from workspace import identity as pin  # noqa: E402
+from workspace import git, identity  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -88,7 +87,7 @@ def _refuse_foreign_script(script: Path, tree: Path) -> None:
     inside the main checkout, so the deepest checkout that holds the script is the one it belongs to.
     """
     script, tree = script.resolve(), tree.resolve()
-    checkouts = [entry.path.resolve() for entry in gitwt.list_worktrees(tree)]
+    checkouts = [entry.path.resolve() for entry in git.list_worktrees(tree)]
     holders = [path for path in checkouts if script.is_relative_to(path)]
     if not holders:
         return
@@ -106,8 +105,8 @@ def _build_from_script(script: Path, overrides: Sequence[str], out_dir: Path, ro
 
     The script runs with the pinned tree as its working directory, the tree whose `srl` this process imported.
     """
-    tree = pin.code_root(root)
-    if os.environ.get(pin.ENV_ROOT):
+    tree = identity.code_root(root)
+    if os.environ.get(identity.ENV_ROOT):
         _refuse_foreign_script(script, tree)
     out_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
@@ -195,17 +194,17 @@ def build_side(args: argparse.Namespace, root: Path = ROOT) -> dict:
     manifest = read_manifest(bundle_dir)
     # `fingerprint` identifies the code that produced this side's bundle contents, which the bundle's own manifest
     # already records under `code.fingerprint` whenever something recorded one: for a freshly built row or script
-    # side that is this invocation's own pin, since `write_manifest` ran inside it, but for a reused `--output`
-    # bundle it is whatever code originally built that bundle, which can differ from this invocation's own pin
-    # entirely. Prefer it. Fall back to this invocation's own `pin.launched_identity()` only when the manifest
+    # side that is this invocation's own fingerprint, since `write_manifest` ran inside it, but for a reused `--output`
+    # bundle it is whatever code originally built that bundle, which can differ from this invocation's own fingerprint
+    # entirely. Prefer it. Fall back to this invocation's own `identity.launched_identity()` only when the manifest
     # carries no code identity at all. A bare CLI invocation (including every test here) with no such manifest
     # fingerprint reports none rather than raising for a case that is not an error.
     manifest_fingerprint = (manifest.get("code") or {}).get("fingerprint")
     if manifest_fingerprint:
         code_fingerprint = manifest_fingerprint
     else:
-        pinned = os.environ.get(pin.ENV_ROOT) and os.environ.get(pin.ENV_FINGERPRINT)
-        code_fingerprint = pin.launched_identity().get("fingerprint") if pinned else None
+        pinned = os.environ.get(identity.ENV_ROOT) and os.environ.get(identity.ENV_FINGERPRINT)
+        code_fingerprint = identity.launched_identity().get("fingerprint") if pinned else None
     return {
         "bundle": str(bundle_dir),
         "replayable": _zoomable(manifest),

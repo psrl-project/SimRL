@@ -11,18 +11,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from git_fixtures import git, write
+from git_fixtures import run_git, write
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from workspace import dev as workspace_dev  # noqa: E402
-from workspace import git as gitwt  # noqa: E402
-from workspace import identity as pin  # noqa: E402
-from workspace import registry  # noqa: E402
-from workspace import run as workspace_run  # noqa: E402
-from workspace import store as workspace_store  # noqa: E402
+from workspace import dev, git, identity, registry, run, store  # noqa: E402
 
 GITIGNORE = """\
 __pycache__/
@@ -50,7 +45,7 @@ SCRIPTS_IGNORED = {
 def linked(repo: Path, name: str, commit: str = "HEAD") -> Path:
     """Return a new linked worktree of `repo` beside it, checked out at `commit`."""
     tree = repo.parent / name
-    git(repo, "worktree", "add", "-q", "--detach", str(tree), commit)
+    run_git(repo, "worktree", "add", "-q", "--detach", str(tree), commit)
     return tree
 
 
@@ -78,15 +73,15 @@ def at(hour: int) -> datetime:
 
 
 def head(path: Path) -> str:
-    return git(path, "rev-parse", "HEAD").strip()
+    return run_git(path, "rev-parse", "HEAD").strip()
 
 
-def new(repo: Path, name: str, source: str = "root", hour: int = 10) -> workspace_dev.Created:
-    return workspace_dev.new_dev(name, source=source, why=f"why {name}", root=repo, now=at(hour))
+def new(repo: Path, name: str, source: str = "root", hour: int = 10) -> dev.Created:
+    return dev.new_dev(name, source=source, why=f"why {name}", root=repo, now=at(hour))
 
 
 def where(repo: Path, name: str) -> Path:
-    return workspace_store.workspaces_dir(repo) / name
+    return store.workspaces_dir(repo) / name
 
 
 def _quota(*args, **kwargs):
@@ -94,7 +89,7 @@ def _quota(*args, **kwargs):
 
 
 def _save_fails(monkeypatch) -> str:
-    monkeypatch.setattr(workspace_store, "save", _quota)
+    monkeypatch.setattr(store, "save", _quota)
     return "Disk quota exceeded"
 
 
@@ -107,21 +102,21 @@ def _registry_fails(monkeypatch) -> str:
 
 
 def _second_snapshot_fails(monkeypatch) -> str:
-    real, calls = pin.fingerprint, []
+    real, calls = identity.fingerprint, []
 
     def fingerprint(*args, **kwargs):
         calls.append(1)
         if len(calls) > 1:
-            raise gitwt.GitError("git exploded")
+            raise git.GitError("git exploded")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(pin, "fingerprint", fingerprint)
+    monkeypatch.setattr(identity, "fingerprint", fingerprint)
     return "git exploded"
 
 
 def dead_marker(repo: Path, name: str) -> Path:
     """Write a run marker of the dev workspace `name` whose process is already gone on this host."""
-    directory = workspace_run.runs_dir(repo)
+    directory = run.runs_dir(repo)
     directory.mkdir(parents=True, exist_ok=True)
     gone = subprocess.Popen(["true"])
     gone.wait()
@@ -133,4 +128,4 @@ def dead_marker(repo: Path, name: str) -> Path:
 
 def this_code() -> dict:
     """Return the identity a hand-built row or bundle carries, the code this test process is pinned to."""
-    return {"fingerprint": os.environ[pin.ENV_FINGERPRINT]}
+    return {"fingerprint": os.environ[identity.ENV_FINGERPRINT]}

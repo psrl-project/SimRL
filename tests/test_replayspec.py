@@ -68,10 +68,10 @@ def test_attach_refuses_a_row_with_no_spec():
         )
 
 
-def test_attach_refuses_an_identity_that_is_not_from_pin():
+def test_attach_refuses_an_identity_that_is_not_from_workspace_run():
     module = _load()
     smoke = ROOT / "workflow" / "validate" / "experiments" / "smoke.py"
-    with pytest.raises(ValueError, match="pin"):
+    with pytest.raises(ValueError, match="launched_identity"):
         module.attach([{"point": "p1", "arm": "a"}], smoke, {"p1/a": {}}, ROOT, {})
 
 

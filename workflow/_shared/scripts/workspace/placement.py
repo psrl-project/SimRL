@@ -15,8 +15,7 @@ import stat
 from collections.abc import Sequence
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import identity as pin
+from workspace import git, identity
 
 COPY = (
     "workflow/validate/experiments/**/*.py",
@@ -51,12 +50,12 @@ def copy_ignored(source: Path, dest: Path, patterns: Sequence[str] = COPY) -> li
     source, dest = Path(source), Path(dest)
     if source.resolve() == dest.resolve():
         return []
-    tracked = set(filter(None, gitwt.run_git(dest, ["ls-files", "-z"]).split("\0")))
+    tracked = set(filter(None, git.run_git(dest, ["ls-files", "-z"]).split("\0")))
     wanted = {
         path.relative_to(source).as_posix()
         for pattern in patterns
         for path in source.glob(pattern)
-        if path.is_file() and not path.is_symlink() and not path.name.startswith(pin.STAGED_PREFIX)
+        if path.is_file() and not path.is_symlink() and not path.name.startswith(identity.STAGED_PREFIX)
     }
     copied = []
     for rel in sorted(wanted - tracked):
@@ -64,7 +63,7 @@ def copy_ignored(source: Path, dest: Path, patterns: Sequence[str] = COPY) -> li
         if target.is_file() and _same(source / rel, target):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        staged = target.with_name(f"{pin.STAGED_PREFIX}{os.getpid()}-{target.name}")
+        staged = target.with_name(f"{identity.STAGED_PREFIX}{os.getpid()}-{target.name}")
         try:
             shutil.copy2(source / rel, staged)
             os.replace(staged, target)
@@ -99,7 +98,7 @@ def link_shared(source: Path, tree: Path) -> list[str]:
         GitError: When git cannot list the files `source` tracks.
     """
     source, tree = Path(source), Path(tree)
-    tracked = set(filter(None, gitwt.run_git(source, ["ls-files", "-z"]).split("\0")))
+    tracked = set(filter(None, git.run_git(source, ["ls-files", "-z"]).split("\0")))
     wanted = {path.relative_to(source).as_posix() for pattern in LINKS for path in source.glob(pattern)}
     linked = []
     for rel in sorted(wanted - tracked):

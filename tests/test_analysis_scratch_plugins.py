@@ -10,7 +10,7 @@ import matplotlib
 import pytest
 from diagnosis_run_fixtures import run_mixed_verl
 from test_rerun_probes import DRIVER, _fidelity, _row, rerun
-from workspace_fixtures import pin
+from workspace_fixtures import identity
 
 matplotlib.use("Agg")
 
@@ -191,12 +191,12 @@ def test_a_scratch_probe_reruns_to_the_same_row(tmp_path):
 
 
 def test_the_default_scratch_location_is_workflow_analysis_experiments(monkeypatch):
-    monkeypatch.delenv(pin.ENV_ROOT, raising=False)
+    monkeypatch.delenv(identity.ENV_ROOT, raising=False)
     fresh = _load("diagnose_scratch_default", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
-    assert fresh.SCRATCH == pin.ROOT / "workflow" / "analysis" / "experiments", fresh.SCRATCH
+    assert fresh.SCRATCH == identity.ROOT / "workflow" / "analysis" / "experiments", fresh.SCRATCH
 
 
 def test_the_default_scratch_location_follows_the_code_root(tmp_path, monkeypatch):
-    monkeypatch.setenv(pin.ENV_ROOT, str(tmp_path))
+    monkeypatch.setenv(identity.ENV_ROOT, str(tmp_path))
     started_in_tmp = _load("diagnose_scratch_code_root", ROOT / "workflow" / "analysis" / "scripts" / "diagnose.py")
     assert started_in_tmp.SCRATCH == tmp_path / "workflow" / "analysis" / "experiments", started_in_tmp.SCRATCH

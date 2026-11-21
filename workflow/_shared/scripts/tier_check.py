@@ -26,8 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from workspace import git as gitwt  # noqa: E402
-from workspace import identity as pin  # noqa: E402
+from workspace import git, identity  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 PERMISSIONS = ROOT / "workflow" / "_shared" / "permissions.json"
@@ -75,12 +74,12 @@ def matches(path: str, patterns: list[str]) -> bool:
 
 def _git_env(state_dir: Path, root: Path) -> dict[str, str]:
     """Return an environment that writes git objects and the index under `state_dir`."""
-    return gitwt.git_env(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
+    return git.git_env(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 
 def write_tree(state_dir: Path, root: Path) -> str:
     """Return the tree hash of the current working tree, keeping tracked files and skipping untracked ignored ones."""
-    return pin.working_tree(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
+    return identity.working_tree(root, index_file=state_dir / "index", object_dir=state_dir / "objects")
 
 
 def snapshot(state_dir: Path, root: Path = ROOT) -> dict[str, str]:
@@ -95,13 +94,13 @@ def changes(base_tree: str, current_tree: str, state_dir: Path, root: Path) -> l
     """Return every path that differs between two trees."""
     env = _git_env(state_dir, root)
     status = {}
-    for line in gitwt.run_git(
+    for line in git.run_git(
         root, ["diff-tree", "-r", "--no-renames", "--name-status", base_tree, current_tree], env
     ).splitlines():
         letter, path = line.split("\t", 1)
         status[path] = letter
     counts = {}
-    for line in gitwt.run_git(
+    for line in git.run_git(
         root, ["diff-tree", "-r", "--no-renames", "--numstat", base_tree, current_tree], env
     ).splitlines():
         added, deleted, path = line.split("\t", 2)
@@ -111,12 +110,12 @@ def changes(base_tree: str, current_tree: str, state_dir: Path, root: Path) -> l
 
 def _text_at(tree: str, path: str, state_dir: Path, root: Path) -> str:
     """Return a file's text at `tree`."""
-    return gitwt.run_git(root, ["show", f"{tree}:{path}"], _git_env(state_dir, root))
+    return git.run_git(root, ["show", f"{tree}:{path}"], _git_env(state_dir, root))
 
 
 def _added_lines(base_tree: str, current_tree: str, path: str, state_dir: Path, root: Path) -> list[tuple[int, str]]:
     """Return `(line number in the new file, text)` for every added line of `path`."""
-    diff = gitwt.run_git(
+    diff = git.run_git(
         root,
         ["diff-tree", "-p", "-U0", "--no-renames", base_tree, current_tree, "--", path],
         _git_env(state_dir, root),

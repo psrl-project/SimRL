@@ -14,8 +14,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import registry
+from workspace import git, registry
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -37,7 +36,7 @@ def workspaces_dir(root: Path = ROOT) -> Path:
     Raises:
         GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
     """
-    return gitwt.main_checkout(root) / registry.WORKSPACES_REL
+    return git.main_checkout(root) / registry.WORKSPACES_REL
 
 
 def registry_path(root: Path = ROOT) -> Path:
@@ -53,7 +52,7 @@ def registry_path(root: Path = ROOT) -> Path:
     Raises:
         GitError: When git cannot list the worktrees of `root`, or the repository has no main checkout.
     """
-    return gitwt.main_checkout(root) / "workflow" / "_shared" / "WORKSPACES.md"
+    return git.main_checkout(root) / "workflow" / "_shared" / "WORKSPACES.md"
 
 
 @contextlib.contextmanager
@@ -76,7 +75,7 @@ def registry_lock(root: Path = ROOT) -> Iterator[None]:
     """
     path = registry_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with gitwt.file_lock(path.with_name(".workspaces.lock")):
+    with git.file_lock(path.with_name(".workspaces.lock")):
         yield
 
 

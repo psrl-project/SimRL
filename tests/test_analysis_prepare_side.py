@@ -81,7 +81,7 @@ def test_a_side_records_a_fingerprint_not_a_commit(tmp_path):
     assert "fingerprint" in side and "commit" not in side
 
 
-def test_a_side_not_started_by_pin_and_whose_bundle_has_no_code_identity_records_no_fingerprint(
+def test_a_side_not_started_by_workspace_run_and_whose_bundle_has_no_code_identity_records_no_fingerprint(
     tmp_path, monkeypatch
 ):
     """The test suite's own `SIMRL_CODE_FINGERPRINT` sentinel (set once for the whole session, see
@@ -90,7 +90,7 @@ def test_a_side_not_started_by_pin_and_whose_bundle_has_no_code_identity_records
     gets carries no code identity either, so this exercises a real "nobody recorded a fingerprint
     anywhere" side, not merely "this invocation was not pinned".
     """
-    monkeypatch.delenv(prepare_side.pin.ENV_FINGERPRINT, raising=False)
+    monkeypatch.delenv(prepare_side.identity.ENV_FINGERPRINT, raising=False)
     bundle_dir = _make_bundle(tmp_path, "a")
     out = tmp_path / "side"
     prepare_side.main(["--output", str(bundle_dir), "--out", str(out)])
@@ -98,9 +98,9 @@ def test_a_side_not_started_by_pin_and_whose_bundle_has_no_code_identity_records
     assert side["fingerprint"] is None
 
 
-def test_a_reused_outputs_own_manifest_fingerprint_wins_over_this_invocations_pin(tmp_path):
+def test_a_reused_outputs_own_manifest_fingerprint_wins_over_this_invocations_own_code(tmp_path):
     """Fix for the final-review Important issue: an `--output` bundle built earlier, possibly
-    under different code, keeps its own provenance. `pin.launched_identity()` describes only
+    under different code, keeps its own provenance. `identity.launched_identity()` describes only
     the tree *this* `prepare_side.py` call runs in, which for a reused bundle is not necessarily
     the code that produced its contents. The manifest's own `code.fingerprint` must win, even
     though this invocation itself is not pinned at all (no `SIMRL_CODE_ROOT`, per the autouse

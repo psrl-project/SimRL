@@ -25,7 +25,7 @@ zoom_mod = _load("zoom")
 
 from test_analysis_prepare import _args, _row_summary, prepare_mod  # noqa: E402
 from test_analysis_scratch_plugins import PROBE, _write  # noqa: E402
-from workspace_fixtures import pin  # noqa: E402
+from workspace_fixtures import identity  # noqa: E402
 
 from srl.telemetry import probe as probe_module  # noqa: E402
 from srl.telemetry.manifest import write_manifest  # noqa: E402
@@ -71,8 +71,8 @@ def test_zoom_refuses_a_bundle_produced_on_other_code(tmp_path, monkeypatch):
     data = json.loads(manifest_path.read_text())
     data["code"] = {"fingerprint": "stale0000000", "root": str(tmp_path)}
     manifest_path.write_text(json.dumps(data))
-    monkeypatch.setenv(pin.ENV_FINGERPRINT, "current00000")
-    with pytest.raises(pin.CodeMismatch, match="changed after that output was produced") as raised:
+    monkeypatch.setenv(identity.ENV_FINGERPRINT, "current00000")
+    with pytest.raises(identity.CodeMismatch, match="changed after that output was produced") as raised:
         zoom_mod.zoom(bundle, out=tmp_path / "out", window=None, t0=None, t1=None)
     assert f"The output was produced under {tmp_path}." in str(raised.value)
 
@@ -193,9 +193,9 @@ def test_a_scratch_probe_is_loaded_from_the_code_root_by_a_zoom(tmp_path, monkey
     parent = parent_bundle(tmp_path)
     code_root = tmp_path / "tools"
     _write(code_root / "workflow" / "analysis" / "experiments", "probes", "scratch_probe", PROBE)
-    # `pin.ROOT`, not the SIMRL_CODE_ROOT env var: setting the env var would also arm
+    # `identity.ROOT`, not the SIMRL_CODE_ROOT env var: setting the env var would also arm
     # `same_code`'s `launched_identity` check, which this bare test process cannot pass.
-    monkeypatch.setattr(pin, "ROOT", code_root)
+    monkeypatch.setattr(identity, "ROOT", code_root)
     out = zoom_mod.zoom(parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path)
     path = Path(out["bundle"]) / "logs" / "probe" / "scratch_probe.jsonl"
     assert path.is_file() and path.read_text().strip(), "The probe on the code root wrote nothing in the window."
@@ -208,7 +208,7 @@ def test_an_explicit_plugin_dir_wins_over_the_code_root(tmp_path, monkeypatch, i
     homes = {"code_root": code_root / "workflow" / "analysis" / "experiments", "plugin_dir": tmp_path / "plugins"}
     for origin, home in homes.items():
         _write(home, "probes", "scratch_probe", PROBE.replace("emit(inflight=", f"emit(origin={origin!r}, inflight="))
-    monkeypatch.setattr(pin, "ROOT", code_root)
+    monkeypatch.setattr(identity, "ROOT", code_root)
     out = zoom_mod.zoom(
         parent, tmp_path / "z", window=1, probes=["scratch_probe"], root=tmp_path, plugin_dir=homes["plugin_dir"]
     )

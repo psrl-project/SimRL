@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "_shared" / "scripts"))
 
 import run_sim  # noqa: E402
-from workspace import identity as pin  # noqa: E402
+from workspace import identity  # noqa: E402
 
 
 def _git(*args: str) -> str:
@@ -44,9 +44,9 @@ def main() -> int:
     if not run_sim.SIMULATE.is_file():
         blocking.append(f"simulate.sh not found: {run_sim.SIMULATE}")
 
-    imported = pin.import_report()
+    imported = identity.import_report()
     report.update(imported)
-    problem = pin.check_import_root(run_sim.ROOT, imported)
+    problem = identity.check_import_root(run_sim.ROOT, imported)
     if problem:
         blocking.append(problem)
 

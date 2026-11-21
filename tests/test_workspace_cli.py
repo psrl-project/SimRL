@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from git_fixtures import git, write
+from git_fixtures import run_git, write
 from workspace_fixtures import (
     _quota,
     _registry_fails,
@@ -26,12 +26,7 @@ SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from workspace import __main__ as workspace_cli  # noqa: E402
-from workspace import dev as workspace_dev  # noqa: E402
-from workspace import guard as workspace_guard  # noqa: E402
-from workspace import identity as pin  # noqa: E402
-from workspace import registry  # noqa: E402
-from workspace import run as workspace_run  # noqa: E402
-from workspace import store as workspace_store  # noqa: E402
+from workspace import dev, guard, identity, registry, run, store  # noqa: E402
 
 
 def test_no_module_of_the_shared_scripts_directory_is_named_like_a_standard_library_module():
@@ -94,7 +89,7 @@ def test_cli_run_passes_the_exit_code_of_the_command_through(repo):
 
 def test_a_foreign_worktree_alone_is_listed_and_is_not_a_problem(repo, capsys):
     foreign = linked(repo, "foreign")
-    problems, found = workspace_dev.check(repo)
+    problems, found = dev.check(repo)
     assert problems == [] and [path.resolve() for path in found] == [foreign.resolve()]
     assert _cli(repo, "check") == 0
     assert "No problems." in capsys.readouterr().out
@@ -108,7 +103,7 @@ def test_the_new_command_prints_the_path_and_warns_on_stderr(repo, capsys):
 
 
 def test_the_new_command_exits_3_at_the_limit_and_names_the_live_ones(repo, capsys):
-    workspace_store.save(registry.Registry(max_live=1), repo)
+    store.save(registry.Registry(max_live=1), repo)
     assert _cli(repo, "new", "alpha", "--from", "root", "--why", "w") == 0
     capsys.readouterr()
     assert _cli(repo, "new", "beta", "--from", "root", "--why", "w") == 3
@@ -157,7 +152,7 @@ def test_a_double_dash_is_a_parser_error_for_every_command_but_run(repo, capsys)
 def test_a_note_or_a_reason_that_starts_with_a_dash_has_a_way_in(repo):
     assert _cli(repo, "new", "alpha", "--from", "root", "--why=-x") == 0
     assert _cli(repo, "note", "alpha", "--", "-fix") == 0
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.why == "-x" and entry.notes[-1].endswith(" -fix")
 
 
@@ -181,11 +176,11 @@ def test_cli_has_no_refresh_subcommand(repo, capsys):
 
 
 def test_cli_merge_prints_the_plan_and_exits_0_without_yes(repo, capsys, monkeypatch, tmp_path):
-    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    monkeypatch.setattr(identity, "SCRATCH_BASE", tmp_path / "scratch")
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
-    git(where(repo, "alpha"), "add", "-A")
-    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    run_git(where(repo, "alpha"), "add", "-A")
+    run_git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
     assert _cli(repo, "merge", "alpha") == 0
     out = capsys.readouterr().out
     assert "alpha" in out and "root" in out
@@ -193,14 +188,14 @@ def test_cli_merge_prints_the_plan_and_exits_0_without_yes(repo, capsys, monkeyp
 
 
 def test_cli_merge_with_yes_does_it_and_exits_0(repo, capsys, monkeypatch, tmp_path):
-    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    monkeypatch.setattr(identity, "SCRATCH_BASE", tmp_path / "scratch")
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
-    git(where(repo, "alpha"), "add", "-A")
-    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    run_git(where(repo, "alpha"), "add", "-A")
+    run_git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
     assert _cli(repo, "merge", "alpha", "--yes") == 0
     assert not where(repo, "alpha").exists()
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "merged"
 
 
@@ -213,11 +208,11 @@ def test_cli_merge_of_an_unknown_name_exits_1_with_a_message(repo, capsys):
 
 
 def test_cli_discard_prints_the_plan_and_exits_0_without_yes(repo, capsys, monkeypatch, tmp_path):
-    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    monkeypatch.setattr(identity, "SCRATCH_BASE", tmp_path / "scratch")
     new(repo, "alpha")
     write(where(repo, "alpha"), "srl/more.py", "x = 1\n")
-    git(where(repo, "alpha"), "add", "-A")
-    git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
+    run_git(where(repo, "alpha"), "add", "-A")
+    run_git(where(repo, "alpha"), "commit", "-q", "-m", "add more")
     assert _cli(repo, "discard", "alpha") == 0
     out = capsys.readouterr().out
     assert "alpha" in out
@@ -225,11 +220,11 @@ def test_cli_discard_prints_the_plan_and_exits_0_without_yes(repo, capsys, monke
 
 
 def test_cli_discard_with_yes_does_it_and_exits_0(repo, capsys, monkeypatch, tmp_path):
-    monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
+    monkeypatch.setattr(identity, "SCRATCH_BASE", tmp_path / "scratch")
     new(repo, "alpha")
     assert _cli(repo, "discard", "alpha", "--yes") == 0
     assert not where(repo, "alpha").exists()
-    entry = registry.get(workspace_store.load(repo), "alpha")
+    entry = registry.get(store.load(repo), "alpha")
     assert entry.status == "discarded"
 
 
@@ -242,7 +237,7 @@ def test_the_run_command_reports_a_changed_workspace_and_exits_70(repo, capsys):
     new(repo, "alpha")
     code = _cli(repo, "run", "alpha", "--", sys.executable, "-c", "open('x.txt', 'w').write('1')")
     err = capsys.readouterr().err
-    assert code == workspace_run.EXIT_CHANGED == 70
+    assert code == run.EXIT_CHANGED == 70
     assert "x.txt" in err and "workspace: running on" in err
     assert "wrote into the tree" in err and "another session edited the code" in err and "dev workspace" in err
 
@@ -250,14 +245,14 @@ def test_the_run_command_reports_a_changed_workspace_and_exits_70(repo, capsys):
 def test_a_changed_workspace_exits_70_whatever_the_command_returned(repo):
     new(repo, "alpha")
     script = "import sys; open('x.txt', 'w').write('1'); sys.exit(4)"
-    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", script) == workspace_run.EXIT_CHANGED
+    assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", script) == run.EXIT_CHANGED
 
 
 def test_a_root_run_that_left_a_file_exits_70_whatever_the_command_returned_and_names_it(repo, capsys):
     script = "import sys; open('stray.txt', 'w').write('x'); sys.exit(4)"
     code = _cli(repo, "run", "root", "--", sys.executable, "-c", script)
     err = capsys.readouterr().err
-    assert code == workspace_run.EXIT_CHANGED and "stray.txt" in err and "workspace: running on" in err, err
+    assert code == run.EXIT_CHANGED and "stray.txt" in err and "workspace: running on" in err, err
 
 
 def test_a_root_run_that_left_nothing_returns_the_exit_code_of_the_command(repo):
@@ -285,7 +280,7 @@ def test_the_run_command_keeps_its_signal_and_start_failure_codes_in_a_dev_works
     script.chmod(0o644)
     assert _cli(repo, "run", "alpha", "--", str(script)) == 126
     assert "Cannot execute the command" in capsys.readouterr().err
-    assert list(workspace_run.runs_dir(repo).glob("alpha.*")) == []
+    assert list(run.runs_dir(repo).glob("alpha.*")) == []
 
 
 def test_the_run_command_names_a_workspace_that_is_not_live_and_exits_1(repo, capsys):
@@ -302,7 +297,7 @@ def test_a_step_that_fails_after_the_command_ran_says_so_and_names_its_exit_code
     assert code == 1
     assert "The command ran and exited with 7, but " in err and detail in err, err
     assert "Cannot execute" not in err
-    assert list(workspace_run.runs_dir(repo).glob("alpha.*")) == []
+    assert list(run.runs_dir(repo).glob("alpha.*")) == []
 
 
 def test_a_changed_workspace_is_reported_even_when_recording_the_run_failed(repo, monkeypatch):
@@ -314,7 +309,7 @@ def test_a_changed_workspace_is_reported_even_when_recording_the_run_failed(repo
 def test_a_failure_to_fingerprint_before_the_command_exits_1_and_does_not_say_a_command_ran(
     repo, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(pin, "fingerprint", _quota)
+    monkeypatch.setattr(identity, "fingerprint", _quota)
     ran = tmp_path / "ran"
     assert _cli(repo, "run", "root", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
     err = capsys.readouterr().err
@@ -324,7 +319,7 @@ def test_a_failure_to_fingerprint_before_the_command_exits_1_and_does_not_say_a_
 
 def test_a_run_that_cannot_write_its_marker_exits_1_without_starting_the_command(repo, tmp_path, capsys):
     new(repo, "alpha")
-    workspace_run.runs_dir(repo).write_text("a file where the directory goes\n")
+    run.runs_dir(repo).write_text("a file where the directory goes\n")
     ran = tmp_path / "ran"
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
     err = capsys.readouterr().err
@@ -336,7 +331,7 @@ def test_a_file_too_large_for_the_fingerprint_before_the_command_exits_1_without
     repo, tmp_path, monkeypatch, capsys
 ):
     new(repo, "alpha")
-    monkeypatch.setattr(pin, "MAX_UNTRACKED_BYTES", 50)
+    monkeypatch.setattr(identity, "MAX_UNTRACKED_BYTES", 50)
     write(where(repo, "alpha"), "big.bin", "x" * 100)
     ran = tmp_path / "ran"
     assert _cli(repo, "run", "alpha", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')") == 1
@@ -351,7 +346,7 @@ def test_a_command_that_only_commits_what_the_workspace_held_leaves_it_held_stil
     write(alpha, "srl/__init__.py", 'WHO = "pending"\n')
     first = head(alpha)
     commit = "import subprocess, sys; subprocess.run(['git', 'commit', '-qam', 'c'], check=True); sys.exit(5)"
-    done = workspace_run.run("alpha", [sys.executable, "-c", commit], root=repo)
+    done = run.run("alpha", [sys.executable, "-c", commit], root=repo)
     assert head(alpha) != first, "The command did not commit."
     assert done.changed == () and done.returncode == 5
     second = head(alpha)
@@ -438,7 +433,7 @@ def test_allows_needs_a_cwd_and_a_path(repo, capsys):
 
 def test_allows_reports_a_registry_it_cannot_read_as_a_message_and_exit_2(repo, capsys):
     new(repo, "alpha")
-    workspace_store.registry_path(repo).write_text("not a registry\n")
+    store.registry_path(repo).write_text("not a registry\n")
     assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
     captured = capsys.readouterr()
     assert "registry" in captured.err and captured.out == ""
@@ -465,7 +460,7 @@ def test_allows_refuses_with_the_exception_type_and_message_when_the_guard_raise
     def boom(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(workspace_guard, "allows", boom)
+    monkeypatch.setattr(guard, "allows", boom)
     assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
     captured = capsys.readouterr()
     assert "RuntimeError: boom" in captured.err and captured.out == ""
@@ -477,7 +472,7 @@ def test_allows_refuses_on_an_unhandled_os_error_instead_of_a_traceback(repo, mo
     def boom(*args, **kwargs):
         raise OSError("disk exploded")
 
-    monkeypatch.setattr(workspace_store, "load", boom)
+    monkeypatch.setattr(store, "load", boom)
     assert _cli(repo, "allows", "--cwd", str(where(repo, "alpha")), "x.py") == 2
     captured = capsys.readouterr()
     assert "OSError: disk exploded" in captured.err and captured.out == ""
@@ -544,6 +539,6 @@ def test_allows_with_closed_stderr_exits_0_for_an_allowed_path(repo):
 
 def test_allows_with_closed_stderr_exits_2_when_the_guard_raises(repo):
     new(repo, "alpha")
-    workspace_store.registry_path(repo).write_text("not a registry\n")
+    store.registry_path(repo).write_text("not a registry\n")
     code = _run_allows_with_closed_stderr(repo, "--cwd", str(where(repo, "alpha")), "x.py")
     assert code == 2, f"A PreToolUse hook that blocks only on exit 2 would let this write through: exit {code}."

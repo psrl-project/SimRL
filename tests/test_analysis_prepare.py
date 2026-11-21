@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 from diagnosis_fixtures import run_mixed
-from git_fixtures import git, init_repo, write
+from git_fixtures import init_repo, run_git, write
 from test_telemetry_logging_neutral import _sim
-from workspace_fixtures import GITIGNORE, new, pin, this_code
+from workspace_fixtures import GITIGNORE, identity, new, this_code
 
 from srl.simulator.measure import gated_values
 from srl.telemetry import JsonlStore
@@ -219,7 +219,7 @@ def test_the_bundle_flag_is_rejected_as_unrecognized_not_absorbed_by_bundle_sour
 
 
 def test_resolve_paths_makes_every_path_shaped_argument_absolute(tmp_path, monkeypatch):
-    """Each side's subprocess runs with cwd set to that side's own pinned tree (`pin.launch`), not
+    """Each side's subprocess runs with cwd set to that side's own pinned tree (`identity.launch`), not
     the orchestrator's cwd, so a relative `--out`/`--row`/`--script`/`--output` would resolve to a
     different place in each context. `main()` must resolve every one of them, right after parsing,
     before any side is pinned.
@@ -349,8 +349,8 @@ def test_prepare_builds_a_side_in_a_workspace_that_lacks_the_tool_through_a_real
     repo = init_repo(tmp_path / "repo")
     write(repo, ".gitignore", GITIGNORE)
     shutil.copytree(ROOT / "srl", repo / "srl", ignore=shutil.ignore_patterns("__pycache__"))
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "init")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "init")
     created = new(repo, "alpha")
     assert not (created.path / "workflow" / "analysis" / "scripts" / "prepare_side.py").exists()
     with (created.path / "srl" / "__init__.py").open("a") as handle:
@@ -365,8 +365,8 @@ def test_prepare_builds_a_side_in_a_workspace_that_lacks_the_tool_through_a_real
     session = prepare_mod.prepare(_args(output=bundle, workspace="alpha", out=tmp_path / "session"), root=repo)
 
     side = json.loads((tmp_path / "session" / "bundle" / "side.json").read_text())
-    assert session["bundle_fingerprint"] == side["fingerprint"] == pin.fingerprint(created.path)
-    assert side["fingerprint"] != pin.fingerprint(repo), "The side recorded the main checkout, not the workspace."
+    assert session["bundle_fingerprint"] == side["fingerprint"] == identity.fingerprint(created.path)
+    assert side["fingerprint"] != identity.fingerprint(repo), "The side recorded the main checkout, not the workspace."
     assert (bundle / "brief.json").is_file()
 
 
@@ -388,8 +388,8 @@ def _real_chain_repo(tmp_path, monkeypatch):
     repo = init_repo(tmp_path / "repo")
     write(repo, ".gitignore", GITIGNORE)
     shutil.copytree(ROOT / "srl", repo / "srl", ignore=shutil.ignore_patterns("__pycache__"))
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "init")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "init")
     created = new(repo, "alpha")
     bundle = _make_bundle(tmp_path, "bundle")
     manifest = json.loads((bundle / "manifest.json").read_text())

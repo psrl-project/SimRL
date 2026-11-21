@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 
-def git(repo: Path, *args: str) -> str:
+def run_git(repo: Path, *args: str) -> str:
     """Run git in `repo` and return its stdout, raising on a non-zero exit."""
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
 
@@ -22,9 +22,9 @@ def write(repo: Path, rel: str, text: str) -> None:
 def init_repo(root: Path) -> Path:
     """Create an empty repository with a committer identity at `root` and return it."""
     root.mkdir(parents=True, exist_ok=True)
-    git(root, "init", "-q")
-    git(root, "config", "user.email", "t@example.com")
-    git(root, "config", "user.name", "t")
+    run_git(root, "init", "-q")
+    run_git(root, "config", "user.email", "t@example.com")
+    run_git(root, "config", "user.name", "t")
     return root
 
 
@@ -36,5 +36,5 @@ def stale_stat(path: Path) -> None:
 
 def index_state(tree: Path) -> tuple[bytes, int]:
     """Return the bytes and the mtime in nanoseconds of the git index of the working tree `tree`."""
-    index = Path(git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
+    index = Path(run_git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
     return index.read_bytes(), index.stat().st_mtime_ns

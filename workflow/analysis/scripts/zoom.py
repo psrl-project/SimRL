@@ -46,7 +46,7 @@ _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-from workspace import identity as pin  # noqa: E402
+from workspace import identity  # noqa: E402
 
 _RESOLVED_BACKENDS = tuple(name for name in BACKENDS if name != "auto")
 
@@ -70,7 +70,7 @@ def _load(name: str, path: Path):
 
 def _rebuild_from_script(config: dict, root: Path) -> Simulator:
     """Build an unstarted simulator from a `{script, spec}` row config, at level off."""
-    script = pin.code_root(root) / config["script"]
+    script = identity.code_root(root) / config["script"]
     driver = _load(f"zoom_driver_{abs(hash(script))}", script)
     tmp_dir = Path(tempfile.mkdtemp(prefix="zoom_rebuild_"))
     try:
@@ -308,7 +308,7 @@ def zoom(
         probes: Registered probe names to attach for the window, each writing `probe/<name>`.
         level: Telemetry level for the span, `standard` or `full`.
         readers: Registered reader names to run on the span, whose result goes to `diagnosis.json`.
-        root: Repository root a `{script, spec}` config's `script` is relative to. A process that `pin`
+        root: Repository root a `{script, spec}` config's `script` is relative to. A process that `workspace run`
             started looks it up in the workspace it runs in instead.
         cache: When true, start from a saved breakpoint of this bundle's prefix at or before the
             window start, or one saved by an earlier zoom of this same requested start even if its
@@ -363,7 +363,7 @@ def zoom(
             f"{bundle} is not zoomable: source={manifest['source']!r}, "
             f"config={'present' if has_config else 'missing'}."
         )
-    pin.same_code(manifest.get("code"), f"The bundle {bundle}")
+    identity.same_code(manifest.get("code"), f"The bundle {bundle}")
     requested_t0, requested_t1, version = _resolve_window(bundle, window, t0, t1)
 
     from_breakpoint = None
@@ -388,7 +388,7 @@ def zoom(
     # a reader of `out` never sees a half-written bundle (an old manifest beside new, diverged
     # logs) and a diverged or otherwise failed attempt leaves `out` exactly as it was before.
     tmp = out.parent / f"{out.name}.tmp-{uuid.uuid4().hex}"
-    scratch = plugin_dir or pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
+    scratch = plugin_dir or identity.code_root(identity.ROOT) / "workflow" / "analysis" / "experiments"
     committed = False
     try:
         store = JsonlStore(tmp / "logs", overwrite=True)

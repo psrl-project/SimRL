@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from workspace_fixtures import pin
+from workspace_fixtures import identity
 
 from srl.telemetry.manifest import write_manifest
 
@@ -56,7 +56,7 @@ def _sentinel_driver(root: Path) -> Path:
 
 def test_a_rerun_refuses_a_row_with_no_code_identity(tmp_path):
     sentinel = _sentinel_driver(tmp_path)
-    with pytest.raises(pin.CodeMismatch, match="no code identity"):
+    with pytest.raises(identity.CodeMismatch, match="no code identity"):
         rerun.run(ROW, tmp_path, tmp_path / "trace")
     assert not sentinel.exists(), "A refused re-run imported the driver."
     assert not (tmp_path / "trace").exists(), "A refused re-run left a trace directory behind."
@@ -65,7 +65,7 @@ def test_a_rerun_refuses_a_row_with_no_code_identity(tmp_path):
 def test_a_rerun_refuses_a_row_recorded_on_other_code(tmp_path):
     sentinel = _sentinel_driver(tmp_path)
     row = {**ROW, "code": {"fingerprint": "0" * 64}}
-    with pytest.raises(pin.CodeMismatch, match="changed after that output was produced"):
+    with pytest.raises(identity.CodeMismatch, match="changed after that output was produced"):
         rerun.run(row, tmp_path, tmp_path / "trace")
     assert not sentinel.exists(), "A refused re-run imported the driver."
     assert not (tmp_path / "trace").exists(), "A refused re-run left a trace directory behind."
@@ -73,13 +73,13 @@ def test_a_rerun_refuses_a_row_recorded_on_other_code(tmp_path):
 
 def test_a_zoom_refuses_a_bundle_recorded_on_other_code(tmp_path):
     bundle = _bundle(tmp_path, lambda manifest: manifest["code"].update(fingerprint="0" * 64))
-    with pytest.raises(pin.CodeMismatch, match="changed after that output was produced"):
+    with pytest.raises(identity.CodeMismatch, match="changed after that output was produced"):
         zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)
 
 
 def test_a_zoom_refuses_a_bundle_with_no_code_identity(tmp_path):
     bundle = _bundle(tmp_path, lambda manifest: manifest.pop("code"))
-    with pytest.raises(pin.CodeMismatch, match="no code identity"):
+    with pytest.raises(identity.CodeMismatch, match="no code identity"):
         zoom_mod.zoom(bundle, tmp_path / "out", window=0, root=tmp_path)
 
 
@@ -98,23 +98,23 @@ def test_a_bundle_that_cannot_be_zoomed_says_so_before_its_code_is_compared(tmp_
 PINNED_DRIVER = "raise RuntimeError('the pinned driver ran')\n"
 
 
-def _pin(monkeypatch, pinned: Path) -> None:
-    """Make this process look started by pin in `pinned`, which holds a driver that fails recognisably."""
+def _launched_in(monkeypatch, pinned: Path) -> None:
+    """Make this process look started by `workspace run` in `pinned`, which holds a driver that fails recognisably."""
     pinned.mkdir()
     (pinned / "driver.py").write_text(PINNED_DRIVER)
-    monkeypatch.setenv(pin.ENV_ROOT, str(pinned))
+    monkeypatch.setenv(identity.ENV_ROOT, str(pinned))
 
 
 def test_a_rerun_loads_its_driver_from_the_pinned_tree(tmp_path, monkeypatch):
-    _pin(monkeypatch, tmp_path / "pinned")
-    monkeypatch.setattr(pin, "same_code", lambda recorded, what: None)
+    _launched_in(monkeypatch, tmp_path / "pinned")
+    monkeypatch.setattr(identity, "same_code", lambda recorded, what: None)
     (tmp_path / "elsewhere").mkdir()
     with pytest.raises(RuntimeError, match="the pinned driver ran"):
         rerun.run(ROW, tmp_path / "elsewhere", tmp_path / "trace")
 
 
 def test_a_zoom_rebuilds_from_the_driver_in_the_pinned_tree(tmp_path, monkeypatch):
-    _pin(monkeypatch, tmp_path / "pinned")
+    _launched_in(monkeypatch, tmp_path / "pinned")
     (tmp_path / "elsewhere").mkdir()
     with pytest.raises(RuntimeError, match="the pinned driver ran"):
         zoom_mod._rebuild_from_script({"script": "driver.py", "spec": {}}, tmp_path / "elsewhere")

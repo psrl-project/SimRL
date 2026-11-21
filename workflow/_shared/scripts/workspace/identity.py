@@ -25,8 +25,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from workspace import git as gitwt
-from workspace import registry
+from workspace import git, registry
 
 ROOT = Path(__file__).resolve().parents[4]
 STAGED_PREFIX = ".carry-"
@@ -81,20 +80,20 @@ def working_tree(
             index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fingerprint-index-"))) / "index"
         index_file = Path(index_file)
         index_file.unlink(missing_ok=True)
-        env = gitwt.git_env(root, index_file=index_file, object_dir=object_dir)
+        env = git.git_env(root, index_file=index_file, object_dir=object_dir)
         # An empty index would drop a tracked file that also matches `.gitignore`.
-        gitwt.run_git(root, ["read-tree", "HEAD"], env)
-        gitwt.run_git(root, ["add", "-A"], env)
+        git.run_git(root, ["read-tree", "HEAD"], env)
+        git.run_git(root, ["add", "-A"], env)
         if exclude:
             # After `add -A`, so a path is dropped whether it came from HEAD or from the working tree.
-            gitwt.run_git(root, ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *exclude], env)
-        return gitwt.run_git(root, ["write-tree"], env).strip()
+            git.run_git(root, ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *exclude], env)
+        return git.run_git(root, ["write-tree"], env).strip()
 
 
 def _refuse_large_untracked(root: Path) -> None:
     """Raise when a hashed untracked file is too big to belong in a code fingerprint."""
     listing = ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", *_UNHASHED]
-    names = gitwt.run_git(root, listing).split("\0")
+    names = git.run_git(root, listing).split("\0")
     big = []
     for name in filter(None, names):
         path = root / name
@@ -372,7 +371,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(fingerprint(args.root))
         else:
             print(json.dumps(launched_identity(), indent=1))
-    except (PinError, gitwt.GitError) as error:
+    except (PinError, git.GitError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

@@ -17,14 +17,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def _import_pin():
-    """Return the `pin` module of this tree, after putting the shared scripts directory on `sys.path`."""
+def _import_identity():
+    """Return the `identity` module of this tree, after putting the shared scripts directory on `sys.path`."""
     shared = str(ROOT / "workflow" / "_shared" / "scripts")
     if shared not in sys.path:
         sys.path.insert(0, shared)
-    from workspace import identity as pin
+    from workspace import identity
 
-    return pin
+    return identity
 
 
 def _check_environment_home(blocking: list[str], report: dict) -> None:
@@ -43,10 +43,10 @@ def _check_environment_home(blocking: list[str], report: dict) -> None:
 
 def _check_srl_root(blocking: list[str], report: dict) -> None:
     """Confirm `srl` was imported from the tree this script belongs to."""
-    pin = _import_pin()
-    imported = pin.import_report()
+    identity = _import_identity()
+    imported = identity.import_report()
     report.update(imported)
-    problem = pin.check_import_root(ROOT, imported)
+    problem = identity.check_import_root(ROOT, imported)
     if problem:
         blocking.append(problem)
 
@@ -72,7 +72,7 @@ def _check_matplotlib_agg(blocking: list[str], report: dict) -> None:
 
 def _check_scratch_root(blocking: list[str], report: dict) -> None:
     """Confirm the local scratch root of this code root, where replay traces go, is writable."""
-    scratch_root = _import_pin().scratch_root()
+    scratch_root = _import_identity().scratch_root()
     report["scratch_root"] = str(scratch_root)
     try:
         scratch_root.mkdir(parents=True, exist_ok=True)

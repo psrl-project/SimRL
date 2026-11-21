@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
 import collect  # noqa: E402
 import gates  # noqa: E402
 import replayspec  # noqa: E402
-from workspace import identity as pin  # noqa: E402
+from workspace import identity  # noqa: E402
 
 CAP = 24
 """Per-instance concurrency cap. Zero is unlimited, which thrashes the KV pool here until the run livelocks."""
@@ -87,7 +87,7 @@ def build(spec: dict, output_dir: Path | None = None):
 
 
 def main() -> int:
-    code = pin.launched_identity()
+    code = identity.launched_identity()
     rows = []
     specs = {}
     for arm, arm_spec in ARMS.items():

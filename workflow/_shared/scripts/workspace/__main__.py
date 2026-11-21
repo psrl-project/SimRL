@@ -21,13 +21,7 @@ _PACKAGE_DIR = Path(__file__).resolve().parent
 sys.path[:] = [entry for entry in sys.path if Path(entry or ".").resolve() != _PACKAGE_DIR]
 sys.path.insert(0, str(_PACKAGE_DIR.parent))
 
-from workspace import close as workspace_close  # noqa: E402
-from workspace import dev as workspace_dev  # noqa: E402
-from workspace import git as gitwt  # noqa: E402
-from workspace import guard as workspace_guard  # noqa: E402
-from workspace import identity as pin  # noqa: E402
-from workspace import registry  # noqa: E402
-from workspace import run as workspace_run  # noqa: E402
+from workspace import close, dev, git, guard, identity, registry, run  # noqa: E402
 from workspace.dev import WorkspaceLimit  # noqa: E402
 from workspace.store import ROOT, WorkspaceError  # noqa: E402
 
@@ -61,11 +55,11 @@ def _parser() -> argparse.ArgumentParser:
     discarder = sub.add_parser("discard", help="Discard a dev workspace, or print the plan.")
     discarder.add_argument("name")
     discarder.add_argument("--yes", action="store_true", help="Also do it, after the user agreed to the plan.")
-    guard = sub.add_parser(
+    allower = sub.add_parser(
         "allows", help="Say whether an agent working in a directory may write the paths.", allow_abbrev=False
     )
-    guard.add_argument("--cwd", type=Path, required=True, help="The working directory of the agent.")
-    guard.add_argument("paths", nargs="+", metavar="PATH", help="A path relative to --cwd, or an absolute one.")
+    allower.add_argument("--cwd", type=Path, required=True, help="The working directory of the agent.")
+    allower.add_argument("paths", nargs="+", metavar="PATH", help="A path relative to --cwd, or an absolute one.")
     return parser
 
 
@@ -92,7 +86,7 @@ def _split_command(raw: list[str]) -> tuple[list[str], list[str]]:
 def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
     """Run `command` as the `run` subcommand asks and return its exit code, or why it could not start."""
     try:
-        result = workspace_run.run(
+        result = run.run(
             args.target,
             command,
             root=args.root,
@@ -113,7 +107,7 @@ def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
             "under outputs/) or another session edited the code while it ran (run a comparison in a dev workspace).",
             file=sys.stderr,
         )
-        return workspace_run.EXIT_CHANGED
+        return run.EXIT_CHANGED
     return 128 - result.returncode if result.returncode < 0 else result.returncode
 
 
@@ -131,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             found, 126 when it cannot be executed, and 1 when a workspace, the registry or git fails, which for a step
             after the command ran is said in the message together with what the command returned. `new` gives 3
             when the limit of live workspaces is reached, `check` gives 1 when it found a problem, `allows` gives 0
-            only when `workspace_guard.allows` found no reason to refuse and 2 otherwise, for a real refusal and for
+            only when `guard.allows` found no reason to refuse and 2 otherwise, for a real refusal and for
             any exception it could not decide through alike, `merge` and `discard` give 0 for the plan and for doing
             it and 1 on any refusal, `merge` also on a conflict, and the other commands give 0.
     """
@@ -141,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "allows":
         try:
-            reasons = workspace_guard.allows(args.cwd, args.paths, args.root)
+            reasons = guard.allows(args.cwd, args.paths, args.root)
         except Exception as error:
             try:
                 print(f"allows could not decide, so it refuses: {type(error).__name__}: {error}", file=sys.stderr)
@@ -160,33 +154,33 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "new":
-            created = workspace_dev.new_dev(args.name, source=args.source, why=args.why, root=args.root)
+            created = dev.new_dev(args.name, source=args.source, why=args.why, root=args.root)
             for warning in created.warnings:
                 print(f"warning: {warning}", file=sys.stderr)
             print(created.path)
             return 0
         if args.command == "ls":
-            rows = workspace_dev.describe(args.root)
-            print(json.dumps(rows, indent=1) if args.json else workspace_dev.format_rows(rows))
+            rows = dev.describe(args.root)
+            print(json.dumps(rows, indent=1) if args.json else dev.format_rows(rows))
             return 0
         if args.command == "check":
-            problems, foreign = workspace_dev.check(args.root)
+            problems, foreign = dev.check(args.root)
             print("\n".join(problems) if problems else "No problems.")
             print(f"{len(foreign)} other worktrees of the repository are not workspaces and were not touched.")
             return 1 if problems else 0
         if args.command == "candidates":
-            rows = workspace_dev.candidates(args.root)
-            print(json.dumps(rows, indent=1) if args.json else workspace_dev.format_candidates(rows))
+            rows = dev.candidates(args.root)
+            print(json.dumps(rows, indent=1) if args.json else dev.format_candidates(rows))
             return 0
         if args.command == "note":
-            workspace_dev.note(args.name, args.text, root=args.root)
+            dev.note(args.name, args.text, root=args.root)
             return 0
         if args.command == "merge":
-            result = workspace_close.merge(args.name, yes=args.yes, root=args.root)
+            result = close.merge(args.name, yes=args.yes, root=args.root)
             print(result.plan)
             return 0
         if args.command == "discard":
-            result = workspace_close.discard(args.name, yes=args.yes, root=args.root)
+            result = close.discard(args.name, yes=args.yes, root=args.root)
             print(result.plan)
             return 0
         if not command:
@@ -195,7 +189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except WorkspaceLimit as error:
         print(str(error), file=sys.stderr)
         return 3
-    except (WorkspaceError, pin.PinError, gitwt.GitError, registry.RegistryError) as error:
+    except (WorkspaceError, identity.PinError, git.GitError, registry.RegistryError) as error:
         print(str(error), file=sys.stderr)
         return 1
 
