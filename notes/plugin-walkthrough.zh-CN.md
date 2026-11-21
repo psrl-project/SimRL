@@ -6,7 +6,7 @@
 
 ```bash
 source $SIMRL_ENV_HOME/env/simrl.sh
-python workflow/_shared/scripts/workspace.py run root -- python examples/diagnosis/how_it_plugs_in.py
+python workflow/_shared/scripts/workspace run root -- python examples/diagnosis/how_it_plugs_in.py
 ```
 
 这个脚本会建一个很小的真实仿真，把一个 probe 文件和两个 reader 文件写进一个临时目录，每做一步就打印程序里发生了什么变化。它有一个测试盯着（`tests/test_diagnosis_examples.py`），文档和代码对不上时测试会失败。
@@ -291,7 +291,7 @@ What demo_reader added to the diagnosis: {'finished_per_instance': {0: 4, 1: 4}}
 
 上面的脚本是手动一步步做的，真实的 analysis 流水线里这些调用是自动发生的，你写好文件就行。
 
-**probe 的两步（登记、挂接）在 `workflow/analysis/scripts/replay.py` 里：**
+**probe 的两步（登记、挂接）在 `workflow/analysis/scripts/rerun.py` 里：**
 
 ```python
 scratch = plugin_dir or root / "workflow" / "analysis" / "experiments"
@@ -300,7 +300,7 @@ bus = attach_probes(sim, [build_probe(name) for name in probes])       # 挂接
 result = sim.run()
 ```
 
-你只需要在调用 `replay.run(..., probes=["demo_probe"])` 时说出名字。
+你只需要在调用 `rerun.run(..., probes=["demo_probe"])` 时说出名字。
 
 **reader 的两步（登记、点名）在 `workflow/analysis/scripts/diagnose.py` 里：**
 
@@ -322,7 +322,7 @@ def load_scratch(plugin_dir=None):
 | | reader | probe |
 |---|---|---|
 | 解决的问题 | 日志里已经有，算一块新结论 | 日志里没有，要在运行时记下来 |
-| 什么时候登记 | 诊断开始时（`load_scratch`） | 重放开始时（`replay.run`） |
+| 什么时候登记 | 诊断开始时（`load_scratch`） | 重放开始时（`rerun.run`） |
 | 怎么被用上 | 在名单上，被 `run_readers` 点名 | 仿真的某个方法被包一层，做完后叫它 |
 | 什么时候运行 | 仿真已经结束，读日志文件 | 仿真运行过程中，每到订阅的时刻 |
 | 能看到什么 | 所有已写出的日志流 | 那个时刻仿真的冻结快照 |
@@ -362,5 +362,5 @@ def load_scratch(plugin_dir=None):
 | 把文件读进来并登记 | `srl/_discovery.py` 的 `import_plugin_files` |
 | probe 的登记、挂接、触发 | `srl/telemetry/probe.py` 的 `register_probe`、`attach_probes`、`_hook`、`ProbeBus.fire` |
 | reader 的登记、点名 | `srl/diagnosis/readers/base.py` 的 `register_reader`、`run_readers` |
-| 流水线里自动做这些事的地方 | `workflow/analysis/scripts/replay.py`、`workflow/analysis/scripts/diagnose.py` |
+| 流水线里自动做这些事的地方 | `workflow/analysis/scripts/rerun.py`、`workflow/analysis/scripts/diagnose.py` |
 | 可以抄的真实插件示例 | `examples/diagnosis/train_wait_reader.py` 等 |

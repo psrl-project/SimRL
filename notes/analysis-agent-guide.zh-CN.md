@@ -69,7 +69,7 @@ analysis ──重放那一行，打开全部日志，读日志──▶ outputs
 
 **telemetry（遥测日志）**：仿真器跑的时候可以往磁盘写日志。每一类记录写进一个独立的 `.jsonl` 文件，叫一个"流（stream）"。比如 `request` 流记录每个请求什么时候被准入、什么时候完成，`train` 流记录每个训练步什么时候开始结束，`instance/0` 流记录第 0 号推理实例的占用情况。
 
-**sweep 与 replay**：sweep 是 validate 一口气跑很多个点，不写日志，只要最终的时间和几个指标。replay 是 analysis 把其中**一个点原样重新跑一遍**，这次写全部日志。仿真器是确定性的，所以重放必须得到和原来**逐位相同**的结果。
+**sweep 与 rerun**：sweep 是 validate 一口气跑很多个点，不写日志，只要最终的时间和几个指标。rerun 是 analysis 把其中**一个点原样重新跑一遍**，这次写全部日志。仿真器是确定性的，所以重放必须得到和原来**逐位相同**的结果。
 
 **fidelity（保真）门禁**：重放完立刻把九个关键数字（总时间、消费的 token 数、并发数等）和原来那一行逐个比较。有一个对不上就停下，因为那样诊断的就不是同一次运行了。这是整套设计里最重要的一道保险。
 
@@ -93,10 +93,10 @@ summary.json
    │ ① pick_rows.pick    挑最多 6 行来诊断（每个点的最好对照，加最差、最好、最典型的处理）
    ▼
 一行
-   │ ② replay.run        用这一行里记的脚本和参数重新跑，写全部日志，可选地挂上 probe
+   │ ② rerun.run         用这一行里记的脚本和参数重新跑，写全部日志，可选地挂上 probe
    ▼
 重放结果 + /tmp/.../trace/ 下的日志
-   │ ③ replay.fidelity   和原来那一行比九个数字，不一致就停
+   │ ③ rerun.fidelity    和原来那一行比九个数字，不一致就停
    ▼
    │ ④ diagnose.write    依次运行一组 reader，各自往 diagnosis.json 里加一块，然后画图
    ▼
@@ -123,10 +123,12 @@ probe 或者看比 brief 更细的遥测时，先用 `workflow/analysis/scripts/
 跑一遍：
 
 ```bash
-python workflow/_shared/scripts/workspace.py run --commit <bundle 的 manifest.json 里 code 记的 commit> -- \
+python workflow/_shared/scripts/workspace run <workspace> -- \
     python workflow/analysis/scripts/zoom.py --bundle <session 里的 bundle> --window <观察给的 index> \
     --probe <假设需要的 probe 名字> [--reader <名字>] [--level standard|full] --out <目录>
 ```
+
+`<workspace>` 是 bundle 的 `manifest.json` 里 `code.root` 指的那个 workspace（主 checkout 写 `root`）。bundle 记的 `code.fingerprint` 和当前这个 workspace 的指纹对不上时，zoom 会停下并把两个指纹都报出来。
 
 想指定具体的时间段而不是 brief 里的 window 序号时，把 `--window <index>` 换成 `--t0 <秒>
 --t1 <秒>`。
@@ -242,9 +244,9 @@ probe 只能订阅这 12 个事件：`run_engine`、`publish_weights`、`finish_
 | **沉淀下来的** probe | `srl/diagnosis/probes/` | 在 |
 | **沉淀下来的** figure | `srl/visualizer/figures/` | 在 |
 
-重放日志路径里的 `<workspace>`，是命令所在的 dev workspace 的名字；用 `run root` 或 `run --commit` 跑时，是提交 sha 的前 12 位十六进制数字（`pin.scratch_root()` 给出 `/tmp/simrl_analysis/<workspace>`）。所以两个 workspace 重放同一行，不会互相覆盖日志。`observe.py run` 会打印它写日志的目录，`observe.py read` 只在自己这个 workspace 的目录里找日志，所以要在同一个 dev workspace、或同一个 commit（`workspace.py run --commit <sha>`）里跑；换了别的 workspace，它会退出码 2 并且什么都不创建，尽管 `outputs/` 里的保真记录是共享的。
+重放日志路径里的 `<workspace>`，是命令所在的 dev workspace 的名字；用 `run root` 跑时，是主 checkout 的目录名（`identity.scratch_root()` 给出 `/tmp/simrl_analysis/<workspace>`）。所以两个 workspace 重放同一行，不会互相覆盖日志。`observe.py run` 会打印它写日志的目录，`observe.py read` 只在自己这个 workspace 的目录里找日志，所以要在同一个 workspace 里跑；换了别的 workspace，它会退出码 2 并且什么都不创建，尽管 `outputs/` 里的保真记录是共享的。
 
-分析脚本在运行时会自动加载 `experiments/readers/`、`probes/`、`figures/` 里的所有文件（`replay.py` 加载 probe，`diagnose.py` 加载 reader 和 figure），所以 agent 写好一个文件就能用，不用登记，也不用改别的文件。
+分析脚本在运行时会自动加载 `experiments/readers/`、`probes/`、`figures/` 里的所有文件（`rerun.py` 加载 probe，`diagnose.py` 加载 reader 和 figure），所以 agent 写好一个文件就能用，不用登记，也不用改别的文件。
 
 ### 什么时候沉淀进 `srl/diagnosis/`
 
@@ -297,8 +299,8 @@ python workflow/_shared/scripts/tier_check.py check --unit analysis --state-dir 
 ```bash
 export SIMRL_ENV_HOME=<放着 env/ 的那个目录>
 source $SIMRL_ENV_HOME/env/simrl.sh
-# 在主 checkout 里跑。run 会打印 "workspace: running on <commit>"，这就是每一行 code 里记的 commit
-python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
+# 在主 checkout 里跑。run 会打印 "workspace: running on <fingerprint>"，这就是每一行 code 里记的 fingerprint
+python workflow/_shared/scripts/workspace run root -- python workflow/validate/experiments/smoke.py
 ```
 
 它会跑一个 control 和一个 treatment，各 12 个训练步。实际结果：
@@ -361,7 +363,7 @@ cp examples/diagnosis/ready_backlog_probe.py workflow/analysis/experiments/probe
 ### 第四步：运行
 
 ```bash
-python workflow/_shared/scripts/workspace.py run --commit <上一步的 commit> -- python examples/diagnosis/run_example.py \
+python workflow/_shared/scripts/workspace run root -- python examples/diagnosis/run_example.py \
     --summary outputs/simulate/validate_smoke/summary.json \
     --out /tmp/diagnosis_example \
     --readers train_wait solo_finish --probes ready_backlog
@@ -463,7 +465,7 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 
 已有的 reader 和 probe 列在 `srl/diagnosis/readers/README.md` 和 `srl/diagnosis/probes/README.md`，写新的之前先看，能用就直接按名字用。
 
-模型分工：提问、提假设、判结论、写 conclusion 都是 hypothesis subagent（`.claude/agents/hypothesis.md`）的工作，派它必须用 Sonnet 或更强，不能用更便宜的模型。Observing 属于 observer subagent，同一条规则。调用方在自己的模型上，跑 hypothesis agent 设计的每一个测试，按它给的规格写 scratch reader 和 probe，写证据文件。有明确对错的机械步骤可以交给 `analysis` subagent 并显式传 `model: "haiku"`：预检、权限检查、`scripts/prepare.py`、`replay.run` 和 `fidelity`、`diagnose.write`、`observe.py`、`zoom.py`、`observations.py check` 和 `check-evidence`、`hypotheses.py decide`。Haiku 跑出来可以因为 `cap` 或 `invalid` 停下，但不能往树里加东西、下结论、改正或写总结，不能给置信度，不能宣布 `converged`，也不能往任何 `lessons.md` 里追加。
+模型分工：提问、提假设、判结论、写 conclusion 都是 hypothesis subagent（`.claude/agents/hypothesis.md`）的工作，派它必须用 Sonnet 或更强，不能用更便宜的模型。Observing 属于 observer subagent，同一条规则。调用方在自己的模型上，跑 hypothesis agent 设计的每一个测试，按它给的规格写 scratch reader 和 probe，写证据文件。有明确对错的机械步骤可以交给 `analysis` subagent 并显式传 `model: "haiku"`：预检、权限检查、`scripts/prepare.py`、`rerun.run` 和 `fidelity`、`diagnose.write`、`observe.py`、`zoom.py`、`observations.py check` 和 `check-evidence`、`hypotheses.py decide`。Haiku 跑出来可以因为 `cap` 或 `invalid` 停下，但不能往树里加东西、下结论、改正或写总结，不能给置信度，不能宣布 `converged`，也不能往任何 `lessons.md` 里追加。
 
 ---
 
@@ -495,7 +497,7 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 | reader、probe、figure 的协议 | `docs/development/diagnosis-extensions.md` |
 | 可以抄的示例 | `examples/diagnosis/` |
 | scratch 目录说明 | `workflow/analysis/experiments/README.md` |
-| 重放与保真 | `workflow/analysis/scripts/replay.py` |
+| 重放与保真 | `workflow/analysis/scripts/rerun.py` |
 | 机械检查权限 | `workflow/_shared/scripts/tier_check.py` |
 | 提问、提假设、判结论、写结论 | `workflow/analysis/hypothesis/AGENT.md`（`.claude/agents/hypothesis.md`） |
 | 假设树加节点、下结论、判停 | `workflow/analysis/scripts/hypotheses.py` |
