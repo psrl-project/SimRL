@@ -53,7 +53,6 @@ class SessionCapacity(Probe):
                 )
             return
         instances, sessions = sim._session_snapshot()
-        buffer = scheduler.buffer_per_session
         hung_now = {s.session_id for s in sessions if s.hang_state == SESSION_HUNG}
         by_instance: dict[int, list] = {}
         for s in sessions:
@@ -64,13 +63,16 @@ class SessionCapacity(Probe):
             for c in instances
         }
         held = set(proxy.hung)
+        # The margin is asked of the scheduler, not read off a constant: a
+        # scheduler may price each session differently, and `buffer_per_session`
+        # is only one of the terms the incumbent's own margin is built from.
         fit = sorted(
             s.session_id
             for s in sessions
             if s.session_id in held
             and s.instance_id is not None
-            and remaining[s.instance_id] > buffer
-            and s.total_tokens + buffer <= remaining[s.instance_id]
+            and remaining[s.instance_id] > scheduler._reserve_for(s)
+            and s.total_tokens + scheduler._reserve_for(s) <= remaining[s.instance_id]
         )
         key = (tuple(sorted(held)), tuple(fit))
         if key == self._last_key and not ticked:
