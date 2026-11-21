@@ -1,7 +1,7 @@
 """What a dev workspace changed relative to the commit it was forked at, read from git.
 
 `summary` answers from git alone, never from the registry, so it is true whatever the agents wrote in their notes.
-`render_auto` turns that answer into the text a person reads in the plan of a merge, and nothing stores it. Every
+`render_summary` turns that answer into the text a person reads in the plan of a merge. Nothing stores either. Every
 string in the result has its control, surrogate and line-separator characters replaced by a space, so the text
 survives a JSON round trip unchanged.
 """
@@ -72,9 +72,10 @@ def summary(tree: Path, forked_at: str) -> dict:
     }
 
 
-def render_auto(data: dict) -> str:
+def render_summary(data: dict) -> str:
     """
-    Return the text that shows a person the summary `data`.
+    Return the text a merge plan shows for the summary `data`: the commits since the fork, the changed files and the
+    uncommitted entries.
 
     Every line starts with a space, a digit, a status letter or the word `and`, `no` or `uncommitted`.
 

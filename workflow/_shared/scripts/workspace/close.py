@@ -111,7 +111,7 @@ def _plan(
         )
     moved = int(git.run_git(parent_dir, ["rev-list", "--count", f"{entry.forked_at}..{parent_head}"]))
     noun = "commit" if moved == 1 else "commits"
-    summarized = summary.render_auto(summary.summary(main / entry.path, entry.forked_at))
+    summarized = summary.render_summary(summary.summary(main / entry.path, entry.forked_at))
     return (
         f"Merge {entry.branch!r} into {parent_name!r} ({parent_branch!r}), which moved {moved} {noun} since the "
         f"fork at {entry.forked_at[:7]}. What {entry.name!r} would bring in:\n{summarized}\n{tail}"

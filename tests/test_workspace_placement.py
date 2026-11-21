@@ -19,7 +19,7 @@ from workspace import placement  # noqa: E402
 
 def leftovers(checkout: Path) -> list[str]:
     """Return the staging files `copy_ignored` left anywhere in `checkout`."""
-    return sorted(path.relative_to(checkout).as_posix() for path in checkout.rglob(".carry-*"))
+    return sorted(path.relative_to(checkout).as_posix() for path in checkout.rglob(".copy-*"))
 
 
 def test_what_a_workspace_gets_is_two_kinds_and_no_more():
@@ -178,7 +178,7 @@ def test_copy_ignored_removes_its_staged_file_when_interrupted_before_the_rename
 
 def test_copy_ignored_does_not_take_the_staged_file_of_a_copy_that_was_killed(repo):
     plant(repo)
-    write(repo, "workflow/validate/experiments/.carry-999-driver.py", "part\n")
+    write(repo, "workflow/validate/experiments/.copy-999-driver.py", "part\n")
     tree = linked(repo, "tree")
     assert placement.copy_ignored(repo, tree) == sorted(SCRIPTS_IGNORED)
     assert leftovers(tree) == []

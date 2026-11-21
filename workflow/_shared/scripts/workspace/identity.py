@@ -28,7 +28,7 @@ from pathlib import Path
 from workspace import git, registry
 
 ROOT = Path(__file__).resolve().parents[4]
-STAGED_PREFIX = ".carry-"
+STAGED_PREFIX = ".copy-"
 """Prefix of the name `placement.copy_ignored` gives a file while it copies it."""
 MAX_UNTRACKED_BYTES = 20_000_000
 FINGERPRINT_EXCLUDE = ("docs", "notes", "tests", "*.md")

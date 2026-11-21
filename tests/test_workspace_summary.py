@@ -141,7 +141,7 @@ def test_no_commit_since_the_fork(fork):
     tree, base = fork
     data = summary.summary(tree, base)
     assert data == payload(forked_at=base, last_commit_at=run_git(tree, "log", "-1", "--format=%cI", "HEAD").strip())
-    assert summary.render_auto(data) == f"no commits since the fork at {base[:7]}"
+    assert summary.render_summary(data) == f"no commits since the fork at {base[:7]}"
 
 
 def test_three_commits_are_listed_newest_first_with_their_files(fork):
@@ -196,7 +196,7 @@ def test_commits_at_the_cap_leave_nothing_over(fork):
         run_git(tree, "commit", "-q", "--allow-empty", "-m", f"c{number:02}")
     data = summary.summary(tree, base)
     assert (data["commit_count"], len(data["commits"]), data["commits_more"]) == (20, 20, 0)
-    assert "more" not in summary.render_auto(data)
+    assert "more" not in summary.render_summary(data)
 
 
 def test_files_are_capped_and_the_rest_counted(fork):
@@ -261,7 +261,7 @@ def test_a_copied_path_appears_under_its_new_path_only(fork):
 def test_render_for_one_commit_and_one_changed_file(fork, pinned_time):
     tree, base = fork
     sha = commit(tree, "srl/__init__.py", 'WHO = "gate"\n', "raise the gate")
-    assert summary.render_auto(summary.summary(tree, base)) == (
+    assert summary.render_summary(summary.summary(tree, base)) == (
         f"1 commit since the fork at {base[:7]}, last at {PINNED_TIME}\n  {sha[:7]} raise the gate\nM srl/__init__.py"
     )
 
@@ -270,7 +270,7 @@ def test_render_for_two_commits_names_both_newest_first(fork, pinned_time):
     tree, base = fork
     first = commit(tree, "srl/__init__.py", 'WHO = "gate"\n', "raise the gate")
     second = commit(tree, "srl/__init__.py", 'WHO = "gate 2"\n', "raise it again")
-    assert summary.render_auto(summary.summary(tree, base)).split("\n") == [
+    assert summary.render_summary(summary.summary(tree, base)).split("\n") == [
         f"2 commits since the fork at {base[:7]}, last at {PINNED_TIME}",
         f"  {second[:7]} raise it again",
         f"  {first[:7]} raise the gate",
@@ -283,7 +283,7 @@ def test_render_ends_with_the_uncommitted_entries(fork, pinned_time):
     sha = commit(tree, "srl/__init__.py", 'WHO = "gate"\n', "raise the gate")
     write(tree, "notes.txt", "scratch\n")
     write(tree, "srl/__init__.py", 'WHO = "edited"\n')
-    lines = summary.render_auto(summary.summary(tree, base)).split("\n")
+    lines = summary.render_summary(summary.summary(tree, base)).split("\n")
     assert lines[:4] == [
         f"1 commit since the fork at {base[:7]}, last at {PINNED_TIME}",
         f"  {sha[:7]} raise the gate",
@@ -296,7 +296,7 @@ def test_render_ends_with_the_uncommitted_entries(fork, pinned_time):
 def test_render_lists_the_uncommitted_entries_of_a_workspace_without_commits(fork):
     tree, base = fork
     write(tree, "notes.txt", "scratch\n")
-    assert summary.render_auto(summary.summary(tree, base)) == (
+    assert summary.render_summary(summary.summary(tree, base)) == (
         f"no commits since the fork at {base[:7]}\nuncommitted:\n  ?? notes.txt"
     )
 
@@ -311,7 +311,7 @@ def test_render_says_how_much_of_each_capped_list_is_left():
         uncommitted=[" M p"],
         uncommitted_more=2,
     )
-    assert summary.render_auto(data).split("\n") == [
+    assert summary.render_summary(data).split("\n") == [
         f"22 commits since the fork at aaaaaaa, last at {PINNED_TIME}",
         "  bbbbbbb s",
         "  and 21 more commits",
@@ -338,7 +338,7 @@ def test_hostile_text_is_flattened(fork):
     assert [item["path"] for item in data["files"]] == ["## heading", "bad name.txt", "line ## break.txt"]
     assert sorted(data["uncommitted"]) == ["?? ## also", "?? loose .txt", "?? u x.txt"]
     assert not [text for text in strings(data) if any(unicodedata.category(char) in FLATTENED for char in text)]
-    text = summary.render_auto(data)
+    text = summary.render_summary(data)
     assert not text.startswith("\n") and not text.endswith("\n")
     assert all(line.startswith(LINE_STARTS) for line in text.split("\n"))
 
@@ -411,4 +411,4 @@ def test_a_commit_that_lands_during_the_summary_changes_none_of_its_numbers(fork
     assert data == expected
     assert data["commits_more"] >= 0
     assert data["commit_count"] == len(data["commits"]) + data["commits_more"]
-    assert not re.search(r"(?<!\S)-\d", summary.render_auto(data))
+    assert not re.search(r"(?<!\S)-\d", summary.render_summary(data))
