@@ -1,6 +1,6 @@
 ---
 name: analysis
-description: Diagnose where span goes in one simulator run, or how two runs (a simulation against a reference, or a treatment against a control) differ. Replays a selected validate row, or prepares any row, script or bundle, with full telemetry, and attributes idle time to the requests that bound each training step.
+description: Diagnose where span goes in one simulator run, or how two runs (a simulation against a reference, or a treatment against a control) differ. Re-runs a selected validate row, or prepares any row, script or bundle, with full telemetry, and attributes idle time to the requests that bound each training step.
 ---
 
 # Analysis
@@ -10,10 +10,10 @@ description: Diagnose where span goes in one simulator run, or how two runs (a s
 1. **Diagnose, never claim a speedup.** A speedup is the `validate` unit's output. This unit
    explains a run. If a diagnosis suggests a mechanism, say what experiment would test it and
    stop there.
-2. **Every number comes from a replayed real run that passed the fidelity gate.** If the replay
+2. **Every number comes from a re-run of a real row that passed the fidelity gate.** If the re-run
    disagrees with the row on any gated field, stop and report the mismatch. Do not diagnose a run
    that is not the one the row measured. A real-run bundle (`manifest.json`'s `source` is `verl` or
-   `psrl`) is never replayed. Its numbers come straight from its own streams, and there is nothing
+   `psrl`) is never re-run. Its numbers come straight from its own streams, and there is nothing
    to gate them against.
 3. **Every cross-source check must pass.** The reconstruction is checked against streams it did not
    read. A failure means the reconstruction or the telemetry is wrong. Fix the simulator's missing
@@ -30,7 +30,7 @@ at a cheaper model. Observing belongs to the `observer` subagent, under the same
 at its own model, runs every test the hypothesis agent designs, writes the scratch readers and probes it
 specifies, and writes the evidence files. The mechanical steps have a pass or fail answer and can go to
 the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permission check,
-`scripts/prepare.py`, `replay.run` and `fidelity`, `diagnose.write`, `observe.py`, `zoom.py`,
+`scripts/prepare.py`, `rerun.run` and `fidelity`, `diagnose.write`, `observe.py`, `zoom.py`,
 `observations.py check` and `check-evidence`, and `hypotheses.py decide`. A Haiku run may stop on a
 `cap` or `invalid` result. It may not add, conclude, correct or synthesize anything in the tree, run
 `close-question` or `accept-unresolved`, give a confidence, declare `converged`, or append to any
@@ -39,38 +39,32 @@ the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permis
 ## Steps
 
 1. Export `SIMRL_ENV_HOME`. Run every script of this unit that imports `srl` as
-   `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/<script>.py ...`,
-   where `<commit>` is the commit recorded under `code` in the rows or bundles under study, see step 3. The commit
-   pins the drivers under `experiments/`, not the scratch plugins. A new run of your own needs a new commit: once
-   its driver is written, snap ONCE with `python workflow/_shared/scripts/pin.py snap`, which prints it, run
-   every command of that comparison with that commit, and snap again only when you mean to change the code.
-   `run root` is for a single one-off command. Start with `preflight.py`. Stop on a non-zero exit.
+   `python workflow/_shared/scripts/workspace run <workspace> -- python workflow/analysis/scripts/<script>.py ...`,
+   where `<workspace>` is the workspace holding the code the rows or bundles under study were recorded on, named by
+   the `code.root` they carry, see step 3, or `root` for the main checkout. A new run of your own is run in one
+   workspace: once its driver is written, run every command of that comparison there and change `srl/` no more
+   after the first one starts. `run root` is for a single one-off command. Start with `preflight.py`. Stop on a
+   non-zero exit.
 2. Load the `summary.json` you were given. If no row ids were named, run
    `scripts/pick_rows.py`'s `pick` to choose at most 6, and record each row's reason.
-3. For each row: `scripts/replay.py`'s `run` into `/tmp/simrl_analysis/<workspace>/<experiment>/<row>/`, then
-   `fidelity` against the row. `<workspace>` is the name of the dev workspace the command ran in, or the 12 hex
-   digits of the commit for `run root` and `run --commit`, so two workspaces replaying one row never overwrite
-   each other's trace. `pin.scratch_root()` returns `/tmp/simrl_analysis/<workspace>`, and `observe.py` uses it.
-   Any False means stop. A replay also refuses a row whose `code.commit`
-   differs from the commit it is pinned to, and the error names the `workspace.py run --commit <sha>` that pins the
-   right one.
+3. For each row: `scripts/rerun.py`'s `run` into `/tmp/simrl_analysis/<workspace>/<experiment>/<row>/`, then
+   `fidelity` against the row. `<workspace>` is the name of the dev workspace the command ran in, or the directory
+   name of the main checkout for `run root`, so two workspaces re-running one row never overwrite each other's
+   trace. `identity.scratch_root()` returns `/tmp/simrl_analysis/<workspace>`, and `observe.py` uses it. Any False
+   means stop. A re-run also refuses a row whose `code.fingerprint` differs from the fingerprint the process is
+   pinned to, and the error names both.
 
-   Replaying or zooming something that was already recorded, which includes `prepare.py --row`, always uses
-   `--commit` with the commit it recorded. A snapshot of a changed tree is a different commit and a replay on it
-   is refused, so a snapshot is for a new run only.
+   A row is re-run on the current code of the workspace the command runs in, and an output whose code has changed
+   cannot be re-run or zoomed: `rerun` and `zoom` stop with the fingerprint message, and the answer is to produce the
+   output again on the code as it stands. This holds for `prepare.py --row` too.
    Scratch probes, readers and figures are read from `workflow/analysis/experiments/` of the code root, the workspace
-   the command runs in. A run of an old commit happens in a replay workspace that is given the scratch plugins of the
-   main checkout each time, so a plugin written after the row was recorded still attaches. That copy adds new
-   plugins and updates changed ones and never deletes, so a plugin removed from the main checkout stays in a replay
-   workspace that already holds it and is still loaded there. The experiment drivers come from the commit alone and
-   are never refreshed this way: a replay workspace holds exactly the drivers of its own commit, and a replay whose
-   drivers differ from the commit is refused, naming the paths and the `git worktree remove --force` command that
-   clears it. A driver written to the main checkout after the commit is unavailable in that commit's replay. Run it
-   with `run root`, since its snapshot holds whatever the main checkout currently has. A dev workspace holds the
-   plugins it was given when `new` made it. They are not part of the snapshot, which keeps writing a plugin from
-   changing the code identity. A diagnosis is therefore not reproducible from the commit alone: the plugin files are
-   not in it and their version is not recorded. The exact command of an evidence file names the probes and readers it
-   attached, so keep their content beside that file too.
+   the command runs in. A dev workspace holds the drivers and plugins it was given when `new` made it, copied once
+   from its parent, and nothing refreshes them, so a plugin written in the main checkout after that is not there:
+   write it in the workspace you run in. The scratch plugins and the drivers are gitignored, so they are not part of
+   the fingerprint, and writing a plugin does not change the code identity. A diagnosis is therefore not
+   reproducible from the fingerprint alone: the plugin files are not in it and their version is not recorded. The
+   exact command of an evidence file names the probes and readers it attached, so keep their content beside that
+   file too.
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.
@@ -83,12 +77,13 @@ a single sweep row needs this step too, with no reference, so that its one root 
 observation to cite.
 
 1. Build the bundle(s) with `python workflow/analysis/scripts/prepare.py`, run directly, never
-   wrapped in `workspace.py run`: it runs unpinned and pins each side itself, in that side's own
-   `workspace.py run` subprocess. The subject side needs at least one of four facets, each mirrored
+   wrapped in `workspace run`: it runs unpinned and runs each side itself, in that side's own
+   `workspace run` subprocess, which starts `prepare_side.py` by its absolute path in the main checkout, so a side
+   can be any workspace whatever its code predates. The subject side needs at least one of four facets, each mirrored
    for the optional reference side with a `--ref-` prefix:
 
-   - `--row <summary.json>#<row_id>` replays the row through `replay.run`, full telemetry, pinned
-     to the commit the row recorded under `code`
+   - `--row <summary.json>#<row_id>` re-runs the row through `rerun.run`, full telemetry, on the current
+     code of `--workspace` (`root` by default), which must still hold the fingerprint the row recorded under `code`
    - `--script <path.sh> [--override ...]` runs once, `output_dir` and `telemetry.level=full`
      injected through `EXTRA_OVERRIDES`, in `--workspace <name>` or `root`
    - `--output <dir> [--bundle-source verl|psrl]` an existing bundle, used as is; a raw verl/psrl
@@ -100,29 +95,27 @@ observation to cite.
    given to both subagents, and `--expect` is optional and free-standing (literal text, or a path
    to a file) -- neither is grouped with a side.
 
-   Each side is pinned independently, in its own subprocess: a `--row` side pins itself to the
-   commit that row recorded; any other side runs in `--workspace <name>`, or `root` by default.
-   Nothing compares the two sides' commits, so a subject and its reference may legitimately be
-   built from two different codebases. `pin.require_same_code` still runs, but only within a side,
-   checking that side's own row against that side's own commit -- there is no cross-side check. This
+   Each side runs independently, in its own subprocess, in `--workspace <name>` or `root` by default.
+   Nothing compares the two sides' fingerprints, so a subject and its reference may legitimately be
+   built from two different codebases. `identity.same_code` still runs, but only within a side,
+   checking that side's own row against that side's own fingerprint -- there is no cross-side check. This
    is the asymmetry with `validate`: `analysis` is forbidden from claiming a speedup (non-negotiable
    #1), so explaining a difference across two codebases cannot smuggle in an unguarded performance
    comparison the way a validated speedup would; in `validate` itself, G5 `gate_same_code` still
-   refuses two snapshots on one side, unchanged.
+   refuses a comparison whose rows carry two fingerprints, unchanged.
 
    This writes `session.json` naming `question`; each side's bundle directory, script, and
-   workspace/commit (`bundle`/`bundle_script`/`bundle_workspace`/`bundle_commit`, mirrored as
-   `ref_bundle`/`ref_bundle_script`/`ref_bundle_workspace`/`ref_bundle_commit`, each `None` when
-   there is no reference side); whether each bundle is replayable (`bundle_replayable`/
+   workspace/fingerprint (`bundle`/`bundle_script`/`bundle_workspace`/`bundle_fingerprint`, mirrored as
+   `ref_bundle`/`ref_bundle_script`/`ref_bundle_workspace`/`ref_bundle_fingerprint`, each `None` when
+   there is no reference side); whether each bundle is zoomable (`bundle_replayable`/
    `ref_bundle_replayable`); `diff.json` when there is a reference side; and `expect`. A bundle's
    `brief.json` and `plots/instance_load.png` are found under its directory by convention.
 
    **Naming a workspace.** When a side names `--workspace <name>`, get that name by describing the
    workspace to the user in words, matching the description against
-   `python workflow/_shared/scripts/workspace.py ls --json` (every dev workspace, its one-line
+   `python workflow/_shared/scripts/workspace ls --json` (every dev workspace, its one-line
    `why`, and its notes), confirming the match back to the user, and only then passing the exact
-   `--workspace <name>`. Replay workspaces never appear in this protocol surface: they are created,
-   named from a commit sha, and garbage-collected automatically, so the user never types one.
+   `--workspace <name>`. The main checkout is always `root`.
 2. Dispatch the `observer` subagent (`.claude/agents/observer.md`) with that `session.json`, at
    Sonnet or above. It writes `observations.json`: at most 10 observations, each backed by
    pointers into a brief or the diff, or marked `source: figure` when only the PNG shows it so
@@ -140,10 +133,11 @@ is rewritten with real pointers.
 level of the hypothesis agent's choosing. Which spans to zoom, how long and how often is that agent's
 call, written in each test it designs. Run each test as written.
 
-1. `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/zoom.py
+1. `python workflow/_shared/scripts/workspace run <workspace> -- python workflow/analysis/scripts/zoom.py
    --bundle <bundle> (--window <i> | --t0 <s> --t1 <s>) [--probe <name> ...] [--reader <name> ...]
-   [--level standard|full] --out <dir>`, where `<commit>` is the commit in the bundle's `manifest.json` under
-   `code`. A zoom refuses a bundle recorded on another commit than the one it is pinned to. A zoom resumes from
+   [--level standard|full] --out <dir>`, where `<workspace>` is the workspace the bundle's `manifest.json` names under
+   `code.root` (its last path component, or `root` for the main checkout). A zoom runs in the workspace its own side
+   recorded and refuses a bundle whose `code.fingerprint` differs from the one the process is pinned to. A zoom resumes from
    the newest breakpoint at or before its start under `breakpoints/` inside the PARENT bundle's own
    directory, and leaves one at its own start, so later zooms nearby are cheap. Nothing that cleans up
    `outputs/analysis/` removes them. A zoom lands exactly at its requested bounds, except in two cases
@@ -214,7 +208,7 @@ corrected with an `erratum`.
 
 | `kind` | Meaning | Who may stop on it |
 |---|---|---|
-| `invalid` | A hypothesis's replay or zoom failed its fidelity compare | Anyone |
+| `invalid` | A hypothesis's re-run or zoom failed its fidelity compare | Anyone |
 | `cap` | Nothing can be added and the tree has not converged | Anyone |
 | `converged` | Nothing open, no hypothesis below 0.8 or inconclusive unless explicitly accepted as unresolved, every question answered or explicitly closed as unresolved | The hypothesis agent only |
 
@@ -227,11 +221,10 @@ corrected with an `erratum`.
 **Look before you write.** `srl/diagnosis/readers/README.md` and `srl/diagnosis/probes/README.md` list the
 readers and probes the repository already has, with the streams each needs and the question each answers. If
 one fits, use it by name instead of writing another. The agentic and session scheduler readers there are not
-default, so pass them as `readers=[...]`. To replay a row with probes and run only the readers you name, or to
+default, so pass them as `readers=[...]`. To re-run a row with probes and run only the readers you name, or to
 run readers on a trace that has already passed the gate, use `scripts/observe.py`. `observe.py run` prints the
 trace directory it wrote. `observe.py read` finds the trace only in the scratch directory of its own code root, so
-run it in the same dev workspace, or on the same commit (`workspace.py run --commit <sha>`), as the `run` that wrote
-the trace. In any other workspace it exits 2 and creates nothing, even though the gate record in `outputs/` is
+run it in the same workspace as the `run` that wrote the trace. In any other workspace it exits 2 and creates nothing, even though the gate record in `outputs/` is
 shared.
 
 What you write is scratch, like `validate`'s experiment scripts. You never write into `srl/`. The
@@ -241,19 +234,19 @@ file, and a person decides whether to move it into `srl/diagnosis/`.
 
 `docs/development/diagnosis-extensions.md` has the protocol of each. `workflow/_shared/PERMISSIONS.md`
 says what you may and may not touch, and when a plugin is worth promoting. Pass `readers=[...]` to
-`diagnose.write` to run yours, `figures=[...]` to draw yours, and `probes=[...]` to `replay.run` to
+`diagnose.write` to run yours, `figures=[...]` to draw yours, and `probes=[...]` to `rerun.run` to
 attach one.
 
-A probe is only usable if the replay with it attached still passes `fidelity` against the original
-row. If it does not, the probe changed the run: when a replay or zoom with a probe attached fails its
+A probe is only usable if the re-run with it attached still passes `fidelity` against the original
+row. If it does not, the probe changed the run: when a re-run or zoom with a probe attached fails its
 fidelity compare, you record the failed compare in that test's evidence file, drop the probe and say
 so. The hypothesis agent then concludes that hypothesis with `--fidelity-failed`, which marks it
 `invalid`.
 
-Cite evidence from `outputs/analysis/`, not from a `/tmp` trace, which the next replay into the same
+Cite evidence from `outputs/analysis/`, not from a `/tmp` trace, which the next re-run into the same
 directory overwrites.
 
-Every replay uses the same `replay.spec`. Changing a config field or a workload is a different run,
+Every re-run uses the row's own `rerun.spec`. Changing a config field or a workload is a different run,
 which is `validate`'s job, and you never claim a speedup.
 
 ## Reference
@@ -265,7 +258,7 @@ which is `validate`'s job, and you never claim a speedup.
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
-| `scripts/` | Deterministic work: preflight, pick_rows, replay, diagnose, observe, prepare, observations, hypotheses, zoom |
+| `scripts/` | Deterministic work: preflight, pick_rows, rerun, diagnose, observe, prepare, observations, hypotheses, zoom |
 | `srl/diagnosis/readers/README.md`, `srl/diagnosis/probes/README.md` | The readers and probes that already exist, and what each answers |
 | `observer/AGENT.md` | The observer subagent's system prompt, dispatched via `.claude/agents/observer.md` |
 | `hypothesis/AGENT.md` | The hypothesis subagent's system prompt, dispatched via `.claude/agents/hypothesis.md` |

@@ -5,7 +5,7 @@ frontmatter and points here. Dispatch it at Sonnet or above, never at Haiku. Eve
 judgment.
 
 The `analysis` skill is loaded for its vocabulary and file layout. Where it tells someone to run
-`zoom.py`, `observe.py`, `replay.py` or `prepare.py`, that is the caller's job, not yours. Where this
+`zoom.py`, `observe.py`, `rerun.py` or `prepare.py`, that is the caller's job, not yours. Where this
 file and the skill disagree, this file wins.
 
 ## Your job
@@ -30,9 +30,9 @@ The caller names:
 - The `session.json` from `workflow/analysis/scripts/prepare.py`. It records the question
   (`question`) as a field, not only as prose in the dispatch; names each bundle and its reference
   (`bundle`/`ref_bundle`); says whether each is replayable; and records each side's own workspace
-  and commit (`bundle_workspace`/`bundle_commit`, `ref_bundle_workspace`/`ref_bundle_commit`). The
+  and fingerprint (`bundle_workspace`/`bundle_fingerprint`, `ref_bundle_workspace`/`ref_bundle_fingerprint`). The
   two sides may be different codebases, so a mechanism cited for one side's behavior must be read
-  in that side's own workspace or commit, not the other side's and not your own working copy.
+  in that side's own workspace, not the other side's and not your own working copy.
 - `observations.json` from the observer.
 - The starting point in the user's own words, beyond `session.json`'s `question` itself. Often it
   is only a finding: "change X made Y better", "worse", or "no different". Sometimes it is a
@@ -60,7 +60,7 @@ The caller names:
 4. Run `python workflow/analysis/scripts/hypotheses.py decide --file <dir>/hypotheses.json`.
    It exits 1 whenever it says stop, and that is not an error. Read `kind` from the JSON it prints.
 5. When `decide` says `converged`, or `cap`, write the conclusion (see below). When `decide` says
-   `invalid`, a zoom or replay behind some hypothesis failed its fidelity compare. Do not synthesize.
+   `invalid`, a zoom or re-run behind some hypothesis failed its fidelity compare. Do not synthesize.
    No command in this tool can un-stick an `invalid` hypothesis: `conclude` refuses to rewrite an
    already-concluded node, `accept-unresolved` refuses one too, and `synthesize` never completes
    while any node is `invalid`. Treat it as a hard stop for a human to decide, for example
@@ -80,8 +80,7 @@ what was lost. A root question cites the observation it is about.
 
 **D2 Mechanisms before hypotheses.** Before any hypothesis, read the source of every mechanism the
 change and its baseline touch, under `srl/`. When the two sides are different codebases
-(`session.json`'s `bundle_workspace`/`bundle_commit` differ from `ref_bundle_workspace`/
-`ref_bundle_commit`), read each side's mechanism from that side's own workspace or commit, not the
+(`session.json`'s `bundle_fingerprint` differs from `ref_bundle_fingerprint`), read each side's mechanism from that side's own workspace, not the
 other side's and not your own working copy. Write each one into `mechanisms.md` in this shape:
 
 ```
@@ -207,7 +206,7 @@ tests: different spans, a span on each arm of a pair, different breakpoints, dif
 | Existing instruments | readers and probes in `srl/diagnosis/readers/README.md` and `srl/diagnosis/probes/README.md` | what their tables say | a reader is cheap. A probe needs a zoom |
 | New instruments | a spec you write, implemented by the caller under `workflow/analysis/experiments/` | anything no existing instrument records | the caller's time |
 | A config field no bundle holds changed | a freely-designed standalone script, written by the caller under `workflow/analysis/experiments/standalone/`, running its own fresh `simulate` | whether changing that field moves the mechanism the way a hypothesis predicts, when every existing bundle is frozen on the field as it stands | a fresh run, wall-clock capped at 10 minutes and killed past it (`workflow/analysis/SKILL.md`'s Deepening step 2) -- ask for this only when no zoom, probe or reader on an existing bundle could ever answer it, because none of them can change a config field |
-| A validate row | `observe.py run` and `read` | a row replayed with probes and readers under the fidelity gate | a full replay |
+| A validate row | `observe.py run` and `read` | a row re-run with probes and readers under the fidelity gate | a full re-run |
 | Source | `srl/` | how a mechanism decides, which is where every hypothesis starts | your reading time |
 
 A standalone script is not a `validate` run. It may report whatever numbers distinguish the
@@ -280,7 +279,7 @@ A root question cannot cite an observation whose `source` is `figure`. Ask the c
 confirms it in the streams first.
 
 Confidence is in the conclusion, not in the claim. A refuted hypothesis held at 0.9 is understood. Pass
-`--fidelity-failed` when the caller's evidence says a zoom or replay with a probe attached failed its
+`--fidelity-failed` when the caller's evidence says a zoom or re-run with a probe attached failed its
 fidelity compare. That makes the hypothesis `invalid` and stops the tree. A `conclude` with no `--evidence` has its
 confidence capped at 0.5.
 
@@ -298,7 +297,7 @@ When `decide` says `converged`, or says `cap`:
 
 ## What you may not do
 
-- Run `zoom.py`, `observe.py`, `replay.py`, `prepare.py`, or any probe or reader. Ask the caller.
+- Run `zoom.py`, `observe.py`, `rerun.py`, `prepare.py`, or any probe or reader. Ask the caller.
 - Write anything under `srl/` or `workflow/analysis/experiments/`. You write specs. The caller writes
   code.
 - Edit an evidence file. If one holds an explanation, or looks wrong, say so in your round file and ask

@@ -11,13 +11,12 @@ export SIMRL_KV_CACHE=$HOME/.cache/srl/kv_capacity.json     # measured cache, av
 source "$SIMRL_ENV_HOME/env/simrl.sh"
 cd "$SIMRL_ENV_HOME/SimRL"
 OUTPUT_DIR=outputs/simulate/<experiment>/<arm> \
-  python workflow/_shared/scripts/workspace.py run root -- bash examples/simulate/simulate.sh
+  python workflow/_shared/scripts/workspace run root -- bash examples/simulate/simulate.sh
 ```
 
-A run started without `workspace.py run` records `commit: null` under `code` in its manifest, so it can never be
-replayed or zoomed. The arms of one comparison run on one commit: take it once with
-`python workflow/_shared/scripts/pin.py snap` and start each arm with `workspace.py run --commit <that commit> --`
-instead of `run root --`. In a dev workspace, `run <name> --` takes the place of `run root --`.
+A run started without `workspace run` records `fingerprint: null` under `code` in its manifest, so it can never be
+re-run or zoomed. The arms of one comparison run in one workspace, so that every manifest carries one fingerprint:
+start each arm with `workspace run <name> --` in place of `run root --`, where `<name>` is a dev workspace.
 
 `simulate.sh` sources five files under `examples/simulate/conf/` and builds one Hydra override list.
 Every concern is an env var.

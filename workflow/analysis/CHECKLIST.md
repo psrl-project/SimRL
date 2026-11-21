@@ -4,13 +4,13 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 ## Setup
 
-- [ ] `SIMRL_ENV_HOME` exported and `scripts/preflight.py`, run under `workspace.py run`, exits 0
+- [ ] `SIMRL_ENV_HOME` exported and `scripts/preflight.py`, run under `workspace run`, exits 0
 - [ ] `env/simrl.sh` sourced
-- [ ] The input `summary.json` exists and every row carries `row_id`, `replay` and `code`
+- [ ] The input `summary.json` exists and every row carries `row_id`, `rerun` and `code`
 - [ ] Row selection recorded, with one reason per row, at most 6 rows
 - [ ] Traces go to `/tmp/simrl_analysis/<workspace>/`, a local disk, not the shared filesystem
 - [ ] `session.json` carries a `question`, and it is the question the user actually asked
-- [ ] Each side's `workspace` and `commit` are recorded, and each named workspace was confirmed
+- [ ] Each side's `workspace` and `fingerprint` are recorded, and each named workspace was confirmed
       with the user before the run
 
 ## Preparing and observing (every run, including a single sweep row)
@@ -31,7 +31,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] `diagnosis.json`'s `readers_failed`, when non-empty, is reported as it is and no tolerance was widened
 - [ ] `scratch_load_error` is `None`, or named and reported if not
 - [ ] The evidence file records the command, `from_breakpoint` and the zoom's `streams` line counts
-- [ ] A zoom ran against the commit its own side recorded, never the other side's
+- [ ] A zoom ran in the workspace its own side recorded, and its fingerprint matched the output's
 
 ## Standalone experiments (each one runs a `tool: new experiment` test)
 
@@ -46,7 +46,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 ## Per row
 
-- [ ] Replay completed without livelock
+- [ ] The re-run completed without livelock
 - [ ] Fidelity: every gated field matches the row, floats to 1e-9 relative and counts exactly
 - [ ] Every cross-source check passed
 - [ ] `diagnosis.json` and all four figures written under `outputs/analysis/`
@@ -81,7 +81,7 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] A test naming `level: full` states, in the round file, why no narrower span and no
       `standard`-level reader would answer the question; a whole-run zoom at `full` states this with
       particular care, since it is the most expensive thing this agent can ask for
-- [ ] Each replay or zoom with a probe attached passed its fidelity compare, or the hypothesis is `invalid`
+- [ ] Each re-run or zoom with a probe attached passed its fidelity compare, or the hypothesis is `invalid`
 - [ ] Every conclusion points at files that exist, and no confidence above 0.5 rests on no pointer
 - [ ] A `converged` stop was declared by the hypothesis agent
 - [ ] The conclusion answers every root question by id and accounts for the measured effect's size

@@ -12,9 +12,9 @@ deepening off Haiku.
 
 The path to a `session.json` written by `workflow/analysis/scripts/prepare.py`:
 `{"question": str, "bundle": <dir>, "bundle_replayable": bool, "bundle_script": <path or null>,
-"bundle_workspace": str, "bundle_commit": str, "ref_bundle": <dir or null>,
+"bundle_workspace": str, "bundle_fingerprint": str or null, "ref_bundle": <dir or null>,
 "ref_bundle_replayable": bool or null, "ref_bundle_script": <path or null>,
-"ref_bundle_workspace": str or null, "ref_bundle_commit": str or null,
+"ref_bundle_workspace": str or null, "ref_bundle_fingerprint": str or null,
 "diff": <path to diff.json or null>, "expect": <path to expect.txt or null>}`.
 
 The question the analysis was started to answer, from `session.json`'s `question`. Use it to

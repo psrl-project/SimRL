@@ -297,18 +297,18 @@ workflow/                    # Agent-oriented workflow units
 └── _shared/                   # Lessons, permissions, and the scripts every unit shares
     └── scripts/
         ├── tier_check.py          # What a unit changed since a snapshot of the working tree
-        ├── pin.py                 # Code identity: snap, launch, launched_identity, code_root
-        ├── registry.py            # WORKSPACES.md: parse, render, invariants. Never runs git
-        ├── gitwt.py               # git worktree mechanics: run git, file_lock, add and remove worktrees
-        ├── workspace_store.py     # Where workspaces live, registry load and save under the registry lock
-        ├── workspace_placement.py # What a workspace gets from the main checkout: carry, link_shared
-        ├── workspace_summary.py   # What a workspace changed relative to a commit. Renders auto block
-        ├── workspace_replay.py    # Replay workspaces of old commits: ensure_replay, gc_replays
-        ├── workspace_run.py       # run: a command pinned to a dev workspace, root or a commit, live-run markers
-        ├── workspace_guard.py     # Why a child cannot be forked, why a workspace cannot be merged, where an agent may write
-        ├── workspace_close.py     # merge and discard: close a leaf into its parent or remove its branch
-        ├── workspace_dev.py       # Dev workspaces: new_dev, describe, check, candidates, note
-        └── workspace.py           # The command line: new, ls, check, candidates, note, refresh, run, merge, discard, allows, gc
+        └── workspace/             # Package, run as `python workflow/_shared/scripts/workspace <subcommand>`
+            ├── __main__.py        # The command line: new, ls, check, candidates, note, run, merge, discard, allows
+            ├── git.py             # git worktree mechanics: run git, file_lock, add and remove worktrees
+            ├── identity.py        # Code identity: fingerprint, launch, launched_identity, code_root, same_code
+            ├── registry.py        # WORKSPACES.md: parse, render, invariants. Never runs git
+            ├── store.py           # Where workspaces live, registry load and save under the registry lock
+            ├── placement.py       # What a workspace gets from its parent and the main checkout: copy_ignored, link_shared
+            ├── summary.py         # What a workspace changed relative to a commit, read from git when asked
+            ├── run.py             # run: a command in a dev workspace or root where it stands, live-run markers, fingerprint compare
+            ├── guard.py           # Why a child cannot be forked, why a workspace cannot be merged, where an agent may write
+            ├── dev.py             # Dev workspaces: new_dev, describe, check, candidates, note
+            └── close.py           # merge and discard: close a leaf into its parent or remove its branch
 scripts/                     # Standalone analysis scripts
 examples/                    # profile/, regress/, simulate/, analysis/, visualize/, workload/ configs and arms
 tests/                       # Flat. Prefixes group them (kernel_, engine_, training_, workload_, rollout_,
@@ -587,16 +587,14 @@ an external dependency on the real psrl package's staleness internals rather tha
 `srl.forecast.lanes` is, reached through `component.rollout.router.strategies`, so importing either
 entry point pulls that psrl dependency in.
 
-The workflow scripts under `workflow/_shared/scripts/` import in one direction. `gitwt.py` and `registry.py`
-import nothing of the family, `pin.py` imports `gitwt.py` and `registry.py`. `workspace_store.py` imports `gitwt.py` and
-`registry.py`, `workspace_placement.py` imports `gitwt.py` and `pin.py`, `workspace_summary.py` imports only
-`gitwt.py`, then `workspace_replay.py` imports `workspace_placement.py`, then `workspace_run.py` imports
-`workspace_summary.py`, then `workspace_guard.py` imports `workspace_run.py`, then `workspace_close.py` imports
-`workspace_guard.py`, then `workspace_dev.py` imports `workspace_guard.py`, `workspace_placement.py`,
-`workspace_replay.py`, `workspace_run.py`, `workspace_store.py` and `workspace_summary.py`, and `workspace.py`
-imports the whole family: `pin.py`, `registry.py`, `gitwt.py`, `workspace_dev.py`, `workspace_guard.py`,
-`workspace_close.py`, `workspace_run.py`, `workspace_replay.py` and `workspace_store.py`. No module imports
-`workspace.py`.
+The modules of `workflow/_shared/scripts/workspace/` import in one direction. `git.py` and `registry.py` import no
+other module of the package. `identity.py` imports `git.py` and `registry.py`, `store.py` imports `git.py` and
+`registry.py`, and `summary.py` imports `git.py`. `placement.py` imports `git.py` and `identity.py`. `run.py` imports
+`git.py`, `identity.py`, `placement.py`, `registry.py` and `store.py`. `guard.py` imports `git.py`, `registry.py`,
+`run.py` and `store.py`. `dev.py` imports `git.py`, `guard.py`, `placement.py`, `registry.py`, `run.py`, `store.py` and
+`summary.py`, and `close.py` imports `git.py`, `guard.py`, `identity.py`, `registry.py`, `run.py`, `store.py` and
+`summary.py`. `__main__.py` imports `close.py`, `dev.py`, `git.py`, `guard.py`, `identity.py`, `registry.py`, `run.py`
+and `store.py`, and no module imports it.
 
 ## Naming Notes
 

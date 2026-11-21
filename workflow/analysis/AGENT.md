@@ -31,9 +31,9 @@ One of four things:
 - `--row <summary.json>#<row_id>`, `--script <path.sh> [--override ...]`, or `--output <dir>
   [--bundle-source verl|psrl]` to `workflow/analysis/scripts/prepare.py`, when the question is
   about one run rather than a sweep. `prepare.py` is run directly, never wrapped in
-  `workspace.py run`: it runs unpinned and pins each side itself, in that side's own
-  `workspace.py run` subprocess, pinned to the commit a `--row` names or to `--workspace`
-  (`root` by default).
+  `workspace run`: it runs unpinned and runs each side itself, in that side's own
+  `workspace run` subprocess, in `--workspace` (`root` by default). A `--row` side is re-run on the current code
+  of that workspace.
 - The same, plus a reference in the same three forms (`--ref-row`/`--ref-script`/`--ref-output
   [--ref-bundle-source ...]`) or `--expect <text or a file holding it>`, when the question is a
   comparison: how far a simulation is from a real run, or whether a new feature behaves as
@@ -46,19 +46,21 @@ If you were given none of these, return the question instead of guessing.
 
 ## Before anything else
 
-Run `python workflow/_shared/scripts/workspace.py run --commit <commit> -- python workflow/analysis/scripts/preflight.py`
-with `SIMRL_ENV_HOME` exported, where `<commit>` is the commit the rows or bundles you were given recorded under
-`code`. Run every later script that imports `srl` the same way, which includes a replay or zoom of something
-already recorded. `prepare.py` is the one exception: it imports no `srl`, is run directly rather than wrapped in
-`workspace.py run`, and pins each of its own sides itself, in that side's own `workspace.py run` subprocess. If a
-wrapped script exits non-zero, stop and report the blocking message.
+Run `python workflow/_shared/scripts/workspace run <workspace> -- python workflow/analysis/scripts/preflight.py`
+with `SIMRL_ENV_HOME` exported, where `<workspace>` is the workspace the rows or bundles you were given recorded under
+`code.root`, or `root` for the main checkout. Run every later script that imports `srl` the same way, which includes a
+re-run or zoom of something already recorded. `prepare.py` is the one exception: it imports no `srl`, is run directly
+rather than wrapped in `workspace run`, and runs each of its own sides itself, in that side's own `workspace run`
+subprocess. If a wrapped script exits non-zero, stop and report the blocking message.
 
 Then record the starting state of the working tree, before you write anything:
 `python workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<session>`.
 `tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 
-A new run of your own needs a new commit. Once its driver is written, snap once with `python workflow/_shared/scripts/pin.py snap`, reuse the
-printed commit for every command of that comparison, and snap again only when you mean to change the code.
+A new run of your own runs in one workspace: once its driver is written, run every command of that comparison there
+and change `srl/` no more after the first one starts. A row or bundle can be re-run or zoomed only while its workspace
+still holds the code that produced it. When `rerun` or `zoom` stops with the fingerprint message, report it and produce
+the output again.
 
 ## Output
 
@@ -71,8 +73,8 @@ Fill `reference/report.md` from the hypothesis agent's round files. Do not retur
 
 ## Stop conditions
 
-Stop and report instead of continuing when a replay is not bit-identical to its row, when a
-cross-source check fails, or when a replay exceeds its time budget. For a timeout, report the exact
+Stop and report instead of continuing when a re-run is not bit-identical to its row, when a
+cross-source check fails, or when a re-run exceeds its time budget. For a timeout, report the exact
 elapsed time and what completed. Never shrink the workload to make it finish: a smaller workload is
 a different question. A bundle whose manifest names a source other than `sim`, or a `sim`-sourced
 bundle whose manifest carries no config, cannot be rebuilt into a simulator: `prepare.py`'s

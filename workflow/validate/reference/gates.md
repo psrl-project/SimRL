@@ -35,13 +35,14 @@ the baseline. Report the wiring bug and fix it before reading anything into the 
 
 ### G5. Same code
 
-`gate_same_code` over every row of the comparison: each row's `code.commit` is present, and all are equal.
+`gate_same_code` over every row of the comparison: each row's `code.fingerprint` is present, and all are equal. The rows of one comparison must carry one fingerprint.
 
 Why: another session editing `srl/` or rebuilding the extension changes the model under a running sweep. A
-commit is a snapshot of every tracked source, of the tracked compiled engine and of the experiment drivers, so
-rows on one commit ran on one `srl`. It does not cover the gitignored data a workspace links from the main
-checkout, `third_party/` and the `psrl` it provides included. Rows from two snapshots fail even when `srl` is
-identical, so the rows of one comparison must come from one snapshot.
+fingerprint is the hash of every tracked source, of the tracked compiled engine and of the untracked files git does not
+ignore, with `docs/`, `notes/`, `tests/` and `*.md` left out, so rows on one fingerprint ran on one `srl`. It does not
+cover the gitignored experiment scripts, nor the gitignored data a workspace links from the main checkout,
+`third_party/` and the `psrl` it provides included. Rows whose code differs by one source file fail even when the
+change is irrelevant, so the arms of one comparison run in one workspace with no edit between them.
 
 ## Baseline discipline
 

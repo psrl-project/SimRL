@@ -8,7 +8,7 @@ reference's form, or the written expectation verbatim.
 
 ## 2. Session
 
-Git head. The pinned commit (`code.commit` of each replayed row or bundle). Preflight result. Replay wall time per row.
+Git head. The fingerprint of the code (`code.fingerprint` of each re-run row or bundle). Preflight result. Re-run wall time per row.
 
 ## 3. Fidelity
 
@@ -37,7 +37,7 @@ the section that explains a win or a loss.
 
 ## 8. Stops and failures
 
-Replays that failed fidelity, checks that failed, timeouts with exact elapsed time. The kind the
+Re-runs that failed fidelity, checks that failed, timeouts with exact elapsed time. The kind the
 hypothesis tree stopped on (`converged`, `cap` or `invalid`), and for a `cap` the hypotheses and questions it left open or
 below 0.8. Empty is a valid answer.
 

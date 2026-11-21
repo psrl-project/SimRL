@@ -295,7 +295,7 @@ srl --multirun \
     telemetry.level=off
 ```
 
-Nine jobs, each in its own `multirun/<date>/<time>/<n>/` directory. Under `workspace.py run` the working directory is the
+Nine jobs, each in its own `multirun/<date>/<time>/<n>/` directory. Under `workspace run` the working directory is the
 workspace, so add `hydra.sweep.dir=outputs/<name>` to write them under `outputs/`. `telemetry.level=off` skips
 the JSONL, the manifest and the plots, so a sweep that only reads the printed summary leaves no files behind.
 Drop it and set `'output_dir=${hydra:runtime.output_dir}'` to keep each job's telemetry

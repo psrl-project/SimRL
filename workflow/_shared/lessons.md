@@ -150,8 +150,8 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   `validate` driver import that directory whatever checkout the caller is in. Only `PYTHONPATH=<tree>`,
   `python -m` or `python -c` from the repository root, or `pytest` under this repository's `pythonpath`
   setting, change it. Run workflow commands through
-  `workflow/_shared/scripts/workspace.py run --commit <commit> --`, with one commit from
-  `workflow/_shared/scripts/pin.py snap` per comparison, and check `srl.__file__` before trusting a result from a
+  `python workflow/_shared/scripts/workspace run <workspace|root> --`, with every arm of a comparison in one workspace
+  (`run --commit` and `pin.py snap` no longer exist), and check `srl.__file__` before trusting a result from a
   worktree. Do not reinstall the package to fix it, which repoints every concurrent session.
 - 2026-11-19: `srl-profile kernels holdout --fraction 1.0`'s leave-one-out MRE can get WORSE after
   deliberately adding grid points to bracket a known hard discontinuity (e.g. a GPU

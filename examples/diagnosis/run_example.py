@@ -1,12 +1,12 @@
 """Diagnose one validate row with the readers and probes you name, and report where the hypothesis tree stands.
 
-This is the loop the analysis agent runs, written out as a script. It replays the row with full
-telemetry, refuses to continue unless the replay reproduces the row, runs the readers, and prints
+This is the loop the analysis agent runs, written out as a script. It re-runs the row with full
+telemetry, refuses to continue unless the re-run reproduces the row, runs the readers, and prints
 what `hypotheses.py` says about the tree in `<out>/hypotheses.json`. Add questions and hypotheses, and conclude
 them, with that script.
 
-Usage, where `<commit>` is the commit the row recorded under `code`:
-    python workflow/_shared/scripts/workspace run --commit <commit> -- python examples/diagnosis/run_example.py \\
+Usage, in the workspace whose code the row was recorded on, here the main checkout:
+    python workflow/_shared/scripts/workspace run root -- python examples/diagnosis/run_example.py \\
         --summary outputs/simulate/validate_smoke/summary.json \\
         --out /tmp/diagnosis_example \\
         --readers train_wait solo_finish --probes ready_backlog
@@ -47,7 +47,7 @@ def main() -> int:
     args = parser.parse_args()
 
     scripts = ROOT / "workflow"
-    replay = _load("ex_replay", scripts / "analysis" / "scripts" / "replay.py")
+    rerun = _load("ex_rerun", scripts / "analysis" / "scripts" / "rerun.py")
     pick_rows = _load("ex_pick_rows", scripts / "analysis" / "scripts" / "pick_rows.py")
     diagnose = _load("ex_diagnose", scripts / "analysis" / "scripts" / "diagnose.py")
     hypotheses = _load("ex_hypotheses", scripts / "analysis" / "scripts" / "hypotheses.py")
@@ -63,8 +63,8 @@ def main() -> int:
     print(f"row {row['row_id']}: {pick['reason']}")
 
     trace_dir = args.out / "trace"
-    sim, result, n_instances = replay.run(row, ROOT, trace_dir, probes=args.probes)
-    fidelity = replay.fidelity(row, collect.measure(sim, result, n_instances))
+    sim, result, n_instances = rerun.run(row, ROOT, trace_dir, probes=args.probes)
+    fidelity = rerun.fidelity(row, collect.measure(sim, result, n_instances))
     failed = [(key, detail) for key, ok, detail in fidelity if not ok]
     print("fidelity:", "all gated fields match the row" if not failed else f"MISMATCH {failed}")
     if failed:

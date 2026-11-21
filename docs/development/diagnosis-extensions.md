@@ -16,7 +16,7 @@ criteria for that move are in `workflow/_shared/PERMISSIONS.md`.
 
 A reader and a probe are the two halves of one split. A reader only reads a run's telemetry and never
 changes what it measures. A probe is the way to record something the built-in streams do not, and it
-runs inside a replay. Which of the two a new observation needs is decided by whether the data is
+runs inside a re-run. Which of the two a new observation needs is decided by whether the data is
 already in a stream.
 
 For who may write each location and what they may not touch, see `workflow/_shared/PERMISSIONS.md`.
@@ -99,12 +99,12 @@ What keeps a probe from changing the run:
 - It fires after the original method returns and passes the return value through unchanged.
 
 `RunSnapshot.raw` returns the simulator itself, for an observation the accessors do not cover. Nothing
-stops a probe from writing through it. The check is behavioral: a replay with the probe attached must
-reproduce the original sweep row on every field `workflow/analysis/scripts/replay.py` gates.
+stops a probe from writing through it. The check is behavioral: a re-run with the probe attached must
+reproduce the original sweep row on every field `workflow/analysis/scripts/rerun.py` gates.
 
 `attach_probes` refuses a run that keeps no real store, because every record would be dropped
 without a sign. That covers `store=None`, `telemetry_level="off"`, and a store that
-excludes the probe's stream. `replay.run` also errors when an attached probe wrote no record, unless
+excludes the probe's stream. `rerun.run` also errors when an attached probe wrote no record, unless
 `allow_silent_probes=True`.
 
 The probes already in the repository are listed in `/apdcephfs_zwfy/share_303760348/lhy/SimRL/srl/diagnosis/probes/README.md`,

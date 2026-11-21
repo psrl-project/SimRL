@@ -40,7 +40,7 @@ workflow/
 └── analysis/                    ← 结构完全对称，内容换成诊断相关的四件：
     ├── SKILL.md / AGENT.md / CHECKLIST.md
     ├── reference/metrics.md, report.md
-    ├── scripts/preflight/pick_rows/replay/diagnose.py
+    ├── scripts/preflight/pick_rows/rerun/diagnose.py
     ├── experiments/、memory/lessons.md、reports/
 ```
 
@@ -83,7 +83,7 @@ workflow/
 | G2 消费组数 | `consumed_groups == batch_size * n_versions` | 调度器卡住/舰队排空,不是真的快 |
 | G3 单组 token 数 | 与对照臂同一点的 `tokens_per_group` 在 1% 内 | 调度器换了消费顺序,跑了更短的 mix |
 | G4 处理臂不同于对照臂 | 不能逐位相同 | 开关没接上代码路径 |
-| G5 代码一致 | `gate_same_code`:每一行都带 `code.commit`,且全部相同 | 另一个 session 在 sweep 进行中改了 `srl/` 或原地重编了扩展,模型被偷换 |
+| G5 代码一致 | `gate_same_code`:每一行都带 `code.fingerprint`,且全部相同 | 另一个 session 在 sweep 进行中改了 `srl/` 或原地重编了扩展,模型被偷换 |
 
 另有一组"baseline discipline"(不是单点门禁,是对结果集合的约束):对照组必须同 session/同 workload/同 TP/同代码产出;静态上限(cap)必须在每个点重新扫一遍,不能借用别处调出来的最优值当基线;可部署基线(单一固定配置)和 oracle(逐点最优)要分开报告;在报告的这些点上调出来的旋钮值不能当作"泛化"证据。
 
@@ -95,7 +95,7 @@ workflow/
 → 5 跑 gates.py,修或丢掉没过的点 → 6 填报告模板,领头数字是门禁通过点的几何均值
 ```
 
-`experiments/<name>.py` 是执行单元,约定暴露 `build(spec, output_dir=None) -> (Simulator, n_instances)`;每个 `summary.json` 行必须通过 `scripts/replayspec.attach` 带上 `row_id`、`replay` 和 `code` 字段——这是和 `analysis` 单元对接的唯一契约,下面第 5 节细讲。
+`experiments/<name>.py` 是执行单元,约定暴露 `build(spec, output_dir=None) -> (Simulator, n_instances)`;每个 `summary.json` 行必须通过 `scripts/replayspec.attach` 带上 `row_id`、`rerun` 和 `code` 字段——这是和 `analysis` 单元对接的唯一契约,下面第 5 节细讲。
 
 ### 3.4 成本控制上的模型分工
 
@@ -131,7 +131,7 @@ workflow/
 
 ```
 1 Preflight → 2 从给定 summary.json 选行(没指定就用 pick_rows.py::pick,最多 6 行,每行记录选择理由)
-→ 3 对每行:replay.py::run 重放到 /tmp,再 replay.py::fidelity 校验 → 4 diagnose.py::write 写诊断
+→ 3 对每行:rerun.py::run 重跑到 /tmp,再 rerun.py::fidelity 校验 → 4 diagnose.py::write 写诊断
 → 5 如果某点同时有对照臂和处理臂,diff 两者的诊断,这个 diff 才是真正解释"赢在哪/输在哪"的东西
 → 6 填报告模板,把机制性发现追加进 memory/lessons.md
 ```
@@ -151,7 +151,7 @@ main 读诊断结果,设计下一个改动,回到 validate
 ```
 
 - `validate` 完全不知道 `analysis` 存在;`analysis` 也从不重跑 sweep,只重放被给定的行。
-- 唯一的数据契约是 `summary.json` 里每一行必须带 `row_id`、`replay` 和 `code`(由 `validate/scripts/replayspec.attach` 生成)。没有这三个字段,这一行就是"死链接",`analysis` 没法诊断它——这条规则在 `validate/AGENT.md` 的 Output 部分被反复强调("a row without it is a dead end")。
+- 唯一的数据契约是 `summary.json` 里每一行必须带 `row_id`、`rerun` 和 `code`(由 `validate/scripts/replayspec.attach` 生成)。没有这三个字段,这一行就是"死链接",`analysis` 没法诊断它——这条规则在 `validate/AGENT.md` 的 Output 部分被反复强调("a row without it is a dead end")。
 - 调度这个循环的是**主会话(main)**,不是某个单元自己决定要不要调另一个。换句话说,"要不要诊断、诊断完要不要再验证一次"这个决策权被有意保留在人(或驱动整个研究的那个顶层 agent)手里,两个子代理都不被允许互相触发。
 
 这个设计的核心权衡是:**牺牲自动化程度,换取每一步都可审查、可停止**。如果 `validate` 跑完直接自动触发 `analysis`,再自动触发下一轮 `validate`,会更"自动化",但也会让"为什么选这几行诊断""诊断完给出的下一个改动是不是真的对题"这些判断力密集的决策消失在后台。当前设计选择把这些决策强制交回主会话。
@@ -217,7 +217,7 @@ main 读诊断结果,设计下一个改动,回到 validate
 
 ### 9.6 两个单元目前都是"单会话内运行完就结束",没有长期运行状态的概念
 
-当前的 `preflight.py`/门禁都是针对"这一次任务"设计的(session 内的 git head,以及每一行必须在同一个 commit 上跑出来的检查,早期设计里这一项是二进制 md5 一致性检查)。如果要把这套流程推向更自动化的长期运行(比如用 `/loop` 或 cron 定期跑),需要补一层"跨会话一致性"的概念——比如一个长期运行的自动研究循环,怎么保证它第 10 次迭代用的 KV 容量缓存、仿真器二进制、workload trace 和第 1 次是同一批(除非是故意升级)。目前的门禁设计是为单次人工驱动的任务写的,移植到自动循环之前,这一层需要先想清楚。
+当前的 `preflight.py`/门禁都是针对"这一次任务"设计的(session 内的 git head,以及每一行必须带同一个代码指纹(fingerprint)的检查,早期设计里这一项是二进制 md5 一致性检查)。如果要把这套流程推向更自动化的长期运行(比如用 `/loop` 或 cron 定期跑),需要补一层"跨会话一致性"的概念——比如一个长期运行的自动研究循环,怎么保证它第 10 次迭代用的 KV 容量缓存、仿真器二进制、workload trace 和第 1 次是同一批(除非是故意升级)。目前的门禁设计是为单次人工驱动的任务写的,移植到自动循环之前,这一层需要先想清楚。
 
 ---
 

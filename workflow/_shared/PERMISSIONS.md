@@ -6,7 +6,7 @@ reasoning. If the two disagree, the JSON wins and this page is wrong.
 
 ## Why this exists
 
-`analysis` has to replay a `validate` row and get the same numbers, bit for bit. Adding a new
+`analysis` has to re-run a `validate` row and get the same numbers, bit for bit. Adding a new
 observation to the simulator is the one thing that can break that, and a change that looks like
 observation can still alter scheduling.
 
@@ -53,8 +53,8 @@ nothing and the per-line rules are what make this tier sound.
 
 A tier 1 change is not accepted until the no-op proof passes: with the call installed and no probe
 registered, the run is bit-identical to the same run before the edit, on all nine fields in
-`GATED_KEYS` of `workflow/analysis/scripts/replay.py`. The proof needs two trees at pinned
-commits, the same `.so`, and the same environment. It is not built yet. Until it is, a tier 1 change
+`GATED_KEYS` of `workflow/analysis/scripts/rerun.py`. The proof needs two trees at pinned
+fingerprints, the same `.so`, and the same environment. It is not built yet. Until it is, a tier 1 change
 is reported by `tier_check.py` as `requires_noop_proof` and must not be merged.
 
 ### Tier 2
@@ -79,7 +79,7 @@ them. The promoted package is where one lives once a person has decided to keep 
 | A figure | `workflow/analysis/experiments/figures/` | `srl/visualizer/figures/` | `@register_figure("name")` |
 
 The scratch directories are gitignored, like `validate`'s experiments. The analysis scripts load
-every file in them at run time (`srl/_discovery.py`, called from `replay.py` and `diagnose.py`), so a
+every file in them at run time (`srl/_discovery.py`, called from `rerun.py` and `diagnose.py`), so a
 scratch plugin needs no edit anywhere else. The promoted packages import every module in them, so a
 promoted plugin needs none either.
 
@@ -95,7 +95,7 @@ two collide and the scratch file fails to import.
 
 Promotion is a judgment, not a step the agent takes. Move a plugin when all of these hold:
 
-- It has run on more than one real row and the replay with it attached passed `fidelity` every time.
+- It has run on more than one real row and the re-run with it attached passed `fidelity` every time.
   For a probe, that is the evidence it does not disturb the run.
 - Its output answered a question someone cared about, rather than describing one run.
 - A test exists that runs it on a real simulation and checks it against something it did not read
@@ -105,9 +105,9 @@ Promotion is a judgment, not a step the agent takes. Move a plugin when all of t
 
 Then move the file, delete the scratch copy and commit the file with its test.
 
-A probe is attached at replay time with `replay.run(row, root, trace_dir, probes=["name"])`. It fires
+A probe is attached at re-run time with `rerun.run(row, root, trace_dir, probes=["name"])`. It fires
 after a simulator method returns, reads frozen copies of the run, and writes only to its own stream. A
-replay with probes must still reproduce the original row on every field `fidelity` gates. If it does
+re-run with probes must still reproduce the original row on every field `fidelity` gates. If it does
 not, the probe changed the run and its records must not be used. `RunSnapshot.raw` hands a probe the
 simulator itself, and the fidelity gate is the only thing that checks what a probe does with it.
 
@@ -155,7 +155,7 @@ git objects and never writes `.git/objects`. A non-empty `blocking` list means e
   hidden driver is not a tier 2 change by diff. Whatever restricts what such a file may do has to
   live in the library it calls.
 - Whether a scratch plugin is harmless. Its directory is gitignored, so the checker does not see it
-  at all. Only the replay's fidelity gate shows that a probe left the run alone, and a reader cannot
+  at all. Only the re-run's fidelity gate shows that a probe left the run alone, and a reader cannot
   change a run because it only reads streams.
 - Whether an inserted call is semantically harmless. The patterns make a harmful one hard to write,
   and the no-op proof is what actually shows it.

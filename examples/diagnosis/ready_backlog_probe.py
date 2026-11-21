@@ -4,8 +4,8 @@ The built-in `buffer` stream only exists under the PSRL policy. This probe count
 backlog for any policy, at the moments that matter: just after a batch is consumed and just after the
 new weights are published. It writes `probe/ready_backlog`.
 
-To use it, copy this file into `workflow/analysis/experiments/probes/` and name it when replaying a row with
-`replay.run(row, root, trace_dir, probes=["ready_backlog"])`. Nothing else needs to change.
+To use it, copy this file into `workflow/analysis/experiments/probes/` and name it when re-running a row with
+`rerun.run(row, root, trace_dir, probes=["ready_backlog"])`. Nothing else needs to change.
 """
 
 from __future__ import annotations
