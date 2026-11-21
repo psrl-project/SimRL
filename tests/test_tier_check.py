@@ -242,9 +242,10 @@ def test_a_create_glob_that_matches_a_seam_file_does_not_unlock_it(repo, tmp_pat
         "workflow/analysis/experiments/readers/dropped_in.py",
         "workflow/analysis/experiments/probes/dropped_in.py",
         "workflow/analysis/experiments/figures/dropped_in.py",
+        "workflow/analysis/experiments/standalone/dropped_in.py",
     ],
 )
-def test_analysis_adds_a_reader_a_probe_or_a_figure_as_one_scratch_file(repo, tmp_path, path):
+def test_analysis_adds_a_reader_a_probe_a_figure_or_a_standalone_script_as_one_scratch_file(repo, tmp_path, path):
     report = _run(repo, tmp_path, "analysis", lambda r: _write(r, path, "x = 1\n"))
     assert _paths(report, 0) == [path] and not report["blocking"], f"A scratch plugin was refused: {report!r}."
 

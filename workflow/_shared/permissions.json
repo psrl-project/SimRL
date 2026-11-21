@@ -33,6 +33,7 @@
         "workflow/analysis/experiments/figures/*.py",
         "workflow/analysis/experiments/probes/*.py",
         "workflow/analysis/experiments/readers/*.py",
+        "workflow/analysis/experiments/standalone/*.py",
         "workflow/analysis/reports/*.md"
       ],
       "append_only": [
