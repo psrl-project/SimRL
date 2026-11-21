@@ -244,6 +244,7 @@ def test_the_run_command_reports_a_changed_workspace_and_exits_70(repo, capsys):
     err = capsys.readouterr().err
     assert code == workspace_run.EXIT_CHANGED == 70
     assert "x.txt" in err and "workspace: running on" in err
+    assert "wrote into the tree" in err and "another session edited the code" in err and "dev workspace" in err
 
 
 def test_a_changed_workspace_exits_70_whatever_the_command_returned(repo):

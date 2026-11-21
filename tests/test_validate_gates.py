@@ -45,7 +45,7 @@ def test_no_rows_fails():
     assert not gate.ok and "no rows" in gate.detail, gate
 
 
-def test_rows_whose_commit_is_the_empty_string_have_no_code_identity():
+def test_rows_whose_fingerprint_is_the_empty_string_have_no_code_identity():
     gate = gates.gate_same_code([_row("p/a", ""), _row("p/b", "")])
     assert not gate.ok and "no code identity" in gate.detail, gate
 
@@ -55,7 +55,7 @@ def test_g5_reports_the_shared_fingerprint():
     assert gate.ok and "abc123"[:12] in gate.detail, gate
 
 
-def test_g5_fails_on_a_row_with_a_commit_but_no_fingerprint():
+def test_g5_fails_on_a_row_that_records_only_the_retired_commit_field():
     """An old summary.json is not comparable, and must fail rather than read as identity-free."""
     gate = gates.gate_same_code([{"row_id": "p/a", "code": {"commit": "abc123"}}])
     assert not gate.ok and "no code identity" in gate.detail, gate

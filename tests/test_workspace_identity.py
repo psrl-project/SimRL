@@ -166,11 +166,11 @@ def test_remove_scratch_of_a_missing_directory_returns_zero_and_creates_nothing(
 
 
 @pytest.mark.parametrize("name", ["a/b", "..", "", "root", "Alpha", "-alpha"])
-def test_scratch_size_and_remove_scratch_refuse_a_name_that_is_not_registered(monkeypatch, tmp_path, name):
+def test_scratch_size_and_remove_scratch_refuse_a_name_that_is_not_a_valid_workspace_name(monkeypatch, tmp_path, name):
     monkeypatch.setattr(pin, "SCRATCH_BASE", tmp_path / "scratch")
-    with pytest.raises(pin.PinError, match="scratch directory"):
+    with pytest.raises(pin.PinError, match="is not a valid workspace name"):
         pin.scratch_size(name)
-    with pytest.raises(pin.PinError, match="scratch directory"):
+    with pytest.raises(pin.PinError, match="is not a valid workspace name"):
         pin.remove_scratch(name)
 
 
@@ -237,8 +237,28 @@ def test_launch_puts_the_tree_ahead_of_the_parents_pythonpath_and_records_the_pi
 def test_launched_identity_requires_a_pin_launch(monkeypatch):
     monkeypatch.delenv(pin.ENV_FINGERPRINT, raising=False)
     monkeypatch.delenv(pin.ENV_ROOT, raising=False)
-    with pytest.raises(pin.PinError, match="not started by pin"):
+    with pytest.raises(pin.PinError, match="not started by the workspace command"):
         pin.launched_identity()
+
+
+def test_a_code_mismatch_names_the_workspace_and_the_tree_the_output_was_produced_under(monkeypatch, tmp_path):
+    monkeypatch.setenv(pin.ENV_FINGERPRINT, "current00000")
+    monkeypatch.setenv(pin.ENV_ROOT, str(ROOT))
+    recorded = {"fingerprint": "stale0000000", "root": str(tmp_path / "other")}
+    with pytest.raises(pin.CodeMismatch) as raised:
+        pin.same_code(recorded, "The bundle b")
+    message = str(raised.value)
+    assert f"The workspace is {ROOT}." in message
+    assert f"The output was produced under {tmp_path / 'other'}." in message
+    assert "stale0000000"[:12] in message and "current00000" in message
+
+
+def test_a_code_mismatch_omits_the_recorded_tree_when_the_output_did_not_record_one(monkeypatch):
+    monkeypatch.setenv(pin.ENV_FINGERPRINT, "current00000")
+    monkeypatch.setenv(pin.ENV_ROOT, str(ROOT))
+    with pytest.raises(pin.CodeMismatch) as raised:
+        pin.same_code({"fingerprint": "stale0000000"}, "The bundle b")
+    assert "The workspace is" in str(raised.value) and "was produced under" not in str(raised.value)
 
 
 def test_launched_identity_names_how_to_start_a_pinned_run(monkeypatch):
@@ -437,6 +457,30 @@ def test_a_fingerprint_creates_no_commit_and_no_ref(repo):
 def test_a_fingerprint_refuses_a_large_untracked_file(repo):
     write(repo, "big.bin", "x" * (pin.MAX_UNTRACKED_BYTES + 1))
     with pytest.raises(pin.PinError, match="too large"):
+        pin.fingerprint(repo)
+
+
+def _sparse(root, name):
+    """Create an untracked file one byte over the size limit."""
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        handle.truncate(pin.MAX_UNTRACKED_BYTES + 1)
+
+
+@pytest.mark.parametrize("name", ["notes/big.csv", "docs/big.csv", "tests/big.csv", "x.md", "srl/deep/x.md"])
+def test_a_large_untracked_file_in_an_unhashed_path_does_not_block_a_fingerprint(repo, name):
+    """The size check guards the cost of hashing, so a path the fingerprint never hashes is not measured."""
+    before = pin.fingerprint(repo)
+    _sparse(repo, name)
+    assert pin.fingerprint(repo) == before
+
+
+@pytest.mark.parametrize("name", ["srl/big.bin", "sub/notes/big.csv", "docsfoo.bin"])
+def test_a_large_untracked_file_in_a_hashed_path_still_blocks_a_fingerprint(repo, name):
+    """`notes`, `docs` and `tests` are excluded at the root only, exactly as the hash drops them."""
+    _sparse(repo, name)
+    with pytest.raises(pin.PinError, match=f"too large.*{name}"):
         pin.fingerprint(repo)
 
 

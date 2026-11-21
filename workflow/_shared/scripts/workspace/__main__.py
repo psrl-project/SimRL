@@ -109,7 +109,8 @@ def _run_command(args: argparse.Namespace, command: Sequence[str]) -> int:
         more = f", and {len(result.changed) - 5} more" if len(result.changed) > 5 else ""
         print(
             f"The code changed while the command ran: {shown}{more}. "
-            f"The results are not tied to {result.fingerprint}. Write results under outputs/.",
+            f"The results are not tied to {result.fingerprint}: either the command wrote into the tree (write results "
+            "under outputs/) or another session edited the code while it ran (run a comparison in a dev workspace).",
             file=sys.stderr,
         )
         return workspace_run.EXIT_CHANGED

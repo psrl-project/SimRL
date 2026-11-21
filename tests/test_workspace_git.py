@@ -272,14 +272,16 @@ def test_remove_worktree_raises_when_the_directory_is_still_there(repo, tmp_path
         gitwt.remove_worktree(repo, tree)
 
 
-def test_git_never_runs_git_worktree_prune():
-    source = ast.parse(Path(gitwt.__file__).read_text())
+@pytest.mark.parametrize("module", sorted(Path(gitwt.__file__).parent.glob("*.py")), ids=lambda path: path.name)
+def test_no_module_of_the_package_runs_git_worktree_prune(module):
+    """Prune deregisters worktrees of other machines, so no module may pass it to git or define one."""
+    source = ast.parse(module.read_text())
     strings = [
         node.value for node in ast.walk(source) if isinstance(node, ast.Constant) and isinstance(node.value, str)
     ]
-    assert "prune" not in strings, "git.py passes prune to git, which deregisters worktrees of other machines."
+    assert "prune" not in strings, f"{module.name} passes prune to git, which deregisters worktrees of other machines."
     names = [node.name for node in ast.walk(source) if isinstance(node, (ast.FunctionDef, ast.ClassDef))]
-    assert not [name for name in names if "prune" in name], f"git.py defines a prune: {names!r}."
+    assert not [name for name in names if "prune" in name], f"{module.name} defines a prune: {names!r}."
 
 
 def test_no_git_function_passes_prune_to_git(repo, tmp_path, monkeypatch):

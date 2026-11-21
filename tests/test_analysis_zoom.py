@@ -72,8 +72,9 @@ def test_zoom_refuses_a_bundle_produced_on_other_code(tmp_path, monkeypatch):
     data["code"] = {"fingerprint": "stale0000000", "root": str(tmp_path)}
     manifest_path.write_text(json.dumps(data))
     monkeypatch.setenv(pin.ENV_FINGERPRINT, "current00000")
-    with pytest.raises(pin.CodeMismatch, match="changed after that output was produced"):
+    with pytest.raises(pin.CodeMismatch, match="changed after that output was produced") as raised:
         zoom_mod.zoom(bundle, out=tmp_path / "out", window=None, t0=None, t1=None)
+    assert f"The output was produced under {tmp_path}." in str(raised.value)
 
 
 def test_the_parent_fixture_has_a_real_middle_window_at_a_nonzero_start(tmp_path):

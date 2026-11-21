@@ -60,11 +60,18 @@ def _run_side(side: str, args: argparse.Namespace, out_dir: Path, root: Path) ->
             command += [flag, str(value)]
     for override in get("override"):
         command += ["--override", override]
-    subprocess.run(
-        [sys.executable, str(WORKSPACE), "--root", str(root), "run", *_target(get("workspace")),
-         "--", *command],
-        cwd=root, check=True,
+    workspace = get("workspace") or "root"
+    finished = subprocess.run(
+        [sys.executable, str(WORKSPACE), "--root", str(root), "run", *_target(get("workspace")), "--", *command],
+        cwd=root,
+        check=False,
     )
+    if finished.returncode:
+        # The side's own stderr, above this line, says why. A second traceback here would only bury it.
+        subject = get("row") or get("script") or get("output")
+        raise SystemExit(
+            f"The {side} side {subject} failed in workspace {workspace} with exit code {finished.returncode}."
+        )
     return json.loads((out_dir / "side.json").read_text())
 
 
@@ -146,7 +153,11 @@ def _add_side(parser: argparse.ArgumentParser, *, ref: bool) -> None:
     p = "--ref-" if ref else "--"
     parser.add_argument(f"{p}workspace", help="Dev workspace name, or 'root'")
     parser.add_argument(f"{p}row", help="<summary.json>#<row_id>")
-    parser.add_argument(f"{p}script", type=Path)
+    parser.add_argument(
+        f"{p}script",
+        type=Path,
+        help="A simulate script. It must lie in the side's workspace or in no checkout, as it roots itself.",
+    )
     parser.add_argument(f"{p}output", type=Path)
     parser.add_argument(f"{p}bundle-source", choices=("verl", "psrl"))
     parser.add_argument(f"{p}override", action="append", default=[], help="Hydra override, repeatable")

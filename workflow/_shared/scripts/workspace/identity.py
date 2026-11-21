@@ -36,6 +36,8 @@ FINGERPRINT_EXCLUDE = ("docs", "notes", "tests", "*.md")
 """Paths a fingerprint drops. None of them can change what a run does, and the main checkout is shared, so a note
 another session writes during a run must not invalidate it. A git pathspec wildcard crosses `/`, so `*.md` covers
 every markdown file at any depth."""
+_UNHASHED = tuple(f":(exclude){path}" for path in FINGERPRINT_EXCLUDE)
+"""`FINGERPRINT_EXCLUDE` as pathspecs that remove a path from a listing, matching what `rm --cached` drops."""
 ENV_FINGERPRINT = "SIMRL_CODE_FINGERPRINT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
 SCRATCH_BASE = Path("/tmp/simrl_analysis")
@@ -76,7 +78,7 @@ def working_tree(
     root = Path(root)
     with contextlib.ExitStack() as stack:
         if index_file is None:
-            index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pin-index-"))) / "index"
+            index_file = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fingerprint-index-"))) / "index"
         index_file = Path(index_file)
         index_file.unlink(missing_ok=True)
         env = gitwt.git_env(root, index_file=index_file, object_dir=object_dir)
@@ -90,8 +92,9 @@ def working_tree(
 
 
 def _refuse_large_untracked(root: Path) -> None:
-    """Raise when an untracked file is too big to belong in a code fingerprint."""
-    names = gitwt.run_git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
+    """Raise when a hashed untracked file is too big to belong in a code fingerprint."""
+    listing = ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", *_UNHASHED]
+    names = gitwt.run_git(root, listing).split("\0")
     big = []
     for name in filter(None, names):
         path = root / name
@@ -120,7 +123,8 @@ def fingerprint(root: Path = ROOT) -> str:
         str: The tree hash.
 
     Raises:
-        PinError: When an untracked file is larger than `MAX_UNTRACKED_BYTES`, which would make every run slow.
+        PinError: When an untracked file that the hash covers is larger than `MAX_UNTRACKED_BYTES`, which would
+            make every run slow. A file under a `FINGERPRINT_EXCLUDE` path is never hashed, so its size is ignored.
         GitError: When git fails.
     """
     root = Path(root)
@@ -182,7 +186,9 @@ def launched_identity() -> dict[str, str | None]:
     """
     root, fingerprint_ = os.environ.get(ENV_ROOT), os.environ.get(ENV_FINGERPRINT)
     if not root or not fingerprint_:
-        raise PinError("This process was not started by pin, so its code is not pinned. " + _JOIN_HINT)
+        raise PinError(
+            "This process was not started by the workspace command, so its code is not pinned. " + _JOIN_HINT
+        )
     tree = Path(root).resolve()
     loaded = [_srl_file(), _engine_file()]
     outside = [path for path in loaded if path and not Path(path).is_relative_to(tree)]
@@ -202,9 +208,9 @@ def code_root(default: Path) -> Path:
 
 def scratch_root() -> Path:
     """
-    Return the local-disk directory this process writes analysis replay traces to.
+    Return the local-disk directory that analysis writes its re-run traces to.
 
-    It is named after the code root, so two workspaces replaying the same row never overwrite each other. A dev
+    It is named after the code root, so two workspaces re-running the same row never overwrite each other. A dev
     workspace gives its name, the main checkout gives its own directory name, and a process not started by `launch`
     gives the name of the checkout it runs in.
 
@@ -232,9 +238,7 @@ def _scratch_path(name: str) -> Path:
         PinError: When `name` is not a registry name, or resolves outside `SCRATCH_BASE`.
     """
     if registry.name_problem(name) is not None:
-        raise PinError(
-            f"The name {name!r} is not a registered workspace name, so it has no scratch directory of its own."
-        )
+        raise PinError(f"The name {name!r} is not a valid workspace name, so it has no scratch directory of its own.")
     candidate = SCRATCH_BASE / name
     # Read lexically, never resolving a symlink, so a link at the path is reported by the caller as a link, not
     # folded into this check by following it to wherever it points.
@@ -315,11 +319,17 @@ def same_code(recorded: Mapping[str, object] | None, what: str) -> None:
             launched_identity()
         return
     now = f"pinned to {str(pinned)[:12]}" if pinned else "not pinned to any code"
-    raise CodeMismatch(
-        f"{what} was produced on code {str(recorded['fingerprint'])[:12]} but this process is {now}. The code of "
-        "this workspace changed after that output was produced, so a diagnosis built on it would describe other "
-        "code. Produce the output again on the current code."
-    )
+    sentences = [
+        f"{what} was produced on code {str(recorded['fingerprint'])[:12]} but this process is {now}.",
+        "The code of this workspace changed after that output was produced, so a diagnosis built on it would "
+        "describe other code.",
+    ]
+    if os.environ.get(ENV_ROOT):
+        sentences.append(f"The workspace is {os.environ[ENV_ROOT]}.")
+    if recorded.get("root"):
+        sentences.append(f"The output was produced under {recorded['root']}.")
+    sentences.append("Produce the output again on the current code.")
+    raise CodeMismatch(" ".join(sentences))
 
 
 def import_report() -> dict[str, str | None]:

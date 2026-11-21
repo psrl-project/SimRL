@@ -368,3 +368,85 @@ def test_prepare_builds_a_side_in_a_workspace_that_lacks_the_tool_through_a_real
     assert session["bundle_fingerprint"] == side["fingerprint"] == pin.fingerprint(created.path)
     assert side["fingerprint"] != pin.fingerprint(repo), "The side recorded the main checkout, not the workspace."
     assert (bundle / "brief.json").is_file()
+
+
+def _script_that_reports(where: Path, bundle: Path, marker: Path) -> Path:
+    """Write a simulate script that records its cwd and imported `srl`, then drops a ready bundle in `output_dir`."""
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_text(
+        "#!/usr/bin/env bash\n"
+        f'{sys.executable} -c "import os, srl; print(os.getcwd(), srl.__file__)" > {marker}\n'
+        'for piece in $EXTRA_OVERRIDES; do case "$piece" in output_dir=*) out="${piece#output_dir=}";; esac; done\n'
+        f'cp -r {bundle}/. "$out"/\n'
+    )
+    return where
+
+
+def _real_chain_repo(tmp_path, monkeypatch):
+    """A throwaway repository with a real `srl` and a dev workspace `alpha`, and the real `workspace run` chain."""
+    monkeypatch.setattr(prepare_mod, "subprocess", subprocess)  # opt out of the conftest stand-in
+    repo = init_repo(tmp_path / "repo")
+    write(repo, ".gitignore", GITIGNORE)
+    shutil.copytree(ROOT / "srl", repo / "srl", ignore=shutil.ignore_patterns("__pycache__"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    created = new(repo, "alpha")
+    bundle = _make_bundle(tmp_path, "bundle")
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    manifest["code"] = None
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    return repo, created.path, bundle
+
+
+@pytest.mark.parametrize("lies_in", ["the workspace", "no checkout"])
+def test_a_script_side_runs_with_its_cwd_in_the_pinned_workspace_through_a_real_subprocess(
+    tmp_path, monkeypatch, lies_in
+):
+    """
+    `--script` runs with the pinned workspace as its cwd and imports that workspace's `srl`, whether the script
+    lies inside the workspace (nested in the main checkout) or in no checkout at all.
+
+    The conftest stand-in runs a side in this process, so only a real `workspace run` chain can see which
+    directory the script is started in.
+    """
+    repo, alpha, bundle = _real_chain_repo(tmp_path, monkeypatch)
+    marker = tmp_path / "marker.txt"
+    place = alpha / "examples" / "sim.sh" if lies_in == "the workspace" else tmp_path / "loose" / "sim.sh"
+    script = _script_that_reports(place, bundle, marker)
+
+    prepare_mod.prepare(_args(script=script, workspace="alpha", out=tmp_path / "session"), root=repo)
+
+    cwd, srl_file = marker.read_text().split()
+    assert Path(cwd).resolve() == alpha.resolve(), "The script started in another checkout than the pinned one."
+    assert Path(srl_file).resolve().is_relative_to(alpha.resolve())
+
+
+def test_a_script_in_the_main_checkout_is_refused_before_it_runs_when_the_workspace_is_another(
+    tmp_path, monkeypatch, capfd
+):
+    """A script roots itself to its own checkout, so `--workspace alpha` with a main-checkout script is refused."""
+    repo, alpha, bundle = _real_chain_repo(tmp_path, monkeypatch)
+    marker = tmp_path / "marker.txt"
+    script = _script_that_reports(repo / "examples" / "sim.sh", bundle, marker)
+
+    with pytest.raises(SystemExit):
+        prepare_mod.prepare(_args(script=script, workspace="alpha", out=tmp_path / "session"), root=repo)
+
+    err = capfd.readouterr().err
+    assert f"The script {script.resolve()} lies in the checkout {repo.resolve()}, not in the pinned workspace" in err
+    assert str(alpha.resolve()) in err
+    assert "pass that workspace's copy of it" in err
+    assert not marker.exists(), "The script ran although the pre-flight should have refused it."
+
+
+def test_a_failed_side_ends_with_one_line_naming_the_side_the_workspace_and_the_exit_code(tmp_path, monkeypatch):
+    """The side's own stderr says why, so the orchestrator adds one line instead of a second traceback."""
+    failed = types.SimpleNamespace(run=lambda argv, **kwargs: subprocess.CompletedProcess(argv, 3))
+    monkeypatch.setattr(prepare_mod, "subprocess", failed)
+    args = _args(ref_script=tmp_path / "ref.sh", ref_workspace="alpha")
+
+    with pytest.raises(SystemExit) as caught:
+        prepare_mod._run_side("ref", args, tmp_path / "out", ROOT)
+
+    message = str(caught.value)
+    assert message == f"The ref side {tmp_path / 'ref.sh'} failed in workspace alpha with exit code 3."

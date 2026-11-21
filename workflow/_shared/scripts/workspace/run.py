@@ -306,10 +306,10 @@ def _run_in_place(
                 marker.unlink(missing_ok=True)
     except workspace_store.WorkspaceError as error:
         recording = error
-    result = _held_still(tree, before, returncode)
-    if recording is not None and not result:
+    changed = _held_still(tree, before, returncode)
+    if recording is not None and not changed:
         raise recording
-    return RunResult(returncode, before, result)
+    return RunResult(returncode, before, changed)
 
 
 def _held_still(tree: Path, before: str, returncode: int) -> tuple[str, ...]:
