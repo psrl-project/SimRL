@@ -1,4 +1,4 @@
-"""gitwt runs the git worktree operations that pin and the worktree registry share."""
+"""`git` runs the git worktree operations that the workspace modules share."""
 
 from __future__ import annotations
 
@@ -272,17 +272,17 @@ def test_remove_worktree_raises_when_the_directory_is_still_there(repo, tmp_path
         gitwt.remove_worktree(repo, tree)
 
 
-def test_gitwt_never_runs_git_worktree_prune():
+def test_git_never_runs_git_worktree_prune():
     source = ast.parse(Path(gitwt.__file__).read_text())
     strings = [
         node.value for node in ast.walk(source) if isinstance(node, ast.Constant) and isinstance(node.value, str)
     ]
-    assert "prune" not in strings, "gitwt passes prune to git, which deregisters worktrees of other machines."
+    assert "prune" not in strings, "git.py passes prune to git, which deregisters worktrees of other machines."
     names = [node.name for node in ast.walk(source) if isinstance(node, (ast.FunctionDef, ast.ClassDef))]
-    assert not [name for name in names if "prune" in name], f"gitwt defines a prune: {names!r}."
+    assert not [name for name in names if "prune" in name], f"git.py defines a prune: {names!r}."
 
 
-def test_no_gitwt_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
+def test_no_git_function_passes_prune_to_git(repo, tmp_path, monkeypatch):
     seen = []
     real_git = gitwt.run_git
     real_result = gitwt.git_result
@@ -598,8 +598,8 @@ def test_create_branch_refuses_a_new_name_that_looks_like_an_option_as_a_name(re
     assert git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/-*").strip() == ""
 
 
-def test_gitwt_has_no_ref_containment_helper():
-    """It existed only so discard could cite code snapshots, which no longer exist."""
+def test_git_has_no_ref_containment_helper():
+    """No function lists the refs that contain a commit, since nothing asks for one."""
     assert not hasattr(gitwt, "for_each_ref_containing")
 
 

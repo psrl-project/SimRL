@@ -1,8 +1,8 @@
 """Git worktree mechanics shared by the tools that build, inspect and remove worktrees.
 
 This module is mechanism only. It knows how to add a worktree, remove one, read what git lists and hold a file lock,
-and it never decides which worktree may be touched. That decision belongs to the caller: `workspace` removes the
-replay workspaces it built when they are old, and the registry removes a dev workspace only after its user agreed.
+and it never decides which worktree may be touched. That decision belongs to the caller: `workspace` removes a
+dev workspace only after its user agreed.
 
 It has no function that runs `git worktree prune`. Prune deregisters every worktree whose directory is missing on the
 machine running it, and the worktrees of a repository are shared by every machine that mounts it.
