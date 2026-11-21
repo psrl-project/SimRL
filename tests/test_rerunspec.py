@@ -68,7 +68,7 @@ def test_attach_refuses_a_row_with_no_spec():
         )
 
 
-def test_attach_refuses_an_identity_that_is_not_from_workspace_run():
+def test_attach_refuses_an_identity_that_is_not_from_a_launched_run():
     module = _load()
     smoke = ROOT / "workflow" / "validate" / "experiments" / "smoke.py"
     with pytest.raises(ValueError, match="launched_identity"):
