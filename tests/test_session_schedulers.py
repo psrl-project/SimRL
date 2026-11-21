@@ -530,14 +530,27 @@ class TestShadowLengthAgent:
         assert scheduler._reserve_for(finishing) == 10
         assert scheduler._reserve_for(starting) == 5000
 
-    def test_the_tool_allowance_survives_the_shadow(self):
-        """`buffer_per_env` is what remains for the output the plan cannot see,
-        so it is added, not replaced."""
-        scheduler = ShadowLengthAgentScheduler(
-            buffer_per_session=0, buffer_per_env=1000, shadow_weight=1.0
-        )
-        parked = _session(1, 0, 500, status=STATUS_ENV, remaining_gen=200)
-        assert scheduler._reserve_for(parked) == 1200
+    def test_the_tool_allowance_is_only_charged_where_a_tool_is_unseen(self):
+        """A generating session and a hung one have nothing unknown left: the
+        tool output either lands after the turn retires or is already in
+        `total_tokens`. Only a session parked with its tool still out is
+        charged the allowance."""
+        scheduler = ShadowLengthAgentScheduler(tool_allowance=1000, shadow_weight=1.0)
+        generating = _session(1, 0, 500, status=STATUS_GENERATE, remaining_gen=200)
+        hung = _session(2, 0, 500, status=STATUS_ENV, remaining_gen=200, tool_returned=True)
+        waiting = _session(3, 0, 500, status=STATUS_ENV, remaining_gen=200, tool_returned=False)
+        assert scheduler._reserve_for(generating) == 200
+        assert scheduler._reserve_for(hung) == 200
+        assert scheduler._reserve_for(waiting) == 1200
+
+    def test_with_no_allowance_the_reserve_is_exactly_the_plan(self):
+        scheduler = ShadowLengthAgentScheduler(shadow_weight=1.0)
+        for status in (STATUS_GENERATE, STATUS_ENV):
+            for returned in (True, False):
+                session = _session(
+                    1, 0, 500, status=status, remaining_gen=777, tool_returned=returned
+                )
+                assert scheduler._reserve_for(session) == 777
 
     def test_footprint_order_admits_the_cheap_future_first(self):
         """The one thing a flat reserve cannot do.

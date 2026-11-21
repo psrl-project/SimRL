@@ -33,6 +33,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .base import (
+    STATUS_ENV,
     InstanceCapacity,
     SessionInfo,
     register_session_scheduler,
@@ -72,6 +73,7 @@ class ShadowLengthAgentScheduler(ThunderAgentOriginalScheduler):
         filter_pending_hung: bool = True,
         watermark: float = 1.0,
         shadow_weight: float = 1.0,
+        tool_allowance: int = 0,
         order_by: str = "footprint",
         return_gate: bool = False,
     ) -> None:
@@ -93,6 +95,7 @@ class ShadowLengthAgentScheduler(ThunderAgentOriginalScheduler):
         )
         self.watermark = watermark
         self.shadow_weight = shadow_weight
+        self.tool_allowance = tool_allowance
         self.order_by = order_by
         self.return_gate = return_gate
 
@@ -106,14 +109,33 @@ class ShadowLengthAgentScheduler(ThunderAgentOriginalScheduler):
         return self.watermark * cap.total_kv_tokens
 
     def _reserve_for(self, session: SessionInfo) -> int:
-        """What this session still needs, plus the part that is unknown.
+        """What this session still needs before it parks, priced per session.
 
-        The flat term is the parent's per-status allowance, so `buffer_per_env`
-        keeps its meaning as the room a parked session needs for a tool output
-        the scheduler cannot see, and `buffer_per_generate` as a tick's decode
-        slack. The shadow term is the generation the plan already fixed.
+        With `shadow_weight=0` this is exactly the parent's flat allowance, which
+        is what makes the two schedulers a controlled pair.
+
+        With `shadow_weight=1` the answer is the plan's own number and nothing
+        else, except for the one quantity the plan cannot supply:
+
+        - **generating** -- reserve the generation left in the turn now on the
+          instance, and nothing more. The tool output that follows is not part of
+          this session's growth: the turn retiring when it parks frees that KV,
+          and the tool lands afterwards while the session is off an instance.
+        - **hung, tool returned** -- reserve the generation the turn about to
+          start will emit. The tool output is already folded into `total_tokens`
+          by `Trajectory.resume`, so again nothing is unknown.
+        - **parked with the tool still out** -- that tool output is genuinely
+          unseen by a gen-only shadow, and `tool_allowance` is the only estimate
+          left in the scheduler. It is one number for one unknown, instead of a
+          constant that mixes the level with the prediction.
+
+        `buffer_per_generate`/`buffer_per_env` are the parent's way of splitting
+        the same constant and have no independent meaning here.
         """
-        return int(self.shadow_weight * session.remaining_gen) + super()._reserve_for(session)
+        if self.shadow_weight == 0:
+            return super()._reserve_for(session)
+        unseen_tool = session.status == STATUS_ENV and not session.tool_returned
+        return session.remaining_gen + (self.tool_allowance if unseen_tool else 0)
 
     def _order_key(self, session: SessionInfo) -> float:
         """Order candidates by where they will end up, not where they are.
