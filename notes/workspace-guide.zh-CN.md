@@ -211,18 +211,19 @@ max_live: 8
 - branch: ws/alpha
 - path: workflow/_shared/workspaces/alpha
 - status: active
-- created: 2026-11-21T04:22:58+00:00
-- last_used: 2026-11-21T04:22:58+00:00
-- forked_at: da39a5c5ff6f1f204fc07358f4e52b660edf4ded     ← 从哪个 commit 分出来的
+- created: 2026-11-21T17:15:35+00:00
+- last_used: 2026-11-21T17:15:35+00:00
+- forked_at: 9ad6ea113cc5b410d3919ebdf6ba12a91fc80faa     ← 从哪个 commit 分出来的
 - frozen_head:
 - closed_at:
 - result:
 - why: try a bigger gate                                    ← 为什么开它
 
-### Changes relative to the parent
+### Notes
+- 2026-11-21T17:15:35+00:00 raised the gate cap to 96       ← note 追加的一行
 ```
 
-**为什么要有这个注册表？** git 自己不记"这个分支是从哪个 worktree 派生的"，`git worktree list` 也不记"为什么开它"。注册表补上这两件事：父子关系、每个 workspace 相对父亲改了什么（用 `note` 追加）。它不存"改了哪些 commit、哪些文件"这类能从 git 算出来的东西：`ls` 和 `merge` 的计划每次都现算。
+**为什么要有这个注册表？** git 自己不记"这个分支是从哪个 worktree 派生的"，`git worktree list` 也不记"为什么开它"。注册表补上这两件事：父子关系、每个 workspace 的开启理由和你随手记下的笔记（用 `note` 追加，写在 `### Notes` 下面）。它不存"改了哪些 commit、哪些文件"这类能从 git 算出来的东西：`ls` 和 `merge` 的计划每次都现算。
 
 **失败了怎么办？** `new` 在创建中途失败（比如磁盘配额满），会把已建的 worktree 和分支撤回，注册表保持原样。（`git worktree add -b` 在检出失败时会把分支留下，所以这里改成"先 `git branch`、再 `git worktree add`"，让工具清楚"哪个分支是我建的"。）
 
@@ -423,7 +424,7 @@ The directory <repo> is in the main checkout, root, where no agent writes. Work 
 | 在 dev workspace 里跑 | `workspace run <名字> -- <命令>` |
 | 看现在有哪些 workspace | `workspace ls`（加 `--json` 给程序读） |
 | 看哪些叶子可以合并或丢弃 | `workspace candidates`（闲置最久的在前） |
-| 记一笔"这个 workspace 相对父亲改了什么" | `workspace note <名字> "<文本>"` |
+| 给这个 workspace 记一条笔记 | `workspace note <名字> "<文本>"` |
 | 检查注册表和 git、磁盘是否一致 | `workspace check`（有问题退出码 1，并给出怎么清） |
 | 合并一个叶子到它的父亲 | `workspace merge <名字>` 看计划，用户同意后 `--yes` |
 | 丢弃一个叶子 | `workspace discard <名字>` 看计划，用户同意后 `--yes` |

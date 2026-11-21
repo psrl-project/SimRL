@@ -115,7 +115,7 @@ A dev workspace has its own branch and a registry entry, and stays until a perso
   Each problem is a sentence. A worktree or a branch that no registry entry owns comes with the commands that clear it.
   It also counts the other worktrees of the repository, which it never touches.
 - `workspace candidates [--json]` lists the active leaves that can be merged or discarded, most idle first.
-- `workspace note <name> "<text>"` appends a stamped line to what the workspace changed relative to its parent.
+- `workspace note <name> "<text>"` appends a stamped line to the notes of the workspace.
 - `workspace merge <name> [--yes]` merges the live dev workspace `name` into its direct parent with a merge commit, or
   prints the plan without `--yes`. With `--yes`, the order is: the merge itself (skipped when the child's head is
   already an ancestor of the parent's head, either because it has made no commit since the fork or because it reached

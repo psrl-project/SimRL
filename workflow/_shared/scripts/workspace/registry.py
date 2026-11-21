@@ -1,7 +1,7 @@
 """The registry of dev workspaces: parse, render and check `WORKSPACES.md`. It never runs git.
 
 The file is read by people and parsed strictly by tools. A `- key: value` line is data. The free text under
-`### Changes relative to the parent` is a list of notes, and nothing follows them.
+`### Notes` is the list of notes people wrote, and nothing follows them.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _FIELD = re.compile(r"- ([a-z_]+):(?: (.*))?")
 _MAX_LIVE = re.compile(r"max_live: ([0-9]+)")
-_NOTES = "### Changes relative to the parent"
+_NOTES = "### Notes"
 _HEADING = "# Workspaces"
 # Every boundary that `str.splitlines` knows, and `\r`, which a default text-mode read turns into a newline.
 _BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
@@ -60,7 +60,7 @@ class Entry:
         frozen_head (str): The sha this entry is frozen at, empty unless it has a live child.
         closed_at (str): ISO time, empty while active.
         result (str): The merge commit or the last sha at discard, empty while active.
-        notes (tuple[str, ...]): Free-text changes relative to the parent, one line each.
+        notes (tuple[str, ...]): Free-text notes a person or an agent wrote, one line each.
     """
 
     name: str

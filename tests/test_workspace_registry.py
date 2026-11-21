@@ -104,7 +104,7 @@ def test_an_entry_ends_after_its_notes_with_no_auto_marker():
         "- result:\n"
         "- why: try a different admission rule\n"
         "\n"
-        "### Changes relative to the parent\n"
+        "### Notes\n"
         f"- {T1} moved the gate\n"
     )
 
@@ -173,7 +173,7 @@ def test_whatever_render_writes_survives_a_default_text_mode_read(bad):
         ("# Workspaces\nmax_live: 8\n\n## a\nstray text\n", "Line 5"),
         ("# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n- parent: root\n", "twice"),
         (
-            "# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n\n### Changes relative to the parent\n",
+            "# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n\n### Notes\n",
             "branch",
         ),
         ("# Workspaces\nmax_live: 8\n\n## a\n- parent: root\n", "missing"),
@@ -185,9 +185,7 @@ def test_parse_refuses_text_that_render_would_not_write(text, message):
 
 
 def test_parse_refuses_a_note_line_that_is_not_a_list_item():
-    text = registry.render(reg(entry("a"))).replace(
-        "### Changes relative to the parent\n", "### Changes relative to the parent\nhello\n"
-    )
+    text = registry.render(reg(entry("a"))).replace("### Notes\n", "### Notes\nhello\n")
     with pytest.raises(registry.RegistryError, match="hello"):
         registry.parse(text)
 

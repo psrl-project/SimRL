@@ -44,7 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("check", help="Compare the registry with git and the disk.")
     candidate_lister = sub.add_parser("candidates", help="List the active leaves that can be merged or discarded.")
     candidate_lister.add_argument("--json", action="store_true")
-    noter = sub.add_parser("note", help="Add a line to what a workspace changed relative to its parent.")
+    noter = sub.add_parser("note", help="Add a line to the notes of a workspace.")
     noter.add_argument("name")
     noter.add_argument("text")
     runner = sub.add_parser("run", help="Run the command after -- pinned to a workspace or to root.")

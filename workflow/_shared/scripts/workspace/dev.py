@@ -2,8 +2,8 @@
 
 A dev workspace has a branch and an entry in the registry, forked from the main checkout or from another live
 workspace at its head. `new_dev` makes one, `describe` and `format_rows` list them, `candidates` lists the active
-leaves that can be merged or discarded, `check` compares the registry with git and the disk, and `note` records what
-a workspace changed relative to its parent.
+leaves that can be merged or discarded, `check` compares the registry with git and the disk, and `note` adds a line
+to the notes of a workspace.
 """
 
 from __future__ import annotations
@@ -524,7 +524,7 @@ def check(root: Path = ROOT) -> tuple[list[str], list[Path]]:
 
 def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None) -> None:
     """
-    Append a stamped line to what the workspace `name` changed relative to its parent.
+    Append a stamped line to the notes of the workspace `name`.
 
     Args:
         name (str): A registered workspace.
