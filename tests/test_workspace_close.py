@@ -830,6 +830,10 @@ def test_a_discard_crash_before_the_registry_write_records_the_fork_point_on_a_r
         workspace_close.discard("alpha", root=repo, yes=True)
     monkeypatch.setattr(workspace_close.workspace_store, "save", real_save)
 
+    assert registry.problems(workspace_store.load(repo)) == []
+    problems, _ = workspace_dev.check(repo)
+    assert any("directory of 'alpha' is missing" in p for p in problems), problems
+
     result = workspace_close.discard("alpha", root=repo, yes=True)
     entry = registry.get(workspace_store.load(repo), "alpha")
     assert entry.status == "discarded"
