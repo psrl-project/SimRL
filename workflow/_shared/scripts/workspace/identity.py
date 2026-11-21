@@ -3,12 +3,12 @@
 The conda environment's editable install maps `srl` to one fixed directory, so a script started outside the
 repository root imports that directory whatever checkout the caller is in. Two runs are comparable only when they
 imported the same `srl`. This module hashes a working tree, starts a process in a tree with that tree first on
-`PYTHONPATH`, and reports the identity of the `srl` a process imported. `workspace.py` decides which tree a run
+`PYTHONPATH`, and reports the identity of the `srl` a process imported. `workspace` decides which tree a run
 starts in.
 
 Usage:
-    python workflow/_shared/scripts/pin.py fingerprint
-    python workflow/_shared/scripts/pin.py identity
+    cd workflow/_shared/scripts && python -m workspace.identity fingerprint
+    cd workflow/_shared/scripts && python -m workspace.identity identity
 """
 
 from __future__ import annotations
@@ -25,12 +25,10 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workspace import git as gitwt
+from workspace import registry
 
-import gitwt  # noqa: E402
-import registry  # noqa: E402
-
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 STAGED_PREFIX = ".carry-"
 """Prefix of the name `workspace_placement.copy_ignored` gives a file while it copies it."""
 MAX_UNTRACKED_BYTES = 20_000_000
@@ -42,7 +40,7 @@ ENV_FINGERPRINT = "SIMRL_CODE_FINGERPRINT"
 ENV_ROOT = "SIMRL_CODE_ROOT"
 SCRATCH_BASE = Path("/tmp/simrl_analysis")
 """Local-disk directory that holds one scratch directory per code root."""
-_JOIN_HINT = "Start it with python workflow/_shared/scripts/workspace.py run <workspace> -- <command>."
+_JOIN_HINT = "Start it with python workflow/_shared/scripts/workspace run <workspace> -- <command>."
 
 
 class PinError(RuntimeError):
@@ -191,7 +189,7 @@ def launched_identity() -> dict[str, str | None]:
     if outside:
         raise PinError(
             f"srl was loaded from {outside}, outside the pinned tree {tree}. "
-            "Start the command through workspace.py run so that the tree comes first on PYTHONPATH."
+            "Start the command through workspace run so that the tree comes first on PYTHONPATH."
         )
     return identity()
 

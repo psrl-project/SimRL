@@ -12,14 +12,11 @@ import filecmp
 import os
 import shutil
 import stat
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import gitwt  # noqa: E402
-import pin  # noqa: E402
+from workspace import git as gitwt
+from workspace import identity as pin
 
 COPY = (
     "workflow/validate/experiments/**/*.py",

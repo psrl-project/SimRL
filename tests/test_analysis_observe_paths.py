@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pin_fixtures import pin
+from workspace_fixtures import pin
 
 ROOT = Path(__file__).resolve().parents[1]
 ROW_ID = "kv0.60/thunder_5s"
@@ -74,7 +74,7 @@ def test_read_refuses_a_trace_directory_that_another_workspace_wrote(observe, mo
     output = capsys.readouterr().out
     looked_in = tmp_path / "scratch" / "beta" / "exp" / ROW_KEY
     assert str(looked_in) in output, output
-    assert "'beta'" in output and "workspace.py run" in output and "same dev workspace" in output, output
+    assert "'beta'" in output and "workspace run" in output and "same dev workspace" in output, output
     assert not looked_in.exists() and not looked_in.parent.exists(), "Read created the directory it looked in."
     after = sorted(path.name for path in (tmp_path / "scratch").iterdir())
     assert after == before, f"Read created a scratch directory: {after!r}."

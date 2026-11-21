@@ -12,7 +12,7 @@ rebuilt through the driver the row names, and a resolved Hydra config (as a CLI 
 rebuilt through `srl.cli.main.build_simulator`.
 
 Usage, where `<workspace>` is the dev workspace (or `root`) holding the code the bundle was produced on:
-    python workflow/_shared/scripts/workspace.py run <workspace> -- \\
+    python workflow/_shared/scripts/workspace run <workspace> -- \\
         python workflow/analysis/scripts/zoom.py --bundle outputs/analysis/session1/bundle \\
         --window 3 --probe session_hung --out /tmp/simrl_zoom/z3
 """
@@ -46,7 +46,7 @@ _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-import pin  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 _RESOLVED_BACKENDS = tuple(name for name in BACKENDS if name != "auto")
 

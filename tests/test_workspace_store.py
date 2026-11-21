@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace_store  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import identity as pin  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
 
 
 def test_the_workspaces_directory_is_inside_the_main_checkout_from_any_of_its_worktrees(repo, tmp_path):

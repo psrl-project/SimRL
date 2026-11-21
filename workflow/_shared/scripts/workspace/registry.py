@@ -495,4 +495,3 @@ def closed(reg: Registry, name: str, status: str, when: str, result: str, *, par
             tentative, entries=tuple(replace(e, frozen_head=frozen) if e.name == parent.name else e for e in changed)
         )
     return _checked(tentative)
-

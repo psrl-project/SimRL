@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -16,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace_dev  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
+from workspace import dev as workspace_dev  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import identity as pin  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
 
 GITIGNORE = """\
 __pycache__/
@@ -128,3 +129,8 @@ def dead_marker(repo: Path, name: str) -> Path:
     marker = directory / f"{name}.{gone.pid}.dead.json"
     marker.write_text(json.dumps(stamp))
     return marker
+
+
+def this_code() -> dict:
+    """Return the identity a hand-built row or bundle carries, the code this test process is pinned to."""
+    return {"fingerprint": os.environ[pin.ENV_FINGERPRINT]}

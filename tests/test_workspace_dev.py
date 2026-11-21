@@ -19,14 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import gitwt  # noqa: E402
-import registry  # noqa: E402
-import workspace_dev  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_placement  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
-import workspace_summary  # noqa: E402
+from workspace import dev as workspace_dev  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import guard as workspace_guard  # noqa: E402
+from workspace import placement as workspace_placement  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
+from workspace import summary as workspace_summary  # noqa: E402
 
 
 def test_new_from_root_makes_a_workspace_on_its_own_branch_at_the_head_of_root(repo):
@@ -159,7 +159,7 @@ def test_the_limit_on_live_workspaces_stops_a_new_one_and_lists_the_candidates(r
     message = str(refused.value)
     assert "alpha" in message and "ahead" in message and "clean" in message and "why" in message
     way_out = (
-        "Merge or discard one with the user's agreement (workspace.py candidates lists them), "
+        "Merge or discard one with the user's agreement (workspace candidates lists them), "
         "or raise max_live in WORKSPACES.md."
     )
     assert way_out in message
@@ -794,7 +794,7 @@ def test_check_reports_a_workspace_already_merged_by_hand(repo):
     git(repo, "merge", "-q", "--ff-only", "ws/alpha")
     problems, _ = workspace_dev.check(repo)
     assert any(
-        "The head of 'alpha' is already in 'root'" in p and "workspace.py merge alpha --yes" in p for p in problems
+        "The head of 'alpha' is already in 'root'" in p and "workspace merge alpha --yes" in p for p in problems
     ), problems
 
 

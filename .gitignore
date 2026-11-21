@@ -283,7 +283,7 @@ workflow/validate/experiments/**/*.py
 !workflow/validate/experiments/smoke.py
 workflow/analysis/experiments/**/*.py
 
-# Workspaces and their registry, made by workflow/_shared/scripts/workspace.py
+# Workspaces and their registry, made by workflow/_shared/scripts/workspace
 workflow/_shared/workspaces/
 workflow/_shared/workspaces
 workflow/_shared/WORKSPACES.md*

@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from pin_fixtures import this_code
 from test_telemetry_logging_neutral import _sim
+from workspace_fixtures import this_code
 
 from srl._discovery import import_package_modules
 from srl.telemetry import JsonlStore

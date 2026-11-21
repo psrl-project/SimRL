@@ -19,12 +19,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import registry  # noqa: E402
-import workspace_close  # noqa: E402
-import workspace_dev  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
+from workspace import close as workspace_close  # noqa: E402
+from workspace import dev as workspace_dev  # noqa: E402
+from workspace import guard as workspace_guard  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
 
 
 def _entry(repo, name):

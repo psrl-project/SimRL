@@ -8,13 +8,10 @@ survives a JSON round trip unchanged.
 
 from __future__ import annotations
 
-import sys
 import unicodedata
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import gitwt  # noqa: E402
+from workspace import git as gitwt
 
 COMMIT_CAP = 20
 """The most commits `summary` lists."""

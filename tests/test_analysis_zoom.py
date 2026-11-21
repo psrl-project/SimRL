@@ -23,9 +23,9 @@ def _load(name: str):
 
 zoom_mod = _load("zoom")
 
-from pin_fixtures import pin  # noqa: E402
 from test_analysis_prepare import _args, _row_summary, prepare_mod  # noqa: E402
 from test_analysis_scratch_plugins import PROBE, _write  # noqa: E402
+from workspace_fixtures import pin  # noqa: E402
 
 from srl.telemetry import probe as probe_module  # noqa: E402
 from srl.telemetry.manifest import write_manifest  # noqa: E402

@@ -10,21 +10,18 @@ from __future__ import annotations
 
 import contextlib
 import shlex
-import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import gitwt  # noqa: E402
-import registry  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_placement  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
-import workspace_summary  # noqa: E402
-from workspace_store import ROOT  # noqa: E402
+from workspace import git as gitwt
+from workspace import guard as workspace_guard
+from workspace import placement as workspace_placement
+from workspace import registry
+from workspace import run as workspace_run
+from workspace import store as workspace_store
+from workspace import summary as workspace_summary
+from workspace.store import ROOT
 
 
 class WorkspaceLimit(workspace_store.WorkspaceError):
@@ -174,7 +171,7 @@ def new_dev(name: str, *, source: str, why: str, root: Path = ROOT, now: datetim
             lines = "\n".join(_candidate_line(row) for row in listed)
             raise WorkspaceLimit(
                 f"{len(living)} workspaces are live and max_live is {reg.max_live}:\n{lines}\n"
-                "Merge or discard one with the user's agreement (workspace.py candidates lists them), "
+                "Merge or discard one with the user's agreement (workspace candidates lists them), "
                 "or raise max_live in WORKSPACES.md."
             )
         parent_tree, warnings = _fork_source(reg, main, source)
@@ -486,7 +483,7 @@ def _merged_problem(main: Path, reg: registry.Registry, entry: registry.Entry) -
         return []
     return [
         f"The head of {entry.name!r} is already in {entry.parent!r}. "
-        f"Run workspace.py merge {entry.name} --yes to close its record, after the user agrees."
+        f"Run workspace merge {entry.name} --yes to close its record, after the user agrees."
     ]
 
 
@@ -551,4 +548,3 @@ def note(name: str, text: str, *, root: Path = ROOT, now: datetime | None = None
         reg = workspace_store.load(main)
         reg = registry.noted(reg, name, text, workspace_store.iso(now))
         workspace_store.save(reg, main)
-

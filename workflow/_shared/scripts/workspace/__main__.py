@@ -14,17 +14,22 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# `python workflow/_shared/scripts/workspace` puts this directory on `sys.path[0]`, not its parent, so the package
+# would not be importable. The directory itself must leave the path too: its `git.py` and `run.py` would shadow
+# top-level modules of those names.
+_PACKAGE_DIR = Path(__file__).resolve().parent
+sys.path[:] = [entry for entry in sys.path if Path(entry or ".").resolve() != _PACKAGE_DIR]
+sys.path.insert(0, str(_PACKAGE_DIR.parent))
 
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace_close  # noqa: E402
-import workspace_dev  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_run  # noqa: E402
-from workspace_dev import WorkspaceLimit  # noqa: E402
-from workspace_store import ROOT, WorkspaceError  # noqa: E402
+from workspace import close as workspace_close  # noqa: E402
+from workspace import dev as workspace_dev  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import guard as workspace_guard  # noqa: E402
+from workspace import identity as pin  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace.dev import WorkspaceLimit  # noqa: E402
+from workspace.store import ROOT, WorkspaceError  # noqa: E402
 
 
 def _parser() -> argparse.ArgumentParser:

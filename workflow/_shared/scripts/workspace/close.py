@@ -10,21 +10,18 @@ the plan instead.
 from __future__ import annotations
 
 import contextlib
-import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
-import workspace_summary  # noqa: E402
-from workspace_store import ROOT  # noqa: E402
+from workspace import git as gitwt
+from workspace import guard as workspace_guard
+from workspace import identity as pin
+from workspace import registry
+from workspace import run as workspace_run
+from workspace import store as workspace_store
+from workspace import summary as workspace_summary
+from workspace.store import ROOT
 
 
 @dataclass(frozen=True)

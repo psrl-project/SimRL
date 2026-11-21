@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import workspace_summary  # noqa: E402
+from workspace import summary as workspace_summary  # noqa: E402
 
 PINNED_TIME = "2026-11-19T04:12:31+00:00"
 FLATTENED = frozenset({"Cc", "Cs", "Zl", "Zp"})

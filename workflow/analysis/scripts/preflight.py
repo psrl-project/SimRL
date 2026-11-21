@@ -4,7 +4,7 @@ Every check is deterministic and read-only. Exit code is non-zero when a blockin
 an agent can gate on it.
 
 Usage:
-    python workflow/_shared/scripts/workspace.py run root -- python workflow/analysis/scripts/preflight.py
+    python workflow/_shared/scripts/workspace run root -- python workflow/analysis/scripts/preflight.py
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ def _import_pin():
     shared = str(ROOT / "workflow" / "_shared" / "scripts")
     if shared not in sys.path:
         sys.path.insert(0, shared)
-    import pin
+    from workspace import identity as pin
 
     return pin
 

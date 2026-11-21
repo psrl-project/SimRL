@@ -4,7 +4,7 @@ Every check is deterministic and read-only. Exit code is non-zero when a blockin
 an agent can gate on it. Warnings do not block but must be quoted in the final report.
 
 Usage:
-    python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/scripts/preflight.py
+    python workflow/_shared/scripts/workspace run root -- python workflow/validate/scripts/preflight.py
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "_shared" / "scripts"))
 
-import pin  # noqa: E402
 import run_sim  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 
 def _git(*args: str) -> str:

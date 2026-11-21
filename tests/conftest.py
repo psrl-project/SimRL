@@ -78,7 +78,7 @@ fixture clears it per test and exposes it, so a test can check what `prepare.py`
 
 def _fake_prepare_subprocess_run(argv, *, cwd=None, check=False, **kwargs):
     """
-    Run the command `prepare.py` wraps in `workspace.py run ... --` in this process instead.
+    Run the command `prepare.py` wraps in `workspace run ... --` in this process instead.
 
     `prepare.py` pins each side in a real subprocess so it can run on that side's own commit.
     Paying for a real git-pinned subprocess on every test that calls `prepare()` would be slow,

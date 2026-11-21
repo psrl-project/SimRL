@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace_close  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
+from workspace import close as workspace_close  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import identity as pin  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
 
 
 def test_running_root_runs_in_the_main_checkout_itself(repo):

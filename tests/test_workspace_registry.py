@@ -12,7 +12,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import registry  # noqa: E402
+from workspace import registry  # noqa: E402
 
 SHA = "a" * 40
 SHA_B = "b" * 40

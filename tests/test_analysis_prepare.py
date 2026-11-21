@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 from diagnosis_fixtures import run_mixed
-from pin_fixtures import this_code
 from test_telemetry_logging_neutral import _sim
+from workspace_fixtures import this_code
 
 from srl.simulator.measure import gated_values
 from srl.telemetry import JsonlStore

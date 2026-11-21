@@ -9,17 +9,14 @@ answer with reasons, so an empty list means yes, and a reason is a sentence a pe
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import gitwt  # noqa: E402
-import registry  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
-from workspace_store import ROOT  # noqa: E402
+from workspace import git as gitwt
+from workspace import registry
+from workspace import run as workspace_run
+from workspace import store as workspace_store
+from workspace.store import ROOT
 
 NAMED_FILES = 5
 """The most uncommitted files a reason names."""

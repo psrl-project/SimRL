@@ -14,7 +14,7 @@ from workspace_fixtures import GITIGNORE, ROOT, SCRIPTS_IGNORED, linked, plant
 
 sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
 
-import workspace_placement  # noqa: E402
+from workspace import placement as workspace_placement  # noqa: E402
 
 
 def leftovers(checkout: Path) -> list[str]:

@@ -16,7 +16,7 @@ from git_fixtures import git, index_state, init_repo, stale_stat, write
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "workflow" / "_shared" / "scripts"))
 
-import gitwt  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
 
 
 @pytest.fixture

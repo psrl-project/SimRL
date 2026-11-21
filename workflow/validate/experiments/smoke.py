@@ -5,7 +5,7 @@ harness, measures each arm with `collect.measure`, attaches the rerun field each
 prints the gate verdicts.
 
 Usage:
-    python workflow/_shared/scripts/workspace.py run root -- python workflow/validate/experiments/smoke.py
+    python workflow/_shared/scripts/workspace run root -- python workflow/validate/experiments/smoke.py
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
 
 import collect  # noqa: E402
 import gates  # noqa: E402
-import pin  # noqa: E402
 import replayspec  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 CAP = 24
 """Per-instance concurrency cap. Zero is unlimited, which thrashes the KV pool here until the run livelocks."""

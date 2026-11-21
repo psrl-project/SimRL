@@ -26,8 +26,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import gitwt  # noqa: E402
-import pin  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 PERMISSIONS = ROOT / "workflow" / "_shared" / "permissions.json"

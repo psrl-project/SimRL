@@ -9,8 +9,8 @@ from pathlib import Path
 import matplotlib
 import pytest
 from diagnosis_run_fixtures import run_mixed_verl
-from pin_fixtures import pin
 from test_rerun_probes import DRIVER, _fidelity, _row, rerun
+from workspace_fixtures import pin
 
 matplotlib.use("Agg")
 

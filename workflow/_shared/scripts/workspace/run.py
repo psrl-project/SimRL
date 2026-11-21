@@ -11,21 +11,18 @@ import glob
 import json
 import os
 import socket
-import sys
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace_placement  # noqa: E402
-import workspace_store  # noqa: E402
-from workspace_store import ROOT  # noqa: E402
+from workspace import git as gitwt
+from workspace import identity as pin
+from workspace import placement as workspace_placement
+from workspace import registry
+from workspace import store as workspace_store
+from workspace.store import ROOT
 
 EXIT_CHANGED = 70
 FOREIGN_STALE_HOURS = 48

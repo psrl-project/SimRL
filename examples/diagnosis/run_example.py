@@ -6,7 +6,7 @@ what `hypotheses.py` says about the tree in `<out>/hypotheses.json`. Add questio
 them, with that script.
 
 Usage, where `<commit>` is the commit the row recorded under `code`:
-    python workflow/_shared/scripts/workspace.py run --commit <commit> -- python examples/diagnosis/run_example.py \\
+    python workflow/_shared/scripts/workspace run --commit <commit> -- python examples/diagnosis/run_example.py \\
         --summary outputs/simulate/validate_smoke/summary.json \\
         --out /tmp/diagnosis_example \\
         --readers train_wait solo_finish --probes ready_backlog

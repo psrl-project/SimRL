@@ -10,17 +10,14 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
-import sys
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workspace import git as gitwt
+from workspace import registry
 
-import gitwt  # noqa: E402
-import registry  # noqa: E402
-
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 
 
 class WorkspaceError(RuntimeError):

@@ -25,13 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace  # noqa: E402
-import workspace_dev  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
+from workspace import __main__ as workspace_cli  # noqa: E402
+from workspace import dev as workspace_dev  # noqa: E402
+from workspace import guard as workspace_guard  # noqa: E402
+from workspace import identity as pin  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
 
 
 def test_no_module_of_the_shared_scripts_directory_is_named_like_a_standard_library_module():
@@ -41,11 +41,11 @@ def test_no_module_of_the_shared_scripts_directory_is_named_like_a_standard_libr
     )
 
 
-# --- workspace.main: the CLI wrapper around run ---
+# --- workspace_cli.main: the CLI wrapper around run ---
 
 
 def _cli(repo, *args):
-    return workspace.main(["--root", str(repo), *args])
+    return workspace_cli.main(["--root", str(repo), *args])
 
 
 def test_cli_run_needs_a_command(repo, capsys):
@@ -57,9 +57,9 @@ def test_cli_run_needs_a_command(repo, capsys):
 def test_the_cli_has_no_commit_flag_and_no_gc_command(capsys):
     """Both belonged to replay workspaces, which are gone."""
     with pytest.raises(SystemExit):
-        workspace.main(["run", "root", "--commit", "abc", "--", "true"])
+        workspace_cli.main(["run", "root", "--commit", "abc", "--", "true"])
     with pytest.raises(SystemExit):
-        workspace.main(["gc", "--older-than-days", "0"])
+        workspace_cli.main(["gc", "--older-than-days", "0"])
 
 
 def test_cli_run_reports_a_signal_kill_with_the_shell_convention(repo):
@@ -380,7 +380,7 @@ def test_an_abbreviated_root_option_is_a_usage_error_and_runs_nothing(repo, tmp_
         ["--ro", str(repo), "run", "root", "--", sys.executable, "-c", f"open({str(ran)!r}, 'w')"],
     ):
         with pytest.raises(SystemExit) as stop:
-            workspace.main(args)
+            workspace_cli.main(args)
         assert stop.value.code == 2, args
         capsys.readouterr()
     assert not ran.exists()
@@ -501,7 +501,7 @@ def test_allows_refuses_an_empty_path_and_the_workspace_directory_itself(repo, c
 def test_allows_subparser_refuses_an_abbreviation_of_cwd(repo, tmp_path, capsys):
     cwd = tmp_path / "wherever"
     with pytest.raises(SystemExit) as stop:
-        workspace.main(["--root", str(repo), "allows", "--cw", str(cwd), "x"])
+        workspace_cli.main(["--root", str(repo), "allows", "--cw", str(cwd), "x"])
     # argparse itself rejects the abbreviation here, which coincides with allows's own exit 2 by accident.
     assert stop.value.code == 2
     capsys.readouterr()
@@ -514,7 +514,7 @@ def test_allows_subparser_refuses_an_abbreviation_of_cwd(repo, tmp_path, capsys)
 
 def _run_allows_with_closed_stderr(repo: Path, *args: str) -> int:
     """
-    Run `workspace.py allows ...` as a subprocess with fd 2 closed before the module runs, and return its exit code.
+    Run `workspace allows ...` as a subprocess with fd 2 closed before the module runs, and return its exit code.
 
     A PreToolUse hook that blocks only on exit 2 must never see anything else, even when its own stderr pipe is
     already broken, so this closes fd 2 at the OS level first, the way a broken hook pipe would.
@@ -523,9 +523,8 @@ def _run_allows_with_closed_stderr(repo: Path, *args: str) -> int:
     code = (
         "import os, runpy, sys\n"
         "os.close(2)\n"
-        f"sys.argv = ['workspace.py', *{argv!r}]\n"
-        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
-        f"runpy.run_path({str(SCRIPTS / 'workspace.py')!r}, run_name='__main__')\n"
+        f"sys.argv = ['workspace', *{argv!r}]\n"
+        f"runpy.run_path({str(SCRIPTS / 'workspace')!r}, run_name='__main__')\n"
     )
     return subprocess.run([sys.executable, "-c", code], stdout=subprocess.DEVNULL, check=False).returncode
 

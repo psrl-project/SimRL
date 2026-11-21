@@ -563,13 +563,21 @@ class TestShadowLengthAgent:
         assert by_tokens.decide(instances, sessions)[1] == [(1, 0)]
 
     def test_the_return_gate_holds_a_session_whose_footprint_does_not_fit(self):
-        scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, shadow_weight=1.0)
+        scheduler = ShadowLengthAgentScheduler(
+            buffer_per_session=0, shadow_weight=1.0, return_gate=True
+        )
         instances = [_cap(0, total=1000, used=900)]
         returning = _session(9, 0, total_tokens=300, remaining_gen=50)
         crowded = [_session(1, 0, 900, status=STATUS_GENERATE)]
         roomy = [_session(1, 0, 100, status=STATUS_GENERATE)]
         assert scheduler.admit_at_return(instances, crowded, returning) is False
         assert scheduler.admit_at_return(instances, roomy, returning) is True
+
+    def test_the_return_gate_is_off_by_default(self):
+        """It measured 0.59x span against this scheduler without it, on the 9B
+        point, so it must not be what a caller gets for free."""
+        assert ShadowLengthAgentScheduler().return_gate is False
+        assert ShadowLengthAgentScheduler().admit_at_return([], [], _session(1, 0, 1)) is True
 
     def test_the_return_gate_can_be_switched_off(self):
         scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, return_gate=False)

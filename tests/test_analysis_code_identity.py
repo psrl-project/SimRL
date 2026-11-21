@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from pin_fixtures import pin
+from workspace_fixtures import pin
 
 from srl.telemetry.manifest import write_manifest
 

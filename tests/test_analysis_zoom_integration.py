@@ -23,10 +23,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from pin_fixtures import this_code
 from test_analysis_prepare import _args, gated_values, prepare_mod
 from test_analysis_zoom import parent_bundle, zoom_mod
 from test_telemetry_logging_neutral import _sim
+from workspace_fixtures import this_code
 
 from srl.simulator.breakpoint import Pause
 from srl.telemetry import JsonlStore

@@ -48,7 +48,17 @@ class ShadowLengthAgentScheduler(ThunderAgentOriginalScheduler):
     """A tool return is the one moment a session's footprint is known in full:
     its tool output is already in `total_tokens` and its next turn's generation
     is `remaining_gen`. The engine's default would place it unconditionally,
-    which is exactly the decision this scheduler can now make better."""
+    which is exactly the decision this scheduler can now make better.
+
+    Off by default, and not because it is dangerous: measured on the 9B point it
+    is worth 0.59x span against this scheduler without it, at a 41% hit rate.
+    `admit_at_return` prices the session's whole remaining turn, while the
+    reserve every other path uses is a margin until the next tick, so the gate
+    holds sessions that would have been fine five seconds later and loses their
+    cached prefixes while they wait. Kept as a knob so the measurement stays
+    reproducible; a version priced against a tick horizon rather than a turn is
+    the open question, not this one.
+    """
 
     def __init__(
         self,
@@ -57,13 +67,16 @@ class ShadowLengthAgentScheduler(ThunderAgentOriginalScheduler):
         buffer_per_session: int = 0,
         buffer_per_generate: int | None = None,
         buffer_per_env: int | None = None,
+        continue_priority: str = "upstream",
+        continue_on_miss: bool = True,
+        filter_pending_hung: bool = True,
         watermark: float = 1.0,
         shadow_weight: float = 1.0,
         order_by: str = "footprint",
-        return_gate: bool = True,
+        return_gate: bool = False,
     ) -> None:
-        if not 0.0 < watermark <= 1.0:
-            raise ValueError(f"Expected 0 < watermark <= 1, got {watermark!r}.")
+        if not 0.0 <= watermark <= 1.0:
+            raise ValueError(f"Expected 0 <= watermark <= 1, got {watermark!r}.")
         if shadow_weight not in (0.0, 1.0):
             raise ValueError(f"Expected shadow_weight 0 or 1, got {shadow_weight!r}.")
         if order_by not in ("footprint", "tokens"):
@@ -74,6 +87,9 @@ class ShadowLengthAgentScheduler(ThunderAgentOriginalScheduler):
             buffer_per_session=buffer_per_session,
             buffer_per_generate=buffer_per_generate,
             buffer_per_env=buffer_per_env,
+            continue_priority=continue_priority,
+            continue_on_miss=continue_on_miss,
+            filter_pending_hung=filter_pending_hung,
         )
         self.watermark = watermark
         self.shadow_weight = shadow_weight

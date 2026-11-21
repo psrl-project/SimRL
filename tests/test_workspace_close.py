@@ -16,15 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import gitwt  # noqa: E402
-import pin  # noqa: E402
-import registry  # noqa: E402
-import workspace  # noqa: E402
-import workspace_close  # noqa: E402
-import workspace_dev  # noqa: E402
-import workspace_guard  # noqa: E402
-import workspace_run  # noqa: E402
-import workspace_store  # noqa: E402
+from workspace import __main__ as workspace_cli  # noqa: E402
+from workspace import close as workspace_close  # noqa: E402
+from workspace import dev as workspace_dev  # noqa: E402
+from workspace import git as gitwt  # noqa: E402
+from workspace import guard as workspace_guard  # noqa: E402
+from workspace import identity as pin  # noqa: E402
+from workspace import registry  # noqa: E402
+from workspace import run as workspace_run  # noqa: E402
+from workspace import store as workspace_store  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -321,7 +321,7 @@ def test_merge_into_root_makes_a_two_parent_commit_that_git_revert_undoes(repo):
     entry = registry.get(workspace_store.load(repo), "alpha")
     assert entry.status == "merged" and entry.closed_at and entry.result == head_sha
     assert not (pin.SCRATCH_BASE / "alpha").exists()
-    assert workspace.main(["--root", str(repo), "check"]) == 0
+    assert workspace_cli.main(["--root", str(repo), "check"]) == 0
     rows = {row["name"]: row for row in workspace_dev.describe(repo)}
     assert rows["alpha"]["status"] == "merged"
 
@@ -685,7 +685,7 @@ def test_discard_removes_the_worktree_and_the_branch_and_closes_the_registry_ent
     entry = registry.get(workspace_store.load(repo), "alpha")
     assert entry.status == "discarded" and entry.closed_at and entry.result == head_before
     assert not (pin.SCRATCH_BASE / "alpha").exists()
-    assert workspace.main(["--root", str(repo), "check"]) == 0
+    assert workspace_cli.main(["--root", str(repo), "check"]) == 0
 
 
 def test_a_dirty_workspace_is_discarded_with_its_uncommitted_files_lost(repo):

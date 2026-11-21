@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "workflow" / "_shared" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import pin  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 GITIGNORE = """\
 __pycache__/
@@ -244,7 +244,7 @@ def test_launched_identity_requires_a_pin_launch(monkeypatch):
 def test_launched_identity_names_how_to_start_a_pinned_run(monkeypatch):
     monkeypatch.delenv(pin.ENV_FINGERPRINT, raising=False)
     monkeypatch.delenv(pin.ENV_ROOT, raising=False)
-    with pytest.raises(pin.PinError, match=r"workspace\.py run <workspace> -- <command>") as raised:
+    with pytest.raises(pin.PinError, match=r"workspace run <workspace> -- <command>") as raised:
         pin.launched_identity()
     assert "--commit" not in str(raised.value), "The message names a flag that no longer exists."
 
@@ -316,7 +316,7 @@ def test_same_code_needs_srl_from_the_pinned_tree_when_the_process_is_pinned(mon
 def test_check_import_root_is_silent_inside_the_tree_and_names_the_fix_outside(tmp_path):
     assert pin.check_import_root(ROOT) is None
     message = pin.check_import_root(tmp_path)
-    assert message is not None and str(tmp_path) in message and "workspace.py run <workspace>" in message
+    assert message is not None and str(tmp_path) in message and "workspace run <workspace>" in message
     assert "--commit" not in message, "The message names a flag that no longer exists."
 
 
@@ -380,10 +380,10 @@ def test_identity_refuses_a_process_whose_srl_is_not_from_the_pinned_root(tmp_pa
         **os.environ,
         pin.ENV_FINGERPRINT: "abc",
         pin.ENV_ROOT: str(tmp_path / "elsewhere"),
-        "PYTHONPATH": str(ROOT),
+        "PYTHONPATH": os.pathsep.join([str(ROOT), str(SCRIPTS)]),
     }
     done = subprocess.run(
-        [sys.executable, str(SCRIPTS / "pin.py"), "identity"],
+        [sys.executable, "-m", "workspace.identity", "identity"],
         env=env,
         capture_output=True,
         text=True,

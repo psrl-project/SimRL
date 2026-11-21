@@ -10,10 +10,10 @@ spec. Evidence for a hypothesis should be cited from `outputs/analysis/`, which 
 
 Usage, where `<workspace>` is the dev workspace (or `root`) holding the code the row was recorded on. `read` must
 run in the same workspace as the `run` that wrote the trace, since each workspace has its own scratch directory:
-    python workflow/_shared/scripts/workspace.py run <workspace> -- \\
+    python workflow/_shared/scripts/workspace run <workspace> -- \\
         python workflow/analysis/scripts/observe.py run --summary <summary.json> --row-id kv0.60/thunder_5s \\
         --probes session_hung,session_capacity --readers resume_cache,session_tick --tag base
-    python workflow/_shared/scripts/workspace.py run <workspace> -- \\
+    python workflow/_shared/scripts/workspace run <workspace> -- \\
         python workflow/analysis/scripts/observe.py read --summary <summary.json> --row-id kv0.60/thunder_5s \\
         --gate-tag base --readers kv_pool --tag base
 """
@@ -34,7 +34,7 @@ _SHARED = str(ROOT / "workflow" / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-import pin  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -137,7 +137,7 @@ def read(args: argparse.Namespace) -> int:
             f"The trace directory {trace_dir} does not exist, so there is no trace to read. "
             f"This code root scratches under the workspace name {pin.scratch_root().name!r}, and a trace is only "
             "found by the workspace that wrote it. Run read in the same dev workspace as the run that wrote the "
-            "trace, through workspace.py run <workspace>."
+            "trace, through workspace run <workspace>."
         )
         return 2
     diagnose.load_scratch()

@@ -14,12 +14,12 @@ script itself, read but never re-run:
 `--question` is required and is recorded in `session.json`, along with `--expect` if one is given.
 The reference side mirrors the subject with a `ref-` prefix and is entirely optional.
 
-Each side is built in its own `workspace.py run` subprocess, in `--workspace`/`--ref-workspace` (`root` by
+Each side is built in its own `workspace run` subprocess, in `--workspace`/`--ref-workspace` (`root` by
 default). The two sides are independent: nothing here compares their fingerprints, so a question may
 legitimately span two workspaces holding very different code. `prepare.py` itself runs unpinned and
 imports no `srl`.
 
-Usage, run directly rather than wrapped in `workspace.py run`:
+Usage, run directly rather than wrapped in `workspace run`:
     python workflow/analysis/scripts/prepare.py \\
         --row outputs/validate/x/summary.json#kv0.6/base \\
         --ref-output outputs/analysis/real_run_bundle \\
@@ -35,9 +35,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKSPACE = ROOT / "workflow" / "_shared" / "scripts" / "workspace.py"
+WORKSPACE = ROOT / "workflow" / "_shared" / "scripts" / "workspace"
 # Absolute, into this checkout. The analysis tool is this checkout's tool, only the `srl` under study comes from
-# the side's workspace, through the `PYTHONPATH` that `workspace.py run` sets. `pin.launched_identity` checks only
+# the side's workspace, through the `PYTHONPATH` that `workspace run` sets. `pin.launched_identity` checks only
 # that `srl` came from the pinned tree, so a driver script from here is correct rather than refused, and a side can
 # therefore be a workspace or a commit that predates this script.
 PREPARE_SIDE = ROOT / "workflow" / "analysis" / "scripts" / "prepare_side.py"
@@ -45,7 +45,7 @@ DIFF_BRIEFS = ROOT / "workflow" / "analysis" / "scripts" / "diff_briefs.py"
 
 
 def _target(workspace: str | None) -> list[str]:
-    """The `workspace.py run` target for one side: its named dev workspace, or the main checkout."""
+    """The `workspace run` target for one side: its named dev workspace, or the main checkout."""
     return [workspace or "root"]
 
 
@@ -97,7 +97,7 @@ def prepare(args: argparse.Namespace, root: Path = ROOT) -> dict:
     Args:
         args (argparse.Namespace): Parsed arguments, both sides' facets plus `question`, `expect`
             and `out`.
-        root (Path): Any checkout of the repository, forwarded to `workspace.py --root`.
+        root (Path): Any checkout of the repository, forwarded to `workspace --root`.
 
     Returns:
         dict: the `session.json` payload: `question`, `bundle`, `bundle_replayable`,
@@ -156,7 +156,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # allow_abbrev=False: argparse's default prefix matching would otherwise silently absorb a
     # retired flag like `--bundle` onto `--bundle-source` (the only remaining flag it is an
     # unambiguous prefix of), producing a confusing "invalid choice" error about `--bundle-source`
-    # instead of a clear "unrecognized arguments: --bundle ...". `pin.py` and `workspace.py` make
+    # instead of a clear "unrecognized arguments: --bundle ...". `identity.py` and the `workspace` command make
     # the same choice for the same reason.
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     _add_side(parser, ref=False)

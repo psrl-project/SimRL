@@ -29,7 +29,7 @@ _SHARED = str(Path(__file__).resolve().parents[2] / "_shared" / "scripts")
 if _SHARED not in sys.path:
     sys.path.insert(0, _SHARED)
 
-import pin  # noqa: E402
+from workspace import identity as pin  # noqa: E402
 
 SCRATCH = pin.code_root(pin.ROOT) / "workflow" / "analysis" / "experiments"
 """Where the analysis agent's scratch readers and figures live, in `readers/` and `figures/`."""
