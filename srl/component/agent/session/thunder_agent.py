@@ -126,38 +126,15 @@ class ThunderAgentScheduler(SessionScheduler):
         output plus a turn's decode. `buffer_per_session` is the legacy single
         value; the split knobs default to it.
 
-        This is the one place a subclass replaces the flat reserve with a
-        per-session one. Everything downstream -- the hang test, the bucketed
-        and global continue tests, and BFD's `need` -- prices a candidate
-        through this method, so an override changes the decision and not its
-        bookkeeping.
+        This is the one place the reserve is stated. Everything downstream --
+        the hang test, the bucketed and global continue tests, and BFD's `need`
+        -- prices a candidate through this method.
         """
         return (
             self.buffer_per_env
             if session.status == STATUS_ENV
             else self.buffer_per_generate
         )
-
-    def _budget(self, cap: InstanceCapacity) -> float:
-        """How much of this instance's pool the scheduler may commit against.
-
-        The whole pool, unless a subclass holds a share of it back as a
-        watermark. Kept separate from `_remaining_capacity` so a subclass can
-        change the level without restating the demand and prefix-credit
-        arithmetic, which is the part that decides whether a hold buys cache.
-        """
-        return cap.total_kv_tokens
-
-    def _order_key(self, session: SessionInfo) -> float:
-        """What BFD and the bucketed pack order candidates by, ascending.
-
-        Current context by default. A subclass that knows how much each session
-        will grow can order by the footprint a candidate will end at instead,
-        which is the one thing a flat reserve cannot express: with a constant
-        reserve the key is `total_tokens` shifted by a constant, so it never
-        changes *which* candidate is served first.
-        """
-        return session.total_tokens
 
     def _min_reserve(self) -> int:
         """Smallest reserve any candidate could need; a backend below this is
@@ -176,8 +153,8 @@ class ThunderAgentScheduler(SessionScheduler):
         and held fixed through one hang pass. `active` shrinks as `hung_now`
         grows during that same pass.
 
-        The buffer is a sum of per-session reserves, not a count times a
-        constant, so a subclass can price each session on its own terms.
+        The buffer is the sum of the per-session reserves, so a split by status
+        costs one term and not a second arithmetic path.
         """
         generate_tokens_full = sum(s.total_tokens for s in running if s.status != STATUS_ENV)
         shared = max(0, generate_tokens_full - cap.used_tokens)
@@ -187,7 +164,7 @@ class ThunderAgentScheduler(SessionScheduler):
         active = generate_tokens + self.env_token_weight * env_tokens
         buffer = sum(self._reserve_for(s) for s in active_running)
         used = active - shared + buffer
-        return self._budget(cap) - used
+        return cap.total_kv_tokens - used
 
     @staticmethod
     def _hang_order(sessions: list[SessionInfo], hung_now: set[int]) -> list[int]:
@@ -265,7 +242,7 @@ class ThunderAgentScheduler(SessionScheduler):
                     for s in running
                     if s.session_id in hung_now and self._resumable(s)
                 ),
-                key=lambda s: (self._continue_tier(s), self._order_key(s)),
+                key=lambda s: (self._continue_tier(s), s.total_tokens),
             )
             for s in hung_here:
                 need = s.total_tokens + self._reserve_for(s)
@@ -321,7 +298,7 @@ class ThunderAgentScheduler(SessionScheduler):
         tagged.sort(
             key=lambda pair: (
                 self._continue_tier(pair[0], unplaced=pair[1]),
-                self._order_key(pair[0]),
+                pair[0].total_tokens,
             )
         )
 
@@ -339,7 +316,7 @@ class ThunderAgentScheduler(SessionScheduler):
         if not selected:
             return []
 
-        selected.sort(key=self._order_key, reverse=True)
+        selected.sort(key=lambda s: s.total_tokens, reverse=True)
         caps.sort(key=lambda c: c[1], reverse=True)
         min_need = min(s.total_tokens + self._reserve_for(s) for s in selected)
         pairs: list[tuple[int, int]] = []

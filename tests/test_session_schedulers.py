@@ -456,153 +456,83 @@ class TestThunderAgentOriginal:
 
 
 class TestShadowLengthAgent:
-    """The shadow scheduler, against the arm it exists to be compared with."""
+    """The two-threshold controller, under the information a stack really has."""
 
-    @staticmethod
-    def _battery():
-        """Snapshots on which the reserve, not the tier order, decides.
+    def test_admits_below_the_low_threshold_and_not_above_it(self):
+        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+        tight = [_cap(0, total=1000, used=700)]
+        roomy = [_cap(0, total=1000, used=400)]
+        waiting = [_session(1, None, total_tokens=100, status=STATUS_GENERATE, has_run=False)]
+        assert scheduler.decide(tight, waiting)[1] == []
+        assert scheduler.decide(roomy, waiting)[1] == [(1, 0)]
 
-        A complete equivalence is not the claim -- the two schedulers differ in
-        `_budget` and `_order_key` by construction. The claim is that with the
-        shadow switched off and the watermark open, nothing else moved.
-        """
-        return [
-            (
-                [_cap(0, total=10_000, used=0)],
-                [
-                    _session(1, 0, 1000, status=STATUS_GENERATE, remaining_gen=700),
-                    _session(2, 0, 2000, status=STATUS_ENV, hang_state=SESSION_HUNG),
-                    _session(3, None, 0, status=STATUS_GENERATE, has_run=False),
-                ],
-            ),
-            (
-                [_cap(0, total=5_000, used=4900), _cap(1, total=5_000, used=100)],
-                [
-                    _session(4, 0, 4900, status=STATUS_GENERATE, remaining_gen=40),
-                    _session(5, 0, 800, status=STATUS_ENV, hang_state=SESSION_HUNG),
-                    _session(6, 1, 900, status=STATUS_ENV, hang_state=SESSION_HUNG),
-                    _session(7, 1, 0, status=STATUS_GENERATE, has_run=False),
-                ],
-            ),
-            (
-                [_cap(0, total=2_000, used=1_000)],
-                [
-                    _session(8, 0, 600, status=STATUS_ENV, hang_state=SESSION_HUNG),
-                    _session(9, 0, 500, status=STATUS_ENV, tool_returned=False),
-                ],
-            ),
-        ]
+    def test_hangs_once_the_running_shadows_push_the_forecast_over(self):
+        """Occupancy alone is under 0.9; occupancy plus what the running turns
+        will add is not. This is the only decision the estimate changes."""
+        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+        instances = [_cap(0, total=1000, used=800)]
+        calm = [_session(1, 0, total_tokens=800, status=STATUS_GENERATE, remaining_gen=10)]
+        growing = [_session(1, 0, total_tokens=800, status=STATUS_GENERATE, remaining_gen=200)]
+        assert scheduler.decide(instances, calm)[0] == []
+        assert scheduler.decide(instances, growing)[0] == [1]
 
-    def test_the_equivalence_battery_is_not_vacuous(self):
-        """A battery of snapshots on which nothing happens would make the
-        identity below pass while proving nothing."""
-        for instances, sessions in self._battery():
-            to_hang, to_continue = ThunderAgentOriginalScheduler(
-                buffer_per_session=3000
-            ).decide(instances, sessions)
-            assert to_hang or to_continue
-
-    def test_is_the_original_decision_for_decision_at_watermark_one_and_no_shadow(self):
-        original = ThunderAgentOriginalScheduler(buffer_per_session=3000)
-        shadow = ShadowLengthAgentScheduler(
-            buffer_per_session=3000,
-            watermark=1.0,
-            shadow_weight=0.0,
-            order_by="tokens",
+    def test_the_estimate_of_a_parked_session_is_not_trusted_by_default(self):
+        """The stack cannot predict a turn that has not started, so a parked
+        session's plan length must not drive the hang decision."""
+        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+        instances = [_cap(0, total=1000, used=800)]
+        parked = [_session(1, 0, 900, status=STATUS_ENV, remaining_gen=900)]
+        assert scheduler.decide(instances, parked)[0] == []
+        oracle = ShadowLengthAgentScheduler(
+            admit_below=0.6, hang_above=0.9, trust_parked_shadow=True
         )
-        for instances, sessions in self._battery():
-            assert shadow.decide(instances, sessions) == original.decide(instances, sessions)
+        assert oracle.decide(instances, parked)[0] == [1]
 
-    def test_the_watermark_is_the_level_and_closes_independently_of_the_reserve(self):
-        instances = [_cap(0, total=1000, used=0)]
+    def test_the_session_that_will_grow_most_is_held_first(self):
+        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+        instances = [_cap(0, total=1000, used=800)]
         sessions = [
-            _session(1, 0, 600, status=STATUS_ENV, hang_state=SESSION_HUNG),
+            _session(1, 0, total_tokens=500, status=STATUS_GENERATE, remaining_gen=10),
+            _session(2, 0, total_tokens=300, status=STATUS_GENERATE, remaining_gen=400),
         ]
-        open_pool = ShadowLengthAgentScheduler(buffer_per_session=0, watermark=1.0)
-        half_pool = ShadowLengthAgentScheduler(buffer_per_session=0, watermark=0.5)
-        assert open_pool.decide(instances, sessions)[1] == [(1, 0)]
-        assert half_pool.decide(instances, sessions)[1] == []
+        assert scheduler.decide(instances, sessions)[0] == [2]
+        by_context = ShadowLengthAgentScheduler(
+            admit_below=0.6, hang_above=0.9, hang_order="context"
+        )
+        assert by_context.decide(instances, sessions)[0] == [1]
 
-    def test_an_exact_shadow_prices_a_finishing_session_below_a_starting_one(self):
-        scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, shadow_weight=1.0)
-        finishing = _session(1, 0, total_tokens=9000, remaining_gen=10)
-        starting = _session(2, 0, total_tokens=9000, remaining_gen=5000)
-        assert scheduler._reserve_for(finishing) == 10
-        assert scheduler._reserve_for(starting) == 5000
+    def test_a_resumed_session_is_priced_by_its_context_under_the_hang_threshold(self):
+        """A return is gated by `hang_above`, not `admit_below`: its context is
+        exact, so the uncertainty that pushes new work down to the low
+        threshold does not apply."""
+        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9, gate_returns=True)
+        roomy = [_cap(0, total=1000, used=400)]
+        under_low_but_over_hang = [_cap(0, total=1000, used=850)]
+        returning = _session(9, 0, total_tokens=100, status=STATUS_ENV)
+        # 400 + 100 fits under either threshold; 850 + 100 exceeds 0.9 * 1000.
+        assert scheduler.admit_at_return(roomy, [], returning) is True
+        assert scheduler.admit_at_return(under_low_but_over_hang, [], returning) is False
 
-    def test_the_tool_allowance_is_only_charged_where_a_tool_is_unseen(self):
-        """A generating session and a hung one have nothing unknown left: the
-        tool output either lands after the turn retires or is already in
-        `total_tokens`. Only a session parked with its tool still out is
-        charged the allowance."""
-        scheduler = ShadowLengthAgentScheduler(tool_allowance=1000, shadow_weight=1.0)
-        generating = _session(1, 0, 500, status=STATUS_GENERATE, remaining_gen=200)
-        hung = _session(2, 0, 500, status=STATUS_ENV, remaining_gen=200, tool_returned=True)
-        waiting = _session(3, 0, 500, status=STATUS_ENV, remaining_gen=200, tool_returned=False)
-        assert scheduler._reserve_for(generating) == 200
-        assert scheduler._reserve_for(hung) == 200
-        assert scheduler._reserve_for(waiting) == 1200
+    def test_tool_returns_are_not_gated_unless_asked(self):
+        """An active program returning to its own backend is the upstream rule,
+        and gating it is what made an earlier version 0.59x."""
+        scheduler = ShadowLengthAgentScheduler(gate_returns=False)
+        tight = [_cap(0, total=1000, used=999)]
+        returning = _session(9, 0, total_tokens=100, status=STATUS_ENV)
+        assert scheduler.admit_at_return(tight, [], returning) is True
 
-    def test_with_no_allowance_the_reserve_is_exactly_the_plan(self):
-        scheduler = ShadowLengthAgentScheduler(shadow_weight=1.0)
-        for status in (STATUS_GENERATE, STATUS_ENV):
-            for returned in (True, False):
-                session = _session(
-                    1, 0, 500, status=status, remaining_gen=777, tool_returned=returned
-                )
-                assert scheduler._reserve_for(session) == 777
-
-    def test_footprint_order_admits_the_cheap_future_first(self):
-        """The one thing a flat reserve cannot do.
-
-        Under a constant reserve the order key is current size shifted by a
-        constant, so the session that is small now but about to grow eight-fold
-        wins the slot over the one that is nearly finished.
-        """
+    def test_an_unplaced_session_always_wants_a_tick(self):
+        scheduler = ShadowLengthAgentScheduler()
         instances = [_cap(0, total=1000, used=0)]
-        sessions = [
-            # 100 now, 1000 by the end of the turn.
-            _session(1, 0, 100, status=STATUS_ENV, hang_state=SESSION_HUNG, remaining_gen=900),
-            # 400 now, 410 by the end.
-            _session(2, 0, 400, status=STATUS_ENV, hang_state=SESSION_HUNG, remaining_gen=10),
-        ]
-        by_footprint = ShadowLengthAgentScheduler(
-            buffer_per_session=0, shadow_weight=1.0, order_by="footprint"
-        )
-        by_tokens = ShadowLengthAgentScheduler(
-            buffer_per_session=0, shadow_weight=1.0, order_by="tokens"
-        )
-        assert by_footprint.decide(instances, sessions)[1] == [(2, 0)]
-        assert by_tokens.decide(instances, sessions)[1] == [(1, 0)]
+        sessions = [_session(1, None, total_tokens=100, status=STATUS_GENERATE, has_run=False)]
+        assert scheduler.peek_wants_tick(instances, sessions) is True
 
-    def test_the_return_gate_holds_a_session_whose_footprint_does_not_fit(self):
-        scheduler = ShadowLengthAgentScheduler(
-            buffer_per_session=0, shadow_weight=1.0, return_gate=True
-        )
-        instances = [_cap(0, total=1000, used=900)]
-        returning = _session(9, 0, total_tokens=300, remaining_gen=50)
-        crowded = [_session(1, 0, 900, status=STATUS_GENERATE)]
-        roomy = [_session(1, 0, 100, status=STATUS_GENERATE)]
-        assert scheduler.admit_at_return(instances, crowded, returning) is False
-        assert scheduler.admit_at_return(instances, roomy, returning) is True
-
-    def test_the_return_gate_is_off_by_default(self):
-        """It measured 0.59x span against this scheduler without it, on the 9B
-        point, so it must not be what a caller gets for free."""
-        assert ShadowLengthAgentScheduler().return_gate is False
-        assert ShadowLengthAgentScheduler().admit_at_return([], [], _session(1, 0, 1)) is True
-
-    def test_the_return_gate_can_be_switched_off(self):
-        scheduler = ShadowLengthAgentScheduler(buffer_per_session=0, return_gate=False)
-        instances = [_cap(0, total=1000, used=900)]
-        returning = _session(9, 0, total_tokens=300, remaining_gen=50)
-        crowded = [_session(1, 0, 900, status=STATUS_GENERATE)]
-        assert scheduler.admit_at_return(instances, crowded, returning) is True
-
-    def test_invalid_knobs_raise(self):
-        with pytest.raises(ValueError, match="watermark"):
-            ShadowLengthAgentScheduler(watermark=1.5)
-        with pytest.raises(ValueError, match="shadow_weight"):
-            ShadowLengthAgentScheduler(shadow_weight=0.5)
-        with pytest.raises(ValueError, match="footprint or tokens"):
-            ShadowLengthAgentScheduler(order_by="made_up")
+    def test_the_thresholds_are_ordered_and_bounded(self):
+        with pytest.raises(ValueError, match="admit_below"):
+            ShadowLengthAgentScheduler(admit_below=0.95, hang_above=0.9)
+        with pytest.raises(ValueError, match="admit_below"):
+            ShadowLengthAgentScheduler(admit_below=0.0)
+        with pytest.raises(ValueError, match="hang_above"):
+            ShadowLengthAgentScheduler(hang_above=1.5)
+        with pytest.raises(ValueError, match="shadow or context"):
+            ShadowLengthAgentScheduler(hang_order="made_up")
