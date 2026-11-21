@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import types
@@ -10,8 +11,9 @@ from pathlib import Path
 
 import pytest
 from diagnosis_fixtures import run_mixed
+from git_fixtures import git, init_repo, write
 from test_telemetry_logging_neutral import _sim
-from workspace_fixtures import this_code
+from workspace_fixtures import GITIGNORE, new, pin, this_code
 
 from srl.simulator.measure import gated_values
 from srl.telemetry import JsonlStore
@@ -333,3 +335,36 @@ def test_prepare_imports_no_srl(tmp_path):
         "prepare.py runs unpinned, so an srl import there would load whichever tree the "
         "editable install happens to point at."
     )
+
+
+def test_prepare_builds_a_side_in_a_workspace_that_lacks_the_tool_through_a_real_subprocess(tmp_path, monkeypatch):
+    """
+    `prepare.py` launches `prepare_side.py` by an absolute path into its own checkout, so a workspace whose tree
+    holds no analysis tool still builds a side, and that side records the fingerprint of the workspace it ran in.
+
+    Every other test here stubs `subprocess.run`, which cannot tell an absolute path from one that only resolves
+    inside the main checkout. This one runs the real `workspace run` chain against a throwaway repository.
+    """
+    monkeypatch.setattr(prepare_mod, "subprocess", subprocess)  # opt out of the conftest stand-in
+    repo = init_repo(tmp_path / "repo")
+    write(repo, ".gitignore", GITIGNORE)
+    shutil.copytree(ROOT / "srl", repo / "srl", ignore=shutil.ignore_patterns("__pycache__"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    created = new(repo, "alpha")
+    assert not (created.path / "workflow" / "analysis" / "scripts" / "prepare_side.py").exists()
+    with (created.path / "srl" / "__init__.py").open("a") as handle:
+        handle.write("# edited in the workspace only\n")
+
+    bundle = _make_bundle(tmp_path, "bundle")
+    manifest_path = bundle / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["code"] = None
+    manifest_path.write_text(json.dumps(manifest))
+
+    session = prepare_mod.prepare(_args(output=bundle, workspace="alpha", out=tmp_path / "session"), root=repo)
+
+    side = json.loads((tmp_path / "session" / "bundle" / "side.json").read_text())
+    assert session["bundle_fingerprint"] == side["fingerprint"] == pin.fingerprint(created.path)
+    assert side["fingerprint"] != pin.fingerprint(repo), "The side recorded the main checkout, not the workspace."
+    assert (bundle / "brief.json").is_file()
