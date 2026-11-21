@@ -109,6 +109,39 @@ class ShadowLengthAgentScheduler(SessionScheduler):
     def _known(self, session: SessionInfo) -> bool:
         return session.status == STATUS_GENERATE or self.trust_parked_shadow
 
+    # --- occupancy ---------------------------------------------------------
+
+    def _demand(
+        self,
+        cap: InstanceCapacity,
+        running: list[SessionInfo],
+        hung_now: set[int],
+    ) -> float:
+        """What this instance has to hold, counting what is coming back.
+
+        Not `cap.used_tokens`. That counts held blocks only: a parked session's
+        cached prefix sits in the free list while it waits for its tool, so a
+        controller reading it sees room that is already spoken for, admits work
+        into it, and evicts exactly the cache this scheduler exists to protect.
+        Every parked session is going to return with its full context, so it is
+        demand now.
+
+        `shared` is the same prefix-credit the incumbent subtracts: summing a
+        session's context over every resident double-counts the blocks they
+        share, and the pool's own count of what is held is the measure of by how
+        much.
+        """
+        generate_total = sum(s.total_tokens for s in running if s.status != STATUS_ENV)
+        shared = max(0, generate_total - cap.used_tokens)
+        active = [s for s in running if s.session_id not in hung_now]
+        context = sum(s.total_tokens for s in active)
+        growth = sum(self._shadow(s) for s in active)
+        return context - shared + growth
+
+    def _footprint(self, session: SessionInfo) -> int:
+        """What this session will occupy once its turn is under way."""
+        return session.total_tokens + self._shadow(session)
+
     # --- decisions ---------------------------------------------------------
 
     def decide(
@@ -147,32 +180,33 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         to_hang: list[int] = []
         for instance_id, cap in cap_by_id.items():
             budget = self.hang_above * cap.total_kv_tokens
-            running = [s for s in by_instance.get(instance_id, []) if s.session_id not in hung_now]
-            projected = cap.used_tokens + sum(self._shadow(s) for s in running)
+            running = by_instance.get(instance_id, [])
+            projected = self._demand(cap, running, hung_now)
             if projected <= budget:
                 continue
-            for session in self._hold_order(running):
+            for session in self._hold_order(running, hung_now):
                 to_hang.append(session.session_id)
-                projected -= session.total_tokens + self._shadow(session)
+                projected -= self._footprint(session)
                 if projected <= budget:
                     break
         return to_hang
 
-    def _hold_order(self, running: list[SessionInfo]) -> list[SessionInfo]:
+    def _hold_order(
+        self,
+        running: list[SessionInfo],
+        hung_now: set[int],
+    ) -> list[SessionInfo]:
         """Whom to hold first.
 
         `shadow` takes the session that is about to add the most, which is the
-        one thing an occupancy reading cannot tell you. `context` takes the one
-        holding the most right now, which is the plain "free room fastest" rule
-        and exists as the ablation.
+        one thing no occupancy reading can tell you. `context` takes the one
+        holding the most right now, the plain "free room fastest" rule, and
+        exists as the ablation.
         """
+        candidates = [s for s in running if s.session_id not in hung_now]
         if self.hang_order == "shadow":
-            return sorted(
-                running,
-                key=lambda s: (self._shadow(s), s.total_tokens),
-                reverse=True,
-            )
-        return sorted(running, key=lambda s: s.total_tokens, reverse=True)
+            return sorted(candidates, key=self._footprint, reverse=True)
+        return sorted(candidates, key=lambda s: s.total_tokens, reverse=True)
 
     def _admit(
         self,
@@ -190,7 +224,8 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         sessions that have never run.
         """
         head = {
-            instance_id: self.admit_below * cap.total_kv_tokens - cap.used_tokens
+            instance_id: self.admit_below * cap.total_kv_tokens
+            - self._demand(cap, by_instance.get(instance_id, []), hung_now)
             for instance_id, cap in cap_by_id.items()
         }
         held = [
@@ -207,10 +242,10 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         pairs: list[tuple[int, int]] = []
         for session, _tier in candidates:
             target = max(head, key=head.get, default=None)
-            if target is None or session.total_tokens > head[target]:
+            if target is None or self._footprint(session) > head[target]:
                 continue
             pairs.append((session.session_id, target))
-            head[target] -= session.total_tokens
+            head[target] -= self._footprint(session)
         return pairs
 
     def peek_wants_tick(
@@ -233,7 +268,7 @@ class ShadowLengthAgentScheduler(SessionScheduler):
             if s.instance_id is not None:
                 by_instance[s.instance_id].append(s)
         return any(
-            cap.used_tokens + sum(self._shadow(s) for s in by_instance.get(cap.instance_id, []))
+            self._demand(cap, by_instance.get(cap.instance_id, []), set())
             > self.hang_above * cap.total_kv_tokens
             for cap in instances
         )
@@ -271,4 +306,9 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         cap = next((c for c in instances if c.instance_id == session.instance_id), None)
         if cap is None:
             return True
-        return cap.used_tokens + session.total_tokens <= self.hang_above * cap.total_kv_tokens
+        by_instance: dict[int, list[SessionInfo]] = defaultdict(list)
+        for other in sessions:
+            if other.instance_id is not None:
+                by_instance[other.instance_id].append(other)
+        demand = self._demand(cap, by_instance.get(cap.instance_id, []), set())
+        return demand + session.total_tokens <= self.hang_above * cap.total_kv_tokens
