@@ -85,7 +85,9 @@ observation to cite.
    - `--row <summary.json>#<row_id>` re-runs the row through `rerun.run`, full telemetry, on the current
      code of `--workspace` (`root` by default), which must still hold the fingerprint the row recorded under `code`
    - `--script <path.sh> [--override ...]` runs once, `output_dir` and `telemetry.level=full`
-     injected through `EXTRA_OVERRIDES`, in `--workspace <name>` or `root`
+     injected through `EXTRA_OVERRIDES`, in `--workspace <name>` or `root`. A simulate script roots itself to
+     the checkout it lies in, so pass the copy of it inside that workspace. A script in another checkout is
+     refused before it runs, and a script outside every checkout is accepted
    - `--output <dir> [--bundle-source verl|psrl]` an existing bundle, used as is; a raw verl/psrl
      directory with no `manifest.json` is converted first
 

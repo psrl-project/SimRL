@@ -4,7 +4,7 @@ A probe records something during a replay that the built-in streams do not hold.
 `probe/<name>`, which a reader can then use. The protocol is in `docs/development/diagnosis-extensions.md`.
 Importing this package registers every probe in it, so adding a probe is adding a file here.
 
-Attach one by name when replaying: `replay.run(row, root, trace_dir, probes=["session_hung"])`. A replay with a
+Attach one by name when re-running: `rerun.run(row, root, trace_dir, probes=["session_hung"])`. A re-run with a
 probe attached must still pass the fidelity gate against its row. If it does not, the probe changed the run.
 
 A probe is only worth keeping if some reader needs its stream or a person will read it directly. Before writing

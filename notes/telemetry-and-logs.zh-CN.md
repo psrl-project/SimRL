@@ -214,7 +214,7 @@ python -m srl.cli.compare outputs/simulate/verl_aligned <converted_real_run_dir>
 | `scripts/analysis/stall_attribution.py` | `instance_detail/*` | 把 span 归因到 running/waiting/absent |
 | `examples/analysis/diff_backends.py` | 全部流（默认含 detail） | C++ 与 native 后端逐行对拍 |
 | `workflow/analysis/scripts/diagnose.py` | 经 `request_phases` 读 detail | 分析工作流的 replay→diagnose |
-| `workflow/analysis/scripts/replay.py` | 重跑时按 driver 配置写流 | 复现 sweep 某一行并 gate 一致性 |
+| `workflow/analysis/scripts/rerun.py` | 重跑时按 driver 配置写流 | 复现 sweep 某一行并 gate 一致性 |
 | `tests/` | 各流 | 遥测契约测试 |
 
 各图具体依赖：

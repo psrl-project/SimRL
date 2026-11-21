@@ -112,9 +112,10 @@ level except `off` and for every converted psrl or verl run.
 | `streams` | Row count per stream name, from the `logs/` directory just written |
 | `config` | The resolved Hydra config of a simulated run. `null` for a converted real run |
 | `git` | `head` and `dirty`, the repository state that produced the run |
+| `code` | `{"fingerprint": str \| null, "root": str \| null}`: the fingerprint of the code the run used (a git tree hash that ignores `docs/`, `notes/`, `tests/` and `*.md`) and the tree it ran in. `fingerprint` is `null` when the process was not started by `workspace run`, and such a run can never be re-run or zoomed. A `validate` row carries the same `code` plus the `srl_file` it imported |
 | `n_instances` | Rollout instances |
 | `span_s` | The run's span, in its own clock |
-| `gated` | The values `workflow/analysis/scripts/replay.py` checks a replay reproduces. `null` for a converted real run |
+| `gated` | The values `workflow/analysis/scripts/rerun.py` checks a re-run reproduces. `null` for a converted real run |
 | `origin` | The raw log directory a real run was converted from. `null` for a simulated run |
 
 ## Streams
