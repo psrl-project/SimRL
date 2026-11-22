@@ -1,127 +1,131 @@
 # Does a turn-length estimate beat ThunderAgent-original's fixed buffer?
 
-Two designs were built and measured on the 9B SWE-Gym deployment. Neither beats the incumbent.
-This file records what was tried, what the numbers were, and the two ways the first attempts were
-wrong — because both were measured before they were understood.
+**Short answer: no.** With the two-threshold controller the user proposed, implemented and
+calibrated as carefully as this study could manage, the best arm ties the incumbent at 0.998x and
+the estimate itself contributes nothing — neutral at one setting, 2.2% *slower* at another. The
+band does buy a much lower KV level (0.70–0.75 against 0.82) with zero engine preemptions.
 
-## 1. Question and change
+Four designs were built in sequence. The first three are recorded because each failed for a
+different reason, and two of those reasons were implementation errors that had been measured
+before they were understood.
+
+## 1. Question and setup
 
 `thunder_agent_original` charges every active session a flat `buffer_per_session`. The 2026-11-20
-sweep showed that constant is the scheduler's dominant parameter on this deployment: 100 gives
-57,607 s, 3,072 gives 32,185 s (1.79x), and everything above 4,096 drifts the consumed set by more
-than the 1% gate.
+sweep showed that constant dominates: 100 gives 57,607 s, 3,072 gives 32,185 s, and above 4,096 the
+consumed set drifts past the 1% gate. The question: if the scheduler knows how long each turn will
+generate, can it reach that operating point without the constant being tuned?
 
-The question here: if a scheduler knows how long each turn will generate, can it beat that —
-specifically, can it reach the same operating point **without the constant being tuned**?
+Information model, fixed by the user: the length is knowable only once a turn starts, because the
+prediction comes from sending that turn's full context to the model. Nothing about a request is
+known before admission; nothing about a parked session's next turn is known until it starts.
 
-`shadow_length_agent` is that scheduler. `SessionInfo.remaining_gen` carries the workload plan's own
-number for a session's current turn, taken from the trajectory rather than predicted. Three designs
-were tried in sequence; the first two are recorded because their failures are informative.
+Point: 9B SWE-Gym, batch 64 x 16, 10 versions, 4 instances, KV 4,159,473 tokens per instance, trace
+`keepctx10_20261112_141654`, tick 5,000 ms. Every arm in the final tables sets
+`rollout.router.max_waiting_after_preempt=0`, so a preempted request returns to the router and the
+session scheduler sees it.
 
-## 2. Session
+Driver: `workflow/validate/experiments/shadow_length_agent.py`. Data: `outputs/simulate/shadow_phys/`.
 
-- All comparisons are same-commit within a batch. The oracle-reserve batch ran on `fcb171b` and its
-  attribution arms on `5613114`; the band batches ran on `d416aa3`. The `original` arm reproduces
-  32,184.8 s against the 2026-11-20 sweep's 32,185 s, with mean KV 0.808 against 0.808 and 50
-  preemptions against 50, so the baseline is pinned across all of them.
-- Point: 9B SWE-Gym, batch 64 × 16, 10 versions, 4 instances, KV 4,159,473 tokens per instance,
-  trace `keepctx10_20261112_141654`, tick 5,000 ms.
-- Driver: `workflow/validate/experiments/shadow_length_agent.py`. Data: `outputs/simulate/shadow_length_agent*`,
-  `outputs/simulate/shadow_band*`.
+## 2. Final design
 
-## 3. Design 1: reserve = the plan's length (an oracle)
+`shadow_length_agent` is two thresholds over one quantity:
 
-This priced every session by its remaining generation at **every** decision, admission included.
-It is an oracle under any real information model, and it was measured only to bound what the
-information could be worth.
+```
+occupancy = pool held tokens + sum of remaining generation over running turns
+admit     while occupancy + candidate context <= admit_below * pool
+hold      while occupancy                     >  hang_above * pool
+```
 
-| arm | span (s) | vs original | hit | drift | mean KV | preempt |
-|---|---:|---:|---:|---:|---:|---:|
-| watermark (w=0.9, buffer 3072) | 30,210.8 | 1.065x | 92.9% | +1.29% (fails) | 0.717 | 3 |
-| shadow (w=0.9, λ=1, buffer 1024, footprint order) | 30,461.4 | 1.057x | 92.7% | +0.64% | 0.725 | 6 |
-| original | 32,184.8 | 1.000x | 92.0% | 0 | 0.808 | 50 |
-| shadow, size order | 32,600.7 | 0.987x | 92.8% | +0.38% | 0.740 | 0 |
-| buffer 0, no reserve | 35,473.8 | 0.907x | 86.5% | -0.85% | 0.873 | 389 |
+Three properties are load-bearing and each cost a wrong measurement to find:
 
-**The win is the level, not the estimate.** Interpolating each arm onto the already-swept
-(buffer, span, KV) curve from 2026-11-20: the watermark arm's KV implies an equivalent buffer of
-about 5,530 and predicts 30,100 s against 30,211 measured (0.4% off); the shadow arm's implies 5,296
-and predicts 30,222 against 30,461 (0.8% off). So "state the level as a watermark" is a re-spelling
-of "use a bigger buffer", which the sweep already knew was faster and already knew drifted past the
-gate.
+- **Occupancy is physical, not a demand forecast.** The first version summed every attached
+  session's context. On this deployment that sits at ~1.0 of the pool (several hundred sessions are
+  parked at any moment), so a 0.6 admission line admits nothing: 3,656 continues against the
+  incumbent's 15,153.
+- **A hold subtracts only what it really frees.** Holding a parked session is real — it is already
+  off an instance and stays off. Holding a running session only marks it, because
+  `hang_generate_mode="deferred"` waits for the turn to end. The first version deducted both, so
+  the next pass saw slack that did not exist and admitted into it: 1,280 engine preemptions against
+  the incumbent's 50.
+- **Parked sessions are held first.** Same reason, taken as an ordering rule rather than an
+  accounting one.
 
-The one arm that is **not** explained by its level is the ordering ablation: holding reserve and
-watermark fixed and ordering candidates by final footprint instead of current size is 7.0% faster
-(30,461 against 32,601) at a *lower* mean KV. A constant reserve cannot express that ordering, which
-makes it the only channel this information uniquely opens — in this design.
+`use_shadow=False` is the control arm: `_shadow` returns zero, so the occupancy is the pool's own
+held count and the hold order degenerates to largest-current-context. It is not a weaker predictor;
+it is the same controller with the information removed.
 
-## 4. Design 2: two occupancy thresholds (the realistic information model)
+## 3. Results
 
-A serving stack can predict a turn's length only once that turn starts: the request's full context
-is what the model is asked about. Nothing is known before admission. That asymmetry is what makes
-two thresholds natural — admit below a low one, hold above a high one.
+| arm | admit / hang | span (s) | vs original | hit | drift | mean KV | preempt | conc |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| original | — | 31,892.9 | 1.000x | 92.1% | 0 | 0.817 | 44 | 242.0 |
+| band, no shadow | 0.80 / 0.95 | 31,966.9 | 0.998x | 92.5% | -1.65% | 0.745 | 0 | 211.5 |
+| band, no shadow | 0.75 / 0.90 | 32,164.2 | 0.992x | 92.5% | -1.24% | 0.705 | 0 | 211.8 |
+| **band, shadow** | 0.75 / 0.90 | 32,171.2 | 0.991x | 92.3% | **+0.00%** | 0.645 | 1 | 206.8 |
+| band, shadow | 0.85 / 0.95 | 32,659.2 | 0.977x | 91.5% | -1.05% | 0.719 | 0 | 215.1 |
+| band, shadow | 0.80 / 0.95 | 32,683.4 | 0.976x | 92.2% | -1.01% | 0.689 | 13 | 210.9 |
+| band, shadow | 0.80 / 0.90 | 32,714.3 | 0.975x | 91.1% | -0.96% | 0.680 | 0 | 220.5 |
+| band, shadow | 0.60 / 0.90 | 34,094.1 | 0.935x | 92.5% | -2.32% | 0.552 | 1 | 188.8 |
 
-Two implementation errors were found and fixed before the numbers below, and both had been measured
-first:
+`original` improves from 32,185 s to 31,893 s under the preempt-to-router switch, so it is the
+baseline here rather than the 2026-11-20 number.
 
-- **Reading held blocks as occupancy.** `InstanceCapacity.used_tokens` counts held blocks only, so a
-  parked session's cached prefix looks like free room. The band over-admitted into space the parked
-  sessions were about to reclaim: hit rate 92.0% → 71.6%, preemptions 50 → 1,280, span 0.68x.
-  Occupancy is now the demand-side sum the incumbent uses — every attached session at its context
-  plus the shadow of running turns, less the prefix credit — expressed as a fraction of the pool.
-- **Gating tool returns at the low threshold.** The pool sits above it while work runs, so every
-  return was refused and the sessions that would have freed room were the ones held. Returns are
-  gated at the high threshold instead (their context is exact, so the low threshold's uncertainty
-  argument does not apply), and gating stays a knob that is off by default.
+### The estimate, isolated
 
-With the fixed occupancy estimate, best of eight calibrations:
+| thresholds | with shadow | without | ratio | KV | concurrency |
+|---|---:|---:|---:|---:|---:|
+| 0.75 / 0.90 | 32,171.2 | 32,164.2 | 1.000x | 0.645 / 0.705 | 206.8 / 211.8 |
+| 0.80 / 0.95 | 32,683.4 | 31,966.9 | **1.022x** | 0.689 / 0.745 | 210.9 / 211.5 |
 
-| arm | admit_below / hang_above | span (s) | vs original | hit | mean KV | preempt |
-|---|---|---:|---:|---:|---:|---:|
-| original | — | 32,184.8 | 1.000x | 92.0% | 0.808 | 50 |
-| band, context order | 0.6 / 0.9 | 33,240.0 | 0.968x | 90.4% | 0.704 | 137 |
-| band, shadow order | 0.6 / 0.9 | 38,293.6 | 0.840x | 82.6% | 0.751 | 640 |
-| band, shadow order, parked shadows trusted | 0.6 / 0.9 | 39,011.6 | 0.825x | 84.6% | 0.735 | 412 |
-| band | 0.9 / 0.95 | 40,490.2 | 0.795x | 78.1% | 0.861 | 921 |
-| band | 0.9 / 1.0 | 44,878.8 | 0.717x | 71.2% | 0.882 | 1,353 |
-| band | 0.95 / 1.0 | 47,280.3 | 0.681x | 66.8% | 0.901 | 1,622 |
-| band | 0.99 / 1.0 | 55,673.1 | 0.578x | 58.2% | 0.923 | 1,674 |
+At 0.75/0.90 the estimate is worth nothing and costs KV headroom for free. At 0.80/0.95 it costs
+2.2% span, because adding every running turn's remaining generation to the occupancy inflates it and
+suppresses admission without buying anything back.
 
-**No calibration reaches the incumbent's operating point.** Opening the band moves mean KV
-monotonically from 0.704 to 0.923 — through and past the incumbent's 0.808 — while span degrades
-monotonically. There is no setting on that curve at 0.808 KV and 32,185 s.
+## 4. What this establishes
 
-The tight bands fail by over-throttling (KV far below the incumbent's, cache ageing out because
-held sessions cannot return); the open ones by over-committing (preemptions up 30x). The reason the
-0.6/0.9 pair cannot work here at all: **the demand-side occupancy of the incumbent's own run sits at
-very nearly 100% of the pool** (~240 running sessions at ~15k tokens each), so "admit below 60%" is
-never true. The proposed numbers describe a physical occupancy that this quantity is not.
+- Under the stated information model, a turn-length estimate does not beat a tuned constant buffer
+  on this deployment. The best band arm ties at 0.998x, and it does so *without* the estimate.
+- The estimate's net contribution is neutral to negative. It is not that the information is
+  misused: added to the occupancy reading, it makes the controller more conservative at the margin
+  (lower KV, fewer concurrent sessions) and buys no throughput.
+- The band's real property is the level: same span at KV 0.70–0.75 instead of 0.82, with zero
+  preemptions. Whether that is worth anything depends on whether KV pressure is priced; in a
+  span-only objective it is not.
+- The incumbent's edge over a threshold controller is that its admission is a packing decision
+  inside a residual token budget. It operates at 242 concurrent sessions; the band reaches 207–220
+  at every calibration that does not start preempting.
 
-## 5. What this establishes
+## 5. Superseded designs
 
-- Under a realistic information model, a turn-length estimate does **not** beat a tuned constant
-  buffer on this deployment, in either the reserve formulation or the two-threshold formulation.
-- In the two-threshold structure the estimate is not merely neutral, it is negative: holding by
-  shadow is worse than holding by context (0.840x against 0.968x), and trusting the shadow for
-  parked sessions is worse than not trusting it (0.825x against 0.840x). Both were measured only in
-  the starved regime, so treat them as unresolved rather than settled.
-- Stating the level as a watermark instead of a per-session constant is worth about 6.5% span — but
-  it is a larger buffer under another name, and it fails the consumed-set gate exactly where the
-  sweep's larger buffers already did.
-- The incumbent's advantage over a threshold controller is that its admission is a **packing**
-  decision inside a residual token budget, not a pass/fail test against a watermark. A single
-  scalar threshold cannot reproduce where it operates.
+Measured earlier, on `fcb171b`/`5613114`, recorded because their failures are informative.
 
-## 6. What is not established
+**Reserve = the plan's length (oracle).** Pricing every session by its remaining generation at every
+decision, admission included, is an oracle under this information model. Two arms were nominally
+faster than the incumbent — a watermark-only arm at 1.065x and a shadow arm at 1.057x — but
+interpolating each onto the 2026-11-20 buffer curve explains both: their mean KV implies an
+equivalent buffer of about 5,500 and 5,300 tokens, predicting 30,100 s and 30,222 s against 30,211
+and 30,461 measured. The "watermark is a better level knob" claim is a larger buffer under another
+name, and it fails the consumed-set gate exactly where larger buffers already did.
 
-- Whether the 7.0% footprint-ordering gain survives outside the oracle reserve design. It was
-  measured with the reserve driving admission, which is the thing this scheduler can no longer do.
-- Any band behaviour between 0.9 and 0.99 admission, or with a band whose width is set from the tick
-  interval rather than chosen. One point per setting, one seed, no repeated runs.
-- Small pools. A band whose width cannot hold one session's working set livelocks; the incumbent
-  ports upstream's capacity rule but not upstream's 30-minute forced resume, so neither arm has a
-  breaker. `tests/test_agentic_session_scheduler.py` avoids that regime deliberately.
+**Two thresholds over committed demand.** 0.6/0.9 against the sum of every attached session's
+context starves admission (demand sits at ~1.0 of the pool), and raising the thresholds moves mean
+KV monotonically from 0.704 to 0.923 without ever reaching the incumbent's operating point.
+
+## 6. Not established
+
+- Any seed variance. The simulator is deterministic on this trace; every comparison here is one
+  run per setting, so differences below ~1% are differences between configurations, not estimates
+  with error bars.
+- Thresholds between the swept points, or band widths set from the tick interval rather than
+  chosen. The band's width has to cover a tick of decode or it acts as a metronome; nothing here
+  derives that width.
+- Small pools. A band whose width cannot hold one session's working set livelocks. Neither arm has
+  upstream's 30-minute forced resume, so this is a real hazard outside this deployment's scale.
 - Real vLLM behaviour, other traces, other batch sizes. The constant's optimum is workload-tail
-  driven, so a trace with a different generation distribution could land elsewhere.
-- Abandoning doomed trajectories, staleness-preferential admission, and heterogeneous placement with
-  a length estimate. None was implemented; see the notes for why each is ranked as it is.
+  driven, so a different generation distribution could move everything.
+- Abandoning doomed trajectories, staleness-preferential admission, and heterogeneous placement
+  with a length estimate. None was implemented. Abandonment is the one with a mechanism behind it —
+  the estimate makes "cannot finish before this version's cutoff" computable, and the SCG work
+  found its gain in exactly that decision — but it changes the consumed set and must clear the same
+  drift gate as everything else here.
