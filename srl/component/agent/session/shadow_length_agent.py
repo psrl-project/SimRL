@@ -39,7 +39,7 @@ width has to cover one tick of decode at the load the pool is running at. A
 This module replaces an earlier design that priced every session by its shadow at
 every decision, including admission. That version is an oracle under this
 scheduler's information model; it was measured and its results are in
-`workflow/validate/reports/2026-11-21-shadow-length-agent.md`.
+`workflow/validate/reports/2026-11-22-shadow-length-agent.md`.
 """
 
 from __future__ import annotations
@@ -74,6 +74,8 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         hang_order: str = "shadow",
         gate_returns: bool = False,
         trust_parked_shadow: bool = False,
+        use_shadow: bool = True,
+        occupancy: str = "physical",
     ) -> None:
         if not 0.0 < admit_below <= 1.0:
             raise ValueError(f"Expected 0 < admit_below <= 1, got {admit_below!r}.")
@@ -86,12 +88,25 @@ class ShadowLengthAgentScheduler(SessionScheduler):
             )
         if hang_order not in ("shadow", "context"):
             raise ValueError(f"Expected shadow or context, got {hang_order!r}.")
+        if occupancy not in ("physical", "committed"):
+            raise ValueError(f"Expected physical or committed, got {occupancy!r}.")
         self.check_interval_in_ms = check_interval_in_ms
         self.admit_below = admit_below
         self.hang_above = hang_above
         self.hang_order = hang_order
         self.gate_returns = gate_returns
         self.trust_parked_shadow = trust_parked_shadow
+        self.use_shadow = use_shadow
+        """False prices every session at its context alone, which is the band
+        with no estimate at all. It exists to separate a failure of the
+        estimate from a failure of the band: with a threshold, the estimate
+        enters the hang forecast and the hold order, and nothing else."""
+        self.occupancy = occupancy
+        """Which quantity the two thresholds are read against. `physical` is
+        the pool's held tokens plus the running shadows, which is what a serving
+        stack can see and what the thresholds mean as occupancy. `committed`
+        also counts every parked session's context, which is a forecast of what
+        comes back rather than a reading of what is held."""
 
     # --- what the scheduler knows ------------------------------------------
 
@@ -102,6 +117,8 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         serving stack could only read by predicting ahead of the turn, so it
         counts for zero unless the caller says otherwise.
         """
+        if not self.use_shadow:
+            return 0
         if session.status == STATUS_GENERATE or self.trust_parked_shadow:
             return session.remaining_gen
         return 0
@@ -111,31 +128,36 @@ class ShadowLengthAgentScheduler(SessionScheduler):
 
     # --- occupancy ---------------------------------------------------------
 
-    def _demand(
+    def _projected(
         self,
         cap: InstanceCapacity,
         running: list[SessionInfo],
         hung_now: set[int],
     ) -> float:
-        """What this instance has to hold, counting what is coming back.
+        """Occupancy including what the turns now running will add.
 
-        Not `cap.used_tokens`. That counts held blocks only: a parked session's
-        cached prefix sits in the free list while it waits for its tool, so a
-        controller reading it sees room that is already spoken for, admits work
-        into it, and evicts exactly the cache this scheduler exists to protect.
-        Every parked session is going to return with its full context, so it is
-        demand now.
+        `occupancy="physical"` is the pool's own held-token count: what the
+        engine is actually holding right now. Plus each running turn's shadow,
+        that is the number the two thresholds are meant to be read against.
 
-        `shared` is the same prefix-credit the incumbent subtracts: summing a
-        session's context over every resident double-counts the blocks they
-        share, and the pool's own count of what is held is the measure of by how
-        much.
+        `occupancy="committed"` adds the context of every parked session too, on
+        the argument that each one is going to come back and hold that much
+        again. It is kept because it was the first guess and it behaves very
+        differently: on the 9B point it sits near 1.0 of the pool even when the
+        physical occupancy is 0.8, because several hundred sessions are parked at
+        any moment, so a 0.6 admission threshold against it admits nothing.
+
+        `shared` is the prefix credit the incumbent subtracts. The pool's own
+        held count is the measure of how much the per-session contexts
+        double-count.
         """
+        active = [s for s in running if s.session_id not in hung_now]
+        growth = sum(self._shadow(s) for s in active)
+        if self.occupancy == "physical":
+            return cap.used_tokens + growth
         generate_total = sum(s.total_tokens for s in running if s.status != STATUS_ENV)
         shared = max(0, generate_total - cap.used_tokens)
-        active = [s for s in running if s.session_id not in hung_now]
         context = sum(s.total_tokens for s in active)
-        growth = sum(self._shadow(s) for s in active)
         return context - shared + growth
 
     def _footprint(self, session: SessionInfo) -> int:
@@ -172,21 +194,23 @@ class ShadowLengthAgentScheduler(SessionScheduler):
     ) -> list[int]:
         """Hold sessions until the forecast fits under `hang_above`.
 
-        The forecast is what the pool holds now plus what the turns now running
-        will add. A session that is held stops adding both: its turn ends and
-        retires its KV, which is why holding one subtracts its context *and* its
-        shadow from the forecast.
+        Only a parked session's footprint can be subtracted while this pass
+        runs. A running session that is marked keeps running its turn --
+        `hang_generate_mode="deferred"` means the hold takes effect when it
+        parks -- so deducting it would report room that has not been freed, and
+        the next pass would admit work into it.
         """
         to_hang: list[int] = []
         for instance_id, cap in cap_by_id.items():
             budget = self.hang_above * cap.total_kv_tokens
             running = by_instance.get(instance_id, [])
-            projected = self._demand(cap, running, hung_now)
+            projected = self._projected(cap, running, hung_now)
             if projected <= budget:
                 continue
             for session in self._hold_order(running, hung_now):
                 to_hang.append(session.session_id)
-                projected -= self._footprint(session)
+                if session.status == STATUS_ENV:
+                    projected -= self._footprint(session)
                 if projected <= budget:
                     break
         return to_hang
@@ -196,17 +220,24 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         running: list[SessionInfo],
         hung_now: set[int],
     ) -> list[SessionInfo]:
-        """Whom to hold first.
+        """Whom to hold first: parked sessions, then the biggest footprint.
 
-        `shadow` takes the session that is about to add the most, which is the
-        one thing no occupancy reading can tell you. `context` takes the one
-        holding the most right now, the plain "free room fastest" rule, and
-        exists as the ablation.
+        Parked sessions come first for a bookkeeping reason and a mechanical
+        one. Bookkeeping: holding one is the only hold whose effect is real
+        immediately, because it is already off an instance and the hold simply
+        keeps it off. Mechanical: the alternative is to mark a running session,
+        which stops nothing until its turn ends.
+
+        Within each group, `shadow` takes the largest footprint -- the session
+        about to add the most, which is the one thing an occupancy reading
+        cannot tell you -- and `context` takes the largest current context,
+        which is the ablation for whether the estimate changes the choice.
         """
         candidates = [s for s in running if s.session_id not in hung_now]
-        if self.hang_order == "shadow":
-            return sorted(candidates, key=self._footprint, reverse=True)
-        return sorted(candidates, key=lambda s: s.total_tokens, reverse=True)
+        parked = [s for s in candidates if s.status == STATUS_ENV]
+        running_now = [s for s in candidates if s.status != STATUS_ENV]
+        key = self._footprint if self.hang_order == "shadow" else (lambda s: s.total_tokens)
+        return sorted(parked, key=key, reverse=True) + sorted(running_now, key=key, reverse=True)
 
     def _admit(
         self,
@@ -225,14 +256,20 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         """
         head = {
             instance_id: self.admit_below * cap.total_kv_tokens
-            - self._demand(cap, by_instance.get(instance_id, []), hung_now)
+            - self._projected(cap, by_instance.get(instance_id, []), hung_now)
             for instance_id, cap in cap_by_id.items()
         }
         held = [
             s
             for instance_id in cap_by_id
             for s in by_instance.get(instance_id, [])
-            if s.session_id in hung_now and s.tool_returned
+            # Parked, tool returned, and held: the only kind of session
+            # `apply_continue` can actually release. A session this pass just
+            # marked is still generating (`hang_generate_mode="deferred"`), so
+            # naming it would spend admission room on a no-op.
+            if s.session_id in hung_now
+            and s.status == STATUS_ENV
+            and s.tool_returned
         ]
         candidates = [
             (s, 0) for s in held
@@ -268,7 +305,7 @@ class ShadowLengthAgentScheduler(SessionScheduler):
             if s.instance_id is not None:
                 by_instance[s.instance_id].append(s)
         return any(
-            self._demand(cap, by_instance.get(cap.instance_id, []), set())
+            self._projected(cap, by_instance.get(cap.instance_id, []), set())
             > self.hang_above * cap.total_kv_tokens
             for cap in instances
         )
@@ -310,5 +347,5 @@ class ShadowLengthAgentScheduler(SessionScheduler):
         for other in sessions:
             if other.instance_id is not None:
                 by_instance[other.instance_id].append(other)
-        demand = self._demand(cap, by_instance.get(cap.instance_id, []), set())
-        return demand + session.total_tokens <= self.hang_above * cap.total_kv_tokens
+        projected = self._projected(cap, by_instance.get(cap.instance_id, []), set())
+        return projected + session.total_tokens <= self.hang_above * cap.total_kv_tokens

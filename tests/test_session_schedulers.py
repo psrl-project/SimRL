@@ -469,6 +469,12 @@ class TestShadowLengthAgent:
     def _resident(sid, total, *, shadow=0, status=STATUS_GENERATE, **kwargs):
         return _session(sid, 0, total, status=status, remaining_gen=shadow, **kwargs)
 
+    def scheduler_order(self, sessions, hang_order):
+        scheduler = ShadowLengthAgentScheduler(
+            admit_below=0.6, hang_above=0.9, hang_order=hang_order
+        )
+        return scheduler.decide([_cap(0, total=1000, used=800)], sessions)[0]
+
     def test_admits_below_the_low_threshold_and_not_above_it(self):
         scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
         waiting = [_session(1, None, total_tokens=100, status=STATUS_GENERATE, has_run=False)]
@@ -490,14 +496,18 @@ class TestShadowLengthAgent:
         assert scheduler.decide(instances, calm)[0] == []
         assert scheduler.decide(instances, growing)[0] == [1]
 
-    def test_a_parked_session_is_demand_now(self):
-        """Its cached prefix sits in the free list while it waits, so the pool's
-        own held-block count says there is room. There is not: it is coming
-        back with its full context."""
-        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+    def test_physical_occupancy_ignores_parked_sessions_committed_counts_them(self):
+        """The two readings differ by exactly what a parked session is: free
+        list, or demand that has not come back yet. Neither is wrong; they are
+        different questions, which is why the knob exists."""
         instances = [_cap(0, total=1000, used=0)]
         parked_alone = [self._resident(1, 950, status=STATUS_ENV)]
-        assert scheduler.decide(instances, parked_alone)[0] == [1]
+        physical = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+        committed = ShadowLengthAgentScheduler(
+            admit_below=0.6, hang_above=0.9, occupancy="committed"
+        )
+        assert physical.decide(instances, parked_alone)[0] == []
+        assert committed.decide(instances, parked_alone)[0] == [1]
 
     def test_the_estimate_of_a_parked_session_is_not_trusted_by_default(self):
         """Its next turn has not started, so its length is not yet known."""
@@ -511,14 +521,13 @@ class TestShadowLengthAgent:
         assert oracle.decide(instances, parked)[0] == [1]
 
     def test_the_session_that_will_grow_most_is_held_first(self):
-        scheduler = ShadowLengthAgentScheduler(admit_below=0.6, hang_above=0.9)
+        """A running session's hold is deferred, so nothing is subtracted and
+        the pass goes on to mark every candidate. What the estimate changes is
+        the order, which is the whole of its contribution to the hang side."""
         instances = [_cap(0, total=1000, used=800)]
         sessions = [self._resident(1, 500, shadow=10), self._resident(2, 300, shadow=400)]
-        assert scheduler.decide(instances, sessions)[0] == [2]
-        by_context = ShadowLengthAgentScheduler(
-            admit_below=0.6, hang_above=0.9, hang_order="context"
-        )
-        assert by_context.decide(instances, sessions)[0] == [1]
+        assert self.scheduler_order(sessions, "shadow") == [2, 1]
+        assert self.scheduler_order(sessions, "context") == [1, 2]
 
     def test_a_resumed_session_is_priced_by_its_context_under_the_hang_threshold(self):
         """A return is gated by `hang_above`, not `admit_below`: its context is
