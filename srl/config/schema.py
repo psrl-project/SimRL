@@ -452,13 +452,16 @@ class RouterConfig:
     instances. Turning it on concentrates a group's KV so its siblings share
     the prompt prefix.
     """
-    enable_trajectory_sticky: bool = True
+    enable_trajectory_sticky: bool = False
     """Pin a resumed request back to the instance it was already on.
 
-    Covers both a weight-update abort and a preemption loopback: neither verl
-    nor any other system this study models migrates a resumed trajectory
-    across instances, so True is the faithful default -- unlike
-    `enable_group_sticky`, which is a genuinely optional SMG feature.
+    Off by default: placement belongs to the routing strategy, and a blanket
+    pin overrides what a cache-aware strategy would decide, making every arm
+    measure the same behaviour. The ThunderAgent arm carries the paper's own
+    affinity internally (an ACTIVE program returns to its own backend, a
+    paused one is re-packed), so it does not need this flag. Set it True only
+    to model a deployment that really does refuse to migrate a resumed
+    trajectory.
     """
     max_waiting_after_preempt: int | None = None
     """Instance queue depth past which preempted requests return to the router.

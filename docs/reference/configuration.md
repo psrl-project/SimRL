@@ -82,8 +82,9 @@ Notes that the comments do not carry:
 : One of `vllm_lru`, `longest_ctx` or `latest_deadline`. `latest_deadline` needs the Python engine.
 
 `rollout.router.enable_trajectory_sticky`
-: Default `true`. Checked before `enable_group_sticky`: pins a resumed or aborted request back to
-  the instance it was already on.
+: Default `false`. Checked before `enable_group_sticky`: pins a resumed or aborted request back
+  to the instance it was already on. Off by default because placement belongs to the strategy;
+  the ThunderAgent arm carries the paper's own ACTIVE-return affinity internally.
 
 `sync_cost`
 : `name` is `fixed`, the only model.   `weight_load_time` is read from this block whatever the `name`.

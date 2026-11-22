@@ -217,14 +217,15 @@ restarts at the oldest version.
 Two sticky pins narrow the candidate set before a strategy ever sees it, both soft: each
 falls through to the full candidate set when the pinned instance cannot help.
 `rollout.router.enable_trajectory_sticky` (`srl/component/rollout/router/router.py`, default
-`true`) is checked first, since it is the more specific of the two. It pins a *resumed*
+`false`) is checked first, since it is the more specific of the two. It pins a *resumed*
 request, one already carrying an `instance_id` from an earlier placement, back onto that
 same instance. That covers the loopback paths that re-enqueue an already-placed request: a
 weight-update abort, a preemption overflow and a returning tool call. A dynamic-parallel
 reshape re-enqueues as well, and there the pin falls through by construction: the instance it
-names is a slot that just went to sleep, which `_active_instances()` no longer offers. The pin
-is on by default, unlike `enable_group_sticky`, because none of the systems this study models
-migrate a resumed trajectory across instances at all.
+names is a slot that just went to sleep, which `_active_instances()` no longer offers. It is
+off by default: leaving it on overrides what a cache-aware strategy would choose, and the
+ThunderAgent arm already carries the paper's own ACTIVE-return affinity internally, so the
+router-level pin only hides that decision.
 (This "trajectory" is an older use of the word than the
 agentic `Trajectory` class, and a different concept.
 {doc}`/pipeline/simulation/how-it-works/agent` covers the latter.) Only when

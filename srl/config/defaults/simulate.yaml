@@ -194,9 +194,10 @@ rollout:
     enable_group_sticky: false
 
     # Pin a resumed request (weight-update abort or preemption loopback) back
-    # to the instance it was already on. True: no system this study models
-    # migrates a resumed trajectory across instances.
-    enable_trajectory_sticky: true
+    # to the instance it was already on. Off by default: placement belongs to
+    # the strategy, and the ThunderAgent arm carries the paper's own
+    # ACTIVE-return affinity internally.
+    enable_trajectory_sticky: false
 
     # Instance queue depth past which preempted requests go back to the router
     # to be placed again, possibly elsewhere. This is vLLM's

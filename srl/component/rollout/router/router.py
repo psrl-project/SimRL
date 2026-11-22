@@ -92,7 +92,7 @@ class Router:
         gate: AdmissionGate | None = None,
         sort_key: SortKey = SortKey.SMALL_ID,
         enable_group_sticky: bool = False,
-        enable_trajectory_sticky: bool = True,
+        enable_trajectory_sticky: bool = False,
         max_waiting_after_preempt: int | None = None,
         cost_model=None,
         queue_window: int = 32,

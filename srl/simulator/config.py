@@ -268,8 +268,12 @@ class SimConfig:
     """Whether preemption loopbacks skip instances with a local queue."""
     enable_group_sticky: bool = False
     """Pin a prompt group's responses to the instance that took the first one."""
-    enable_trajectory_sticky: bool = True
-    """Pin a resumed request (abort or preemption loopback) back to its prior instance."""
+    enable_trajectory_sticky: bool = False
+    """Pin a resumed request (abort or preemption loopback) back to its prior instance.
+
+    Off by default so placement stays the strategy's decision; see
+    `RouterConfig.enable_trajectory_sticky` for why.
+    """
     weight_load_time: float = 0.0
     """Rollout-side weight-load latency after a training step publishes.
 

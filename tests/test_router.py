@@ -416,24 +416,23 @@ class TestGroupSticky:
 
 
 class TestTrajectorySticky:
-    """Partial rollout resumes on the instance it was already on.
+    """An optional pin: a resumed request returns to the instance it was on.
 
-    verl and every other system this study models re-dispatch a resumed
-    trajectory back to whatever worker already had it -- there is no
-    cross-instance migration logic in the loopback path at all, so the
-    faithful default is on, unlike `enable_group_sticky` (a genuinely
-    optional SMG feature that defaults off). `req.instance_id` already
-    survives an abort (`instance.py::_release` never touches it), so the
-    prior instance is always available without new state.
+    Off by default. Placement is the strategy's decision, and a blanket pin
+    overrides what a cache-aware strategy would choose, so leaving it on makes
+    every arm measure the same behaviour. The flag exists for deployments that
+    genuinely refuse to migrate a resumed trajectory. `req.instance_id` already
+    survives an abort (`instance.py::_release` never touches it), so the prior
+    instance is available without new state whenever the pin is enabled.
     """
 
-    def test_default_is_enabled(self):
+    def test_default_is_disabled(self):
         router = _router(_instances(2))
-        assert router.enable_trajectory_sticky is True
+        assert router.enable_trajectory_sticky is False
 
     def test_resumed_request_returns_to_its_prior_instance(self):
         instances = _instances(2)
-        router = _router(instances)
+        router = _router(instances, enable_trajectory_sticky=True)
         req = _req(0)
         router.enqueue([req], t=0.0)
         router.dispatch(t=0.0)
@@ -468,6 +467,7 @@ class TestTrajectorySticky:
         router = _router(
             instances,
             gate=AdmissionGate(max_concurrent_seqs_per_instance=1),
+            enable_trajectory_sticky=True,
         )
         req = _req(0)
         router.enqueue([req], t=0.0)

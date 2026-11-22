@@ -919,7 +919,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
             "reject_preempted_on_waiting", False
         ),
         enable_group_sticky=router.get("enable_group_sticky", False),
-        enable_trajectory_sticky=router.get("enable_trajectory_sticky", True),
+        enable_trajectory_sticky=router.get("enable_trajectory_sticky", False),
         max_waiting_after_preempt=router.get("max_waiting_after_preempt", None),
         n_instances=rollout.n_instances,
         **workload_kwargs,
