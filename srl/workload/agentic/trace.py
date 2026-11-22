@@ -21,10 +21,13 @@ def turn_to_dict(turn: ToolTurn) -> dict[str, Any]:
 
 
 def trajectory_to_dict(trajectory: AgenticTrajectory) -> dict[str, Any]:
-    return {
+    record = {
         "first_gen_len": trajectory.first_gen_len,
         "turns": [turn_to_dict(turn) for turn in trajectory.turns],
     }
+    if trajectory.trajectory_id is not None:
+        record["trajectory_id"] = trajectory.trajectory_id
+    return record
 
 
 def trajectory_from_dict(value: dict[str, Any]) -> AgenticTrajectory:
@@ -38,6 +41,7 @@ def trajectory_from_dict(value: dict[str, Any]) -> AgenticTrajectory:
             )
             for turn in value["turns"]
         ),
+        trajectory_id=value.get("trajectory_id"),
     )
 
 
@@ -95,6 +99,12 @@ def read_agentic_trace(path: str | Path, n_groups: int = 0) -> list[AgenticGroup
     """
     Read an agentic trace artifact.
 
+    A group's trajectories are sorted by `trajectory_id` when every member of that
+    group carries one, because file order alone is not a meaningful sibling order:
+    recorders write siblings as they finish, so file order tracks length, and a
+    router that dispatches in list order then gives the longest siblings of every
+    group to the same instance. A trace without ids keeps file order.
+
     Args:
         path (str | Path): JSONL trace written by `write_agentic_trace`.
         n_groups (int): Cap on groups read. 0 reads every group.
@@ -106,7 +116,22 @@ def read_agentic_trace(path: str | Path, n_groups: int = 0) -> list[AgenticGroup
     for record in iter_trace_records(path):
         if "trajectories" not in record:
             continue
-        groups.append(group_from_dict(record))
+        groups.append(_ordered_by_id(group_from_dict(record)))
         if n_groups and len(groups) >= n_groups:
             break
     return groups
+
+
+def _ordered_by_id(group: AgenticGroup) -> AgenticGroup:
+    """Sort one group's trajectories by their sampler id, keeping file order when
+    any member lacks an id."""
+    if any(item.trajectory_id is None for item in group.trajectories):
+        return group
+    ordered = tuple(sorted(group.trajectories, key=lambda item: item.trajectory_id))
+    if ordered == group.trajectories:
+        return group
+    return AgenticGroup(
+        group_id=group.group_id,
+        prompt_len=group.prompt_len,
+        trajectories=ordered,
+    )

@@ -40,10 +40,17 @@ class AgenticTrajectory:
         first_gen_len: Tokens the first turn generates.
         turns: Tool rounds after each non-final turn, in order. Empty means an
             ordinary single-turn trajectory.
+        trajectory_id: The sampler's own identifier for this sample, when the
+            trace recorded one. Order inside a group is only meaningful through
+            this field: a recording stores siblings in completion order, which
+            correlates with length, and a router that dispatches in list order
+            would then hand the longest siblings of every group to the same
+            instance. `read_agentic_trace` sorts by it for exactly that reason.
     """
 
     first_gen_len: int
     turns: tuple[ToolTurn, ...] = ()
+    trajectory_id: str | None = None
 
 
 @dataclass(frozen=True)
