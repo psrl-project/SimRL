@@ -124,3 +124,18 @@ Never record result numbers. Remove a bullet when it stops being true.
   aligns the fleet, so the arm's wall clock explodes: at `kv_scale=0.03` a thunder_agent arm did
   not finish version 0 of 5 in 18 minutes at a 1 s tick. Use a coarse tick (5 s, ThunderAgent's
   own delta-t) and keep `kv_scale >= 0.06` on this workload.
+- 2026-11-22: To force `VerlV1Policy` to admit exactly one batch at startup
+  (`admit_quota = floor(num_warmup_batches * batch_size) + batch_size`), do not eyeball a "small"
+  `num_warmup_batches`: compute `floor(x * b)` for every `b` the sweep actually uses before
+  picking `x`. `0.1` looks small but gives `floor(0.1*64) == 6`, admitting 7 batches' worth, not
+  1; `0.01` is what actually floors to 0 at 16/32/64. Also, `n_versions=1` is not a rollout-only
+  span -- `_publish_weights` still runs once for the batch that was taken (one trailing
+  train+sync), it just grants no second batch; split `rollout_makespan_s` from `train_s` via
+  `result.train_timestamps` rather than reading the whole `span` as pure rollout.
+- 2026-11-23: When adding an arm flag to a driver whose `build()` picks mode-dependent constants
+  (`n_versions`, `num_warmup_batches`) from a keyword, a `spec["mode"]` override must be popped
+  BEFORE that branch, or `rerun.spec` and the live path build different runs (it crashed here on
+  the warmup guard, which is how it was caught). Prove an added arm leaves the old one untouched by
+  dumping every `SimConfig` field per point before and after the edit and diffing, and give the
+  finished arm a hard refusal to be rewritten rather than relying on a default. Never `pkill -f`
+  a driver name from the same shell command line: the pattern matches the shell itself.
