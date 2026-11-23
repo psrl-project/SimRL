@@ -253,12 +253,16 @@ def _unclosed_noninteractive(main: Path) -> list[tuple[str, str, str]]:
                 continue
             given = _load_json(directory / ledger.RECORD)
             mode = given["mode"]
-            if mode == "interactive":
-                if events[0]["data"]["record_sha256"] == record.sha256(given):
-                    continue
-                found.append((round_id, "unrepairable", "its record is not the one it was opened with"))
-                continue
             kind, problems = ledger.damage(directory)
+            if mode == "interactive":
+                if kind == "chain":
+                    why = f"its ledger is not intact, so its mode cannot be trusted: {problems}"
+                elif events[0]["data"]["record_sha256"] == record.sha256(given):
+                    continue
+                else:
+                    why = "its record is not the one it was opened with"
+                found.append((round_id, "unrepairable", why))
+                continue
         except (ProposalError, OSError, KeyError, TypeError) as error:
             why = str(error) if isinstance(error, ProposalError) else f"it cannot be read: {error!r}"
             found.append((round_id, "unrepairable", why))
@@ -281,9 +285,9 @@ _SLOT_TEXT = {
     "open": "{why}. Close it with " + _CLOSE + ".",
     "lost": "{why}. Its sidecar is lost, so run `proposal reseal {id}` and then " + _CLOSE + ".",
     "disagrees": (
-        "{why}. Its sidecar disagrees with its events, which reports removed trailing events, so show it to a "
-        "person. If the person accepts the shorter ledger, delete the sidecar, run `proposal reseal {id}` and then "
-        + _CLOSE + "."
+        "{why}. Its sidecar disagrees with its events or cannot be read, which may report removed events, so show it "
+        "to a person. If the person accepts the shorter ledger, delete the sidecar, run `proposal reseal {id}` "
+        "and then " + _CLOSE + "."
     ),
     "unrepairable": (
         "{why}. No command repairs this. A person must restore the damaged file or move the round's directory aside."

@@ -1078,3 +1078,41 @@ def test_a_round_whose_events_cannot_be_opened_holds_the_slot_instead_of_crashin
     capsys.readouterr()
     assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
     assert "ws-a/1" in capsys.readouterr().err
+
+
+def test_editing_the_record_and_its_hash_in_the_opened_event_does_not_free_the_slot(repo, tmp_path, capsys):
+    directory = _two_workspaces(repo, tmp_path)
+    saved = json.loads((directory / ledger.RECORD).read_text())
+    saved["mode"] = "interactive"
+    (directory / ledger.RECORD).write_text(json.dumps(saved, indent=1, sort_keys=True) + "\n")
+    first = json.loads((directory / ledger.EVENTS).read_text().splitlines()[0])
+    first["data"]["record_sha256"] = commands.record.sha256(saved)
+    (directory / ledger.EVENTS).write_text(json.dumps(first, sort_keys=True) + "\n")
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    err = capsys.readouterr().err
+    assert "ws-a/1" in err and "No command repairs this" in err, err
+
+
+def test_an_interactive_round_with_a_lost_sidecar_does_not_hold_the_slot(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path)
+    (ledger.round_dir(repo, "ws-a", 1) / ledger.SIDECAR).unlink()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 0
+
+
+def test_an_opened_event_without_its_record_hash_holds_the_slot(repo, tmp_path, capsys):
+    directory = _two_workspaces(repo, tmp_path)
+    saved = json.loads((directory / ledger.RECORD).read_text())
+    saved["mode"] = "interactive"
+    (directory / ledger.RECORD).write_text(json.dumps(saved, indent=1, sort_keys=True) + "\n")
+    first = json.loads((directory / ledger.EVENTS).read_text().splitlines()[0])
+    first["data"] = {"failing_at_open": 0}
+    first["sha"] = ledger._digest(first)
+    (directory / ledger.EVENTS).write_text(json.dumps(first, sort_keys=True) + "\n")
+    (directory / ledger.SIDECAR).write_text(json.dumps({"count": 1, "sha": first["sha"]}) + "\n")
+    assert ledger.damage(directory)[0] == "intact"
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    assert "ws-a/1" in capsys.readouterr().err
