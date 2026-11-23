@@ -33,6 +33,37 @@ def payload(stdin_text: str) -> dict[str, Any]:
     return found
 
 
+def target(found: dict[str, Any]) -> Any:
+    """
+    Return the path a tool call asks to write, as the hook named it, or None when it named none.
+
+    `Edit` and `Write` name it `file_path` and `NotebookEdit` names it `notebook_path`.
+
+    Raises:
+        ProposalError: When `tool_input` is not an object, or both fields are present and differ, since the guard
+            cannot tell which one the tool would write.
+    """
+    given = found.get("tool_input")
+    if given is None:
+        return None
+    if not isinstance(given, dict):
+        raise ProposalError("The hook payload's tool_input is not an object.")
+    named = [given[key] for key in ("file_path", "notebook_path") if key in given]
+    if len(named) == 2 and named[0] != named[1]:
+        raise ProposalError(f"The tool call names two different paths, {named[0]!r} and {named[1]!r}.")
+    return named[0] if named else None
+
+
+def _is_plain_append_target(main: Path, candidate: Path) -> bool:
+    """Return whether `candidate` is one of `ALLOWED_APPENDS` in `main`, itself and not a link, a file or absent."""
+    for rel in ALLOWED_APPENDS:
+        if candidate != main / rel:
+            continue
+        in_place = candidate.resolve() == main.resolve() / rel and not candidate.is_symlink()
+        return in_place and (candidate.is_file() or not candidate.exists())
+    return False
+
+
 def implementing(main: Path) -> tuple[str, Path]:
     """
     Return the round being implemented and its workspace directory.
@@ -99,7 +130,7 @@ def decide_write(root: Path, main: Path, path: str) -> list[str]:
     if not candidate.is_absolute():
         return [f"The path {path!r} is not absolute, and the hook gives no directory to resolve it against."]
     _, tree = implementing(main)
-    if any(candidate == main / rel for rel in ALLOWED_APPENDS):
+    if _is_plain_append_target(main, candidate):
         return []
     done = runner.workspace(root, "allows", "--cwd", str(tree), path, check=False)
     if done.returncode == 0:

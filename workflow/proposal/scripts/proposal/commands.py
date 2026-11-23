@@ -365,8 +365,7 @@ def cmd_guard(root: Path, stdin_text: str) -> tuple[int, str]:
     """
     try:
         found = guard.payload(stdin_text)
-        wanted = (found.get("tool_input") or {}).get("file_path")
-        reasons = guard.decide_write(root, runner.main_checkout(root), wanted)
+        reasons = guard.decide_write(root, runner.main_checkout(root), guard.target(found))
     except Exception as error:
         return 2, f"proposal guard refuses because it could not decide: {type(error).__name__}: {error}"
     return (0, "") if not reasons else (2, "\n".join(reasons))

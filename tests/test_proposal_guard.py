@@ -30,9 +30,9 @@ def _open(repo, tmp_path, **changes):
     assert _cli(repo, "open", "--record", str(path)) == 0
 
 
-def _hook(path, tool="Write"):
+def _hook(path, tool="Write", field="file_path"):
     return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": "/somewhere/else",
-                       "tool_input": {"file_path": str(path)}})
+                       "tool_input": {field: str(path)}})
 
 
 def test_a_path_in_the_workspace_is_allowed(repo, tmp_path):
@@ -187,3 +187,41 @@ def test_only_the_guard_lets_an_unexpected_failure_escape_as_a_refusal(repo, tmp
     monkeypatch.setattr(commands, "_require_main_copy", broken)
     with pytest.raises(RuntimeError):
         commands.main(["--root", str(repo), "ls"])
+
+
+def test_a_notebook_inside_the_workspace_is_allowed(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    hook = _hook(tree / "tests" / "probe.ipynb", "NotebookEdit", "notebook_path")
+    code, said = commands.cmd_guard(repo, hook)
+    assert code == 0, said
+
+
+def test_a_notebook_outside_the_workspace_is_refused_for_its_path(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    code, said = commands.cmd_guard(repo, _hook(repo / "probe.ipynb", "NotebookEdit", "notebook_path"))
+    assert code == 2 and "no path" not in said, said
+
+
+def test_two_different_paths_in_one_call_are_refused(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    inside = str(tree / "tests" / "probe.ipynb")
+    both = {"tool_input": {"file_path": inside, "notebook_path": str(repo / "probe.ipynb")}}
+    code, said = commands.cmd_guard(repo, json.dumps(both))
+    assert code == 2 and "two different paths" in said, said
+    same = {"tool_input": {"file_path": inside, "notebook_path": inside}}
+    assert commands.cmd_guard(repo, json.dumps(same))[0] == 0
+
+
+def test_a_link_planted_at_an_allowed_append_is_refused(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("# Lessons\n")
+    planted = repo / guard.ALLOWED_APPENDS[1]
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    planted.symlink_to(elsewhere)
+    code, said = commands.cmd_guard(repo, _hook(planted))
+    assert code == 2, said
