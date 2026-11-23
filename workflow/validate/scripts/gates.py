@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 PASS, FAIL = "pass", "fail"
 
@@ -62,6 +62,28 @@ def gate_differs(result: Mapping[str, Any], control: Mapping[str, Any], keys: Se
     same = [key for key in keys if _get(result, key) == _get(control, key)]
     ok = len(same) < len(keys)
     return Gate("treatment_differs", ok, f"identical_on={same or 'none'}")
+
+
+def _spread(rows: Sequence[Mapping[str, Any]], value_of: Callable[[Mapping[str, Any]], Any]) -> dict[Any, list[str]]:
+    """Group the row ids of `rows` by `value_of(row)`, an empty value counting as None."""
+    by_value: dict[Any, list[str]] = {}
+    for row in rows:
+        by_value.setdefault(value_of(row) or None, []).append(str(_get(row, "row_id", "?")))
+    return by_value
+
+
+def gate_same_driver(rows: Sequence[Mapping[str, Any]]) -> Gate:
+    """Check every row was built by the same driver file, by the sha256 of its bytes."""
+    if not rows:
+        return Gate("same_driver", False, "no rows")
+    by_driver = _spread(rows, lambda row: (_get(row, "rerun") or {}).get("script_sha256"))
+    if None in by_driver:
+        return Gate("same_driver", False, f"no driver hash on {sorted(by_driver[None])}")
+    if len(by_driver) == 1:
+        (only,) = by_driver
+        return Gate("same_driver", True, f"driver {only[:12]} on {len(rows)} rows")
+    spread = {key[:12]: sorted(ids) for key, ids in by_driver.items()}
+    return Gate("same_driver", False, f"{len(by_driver)} different drivers: {spread}")
 
 
 def gate_same_code(rows: Sequence[Mapping[str, Any]]) -> Gate:

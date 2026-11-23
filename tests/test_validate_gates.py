@@ -1,4 +1,4 @@
-"""Gate G5: every row of a comparison ran on the same code."""
+"""The set-level gates: same code (G5) and same driver."""
 
 from __future__ import annotations
 
@@ -59,3 +59,27 @@ def test_g5_fails_on_a_row_that_records_only_the_retired_commit_field():
     """An old summary.json is not comparable, and must fail rather than read as identity-free."""
     gate = gates.gate_same_code([{"row_id": "p/a", "code": {"commit": "abc123"}}])
     assert not gate.ok and "no code identity" in gate.detail, gate
+
+
+def _driven(row_id, sha):
+    return {"row_id": row_id, "rerun": {"script": "workflow/validate/experiments/x.py", "script_sha256": sha}}
+
+
+def test_rows_from_one_driver_pass():
+    gate = gates.gate_same_driver([_driven("p/a", "d" * 64), _driven("p/b", "d" * 64)])
+    assert gate.ok and gate.name == "same_driver" and ("d" * 12) in gate.detail, gate
+
+
+def test_rows_from_two_drivers_fail_and_name_the_rows():
+    gate = gates.gate_same_driver([_driven("p/a", "d" * 64), _driven("p/b", "e" * 64)])
+    assert not gate.ok and "p/a" in gate.detail and "p/b" in gate.detail, gate
+
+
+def test_a_row_without_a_driver_hash_fails():
+    gate = gates.gate_same_driver([_driven("p/a", "d" * 64), {"row_id": "p/b", "rerun": {"script": "x.py"}}])
+    assert not gate.ok and "p/b" in gate.detail, gate
+
+
+def test_no_rows_fail_the_driver_gate():
+    gate = gates.gate_same_driver([])
+    assert not gate.ok and "no rows" in gate.detail, gate

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -77,12 +78,32 @@ def test_attach_refuses_an_identity_that_is_not_from_a_launched_run():
 
 def test_a_row_carries_a_rerun_field_and_a_fingerprint():
     module = _load()
+    smoke = ROOT / "workflow/validate/experiments/smoke.py"
     rows = [{"point": "p", "arm": "a"}]
-    out = module.attach(
-        rows, ROOT / "workflow/validate/experiments/smoke.py", {"p/a": {"n": 1}}, ROOT, {"fingerprint": "abc123"}
-    )
-    assert out[0]["rerun"] == {"script": "workflow/validate/experiments/smoke.py", "spec": {"n": 1}}
+    out = module.attach(rows, smoke, {"p/a": {"n": 1}}, ROOT, {"fingerprint": "abc123"})
+    assert out[0]["rerun"] == {
+        "script": "workflow/validate/experiments/smoke.py",
+        "script_sha256": hashlib.sha256(smoke.read_bytes()).hexdigest(),
+        "spec": {"n": 1},
+    }
     assert out[0]["code"] == {"fingerprint": "abc123"}
+
+
+def test_the_driver_hash_is_of_the_file_bytes(tmp_path):
+    module = _load()
+    driver = tmp_path / "driver.py"
+    driver.write_text("print(1)\n")
+    first = module.rerun_field(driver, {}, tmp_path)["script_sha256"]
+    driver.write_text("print(2)\n")
+    second = module.rerun_field(driver, {}, tmp_path)["script_sha256"]
+    assert first == hashlib.sha256(b"print(1)\n").hexdigest(), first
+    assert first != second, "Two contents of one path gave one driver hash."
+
+
+def test_a_missing_driver_is_refused(tmp_path):
+    module = _load()
+    with pytest.raises(FileNotFoundError):
+        module.rerun_field(tmp_path / "absent.py", {}, tmp_path)
 
 
 def test_attach_refuses_rows_with_no_fingerprint():

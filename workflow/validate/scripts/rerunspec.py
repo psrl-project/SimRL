@@ -17,6 +17,7 @@ writes both `instance/*` and `instance_detail/*`, because diagnosis reads the la
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -45,17 +46,21 @@ def rerun_field(script: Path, spec: dict[str, Any], root: Path) -> dict[str, Any
         root (Path): Repository root, used to store a relative path.
 
     Returns:
-        dict: `{"script": <repo-relative posix path>, "spec": spec}`.
+        dict: `{"script": <repo-relative posix path>, "script_sha256": <sha256 of the driver's bytes>, "spec": spec}`.
+            The driver is gitignored and so not in the code fingerprint, and the hash is what shows two rows were
+            built by the same file.
 
     Raises:
         ValueError: When `script` is not inside `root`, since a row must stay
             re-runnable from a fresh checkout.
+        FileNotFoundError: When `script` does not exist.
     """
     try:
         relative = Path(script).resolve().relative_to(Path(root).resolve())
     except ValueError as error:
         raise ValueError(f"Rerun script {script} is outside the repository at {root}.") from error
-    return {"script": relative.as_posix(), "spec": dict(spec)}
+    digest = hashlib.sha256(Path(script).read_bytes()).hexdigest()
+    return {"script": relative.as_posix(), "script_sha256": digest, "spec": dict(spec)}
 
 
 def attach(
