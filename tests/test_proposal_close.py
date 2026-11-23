@@ -290,24 +290,30 @@ def test_a_failing_ls_makes_close_refuse_instead_of_closing_as_gone(repo, tmp_pa
     new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
     real = commands.runner.workspace
+    listings = []
 
-    def broken_ls(root, *args, check=True):
-        if args[:1] == ("ls",) and "--json" in args and getattr(broken_ls, "armed", False):
-            raise commands.runner.WorkspaceProblem("workspace ls exited 1: ls failed for the test")
+    def ls_fails_after_the_first(root, *args, check=True):
+        if args[:1] == ("ls",):
+            listings.append(args)
+            if len(listings) > 1:
+                raise commands.runner.WorkspaceProblem("workspace ls exited 1: ls failed for the test")
         return real(root, *args, check=check)
 
-    monkeypatch.setattr(commands.runner, "workspace", broken_ls)
-    original = commands.round_state
-
-    def arm_after_state(*args, **kwargs):
-        out = original(*args, **kwargs)
-        broken_ls.armed = True
-        return out
-
-    monkeypatch.setattr(commands, "round_state", arm_after_state)
+    monkeypatch.setattr(commands.runner, "workspace", ls_fails_after_the_first)
     assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 2
     assert "ls failed for the test" in capsys.readouterr().err
     assert _state(repo) == "opened"
+
+
+def test_an_active_workspace_with_a_broken_worktree_link_is_refused(repo, tmp_path, capsys):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    (tree / ".git").unlink()
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 2
+    assert "not the top of a worktree" in capsys.readouterr().err
+    assert _state(repo) == "opened"
+    assert not (ledger.round_dir(repo, "ws-a", 1) / "change.patch").exists()
 
 
 def test_a_workspace_not_active_keeps_a_patch_when_its_directory_still_reads(repo, tmp_path, monkeypatch):

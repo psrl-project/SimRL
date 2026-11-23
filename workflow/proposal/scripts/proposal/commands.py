@@ -279,6 +279,14 @@ def _gone(root: Path, workspace: str) -> tuple[str | None, Path | None]:
     return None, path
 
 
+def _is_worktree_top(tree: Path) -> bool:
+    """Return whether git, run in `tree`, works on `tree` itself and not on a repository around it."""
+    try:
+        return Path(runner.git(tree, "rev-parse", "--show-toplevel")).resolve() == tree.resolve()
+    except runner.WorkspaceProblem:
+        return False
+
+
 def _keep_what_is_left(
     tree: Path | None, base: str, directory: Path, since: float, spec: str | None, *, best_effort: bool
 ) -> dict[str, Any]:
@@ -291,7 +299,8 @@ def _keep_what_is_left(
         directory (Path): The round's ledger directory.
         since (float): The time the round opened, as a POSIX timestamp.
         spec (str | None): The record's spec, relative to `tree`.
-        best_effort (bool): Leave the patch out when `tree` is not a readable worktree, instead of raising.
+        best_effort (bool): Leave the patch out when `tree` is not a readable worktree, instead of raising. The docs
+            are copied whenever `tree` exists.
 
     Returns:
         dict[str, Any]: `patch_sha256`, None when no patch was written, and `docs`, what `closing.copy_docs` returned.
@@ -299,13 +308,12 @@ def _keep_what_is_left(
     patch = None
     docs: dict[str, list[str]] = {"copied": [], "skipped": []}
     if tree is not None and tree.is_dir():
-        try:
-            if best_effort and Path(runner.git(tree, "rev-parse", "--show-toplevel")).resolve() != tree.resolve():
-                raise runner.WorkspaceProblem(f"{tree} is not the top of a worktree.")
-            patch = closing.write_patch(tree, base, directory / "change.patch")
-        except runner.WorkspaceProblem:
-            if not best_effort:
-                raise
+        if not best_effort or _is_worktree_top(tree):
+            try:
+                patch = closing.write_patch(tree, base, directory / "change.patch")
+            except runner.WorkspaceProblem:
+                if not best_effort:
+                    raise
         docs = closing.copy_docs(tree, directory / "docs", since=since, extra=[spec] if spec else [])
     return {"patch_sha256": patch, "docs": docs}
 
@@ -352,6 +360,11 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
         )
         ledger.append(directory, "closed", {"result": result, "workspace": "gone", **kept})
         return 0, f"Closed {round_id} as {result}, its workspace being gone."
+    if not _is_worktree_top(tree):
+        raise ProposalError(
+            f"The directory {tree} of the active workspace {workspace} is not the top of a worktree, so git there "
+            "would read another repository. Nothing is closed."
+        )
     verb = {"merged": "merge", "discarded": "discard"}.get(result)
     lines = [
         f"Write change.patch, the diff of {workspace} against {rec['head_at_open'][:12]}, untracked files left out.",
