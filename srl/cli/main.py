@@ -593,6 +593,36 @@ def build_sync_cost(cfg: DictConfig) -> SyncCostModel:
     raise ValueError(f"Unknown sync cost model: {name!r}.")
 
 
+def build_placement(cfg: DictConfig) -> dict:
+    """
+    Return the `SimConfig` placement fields for a `placement` node.
+
+    Raises:
+        ValueError: If the mode is unknown, if colocate is missing a handover time, or if a
+            handover time is set for a disaggregated run, where nothing would charge it.
+    """
+    mode = cfg.get("mode", "disaggregate")
+    times = {key: cfg.get(key, None) for key in ("rollout_to_train_s", "train_to_rollout_s")}
+    if mode == "disaggregate":
+        given = [key for key, value in times.items() if value is not None]
+        if given:
+            raise ValueError(f"placement.{given[0]} only applies to placement.mode=colocate.")
+        return {"colocate": False}
+    if mode != "colocate":
+        raise ValueError(f"Unknown placement mode {mode!r}, expected disaggregate or colocate.")
+    missing = [key for key, value in times.items() if value is None]
+    if missing:
+        raise ValueError(
+            f"placement.mode=colocate needs placement.{' and placement.'.join(missing)}, "
+            "the handover cost on the deployment being modelled."
+        )
+    return {
+        "colocate": True,
+        "rollout_to_train_time": float(times["rollout_to_train_s"]),
+        "train_to_rollout_time": float(times["train_to_rollout_s"]),
+    }
+
+
 def _recompute_geometry(
     training_cost: TrainingCostModel,
     model_path: str,
@@ -883,6 +913,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         n_versions=job.n_versions,
         sync_time=cfg.sync_cost.get("sync_time", 0.0),
         weight_load_time=cfg.sync_cost.get("weight_load_time", 0.0),
+        **build_placement(cfg.placement),
 
         training_tp=training_parallelism.tp,
         training_pp=training_parallelism.pp,

@@ -196,6 +196,9 @@ class Simulator:
             )
             self.instances = self._dynamic_fleet.instances
 
+        if cfg.colocate:
+            self._check_colocate()
+
         bind_runtime = getattr(self.router.strategy, "bind_runtime", None)
         if callable(bind_runtime):
             bind_runtime(SchedulingRuntime(self))
@@ -312,6 +315,21 @@ class Simulator:
         The three kinds differ in what they do when their event fires, and in
         what firing must take back. They do not differ in how the loop asks.
         """
+
+    def _check_colocate(self) -> None:
+        """Refuse a colocated run whose two sides do not hold the same GPUs, or whose strategy forecasts overlap."""
+        rollout_gpus = sum(inst.tp for inst in self.instances)
+        training_gpus = self.training_parallelism.world_size
+        if rollout_gpus != training_gpus:
+            raise ValueError(
+                f"Colocate needs rollout and training on the same GPUs, got {rollout_gpus} rollout GPUs "
+                f"over {len(self.instances)} instances and {training_gpus} training GPUs (tp*pp*dp*cp)."
+            )
+        if callable(getattr(self.router.strategy, "bind_runtime", None)):
+            raise ValueError(
+                f"Router strategy {self.cfg.routing_strategy!r} forecasts rollout running through training, "
+                "which never happens under colocate."
+            )
 
     def _build_dynamic_fleet(
         self, cfg: SimConfig, rollout_costs: dict[int, RolloutCostModel] | None

@@ -209,6 +209,20 @@ rollout:
   # Idle rounds before the simulator declares livelock.
   livelock_rounds: 50
 
+# Whether rollout and training share GPUs.
+placement:
+  # disaggregate: separate GPU pools, rollout keeps generating while a step trains.
+  # colocate: one pool of rollout.n_instances x rollout TP GPUs, which must equal the
+  # training tp x pp x dp x cp. Taking a batch interrupts every in-flight request back
+  # to the router (tokens kept, KV dropped), and rollout resumes when the step publishes.
+  mode: disaggregate
+
+  # Colocate only, required there. Seconds to hand the GPUs to training (sleep the
+  # engine, load the trainer's state) and back (offload it, wake the engine). The
+  # weight sync is still sync_cost, and sync_cost.weight_load_time must stay 0.
+  rollout_to_train_s: null
+  train_to_rollout_s: null
+
 # Directory for plots and simulation outputs.
 output_dir: outputs
 
