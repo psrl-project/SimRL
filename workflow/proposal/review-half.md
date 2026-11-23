@@ -41,7 +41,9 @@ next.
    `python <root>/workflow/proposal/scripts/proposal --root <root> record <id>`, or the file the reviewer wrote from
    it), the reviewed `contracts.json`
    (`<root>/outputs/proposal/<workspace>/<n>/review/<k>/contracts.json`, `k` the round of the last review), the
-   record's `points` and the workspace each arm must run in. Tell it the arm names in the record's prediction and in
+   record's `points` and the workspace each arm must run in. A point name such as `p1` means what the spec says it
+   names: you supply the workload or trace behind each point when you dispatch. Tell it the arm names in the
+   record's prediction and in
    the contracts are the arm names it must use, exactly, and that the record's `flag` (`key`, `off`, `on`) says which
    override makes which arm. Ask for one `summary.json`, from
    `python <root>/workflow/validate/scripts/gates.py combine <rows.json> <rows.json> --control <arm> --workspace
@@ -63,21 +65,32 @@ next.
    `--expect <root>/outputs/proposal/<workspace>/<n>/expect.txt`. When it has a conclusion,
    `python <root>/workflow/proposal/scripts/proposal --root <root> analysed <id> --hypotheses <hypotheses.json>` and
    `judge` again.
-7. **Close, as the person decides.** Ask whether to merge, discard, or keep the workspace as a node to continue in
-   later or fork from. Before a merge, commit the reviewer's lessons appends in `<root>`, because `workspace merge`
-   into root refuses while root holds an uncommitted change: with one narrow command,
-   `git -C <root> commit -m "..." -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md`. Root is shared,
-   so another session's changes may still block the merge: show the refusal to the person, and never stash, revert or
-   commit what is not yours. Run `python <root>/workflow/proposal/scripts/proposal --root <root> close <id> --as
-   <merged|discarded|kept>` without `--yes`, show the plan, and only after the person agrees to that plan run it again
-   with `--yes`. Run it from `<root>`: `discarded` and `merged` delete the workspace's directory, which must not be the
-   directory the session is in. `merged` needs a judged round. A round whose workspace is already gone, removed or
-   merged by hand, closes as `discarded` or `kept` on the record alone and never as `merged`.
+7. **Close, as the person decides.** Ask whether to keep the workspace, discard it, or merge it. Run from `<root>`,
+   because `discarded` and `merged` delete the workspace's directory, which must not be the directory the session is
+   in. Every close starts with
+   `python <root>/workflow/proposal/scripts/proposal --root <root> close <id> --as <merged|discarded|kept>` without
+   `--yes`: show the plan, and only after the person agrees to that plan run it again with `--yes`.
+   - `kept` is the normal ending in this repository. It leaves the workspace as a node to continue in later or fork
+     from, and needs nothing of root.
+   - `discarded` removes the workspace. Its change stays in the ledger as `change.patch`.
+   - `merged` needs a judged round, and merging into root is a separate, deliberate act, not the routine ending:
+     `workspace merge` into root refuses while root holds any uncommitted change, and root is shared, so it is usually
+     dirty with other sessions' work. A person takes it when root is clean, and runs `close --as merged` with `--yes`
+     only after the dry run shows no blockers. The reviewer's lessons appends belong to that act. Before it, run
+     `git -C <root> diff -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md` and commit only if the
+     diff shows nothing but the reviewer's own appended lines, with
+     `git -C <root> commit -m "..." -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md`. If the diff
+     shows anything else, do not commit, stash or revert: stop and show the person, because the rest belongs to
+     another session.
+   - A workspace whose parent is another dev workspace merges into that parent and needs no clean root, so the lessons
+     step does not apply there.
+   - A round whose workspace is already gone, removed or merged by hand, closes as `discarded` or `kept` on the record
+     alone and never as `merged`.
 
 ## Going back
 
 A `revise` review, a failed contract or a failed `check` after a fix leaves the round `revising` or `opened`, and the
-way out is always step 1 (`check`), then steps 2 and 3 again, so a new review writes new contracts. How to fix:
+way out is always step 1 (`check`), then step 2 and everything after it, so a new review writes new contracts. To fix:
 
 - When a plan task covers the finding, run it through the implementation phase of the mode.
 - When there is no new plan to run `subagent-driven-development` on, fix it directly in the workspace and commit.

@@ -17,12 +17,13 @@ whose `kind` is `"dev"` and whose `status` is `"active"`.
 If it is not one, propose a workspace, a name, a `--from` source (`root` or a live workspace) and a one-line `--why`,
 and ask the person to approve it, reject it, or give another name, source or why. Never create it silently, and never
 hand the command back for them to type: creating it is this mode's own first step, gated on their answer. Once they
-approve, run `python workflow/_shared/scripts/workspace new <name> --from <source> --why "<why>"` yourself. If they
-reject it or propose something else, follow what they say.
+approve, run `python <root>/workflow/_shared/scripts/workspace new <name> --from <source> --why "<why>"` yourself.
+If they reject it or propose something else, follow what they say.
 
 The path `workspace new` prints is the workspace, and from then on you work there. A Bash call does not keep its
-working directory, so every later command starts with `cd <workspace> && ...` or uses absolute paths. This holds for
-every step below.
+working directory, so every later command starts with `cd <workspace> && ...` or uses absolute paths. A relative
+`workflow/...` path would run the workspace's own copy, which an older fork may lack, so once `<root>` is known the
+`workspace` command is `<root>/workflow/_shared/scripts/workspace`. This holds for every step below.
 
 ## The method
 
@@ -54,7 +55,7 @@ runs its reviews.
 3. **Skip `superpowers:using-git-worktrees`.** The implementation phase opens no nested worktree. Tell every
    implementer and reviewer subagent of `subagent-driven-development` to work directly inside this workspace's path.
 4. **Every command that touches `srl/` runs through the workspace runner:**
-   `python workflow/_shared/scripts/workspace run <this-workspace> -- <command>`, never a bare invocation.
+   `python <root>/workflow/_shared/scripts/workspace run <this-workspace> -- <command>`, never a bare invocation.
 5. **Collapse brainstorming's written-spec review into the same approval.** When the design's sections were approved
    one by one in the conversation, not by a single early "sounds good", the written spec is that approval written
    down, not a new decision. Do not ask the person to read it again from disk. Go on to the record once the spec's
