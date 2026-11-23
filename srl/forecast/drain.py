@@ -178,10 +178,14 @@ class _Drain:
                 self.t = self.resume_at
                 self._resume()
                 continue
-            self._admit_due()
             if self._interrupt_due():
+                # Admissions at or before the publish belong to the state it
+                # aborts. One dated inside the straddling iteration arrives
+                # after the publish and must wait for the resume.
+                self._admit_due(until=self.interrupts[self.n_interrupt].time)
                 self._apply_interrupt()
                 continue
+            self._admit_due()
             if not self.keys and not self.waiting:
                 wake = self._next_wake()
                 if wake is None:
@@ -266,8 +270,9 @@ class _Drain:
         if tokens > target.get(prompt_key, 0):
             target[prompt_key] = tokens
 
-    def _admit_due(self) -> None:
-        while self.n_arrived < len(self.pending) and self.pending[self.n_arrived].arrive_time <= self.t:
+    def _admit_due(self, until: float | None = None) -> None:
+        limit = self.t if until is None else min(self.t, until)
+        while self.n_arrived < len(self.pending) and self.pending[self.n_arrived].arrive_time <= limit:
             a = self.pending[self.n_arrived]
             self.waiting.append(_Queued(a.key, a.ctx, 0, a.remaining, a.prompt_key, a.prompt_len))
             self.n_arrived += 1
@@ -313,6 +318,10 @@ class _Drain:
 
     def _decode_phase(self, cut: float) -> None:
         """Run closed-form decode segments until the batch drains or `cut` is reached."""
+        assert self.t < cut, (
+            "The decode phase must start behind its cut, because every event at or "
+            "before the clock is consumed before the next phase."
+        )
         n = len(self.keys)
         ctx0 = self.ctx
         rems = self.rem.tolist()
