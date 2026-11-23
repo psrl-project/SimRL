@@ -142,6 +142,8 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from srl.profiler.schema import Parallelism
+
 from . import advance
 from .base import RolloutCostModel, RolloutWorkload
 from .segment import DEFAULT_STRIDE, LatticeIntegrator
@@ -286,6 +288,11 @@ class ComposedRollout(RolloutCostModel):
         self._saturation_step_threshold = saturation_step_threshold
         self.prefill_attention = prefill_attention
         self._backend = attention_backend or None
+        # The fleet labels each instance with the degree its cost model runs at, because a
+        # TP2 replica covers twice the GPUs of a TP1 one and the instance-load plot would
+        # otherwise print TP1 on every row. Fitted artifacts carry their topology as
+        # `parallelism`; this model's topology is the single degree it was built for.
+        self.parallelism = Parallelism(tp=tensor_parallel)
         # Bounded memo on `predict`. Two sources of duplication arise in `advance_to`:
         # (1) `decode_steps_within` and `decode_segment_time` each build a fresh integrator
         #     for the same `(n_d, ctxsum)`, so identical `(n_d, ctxsum, offset)` triples
