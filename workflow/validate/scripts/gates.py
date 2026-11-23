@@ -109,9 +109,14 @@ def _root(row: Mapping[str, Any]) -> str | None:
     return (_get(row, "code") or {}).get("root")
 
 
-def _resolved(path: str | Path | None) -> str | None:
-    """Return the real absolute form of path, or None when path is empty or missing."""
-    return str(Path(path).resolve()) if path else None
+def _absolute(path: Any) -> bool:
+    """Return whether path is a non-empty absolute path, so resolving it never depends on the current directory."""
+    return isinstance(path, (str, Path)) and bool(str(path)) and Path(path).is_absolute()
+
+
+def _resolved(path: str | Path) -> str:
+    """Return the real absolute form of an absolute path."""
+    return str(Path(path).resolve())
 
 
 def gate_same_code(rows: Sequence[Mapping[str, Any]], arm_roots: Mapping[str, str | Path] | None = None) -> Gate:
@@ -123,7 +128,7 @@ def gate_same_code(rows: Sequence[Mapping[str, Any]], arm_roots: Mapping[str, st
         arm_roots (Mapping[str, str | Path] | None): The directory each arm was declared to run in, or None when
             every arm ran in one workspace. Rows are grouped by their arm's declared directory, never by arm, so an
             edit between two arms of one workspace still fails. Each row's `code.root` must be the directory its arm
-            declared.
+            declared. Declared directories and recorded roots must be absolute.
 
     Returns:
         Gate: `same_code`, passing when every group holds exactly one fingerprint.
@@ -139,18 +144,19 @@ def gate_same_code(rows: Sequence[Mapping[str, Any]], arm_roots: Mapping[str, st
             return Gate("same_code", True, f"code {only[:12]} on {len(rows)} rows")
         spread = {key[:12]: sorted(ids) for key, ids in by_code.items()}
         return Gate("same_code", False, f"{len(by_code)} different fingerprints: {spread}")
-    declared: dict[str, str] = {}
-    for arm, path in arm_roots.items():
-        resolved = _resolved(path)
-        if resolved is None:
-            return Gate("same_code", False, f"no directory declared for the arm {arm!r}")
-        declared[arm] = resolved
+    relative_arms = sorted(arm for arm, path in arm_roots.items() if not _absolute(path))
+    if relative_arms:
+        return Gate("same_code", False, f"the directory declared for {relative_arms} is not absolute")
+    declared = {arm: _resolved(path) for arm, path in arm_roots.items()}
     undeclared = sorted(str(_get(row, "row_id", "?")) for row in rows if _get(row, "arm") not in declared)
     if undeclared:
         return Gate("same_code", False, f"no workspace declared for the arm of {undeclared}")
     rootless = sorted(str(_get(row, "row_id", "?")) for row in rows if not _root(row))
     if rootless:
         return Gate("same_code", False, f"no code.root recorded on {rootless}")
+    relative_rows = sorted(str(_get(row, "row_id", "?")) for row in rows if not _absolute(_root(row)))
+    if relative_rows:
+        return Gate("same_code", False, f"code.root is not absolute on {relative_rows}")
     outside = sorted(
         str(_get(row, "row_id", "?")) for row in rows if _resolved(_root(row)) != declared[_get(row, "arm")]
     )
@@ -248,6 +254,23 @@ def _as_dict(gate: Gate) -> dict[str, Any]:
     return {"name": gate.name, "ok": gate.ok, "detail": gate.detail}
 
 
+def _check_rows(rows: Sequence[Any]) -> None:
+    """Raise `ValueError` naming the rows that are malformed or share a `row_id`."""
+    malformed = [
+        index
+        for index, row in enumerate(rows)
+        if not isinstance(row, Mapping) or not all(isinstance(row.get(key), str) for key in ("point", "arm", "row_id"))
+    ]
+    if malformed:
+        raise ValueError(f"Rows at positions {malformed} are not a mapping with a string point, arm and row_id.")
+    seen: dict[str, int] = {}
+    for index, row in enumerate(rows):
+        key = row["row_id"]
+        if key in seen:
+            raise ValueError(f"The row_id {key!r} is on the rows at positions {seen[key]} and {index}.")
+        seen[key] = index
+
+
 def judge(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -269,8 +292,10 @@ def judge(
             only when every control finished, every verdict passed, and both set-level gates passed.
 
     Raises:
-        ValueError: When a row is at a point `points` does not describe, or a point has no control row.
+        ValueError: When a row is not a mapping with string `point`, `arm` and `row_id`, when two rows share a
+            `row_id`, when a row is at a point `points` does not describe, or when a point has no control row.
     """
+    _check_rows(rows)
     unknown = sorted({row["point"] for row in rows} - set(points))
     if unknown:
         raise ValueError(f"Rows at {unknown} have no n_versions and batch_size in points.")
@@ -333,24 +358,36 @@ def render(judgement: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def summary_document(judgement: Mapping[str, Any], workspaces: Mapping[str, Mapping[str, str]] | None) -> dict:
+def summary_document(judgement: Mapping[str, Any], workspaces: Mapping[str, Mapping[str, str]]) -> dict:
     """
     Return the content of a comparison's `summary.json`.
 
     Args:
         judgement (Mapping[str, Any]): What `judge` returned.
-        workspaces (Mapping[str, Mapping[str, str]] | None): `{arm: {"name", "path"}}` for a comparison across
-            workspaces, None for one workspace.
+        workspaces (Mapping[str, Mapping[str, str]]): `{arm: {"name", "path"}}` for exactly the arms in the rows,
+            from `sides_of` or from the declarations.
 
     Returns:
-        dict: `rows`, `summary`, `gates` and `workspaces`. The analysis unit reads `rows`.
+        dict: `rows`, `summary`, `gates`, `workspaces`, `ok` and `control_failures`. The analysis unit reads `rows`.
     """
     return {
         "rows": judgement["rows"],
         "summary": judgement["summary"],
         "gates": judgement["gates"],
-        "workspaces": None if workspaces is None else {arm: dict(side) for arm, side in workspaces.items()},
+        "workspaces": {arm: dict(side) for arm, side in workspaces.items()},
+        "ok": judgement["ok"],
+        "control_failures": judgement["control_failures"],
     }
+
+
+def _workspace_modules():
+    """Import the `workspace` package's `git`, `registry` and `store`, which this script uses only for paths."""
+    shared = str(ROOT / "workflow" / "_shared" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    from workspace import git, registry, store
+
+    return git, registry, store
 
 
 def workspace_path(name: str) -> Path:
@@ -366,11 +403,7 @@ def workspace_path(name: str) -> Path:
     Raises:
         ValueError: When `name` cannot name a dev workspace, or git cannot locate the main checkout.
     """
-    shared = str(ROOT / "workflow" / "_shared" / "scripts")
-    if shared not in sys.path:
-        sys.path.insert(0, shared)
-    from workspace import git, registry, store
-
+    git, registry, store = _workspace_modules()
     try:
         if name == registry.ROOT:
             return git.main_checkout(ROOT)
@@ -382,6 +415,60 @@ def workspace_path(name: str) -> Path:
         raise ValueError(f"The workspace {name!r} cannot be located: {error}") from error
 
 
+def workspace_name(path: str | Path) -> str:
+    """
+    Return the name of the workspace whose directory is `path`, the inverse of `workspace_path`.
+
+    Args:
+        path (str | Path): A directory, compared by its real path.
+
+    Returns:
+        str: `root` for the main checkout, or the name of the dev workspace that is a direct child of the
+            workspaces directory.
+
+    Raises:
+        ValueError: When `path` is neither, or git cannot locate the main checkout.
+    """
+    git, registry, store = _workspace_modules()
+    try:
+        main = git.main_checkout(ROOT).resolve()
+        base = store.workspaces_dir(ROOT).resolve()
+    except git.GitError as error:
+        raise ValueError(f"The workspace of {path} cannot be located: {error}") from error
+    resolved = Path(path).resolve()
+    if resolved == main:
+        return registry.ROOT
+    if resolved.parent == base:
+        return resolved.name
+    raise ValueError(f"{path} is neither the main checkout {main} nor a workspace directly under {base}.")
+
+
+def sides_of(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, str]]:
+    """
+    Return the workspace each arm of `rows` ran in, from the `code.root` its rows recorded.
+
+    Args:
+        rows (Sequence[Mapping[str, Any]]): Rows from `rerunspec.attach`.
+
+    Returns:
+        dict: `{arm: {"name", "path"}}` for exactly the arms in `rows`.
+
+    Raises:
+        ValueError: When a row has no absolute `code.root`, when an arm's rows ran in more than one directory, or
+            when a directory is no workspace.
+    """
+    unrooted = sorted(str(_get(row, "row_id", "?")) for row in rows if not _absolute(_root(row)))
+    if unrooted:
+        raise ValueError(f"No absolute code.root is recorded on {unrooted}, so their workspace is unknown.")
+    roots: dict[str, set[str]] = {}
+    for row in rows:
+        roots.setdefault(row["arm"], set()).add(_resolved(_root(row)))
+    split = {arm: sorted(found) for arm, found in roots.items() if len(found) > 1}
+    if split:
+        raise ValueError(f"These arms ran in more than one directory: {split}.")
+    return {arm: {"name": workspace_name(path), "path": path} for arm, (path,) in roots.items()}
+
+
 def load_sides(paths: Sequence[Path]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     Read the rows files of a comparison's sides.
@@ -390,47 +477,62 @@ def load_sides(paths: Sequence[Path]) -> tuple[list[dict[str, Any]], dict[str, A
         paths (Sequence[Path]): Files an experiment wrote with `--rows-out`, each `{"rows", "points"}`.
 
     Returns:
-        tuple: Every row, and the points they share.
+        tuple: Every row, and the points of all the files merged.
 
     Raises:
-        ValueError: When a file cannot be read or lacks `rows` or `points`, when two files describe the points
-            differently, or when one arm appears in two files.
+        ValueError: When a file cannot be read or is not a document holding a list `rows` and a dict `points`, when
+            a `row_id` appears twice across the files, or when two files describe one point differently.
     """
     rows: list[dict[str, Any]] = []
-    points: dict[str, Any] | None = None
-    owner: dict[str, Path] = {}
-    for path in paths:
+    points: dict[str, Any] = {}
+    point_owner: dict[str, Path] = {}
+    row_owner: dict[str, Path] = {}
+    for path in map(Path, paths):
         try:
-            side = json.loads(Path(path).read_text())
-            side["rows"], side["points"]
-        except (OSError, KeyError, TypeError) as error:
-            raise ValueError(f"{path} is not a rows file with `rows` and `points`: {error!r}.") from error
-        if points is None:
-            points = side["points"]
-        elif side["points"] != points:
-            raise ValueError(
-                f"{path} describes the points differently from {paths[0]}, so they ran different drivers."
-            )
-        for arm in sorted({row["arm"] for row in side["rows"]}):
-            if arm in owner:
-                raise ValueError(f"The arm {arm!r} is in both {owner[arm]} and {path}.")
-            owner[arm] = Path(path)
+            side = json.loads(path.read_text())
+        except (OSError, ValueError) as error:
+            raise ValueError(f"{path} cannot be read as JSON: {error!r}.") from error
+        shaped = isinstance(side, dict) and isinstance(side.get("rows"), list) and isinstance(side.get("points"), dict)
+        if not shaped:
+            raise ValueError(f"{path} is not a rows file holding a list `rows` and a dict `points`.")
+        for name, want in side["points"].items():
+            if name in points and points[name] != want:
+                raise ValueError(
+                    f"{path} describes the point {name!r} differently from {point_owner[name]}, "
+                    "so they ran different drivers."
+                )
+            points[name] = want
+            point_owner.setdefault(name, path)
+        for row in side["rows"]:
+            key = row.get("row_id") if isinstance(row, dict) else None
+            if isinstance(key, str):
+                if key in row_owner:
+                    raise ValueError(f"The row_id {key!r} is in both {row_owner[key]} and {path}.")
+                row_owner[key] = path
         rows.extend(side["rows"])
-    return rows, points or {}
+    return rows, points
 
 
 def _declarations(items: Sequence[str]) -> dict[str, str]:
-    found = {}
+    found: dict[str, str] = {}
     for item in items:
         arm, sep, name = item.partition("=")
         if not sep or not arm or not name:
             raise ValueError(f"--workspace takes <arm>=<workspace>, not {item!r}.")
+        if arm in found:
+            raise ValueError(f"--workspace names the arm {arm!r} twice.")
         found[arm] = name
     return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the `combine` command, returning the process exit code."""
+    """
+    Run the `combine` command.
+
+    Returns:
+        int: 0 when every gate passed, 1 when any did not, a control failure included, 2 on an input error. A summary
+            is written for 0 and 1. An existing `--out` is removed first, so a run that exits 2 leaves none behind.
+    """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     combine = commands.add_parser(
@@ -443,22 +545,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     combine.add_argument("--out", type=Path, required=True, help="Where summary.json is written.")
     args = parser.parse_args(argv)
+    args.out.unlink(missing_ok=True)
     try:
         names = _declarations(args.workspace)
-        sides = {arm: {"name": name, "path": str(workspace_path(name))} for arm, name in names.items()}
+        declared = {arm: {"name": name, "path": str(workspace_path(name))} for arm, name in names.items()}
         rows, points = load_sides(args.rows)
         judgement = judge(
             rows, control=args.control, points=points,
-            arm_roots={arm: side["path"] for arm, side in sides.items()} if sides else None,
+            arm_roots={arm: side["path"] for arm, side in declared.items()} if declared else None,
         )
+        ran = {row["arm"] for row in rows}
+        unused = sorted(set(declared) - ran)
+        if unused:
+            raise ValueError(f"--workspace declares {unused}, which have no rows.")
+        sides = declared or sides_of(judgement["rows"])
     except ValueError as error:
         print(f"gates combine: {error}", file=sys.stderr)
         return 2
     print(render(judgement))
-    if judgement["control_failures"]:
-        return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(summary_document(judgement, sides or None), indent=1))
+    args.out.write_text(json.dumps(summary_document(judgement, sides), indent=1))
     return 0 if judgement["ok"] else 1
 
 

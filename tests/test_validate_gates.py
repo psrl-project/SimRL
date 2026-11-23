@@ -143,8 +143,21 @@ def test_a_declared_root_reached_through_a_symlink_matches(tmp_path):
 
 def test_a_declared_workspace_with_no_path_fails(tmp_path):
     rows = [_placed("p/control", "control", "a" * 40, tmp_path)]
-    gate = gates.gate_same_code(rows, {"control": ""})
-    assert not gate.ok and "no directory declared" in gate.detail and "control" in gate.detail, gate
+    for empty in ("", Path("")):
+        gate = gates.gate_same_code(rows, {"control": empty})
+        assert not gate.ok and "not absolute" in gate.detail and "control" in gate.detail, gate
+
+
+def test_a_relative_declared_directory_fails(tmp_path):
+    rows = [_placed("p/control", "control", "a" * 40, tmp_path)]
+    gate = gates.gate_same_code(rows, {"control": "relative/dir"})
+    assert not gate.ok and "not absolute" in gate.detail and "control" in gate.detail, gate
+
+
+def test_a_relative_code_root_fails(tmp_path):
+    rows = [_placed("p/control", "control", "a" * 40, "relative/dir")]
+    gate = gates.gate_same_code(rows, {"control": tmp_path})
+    assert not gate.ok and "not absolute" in gate.detail and "p/control" in gate.detail, gate
 
 
 def test_a_row_with_no_code_root_fails(tmp_path):
@@ -218,13 +231,84 @@ def test_judge_refuses_a_row_at_a_point_it_was_not_told_about(tmp_path):
         gates.judge(rows, control="control", points={})
 
 
-def test_summary_document_carries_rows_summary_gates_and_workspaces(tmp_path):
+def test_judge_refuses_two_rows_with_one_row_id(tmp_path):
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=tmp_path),
+        _measured("control", span=210.0, concurrency=4.0, root=tmp_path),
+        _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path),
+    ]
+    with pytest.raises(ValueError, match="p/control"):
+        gates.judge(rows, control="control", points=POINTS)
+
+
+def test_judge_refuses_a_row_without_an_arm(tmp_path):
+    broken = _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path)
+    del broken["arm"]
+    rows = [_measured("control", span=200.0, concurrency=4.0, root=tmp_path), broken]
+    with pytest.raises(ValueError, match="arm"):
+        gates.judge(rows, control="control", points=POINTS)
+
+
+def test_judge_refuses_a_row_that_is_not_a_mapping():
+    with pytest.raises(ValueError, match="mapping"):
+        gates.judge(["control"], control="control", points=POINTS)
+
+
+def test_summary_document_carries_the_judgement_and_the_declared_workspaces(tmp_path):
     rows = [
         _measured("control", span=200.0, concurrency=4.0, root=tmp_path),
         _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path),
     ]
     judgement = gates.judge(rows, control="control", points=POINTS)
-    document = gates.summary_document(judgement, None)
-    assert set(document) == {"rows", "summary", "gates", "workspaces"}, document
-    assert document["workspaces"] is None and document["rows"] == judgement["rows"], document
+    sides = {"control": {"name": "root", "path": "/r"}, "treatment": {"name": "side-b", "path": "/r/w/side-b"}}
+    document = gates.summary_document(judgement, sides)
+    assert set(document) == {"rows", "summary", "gates", "workspaces", "ok", "control_failures"}, document
+    assert document["workspaces"] == sides and document["rows"] == judgement["rows"], document
+    assert document["ok"] == judgement["ok"] and document["control_failures"] == {}, document
     assert "p/treatment" in gates.render(judgement), gates.render(judgement)
+
+
+def test_workspace_name_inverts_workspace_path():
+    for name in ("root", "side-b"):
+        assert gates.workspace_name(gates.workspace_path(name)) == name, name
+
+
+def test_workspace_name_resolves_a_symlinked_path(tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(gates.workspace_path("root"))
+    assert gates.workspace_name(link) == "root"
+
+
+def test_workspace_name_refuses_a_directory_that_is_no_workspace(tmp_path):
+    with pytest.raises(ValueError, match=str(tmp_path)):
+        gates.workspace_name(tmp_path)
+    nested = gates.workspace_path("side-b") / "deeper"
+    with pytest.raises(ValueError, match="deeper"):
+        gates.workspace_name(nested)
+
+
+def test_sides_of_names_the_workspace_each_arm_ran_in():
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=gates.workspace_path("root")),
+        _measured("treatment", span=100.0, concurrency=5.0, root=gates.workspace_path("side-b")),
+    ]
+    sides = gates.sides_of(rows)
+    assert sides == {
+        "control": {"name": "root", "path": str(gates.workspace_path("root"))},
+        "treatment": {"name": "side-b", "path": str(gates.workspace_path("side-b"))},
+    }, sides
+
+
+def test_sides_of_refuses_an_arm_that_ran_in_two_directories():
+    first = _measured("control", span=200.0, concurrency=4.0, root=gates.workspace_path("root"))
+    elsewhere = {**first["code"], "root": str(gates.workspace_path("side-b"))}
+    second = {**first, "point": "q", "row_id": "q/control", "code": elsewhere}
+    with pytest.raises(ValueError, match="control"):
+        gates.sides_of([first, second])
+
+
+def test_sides_of_refuses_a_row_with_no_code_root():
+    row = _measured("control", span=200.0, concurrency=4.0, root=gates.workspace_path("root"))
+    row["code"] = {"fingerprint": "a" * 40}
+    with pytest.raises(ValueError, match="p/control"):
+        gates.sides_of([row])
