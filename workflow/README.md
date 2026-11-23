@@ -82,12 +82,24 @@ that converted it, not of the run, and nothing checks it.
 
 ### Comparing arms
 
-A comparison runs every arm in one workspace, and every row then reports the same fingerprint. The fingerprint is taken
-per run, so two arms in one workspace with no edit between them already share it, and gate G5 checks exactly that: the
-rows of one comparison must carry one fingerprint. Start the arms from one `run` when you can, since the compare after it
-then covers every arm and exit 70 reports an edit made between them. An edit to `srl/` or to any
-tracked or untracked file between two arms gives them two fingerprints, and G5 fails after the compute is spent, so
-finish the change before the first arm starts. Edits to `docs/`, `notes/`, `tests/` and `*.md` do not count.
+A comparison runs its arms in one workspace, or in two workspaces each at its latest state. Every row records its
+fingerprint and the directory it ran in (`code.root`), and gate G5 checks them per workspace: the rows of the arms
+declared in one workspace carry one fingerprint, and every row ran in the workspace its arm was declared in. A
+comparison that declares nothing is in one workspace.
+
+In one workspace, two arms with no edit between them already share a fingerprint. Start the arms from one `run` when
+you can, since the compare after it then covers every arm and exit 70 reports an edit made between them. An edit to
+`srl/` or to any tracked or untracked file between two arms gives them two fingerprints, and G5 fails after the compute
+is spent, so finish the change before the first arm starts. Edits to `docs/`, `notes/`, `tests/` and `*.md` do not count.
+
+Across two workspaces, each side is its own `run`, because one Python process imports one `srl`. The experiment script
+runs only that side's arms with `--arms <arm,...> --rows-out <file>`, and
+`python workflow/validate/scripts/gates.py combine <file> <file> --control <arm> --workspace <arm>=<workspace> ... --out <summary.json>`
+gates the rows together and records which workspace each arm ran in. `combine` imports no `srl` and runs directly.
+`root` may be one of the workspaces. It runs the main checkout as it stands, uncommitted edits of other sessions
+included, so say so in the report when `git status` shows any. The experiment script is gitignored and not in the
+fingerprint, so every row records the sha256 of the driver that built it, and the gate `same_driver` requires one value
+across the comparison: both workspaces must hold the same copy of the script.
 
 ### Re-examining an output
 

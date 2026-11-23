@@ -35,20 +35,32 @@ the baseline. Report the wiring bug and fix it before reading anything into the 
 
 ### G5. Same code
 
-`gate_same_code` over every row of the comparison: each row's `code.fingerprint` is present, and all are equal. The rows of one comparison must carry one fingerprint.
+`gate_same_code` over every row of the comparison. Each row's `code.fingerprint` is present. Rows are grouped by the
+workspace their arm was declared in with `gates.py combine --workspace <arm>=<workspace>`, every arm in one group when
+nothing was declared, and each group carries exactly one fingerprint. Each row's `code.root` is the directory its arm
+was declared in. Rows are never grouped by arm, since that would let an edit between two arms of one workspace pass.
 
 Why: another session editing `srl/` or rebuilding the extension changes the model under a running sweep. A
 fingerprint is the hash of every tracked source, of the tracked compiled engine and of the untracked files git does not
 ignore, with `docs/`, `notes/`, `tests/` and `*.md` left out, so rows on one fingerprint ran on one `srl`. It does not
 cover the gitignored experiment scripts, nor the gitignored data a workspace links from the main checkout,
-`third_party/` and the `psrl` it provides included. Rows whose code differs by one source file fail even when the
-change is irrelevant, so the arms of one comparison run in one workspace with no edit between them.
+`third_party/` and the `psrl` it provides included. Rows of one workspace whose code differs by one source file fail
+even when the change is irrelevant, so the arms of one workspace run with no edit between them. Two workspaces hold
+different code on purpose, and the report names the fingerprint of each.
+
+### G6. Same driver
+
+`gate_same_driver` over every row of the comparison: each row's `rerun.script_sha256` is present, and all are equal.
+
+Why: the experiment script is gitignored, so the fingerprint does not see it, and each workspace holds its own copy
+from the moment it was made. Two sides built by two versions of the script measure different things under one name.
 
 ## Baseline discipline
 
 Not gates on a single result, but on the set of results.
 
-- **Controls run in the same session.** Same workload, same model, same TP, same code.
+- **Controls run in the same session.** Same workload, same model, same TP, and the same code, or two declared
+  workspaces whose fingerprints the report names.
 - **Static caps are swept fresh at every point.** A cap that was best elsewhere is a starting point,
   not a baseline. Use the same grid at every point.
 - **Report the deployable baseline and the oracle separately.** The deployable one is a single fixed

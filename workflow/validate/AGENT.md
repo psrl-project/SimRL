@@ -28,9 +28,12 @@ Then record the starting state of the working tree, before you write anything:
 `tier_check.py snapshot` and `check` stay bare, because they must see the real working tree.
 
 Start the arms only after the change in `srl/` and the experiment script exist: run the smoke, the sweep and every
-arm as `python workflow/_shared/scripts/workspace run <workspace> -- <command>`, all in one workspace, so every row of
-the comparison reports one fingerprint. Any edit to `srl/` between two arms, or an edit to the script after any arm,
-needs a rerun of every arm. `run root` is for a single one-off command.
+arm as `python workflow/_shared/scripts/workspace run <workspace> -- <command>`. Arms that share a workspace report one
+fingerprint. Any edit to `srl/` between two of them, or an edit to the script after any arm, needs a rerun of every
+arm. When the comparison is between two workspaces, run each side with `--arms <arm,...> --rows-out <file>` in its own
+workspace and gate the files with `scripts/gates.py combine --workspace <arm>=<workspace> ...`, with the same copy of
+the script in both. `run root` is for a single one-off command, or for one side when the main checkout as it stands is
+what is compared.
 
 ## Output
 

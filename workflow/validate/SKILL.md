@@ -81,21 +81,25 @@ through uncaught.
 2. **Write the experiment.** Create `experiments/<name>.py` from `experiments/smoke.py`. Declare
    the controls, the treatments, the workload points, and the gates. A matrix is a script, not a
    fixed table in the framework.
-3. **Run every arm in one workspace.** Only now do the change and the driver exist. Run the smoke, the sweep and every
-   arm as `python workflow/_shared/scripts/workspace run <workspace> -- <command>`, all in the same workspace, so every
-   row reports one fingerprint. The fingerprint is taken per run, so two arms with no edit between them already share
-   it, and gate G5 checks exactly that. An edit to `srl/` or to any other file that is not under `docs/`, `notes/` or
-   `tests/` and is not a `*.md` file gives the later arms another fingerprint, and G5 then fails after the compute is
-   spent, so finish the change first and start the arms from one `run` when you can: exit 70 then names an edit made
-   while it ran. The experiment script itself is gitignored and not in the fingerprint, so after editing it, run every
-   arm again. `run root` runs in the main checkout where it stands, which other sessions may edit, so use it for a
-   single one-off command and a dev workspace for a comparison.
+3. **Run every arm in one workspace, or each side in its own.** Only now do the change and the driver exist. Run the
+   smoke, the sweep and every arm as `python workflow/_shared/scripts/workspace run <workspace> -- <command>`. The arms
+   of one workspace report one fingerprint: the fingerprint is taken per run, so two arms with no edit between them
+   already share it, and gate G5 checks exactly that. An edit to `srl/` or to any other file that is not under
+   `docs/`, `notes/` or `tests/` and is not a `*.md` file gives the later arms another fingerprint, and G5 then fails
+   after the compute is spent, so finish the change first and start the arms from one `run` when you can: exit 70 then
+   names an edit made while it ran. To compare two workspaces each at its latest state, run each side's arms in its
+   own workspace with `--arms <arm,...> --rows-out <file>`, then gate them together with `scripts/gates.py combine`,
+   declaring every arm's workspace with `--workspace <arm>=<workspace>`. Both workspaces must hold the same copy of the
+   experiment script, which gate `same_driver` checks. The script is gitignored and not in the fingerprint, so after
+   editing it, run every arm again. `run root` runs in the main checkout where it stands, which other sessions may
+   edit, so use it for a single one-off command, or as one side of a comparison when its current state is the point.
 4. **Smoke it.** Run one point first, in the workspace of step 3. Confirm the control arm reproduces the baseline
    and the treatment arm differs. Read `reference/gates.md` before trusting anything.
 5. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
    `workspace run <workspace> -- python workflow/validate/experiments/<name>.py`, and pass
    `identity.launched_identity()` to `rerunspec.attach` so every row names the code it ran on.
-6. **Gate it.** Run `scripts/gates.py` on the result set. Fix or drop failing points.
+6. **Gate it.** An experiment that ran every arm in one process gates itself through `gates.judge`, as `smoke.py`
+   does. A comparison split across workspaces is gated by `scripts/gates.py combine`. Fix or drop failing points.
 7. **Report.** Fill `reference/report.md`. Lead with the gated table. State the geometric mean
    across points, the concurrency the treatment chose for itself, and every gate that failed.
 
@@ -104,7 +108,9 @@ through uncaught.
 Stop and re-check when you catch yourself:
 
 - Quoting a speedup whose `consumed_groups` or `tokens_per_group` you did not check.
-- Comparing against a baseline from another session, other code, or another workload.
+- Comparing against a baseline from another session or another workload, or from other code that was not re-run in
+  this session as a declared side of the comparison.
+- Using `root` as a side without saying in the report whether it held uncommitted `srl/` files.
 - Explaining a failing gate instead of dropping the point.
 - Treating a treatment arm that matches the control exactly as evidence of "no effect".
 - Using a microbenchmark, an analytic model, or a single instance to argue an end-to-end result.

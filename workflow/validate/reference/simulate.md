@@ -15,8 +15,9 @@ OUTPUT_DIR=outputs/simulate/<experiment>/<arm> \
 ```
 
 A run started without `workspace run` records `fingerprint: null` under `code` in its manifest, so it can never be
-re-run or zoomed. The arms of one comparison run in one workspace, so that every manifest carries one fingerprint:
-start each arm with `workspace run <name> --` in place of `run root --`, where `<name>` is a dev workspace.
+re-run or zoomed. The arms of one comparison run in one workspace, so that every manifest carries one fingerprint, or
+each side in its own workspace when two workspaces are compared, so that each side's manifests carry one: start each arm
+with `workspace run <name> --` in place of `run root --`, where `<name>` is the dev workspace of that arm.
 A long single run belongs in a dev workspace too: `run root` exits 70 when another session edits code while it
 runs, and that verdict only arrives at the end.
 
