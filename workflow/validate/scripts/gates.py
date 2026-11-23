@@ -2,16 +2,27 @@
 
 This module only judges results that were produced by a real simulation. It never derives a
 performance number of its own, apart from the ratios the report needs.
+
+Run as a script, `combine` gates a comparison whose sides ran in separate processes, usually in separate workspaces:
+
+    python workflow/validate/scripts/gates.py combine <rows.json> <rows.json> --control <arm>
+        --workspace <arm>=<workspace> ... --out <summary.json>
+
+It imports no `srl`, so it runs directly, not through `workspace run`.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import statistics
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+
+ROOT = Path(__file__).resolve().parents[3]
 
 PASS, FAIL = "pass", "fail"
 
@@ -340,3 +351,108 @@ def summary_document(judgement: Mapping[str, Any], workspaces: Mapping[str, Mapp
         "gates": judgement["gates"],
         "workspaces": None if workspaces is None else {arm: dict(side) for arm, side in workspaces.items()},
     }
+
+
+def workspace_path(name: str) -> Path:
+    """
+    Return the directory a side named `name` runs in.
+
+    Args:
+        name (str): `root` for the main checkout, or the name of a dev workspace.
+
+    Returns:
+        Path: The main checkout, or the dev workspace's directory under it. The workspace need not exist.
+
+    Raises:
+        ValueError: When `name` cannot name a dev workspace.
+    """
+    shared = str(ROOT / "workflow" / "_shared" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    from workspace import git, registry, store
+
+    if name == registry.ROOT:
+        return git.main_checkout(ROOT)
+    problem = registry.name_problem(name)
+    if problem is not None:
+        raise ValueError(problem)
+    return store.workspaces_dir(ROOT) / name
+
+
+def load_sides(paths: Sequence[Path]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """
+    Read the rows files of a comparison's sides.
+
+    Args:
+        paths (Sequence[Path]): Files an experiment wrote with `--rows-out`, each `{"rows", "points"}`.
+
+    Returns:
+        tuple: Every row, and the points they share.
+
+    Raises:
+        ValueError: When two files describe the points differently, or one arm appears in two files.
+    """
+    rows: list[dict[str, Any]] = []
+    points: dict[str, Any] | None = None
+    owner: dict[str, Path] = {}
+    for path in paths:
+        side = json.loads(Path(path).read_text())
+        if points is None:
+            points = side["points"]
+        elif side["points"] != points:
+            raise ValueError(
+                f"{path} describes the points differently from {paths[0]}, so they ran different drivers."
+            )
+        for arm in sorted({row["arm"] for row in side["rows"]}):
+            if arm in owner:
+                raise ValueError(f"The arm {arm!r} is in both {owner[arm]} and {path}.")
+            owner[arm] = Path(path)
+        rows.extend(side["rows"])
+    return rows, points or {}
+
+
+def _declarations(items: Sequence[str]) -> dict[str, str]:
+    found = {}
+    for item in items:
+        arm, sep, name = item.partition("=")
+        if not sep or not arm or not name:
+            raise ValueError(f"--workspace takes <arm>=<workspace>, not {item!r}.")
+        found[arm] = name
+    return found
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the `combine` command, returning the process exit code."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    combine = commands.add_parser(
+        "combine", help="Gate the rows of a comparison whose sides ran in separate processes."
+    )
+    combine.add_argument("rows", nargs="+", type=Path, help="A rows file each side wrote with --rows-out.")
+    combine.add_argument("--control", required=True, help="The arm every other arm is compared with.")
+    combine.add_argument(
+        "--workspace", action="append", default=[], help="<arm>=<workspace>, once per arm, root allowed."
+    )
+    combine.add_argument("--out", type=Path, required=True, help="Where summary.json is written.")
+    args = parser.parse_args(argv)
+    try:
+        names = _declarations(args.workspace)
+        sides = {arm: {"name": name, "path": str(workspace_path(name))} for arm, name in names.items()}
+        rows, points = load_sides(args.rows)
+        judgement = judge(
+            rows, control=args.control, points=points,
+            arm_roots={arm: side["path"] for arm, side in sides.items()} if sides else None,
+        )
+    except ValueError as error:
+        print(f"gates combine: {error}", file=sys.stderr)
+        return 2
+    print(render(judgement))
+    if judgement["control_failures"]:
+        return 1
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(summary_document(judgement, sides or None), indent=1))
+    return 0 if judgement["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
