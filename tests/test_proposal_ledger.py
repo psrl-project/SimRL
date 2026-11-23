@@ -302,14 +302,25 @@ def test_reseal_rewrites_a_lost_sidecar_and_says_so(tmp_path):
     assert events[-1]["kind"] == "note" and "sidecar" in events[-1]["data"]["text"]
 
 
-def test_reseal_of_a_sidecar_that_is_already_right_is_harmless(tmp_path):
+def test_reseal_refuses_a_sidecar_that_is_present_and_correct(tmp_path):
     directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
-    before = ledger.read(directory)
-    sha = ledger.reseal(directory)
-    assert sha == before[-1]["sha"], "A correct sidecar should be resealed at the same sha."
-    assert ledger.verify(directory) == []
-    assert len(ledger.read(directory)) == len(before) + 1
-    assert ledger.read(directory)[-1]["kind"] == "note"
+    before = (directory / ledger.EVENTS).read_text(), (directory / ledger.SIDECAR).read_text()
+    with pytest.raises(ledger.LedgerError, match="needs no repair"):
+        ledger.reseal(directory)
+    assert ((directory / ledger.EVENTS).read_text(), (directory / ledger.SIDECAR).read_text()) == before
+    assert len(ledger.read(directory)) == 2, "A refused reseal should append nothing."
+
+
+def test_reseal_refuses_a_sidecar_that_reports_removed_trailing_events(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    for kept in (2, 1):
+        (directory / ledger.EVENTS).write_text("\n".join(lines[:kept]) + "\n")
+        before = (directory / ledger.EVENTS).read_text(), (directory / ledger.SIDECAR).read_text()
+        assert ledger.verify(directory), "The removal should show as a sidecar problem."
+        with pytest.raises(ledger.LedgerError, match="shown to a person"):
+            ledger.reseal(directory)
+        assert ((directory / ledger.EVENTS).read_text(), (directory / ledger.SIDECAR).read_text()) == before
 
 
 def test_reseal_refuses_a_broken_chain(tmp_path):
@@ -331,3 +342,17 @@ def test_reseal_refuses_a_round_with_no_events(tmp_path):
     directory.mkdir(parents=True)
     with pytest.raises(ledger.LedgerError, match="no events"):
         ledger.reseal(directory)
+
+
+def test_reseal_refuses_a_lost_sidecar_over_a_forged_last_event(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    (directory / ledger.SIDECAR).unlink()
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    edited = json.loads(lines[-1])
+    edited["data"] = {"text": "forged"}
+    lines[-1] = json.dumps(edited, sort_keys=True)
+    (directory / ledger.EVENTS).write_text("\n".join(lines) + "\n")
+    with pytest.raises(ledger.LedgerError, match="not intact"):
+        ledger.reseal(directory)
+    assert not (directory / ledger.SIDECAR).exists()
+    assert len(ledger.read(directory)) == 3, "A refused reseal should append nothing."

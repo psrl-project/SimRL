@@ -294,9 +294,10 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
 
 def reseal(directory: Path) -> str:
     """
-    Rewrite the sidecar of `directory` from its chain, and append a note saying so.
+    Rewrite the lost sidecar of `directory` from its chain, and append a note saying so.
 
-    The chain is asked about alone, since the sidecar is what is being rewritten.
+    Only a missing sidecar is resealed. A sidecar that is present is the record of where the events ended, so when it
+    disagrees with the chain it reports removed trailing events, and rewriting it would hide exactly that.
 
     Args:
         directory (Path): The round's ledger directory.
@@ -305,13 +306,21 @@ def reseal(directory: Path) -> str:
         str: The hash the sidecar was sealed at, the last event's before the note.
 
     Raises:
-        LedgerError: When the chain itself is not intact, since there is then nothing trustworthy to seal, or when
-            the round has no events.
+        LedgerError: When the round has no events, when its sidecar exists, whether it agrees with the chain or not,
+            or when the chain itself is not intact, since there is then nothing trustworthy to seal.
     """
     with _locked(directory):
         events, text = _load(directory)
         if not events:
             raise LedgerError(f"The round at {directory} has no events, so there is nothing to reseal.")
+        if (Path(directory) / SIDECAR).exists():
+            disagreement = _sidecar_problems(directory, events)
+            if not disagreement:
+                raise LedgerError(f"The sidecar of {directory} agrees with its events, so it needs no repair.")
+            raise LedgerError(
+                f"The sidecar of {directory} disagrees with its events, which reports removed trailing events or a "
+                f"damaged sidecar. It is left as it is and must be shown to a person: {disagreement}"
+            )
         broken = _problems(events, text)
         if broken:
             raise LedgerError(f"The chain at {directory} is not intact, so it cannot be resealed: {broken}")

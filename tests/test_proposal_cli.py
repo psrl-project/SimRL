@@ -919,3 +919,12 @@ def test_a_second_noninteractive_round_waits_for_the_first_across_workspaces(rep
     assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
     assert _cli(repo, "open", "--record", str(second)) == 0
     assert ledger.read_pointer(repo)["id"] == "ws-b/1"
+
+
+def test_a_noninteractive_round_whose_pointer_is_lost_reads_as_unpointed(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path, mode="noninteractive", budget={"dev_runs": 4, "wall_hours": 2.0})
+    assert ledger.read_pointer(repo) is not None, "The round should have been pointed at first."
+    ledger.pointer_path(repo).unlink()
+    assert ledger.read_pointer(repo) is None, "A guard that refuses on None refuses on a lost pointer."
+    assert ledger.state(_events(repo)) == "opened", "The round is still being implemented, only unpointed."
