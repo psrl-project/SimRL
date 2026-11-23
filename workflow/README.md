@@ -1,12 +1,13 @@
 # Workflow
 
 Each subfolder is one unit. `validate` and `analysis` are validation units that can be handed to a
-subagent and run end to end. `proposal` is read by a human-led session instead, because its first
-phase needs a real conversation with a person.
+subagent and run end to end. `proposal` is read by the session that talks with the person instead: it
+asks for the mode first, runs its interactive design with them, then dispatches the reviewer, `validate` and
+`analysis` itself.
 
 | Folder | What it does |
 |---|---|
-| `proposal/` | Turn a confirmed idea for a change to `srl/` into a tested, committed change, inside a dev workspace. Interactive only, mandates brainstorming → writing-plans → subagent-driven-development. |
+| `proposal/` | Turn an idea for a change to `srl/` into a tested change in a dev workspace, reviewed by an independent agent whose contracts are recomputed from `validate`'s rows, judged, and closed as merged, discarded or kept. Read by the session that talks with the person. |
 | `validate/` | Decide whether a scheduling or system change improves end-to-end performance, using real simulator runs. |
 | `analysis/` | Diagnose where span goes in one run. Re-runs a selected `validate` row with full telemetry and attributes its idle time. |
 | `_shared/` | Not a unit. The lessons every unit reads, and the permissions that say what each unit may change. |
@@ -287,6 +288,7 @@ environment. Export it before the first command. A missing or wrong value is an 
 main ──(change, control, points)──▶ validate ──▶ outputs/simulate/<exp>/summary.json
 main ──(summary.json [+ row ids])──▶ analysis ──▶ outputs/analysis/<exp>/<row>/{diagnosis.json, figures/, report.md}
 main reads the diagnosis, designs the next change, and goes back to validate
+main ──(record)──▶ proposal open ──▶ change ──▶ proposal-reviewer ──▶ validate ──▶ proposal judge ──▶ the person closes it
 ```
 
 The two units never call each other. Each reads inputs the main session passes as a file path or

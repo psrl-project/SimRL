@@ -136,6 +136,26 @@ Writes readers, probes and figures as scratch files, and never creates a file in
 | Write outputs under | `outputs/analysis/` |
 | Must not touch | everything else under `srl/`, `workflow/validate/`, every `scripts/` and `reference/` folder, `conf/`, `examples/` |
 
+### proposal-reviewer
+
+Reviews a proposal round and writes `review.json` and `contracts.json` into its scratch directory
+`workflow/proposal/reviewer/experiments/<workspace>-<n>/`, which is gitignored. It creates nothing on the tracked
+tree.
+
+| May | Paths |
+|---|---|
+| Append to | `workflow/proposal/memory/lessons.md`, `workflow/_shared/lessons.md` |
+| Must not touch | everything else |
+
+## Path classes of a proposal round
+
+`proposal_scope` in `permissions.json` classifies what a round's diff touched, first match winning:
+`measuring_stick`, `engine`, `cost`, `workload`, `behavior` (the rest of `srl/`), `tests` and `docs`. A path none of
+them matches is `other`, which the reviewer always fails. The classes block nothing inside the round's workspace.
+`proposal check` reports them and refuses engine sources changed without the compiled engine or the reverse, and
+`proposal judge` marks any change under `measuring_stick` as `needs_human`. `tier_check.py self-test` checks the
+classes are listed in that order and that every path they name exists.
+
 ## Using the checker
 
 ```bash
