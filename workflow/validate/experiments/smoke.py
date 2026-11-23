@@ -143,11 +143,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     judgement = gates.judge(_run_arms(list(ARMS), code, digest), control="control", points=POINTS)
     print(gates.render(judgement))
-    if judgement["control_failures"]:
-        return 1
     out_dir = ROOT / "outputs" / "simulate" / "validate_smoke"
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "summary.json").write_text(json.dumps(gates.summary_document(judgement, None), indent=1))
+    document = gates.summary_document(judgement, gates.sides_of(judgement["rows"]))
+    (out_dir / "summary.json").write_text(json.dumps(document, indent=1))
     return 0 if judgement["ok"] else 1
 
 
