@@ -297,3 +297,56 @@ class TestOfflineStream:
         assert overlap_s(0.0, 10.0, windows) == pytest.approx(5.0)
         assert overlap_s(3.0, 7.0, windows) == pytest.approx(2.0)
         assert overlap_s(4.0, 6.0, windows) == 0.0
+
+
+from srl.diagnosis.critical_path import decompose  # noqa: E402
+from srl.diagnosis.timeline import _label_gap, _paused_windows, request_phases  # noqa: E402
+
+
+class TestDiagnosis:
+    def _store(self, tmp_path, *rows):
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        for stream, row in rows:
+            store.write(stream, **row)
+        store.close()
+        return JsonlStore(tmp_path / "logs")
+
+    def test_a_colocated_step_is_offline_not_weight_load(self, tmp_path):
+        store = self._store(
+            tmp_path,
+            ("train", dict(t=10.0, start=0.0, end=10.0, dt=10.0, version=1, train_time=6.0, sync_time=1.0,
+                           recompute_time=1.0)),
+            ("offline", dict(t=10.0, start=0.0, end=10.0, version=1, rollout_to_train_time=1.0,
+                             train_to_rollout_time=1.0, n_interrupted=2, reprefill_tokens=50)),
+        )
+        assert _paused_windows(store) == [(0.0, 10.0, "offline")]
+
+    def test_a_disaggregated_remainder_is_still_weight_load(self, tmp_path):
+        store = self._store(
+            tmp_path,
+            ("train", dict(t=12.0, start=0.0, end=12.0, dt=12.0, version=1, train_time=8.0, sync_time=1.0,
+                           recompute_time=1.0)),
+        )
+        assert _paused_windows(store) == [(10.0, 12.0, "weight_load")]
+
+    def test_a_gap_is_split_by_the_window_it_crosses(self):
+        kinds = [p.kind for p in _label_gap(0.0, 10.0, [(2.0, 5.0, "offline")], attempt=0)]
+        assert kinds == ["router_queue", "offline", "router_queue"]
+
+    def test_a_full_colocated_run_reconstructs_and_decomposes(self, tmp_path):
+        from diagnosis_fixtures import BLOCK_SIZE, _cost_model
+
+        from srl.diagnosis.pricer import SoloPricer
+
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        _colocate_sim(store=store, telemetry_level="full").run()
+        store.close()
+        store = JsonlStore(tmp_path / "logs")
+        timelines, checks = request_phases(store)
+        assert all(check.ok for check in checks), [c for c in checks if not c.ok]
+        assert any(line.seconds_in("offline") > 0 for line in timelines.values())
+        pricer = SoloPricer({1: _cost_model()}, BLOCK_SIZE)
+        for line in timelines.values():
+            parts = decompose(line, pricer, {0: 1, 1: 1})
+            assert parts.offline_seconds == pytest.approx(line.seconds_in("offline"))
+            assert sum(parts.shares().values()) == pytest.approx(1.0)

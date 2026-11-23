@@ -60,11 +60,11 @@ def solo_lifetime(
 
     Returns:
         float: Seconds from admission to completion with no contention. A request's own tool waits
-            stay in it, since a solo run waits for its tools too. A scheduler's hang and the
-            recompute of an evicted context do not.
+            stay in it, since a solo run waits for its tools too. A colocated training step's
+            offline time also stays. A scheduler's hang and the recompute of an evicted context do not.
     """
     parts = decompose(line, pricer, tp_by_instance)
-    solo = parts.solo_seconds + parts.weight_load_seconds + parts.tool_wait_seconds
+    solo = parts.solo_seconds + parts.weight_load_seconds + parts.offline_seconds + parts.tool_wait_seconds
     if charge_reprefill:
         solo += parts.reprefill_seconds
     return solo

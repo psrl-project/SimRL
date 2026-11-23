@@ -49,6 +49,8 @@ class Decomposition:
     its tool ran, which a solo run pays too. `hang_seconds` and `recompute_seconds` are the two things a
     solo run would not pay: a scheduler holding the session back after its tool returned, and a resumed
     turn computing context that an instance had evicted while the session waited.
+    `offline_seconds` is a colocated training step holding the request's GPUs, which a solo run on the
+    same deployment pays too.
     """
 
     rid: int
@@ -61,6 +63,7 @@ class Decomposition:
     tool_wait_seconds: float = 0.0
     hang_seconds: float = 0.0
     recompute_seconds: float = 0.0
+    offline_seconds: float = 0.0
 
     def shares(self) -> dict[str, float]:
         """Return each component as a fraction of the observed lifetime."""
@@ -71,6 +74,7 @@ class Decomposition:
             "queue": self.queue_seconds,
             "reprefill": self.reprefill_seconds,
             "weight_load": self.weight_load_seconds,
+            "offline": self.offline_seconds,
             "tool_wait": self.tool_wait_seconds,
             "hang": self.hang_seconds,
             "recompute": self.recompute_seconds,
@@ -185,12 +189,13 @@ def decompose(
     queue = line.seconds_in("router_queue") + line.seconds_in("engine_wait")
     reprefill = line.seconds_in("reprefill")
     weight_load = line.seconds_in("weight_load")
+    offline = line.seconds_in("offline")
     tool_wait = line.seconds_in("tool_wait")
     hang = line.seconds_in("hang")
     # Solo price can exceed the observed time of a phase the engine batched
     # efficiently, so clamp rather than report negative interference.
     interference = max(0.0, observed_work - solo)
-    solo = observed - interference - queue - reprefill - weight_load - tool_wait - hang - recompute
+    solo = observed - interference - queue - reprefill - weight_load - offline - tool_wait - hang - recompute
     return Decomposition(
         rid=line.rid,
         solo_seconds=solo,
@@ -202,4 +207,5 @@ def decompose(
         tool_wait_seconds=tool_wait,
         hang_seconds=hang,
         recompute_seconds=recompute,
+        offline_seconds=offline,
     )
