@@ -1,9 +1,15 @@
 """The ledger of proposal rounds: one directory per round under the main checkout's `outputs/proposal/`, an
 append-only event file whose every line carries the hash of the line before, and the state each round is in, derived
-from its events and never stored."""
+from its events and never stored.
+
+The chain detects an edited, removed, reordered or duplicated line, and a last line left without its newline. It does
+not detect the removal of trailing lines, nor a chain recomputed as a whole, so it guards against accidents and
+careless edits and not against a determined forger. One writer per round is the rule, and `append` holds an exclusive
+lock on `LOCK` while it checks and writes, so a second writer waits instead of interleaving."""
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import re
@@ -15,6 +21,7 @@ from typing import Any
 from proposal.errors import ProposalError
 
 EVENTS = "events.jsonl"
+LOCK = ".events.lock"
 RECORD = "record.json"
 EVENT_KINDS = (
     "opened", "note", "amend", "dev_run", "implemented", "reviewed", "validated", "contracts", "judged", "analysed",
@@ -22,6 +29,7 @@ EVENT_KINDS = (
 )
 STATES = ("opened", "revising", "implemented", "reviewed", "validated", "contracts", "judged", "analysed", "closed")
 RESULTS = ("merged", "discarded", "kept")
+_ROUND_NAME = re.compile(r"[1-9][0-9]*", re.ASCII)
 _ID = re.compile(r"^([a-z0-9][a-z0-9-]*)/([1-9][0-9]*)$")
 _STATE_OF = {
     "opened": "opened", "implemented": "implemented", "validated": "validated", "judged": "judged",
@@ -57,11 +65,18 @@ def parse_id(round_id: str) -> tuple[str, int]:
 
 
 def rounds(main: Path, workspace: str) -> list[int]:
-    """Return the numbers of the rounds of `workspace` that have an event file, in order."""
+    """
+    Return the numbers of the rounds of `workspace` that have an event file, in order.
+
+    Only directories named by a positive integer in ASCII digits without a leading zero count, so
+    `round_dir(main, workspace, n)` is always the directory a number came from.
+    """
     base = ledger_root(main) / workspace
     if not base.is_dir():
         return []
-    return sorted(int(path.name) for path in base.iterdir() if path.name.isdigit() and (path / EVENTS).is_file())
+    return sorted(
+        int(path.name) for path in base.iterdir() if _ROUND_NAME.fullmatch(path.name) and (path / EVENTS).is_file()
+    )
 
 
 def all_rounds(main: Path) -> list[tuple[str, int]]:
@@ -77,13 +92,9 @@ def _digest(entry: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def read(directory: Path) -> list[dict[str, Any]]:
-    """Return the events of the round at `directory`, oldest first, or an empty list when it has none."""
-    path = Path(directory) / EVENTS
-    if not path.is_file():
-        return []
+def _parse(path: Path, text: str) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for number, line in enumerate(path.read_text().splitlines(), start=1):
+    for number, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             continue
         try:
@@ -96,10 +107,16 @@ def read(directory: Path) -> list[dict[str, Any]]:
     return events
 
 
-def verify(directory: Path) -> list[str]:
-    """Return every way the event file at `directory` is not an intact chain starting with `opened`."""
-    events = read(directory)
+def _load(directory: Path) -> tuple[list[dict[str, Any]], str]:
+    path = Path(directory) / EVENTS
+    text = path.read_text() if path.is_file() else ""
+    return _parse(path, text), text
+
+
+def _problems(events: Sequence[Mapping[str, Any]], text: str) -> list[str]:
     found: list[str] = []
+    if text and not text.endswith("\n"):
+        found.append("The last line of the event file does not end in a newline.")
     prev = ""
     for index, event in enumerate(events, start=1):
         if set(event) != {"seq", "kind", "at", "data", "prev", "sha"}:
@@ -115,6 +132,22 @@ def verify(directory: Path) -> list[str]:
     if events and events[0].get("kind") != "opened":
         found.append("The first event is not opened.")
     return found
+
+
+def read(directory: Path) -> list[dict[str, Any]]:
+    """
+    Return the events of the round at `directory`, oldest first, or an empty list when it has none.
+
+    Raises:
+        LedgerError: When a line of the event file is not a JSON object.
+    """
+    return _load(directory)[0]
+
+
+def verify(directory: Path) -> list[str]:
+    """Return every way the event file at `directory` is not an intact chain starting with `opened`."""
+    events, text = _load(directory)
+    return _problems(events, text)
 
 
 def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
@@ -135,20 +168,22 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
     """
     if kind not in EVENT_KINDS:
         raise LedgerError(f"{kind!r} is not an event kind.")
-    found = verify(directory)
-    if found:
-        raise LedgerError(f"The ledger at {directory} is not intact, so nothing is appended: {found}")
-    events = read(directory)
-    if not events and kind != "opened":
-        raise LedgerError("The first event of a round is opened.")
-    stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    entry: dict[str, Any] = {
-        "seq": len(events) + 1, "kind": kind, "at": stamp, "data": dict(data),
-        "prev": events[-1]["sha"] if events else "",
-    }
-    entry["sha"] = _digest(entry)
-    with (Path(directory) / EVENTS).open("a") as handle:
-        handle.write(json.dumps(entry, sort_keys=True) + "\n")
+    with (Path(directory) / LOCK).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        events, text = _load(directory)
+        found = _problems(events, text)
+        if found:
+            raise LedgerError(f"The ledger at {directory} is not intact, so nothing is appended: {found}")
+        if not events and kind != "opened":
+            raise LedgerError("The first event of a round is opened.")
+        stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+        entry: dict[str, Any] = {
+            "seq": len(events) + 1, "kind": kind, "at": stamp, "data": dict(data),
+            "prev": events[-1]["sha"] if events else "",
+        }
+        entry["sha"] = _digest(entry)
+        with (Path(directory) / EVENTS).open("a") as handle:
+            handle.write(json.dumps(entry, sort_keys=True) + "\n")
     return entry
 
 

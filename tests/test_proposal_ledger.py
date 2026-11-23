@@ -141,3 +141,57 @@ def test_a_line_that_is_not_a_json_event_is_a_ledger_error(tmp_path, line):
         ledger.verify(directory)
     with pytest.raises(ledger.LedgerError):
         ledger.append(directory, "note", {"text": "late"}, now=NOW)
+
+
+def test_a_last_line_without_its_newline_fails_verify_and_blocks_append(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}))
+    path = directory / ledger.EVENTS
+    path.write_text(path.read_text().rstrip("\n"))
+    assert ledger.verify(directory), "A last line without a newline passed verification."
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "note", {"text": "glued"}, now=NOW)
+    assert ledger.read(directory)[0]["kind"] == "opened"
+
+
+def test_append_takes_the_round_lock_and_leaves_whole_lines(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
+    assert (directory / ledger.LOCK).is_file()
+    text = (directory / ledger.EVENTS).read_text()
+    assert text.endswith("\n") and len(text.splitlines()) == 2 and ledger.verify(directory) == []
+
+
+def test_reordered_lines_fail_verify(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    (directory / ledger.EVENTS).write_text("\n".join([lines[0], lines[2], lines[1]]) + "\n")
+    assert ledger.verify(directory), "A reordered pair of lines passed verification."
+
+
+def test_a_duplicated_line_fails_verify(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    (directory / ledger.EVENTS).write_text("\n".join([lines[0], lines[1], lines[1]]) + "\n")
+    assert ledger.verify(directory), "A duplicated line passed verification."
+
+
+def test_rounds_takes_only_ascii_digit_names_without_a_leading_zero(tmp_path):
+    base = ledger.round_dir(tmp_path, "ws-a", 1).parent
+    for name in ("1", "2", "10", "01", "0", "²", "٣", "x"):
+        (base / name).mkdir(parents=True)
+        (base / name / ledger.EVENTS).write_text("")
+    assert ledger.rounds(tmp_path, "ws-a") == [1, 2, 10]
+    assert all(ledger.round_dir(tmp_path, "ws-a", n) == base / str(n) for n in ledger.rounds(tmp_path, "ws-a"))
+
+
+def test_append_holds_an_exclusive_lock_before_it_writes(tmp_path, monkeypatch):
+    directory = _round(tmp_path, ("opened", {}))
+    seen = []
+    real = ledger.fcntl.flock
+
+    def spy(handle, operation):
+        seen.append((operation, len((directory / ledger.EVENTS).read_text().splitlines())))
+        real(handle, operation)
+
+    monkeypatch.setattr(ledger.fcntl, "flock", spy)
+    ledger.append(directory, "note", {"text": "a"}, now=NOW)
+    assert seen[0] == (ledger.fcntl.LOCK_EX, 1), "The exclusive lock was not taken before the write."
