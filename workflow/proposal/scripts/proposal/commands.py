@@ -229,28 +229,49 @@ def _expect_text(signature: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _unclosed_noninteractive(main: Path) -> list[str]:
+def _unclosed_noninteractive(main: Path) -> list[tuple[str, bool, str]]:
     """
-    Return the ids of the rounds in `main` that are non-interactive and not closed.
+    Return the non-interactive rounds in `main` that are not closed, as `(id, readable, why)`.
 
     The rounds themselves are read, never the implementing pointer, which is only an index. A round whose record or
-    events cannot be read, or whose chain is not intact, counts as unclosed, since nothing says it is not.
+    events cannot be read, or whose chain is not intact, is not readable and counts as unclosed, since nothing says it
+    is not, and `why` says what is wrong with it. A readable round is unclosed when its state is not `closed`.
     """
-    found: list[str] = []
+    found: list[tuple[str, bool, str]] = []
     for workspace, n in ledger.all_rounds(main):
+        round_id = f"{workspace}/{n}"
         directory = ledger.round_dir(main, workspace, n)
         try:
             mode = _load_json(directory / ledger.RECORD)["mode"]
             if mode == "interactive":
                 continue
             events = ledger.read(directory)
-            unclosed = mode != "noninteractive" or bool(ledger.verify(directory))
-            unclosed = unclosed or ledger.state(events) != "closed"
-        except (ProposalError, KeyError, TypeError):
-            unclosed = True
-        if unclosed:
-            found.append(f"{workspace}/{n}")
+            broken = ledger.verify(directory)
+        except (ProposalError, KeyError, TypeError) as error:
+            reason = str(error) if isinstance(error, ProposalError) else "its record has no mode"
+            found.append((round_id, False, reason))
+            continue
+        if mode != "noninteractive":
+            found.append((round_id, False, f"its record has the mode {mode!r}"))
+        elif broken:
+            found.append((round_id, False, f"its ledger is not intact: {broken}"))
+        elif ledger.state(events) != "closed":
+            found.append((round_id, True, f"it is {ledger.state(events) or 'without events'}"))
     return found
+
+
+def _slot_refusal(unclosed: Sequence[tuple[str, bool, str]]) -> str:
+    """Return the refusal naming each round that holds the one non-interactive slot, what is wrong, and the exits."""
+    lines = ["Only one non-interactive round may be open at a time, and these are not closed:"]
+    for round_id, readable, why in unclosed:
+        if readable:
+            lines.append(f"  {round_id}: {why}. Close it with `proposal close {round_id} --as kept|discarded`.")
+        else:
+            lines.append(
+                f"  {round_id} cannot be read: {why}. If its sidecar is lost, run `proposal reseal {round_id}`, "
+                f"and once it reads again, free the slot with `proposal close {round_id} --as kept|discarded`."
+            )
+    return "\n".join(lines)
 
 
 def cmd_open(root: Path, record_path: Path) -> str:
@@ -275,10 +296,7 @@ def cmd_open(root: Path, record_path: Path) -> str:
     if given["mode"] == "noninteractive":
         busy = _unclosed_noninteractive(main)
         if busy:
-            raise ProposalError(
-                f"The non-interactive round {busy[0]} is not closed, and only one may be at a time. "
-                f"Rounds that count: {', '.join(busy)}."
-            )
+            raise ProposalError(_slot_refusal(busy))
     n = max(ledger.rounds(main, workspace), default=0) + 1
     filled = {
         **given,

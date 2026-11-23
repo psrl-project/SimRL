@@ -992,3 +992,23 @@ def test_an_open_interactive_round_does_not_hold_the_noninteractive_slot(repo, t
     new_workspace(repo, "ws-b")
     _open(repo, tmp_path)
     assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 0
+
+
+def test_the_refusal_of_an_unreadable_round_names_what_is_wrong_and_both_exits(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path, **NONINTERACTIVE)
+    (ledger.round_dir(repo, "ws-a", 1) / ledger.SIDECAR).unlink()
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    err = capsys.readouterr().err
+    assert "ws-a/1" in err and "has no sidecar" in err, err
+    assert "proposal reseal ws-a/1" in err and "proposal close ws-a/1 --as kept|discarded" in err, err
+    assert _cli(repo, "reseal", "ws-a/1") == 0
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    err = capsys.readouterr().err
+    assert "is opened" in err and "proposal close ws-a/1 --as kept|discarded" in err, err
+    assert "reseal" not in err, "A readable round needs no reseal."
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 0
