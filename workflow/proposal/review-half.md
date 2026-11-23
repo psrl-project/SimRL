@@ -68,7 +68,9 @@ next.
    been measured on the tree `check` passed, since `validated` compares its `code.fingerprint` with the recorded
    one. Whenever the prediction names points, its `treatment` arm must run in the round's workspace and its `control`
    arm in the record's `base`. A summary `validated` cannot compare (a missing row, an arm declared in the wrong
-   workspace) is refused with exit 2 and the review is kept: dispatch again.
+   workspace, or a failed `same_code` or `same_driver` gate) is refused with exit 2 and the review is kept: dispatch
+   again. `verdict.json` carries the review round and the number of reviews, and a round that took more than one says
+   so in its reasons.
    This is a plain validate, not a held-out sweep. For a `refactor`, tell it that arms whose rows are byte-identical
    are the expected outcome, that a failing `treatment_differs` gate (G4) and `ok: false` are the point and not a
    reason to stop, and that it must still return the summary.

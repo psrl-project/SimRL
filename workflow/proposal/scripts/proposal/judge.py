@@ -83,6 +83,8 @@ def verdict(
     summary: Mapping[str, Any],
     amended: Sequence[str],
     analysis: Mapping[str, Any] | None,
+    review_round: int = 1,
+    reviews: int = 1,
 ) -> dict[str, Any]:
     """
     Return the verdict of a round.
@@ -96,6 +98,8 @@ def verdict(
         summary (Mapping[str, Any]): The `validate` summary the contracts were checked on.
         amended (Sequence[str]): Fields among `record.PREDICTION_FIELDS` amended after open.
         analysis (Mapping[str, Any] | None): The data of the last `analysed` event, or None.
+        review_round (int): The number of the review whose contracts were checked.
+        reviews (int): How many reviews the round took in all.
 
     Returns:
         dict: `verdict` is one of `VERDICTS`, `reasons` say why, and the inputs the person should see are repeated.
@@ -137,8 +141,11 @@ def verdict(
         result = "needs_human"
     if amended:
         reasons.append(f"Fields {list(amended)} were amended after the round opened.")
+    if reviews > 1:
+        reasons.append(f"The round took {reviews} reviews, and these contracts are those of review {review_round}.")
     return {
         "id": record["id"], "kind": kind, "verdict": result, "reasons": reasons, "contracts_ok": contracts_ok,
         "gates_ok": gates_ok, "prediction": prediction, "measuring_stick": measuring, "amended": list(amended),
-        "arms": contracts_outcome["arms"], "analysis": None if analysis is None else dict(analysis),
+        "arms": contracts_outcome["arms"],
+        "review_round": review_round, "reviews": reviews, "analysis": None if analysis is None else dict(analysis),
     }

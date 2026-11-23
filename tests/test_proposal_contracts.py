@@ -290,3 +290,15 @@ def test_livelocked_is_a_measured_field_a_contract_may_compare():
     rows = [dict(_row("p1", "base", 200.0), livelocked=False), dict(_row("p1", "head_off", 200.0), livelocked=True),
             _row("p1", "head_on", 150.0)]
     assert not contracts.check(_document(wired), _summary(rows))["ok"]
+
+
+def test_a_document_must_compare_at_least_one_side_in_the_rounds_own_workspace():
+    """Pins S2: a round with no predicted points must not be judged entirely from foreign rows."""
+    refactor = given_record(kind="refactor", flag=None)
+    foreign = _contract(id="c1", kind="other", rule="identical", fields=["span"],
+                        sides=[{"arm": "a", "workspace": "ws-other"}, {"arm": "b", "workspace": "ws-third"}])
+    found = contracts.problems(_document(foreign), refactor)
+    assert any("ws-a" in problem and "own workspace" in problem for problem in found), found
+    own = _contract(id="c1", kind="other", rule="identical", fields=["span"],
+                    sides=[{"arm": "a", "workspace": "ws-other"}, {"arm": "b", "workspace": "ws-a"}])
+    assert contracts.problems(_document(own), refactor) == []

@@ -833,3 +833,45 @@ def test_open_covers_its_first_event_by_a_sidecar_even_when_it_crashes_after_it(
     directory = ledger.round_dir(repo, "ws-a", 1)
     assert len(ledger.read(directory)) == 1 and ledger.verify(directory) == []
     assert _cli(repo, "status", "ws-a/1") == 0
+
+
+def test_check_refuses_a_new_head_that_changes_no_file(repo, tmp_path, capsys):
+    """Pins S1: an empty commit must not pay for a new review or clear a revise."""
+    tree = _reach_reviewed(repo, tmp_path)
+    commands.runner.git(tree, "commit", "--allow-empty", "-q", "-m", "empty")
+    capsys.readouterr()
+    assert _cli(repo, "check", "ws-a/1") == 1
+    assert "change no file" in capsys.readouterr().out
+    assert ledger.state(_events(repo)) == "reviewed"
+    commit_file(tree, "tests/test_report.py", "def test_report():\n    assert True\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert ledger.state(_events(repo)) == "implemented"
+
+
+def test_a_failed_set_gate_is_always_refused_and_records_nothing(repo, tmp_path, capsys):
+    """Pins the gate refusal: no row can be compared, so even a failing contract does not consume the review."""
+    _reach_reviewed(repo, tmp_path)
+    for gate in ("same_code", "same_driver"):
+        def shut(doc, gate=gate):
+            doc["gates"][gate] = {"ok": False}
+            for row in doc["rows"]:
+                if row["row_id"] == "p1/head_off":
+                    row["span"] = 180.0
+
+        capsys.readouterr()
+        assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_with(tmp_path, shut))) == 2
+        assert gate in capsys.readouterr().err
+        assert ledger.state(_events(repo)) == "reviewed"
+
+
+def test_the_verdict_names_a_second_review(repo, tmp_path):
+    """Pins S1 disclosure end to end: the verdict file and reasons show the re-review."""
+    tree = _reach_reviewed(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'  # again\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
+    assert _cli(repo, "judge", "ws-a/1") == 0
+    verdict = _verdict_of(repo)
+    assert verdict["reviews"] == 2 and verdict["review_round"] == 2
+    assert any("2 reviews" in r for r in verdict["reasons"]), verdict

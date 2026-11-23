@@ -196,3 +196,16 @@ def test_a_ledger_from_an_earlier_version_is_a_message_not_a_traceback(stale):
     with pytest.raises(ProposalError, match=stale):
         judge.verdict(record_, implemented=implemented, contracts_doc={"contracts": []}, contracts_outcome=outcome,
                       summary=_summary(), amended=[], analysis=None)
+
+
+def test_a_round_that_took_several_reviews_says_so_in_its_verdict():
+    """Pins S1 disclosure: a re-review is visible where the person decides."""
+    once = _verdict()
+    assert once["reviews"] == 1 and once["review_round"] == 1 and not any("reviews" in r for r in once["reasons"])
+    record_ = {**given_record(), "id": "ws-a/1"}
+    doc = {"contracts": [{"id": f"c{i}", "rule": rule} for i, rule in enumerate(("identical", "differs"))]}
+    twice = judge.verdict(record_, implemented={"head": "h", "classes": CLASSES}, contracts_doc=doc,
+                          contracts_outcome={"ok": True, "problems": [], "results": [], "arms": ARMS},
+                          summary=_summary(), amended=[], analysis=None, review_round=3, reviews=3)
+    assert twice["reviews"] == 3 and twice["review_round"] == 3
+    assert any("3 reviews" in r and "review 3" in r for r in twice["reasons"]), twice

@@ -28,7 +28,7 @@ when its rule is `within`.
 | `tolerance` | A number of at least 0, only with `within`. |
 | `fields` | The measured row fields compared, at least one, each among those listed below and carried by both rows. |
 | `points` | The points compared, at least one, each among the record's `points`. |
-| `sides` | Two entries `{arm, workspace}`, with two different arms. `workspace` is `root` for the main checkout. |
+| `sides` | Two entries `{arm, workspace}`, with two different arms. `workspace` is `root` for the main checkout. At least one side of at least one contract in the document names the round's own workspace. |
 
 | Rule | Holds at a point when |
 |---|---|

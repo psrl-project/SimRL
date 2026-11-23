@@ -283,9 +283,13 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     if not runner.is_ancestor(tree, base, "HEAD"):
         problems.append(f"The head no longer descends from {base[:12]}, where the round opened.")
     head = runner.git(tree, "rev-parse", "HEAD")
-    if current in ("revising", "reviewed") and head == ledger.last(events, "implemented")["data"]["head"]:
+    if current in ("revising", "reviewed"):
+        last = ledger.last(events, "implemented")["data"]["head"]
         why = "answer the review" if current == "revising" else "justify a new review"
-        problems.append(f"The head is where the last check passed, so nothing was changed to {why}.")
+        if head == last:
+            problems.append(f"The head is where the last check passed, so nothing was changed to {why}.")
+        elif not runner.git(tree, "diff", "--name-only", f"{last}..HEAD"):
+            problems.append(f"The commits since the last check change no file, so nothing was changed to {why}.")
     paths = runner.changed_paths(tree, base)
     if not paths:
         problems.append("Nothing was committed since the round opened.")
@@ -353,6 +357,12 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
     number, document = _reviewed_contracts(directory, events)
     own = _own_arms(summary, rec, document)
     outcome = contracts.check(document, summary)
+    shut = [gate for gate in ("same_code", "same_driver") if not summary["gates"][gate]["ok"]]
+    if shut:
+        raise ProposalError(
+            f"The {' and '.join(shut)} gate failed, so no row of this summary can be compared, and nothing is "
+            "recorded and the review is kept. Dispatch validate again."
+        )
     failed = any(verdict == "fails" for result in outcome["results"] for verdict in result["points"].values())
     if outcome["problems"] and not failed:
         raise ProposalError(
@@ -394,6 +404,8 @@ def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
         contracts_outcome=ledger.last(events, "contracts")["data"],
         summary=json.loads(stored),
         amended=amended,
+        review_round=number,
+        reviews=sum(1 for event in events if event["kind"] == "reviewed"),
         analysis=None if analysed is None else analysed["data"],
     )
     (directory / "verdict.json").write_text(json.dumps(result, indent=1) + "\n")

@@ -81,6 +81,12 @@ def _contract_problems(contract: Any, points: set[str]) -> list[str]:
     return found
 
 
+def _sides(contract: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return the well-formed sides of `contract`, none when it has no usable `sides`."""
+    sides = contract.get("sides")
+    return [s for s in sides if isinstance(s, Mapping) and "workspace" in s] if isinstance(sides, list) else []
+
+
 def problems(document: Any, record: Mapping[str, Any]) -> list[str]:
     """
     Return every reason `document` is not a usable set of contracts for `record`.
@@ -98,6 +104,9 @@ def problems(document: Any, record: Mapping[str, Any]) -> list[str]:
     if not items:
         return ["A contracts document holds at least one contract."]
     points = set(record["points"])
+    own = record["workspace"]
+    if not any(side["workspace"] == own for c in items if isinstance(c, dict) for side in _sides(c)):
+        return [f"No contract compares a side that runs in {own}, the round's own workspace."]
     found = [problem for contract in items for problem in _contract_problems(contract, points)]
     if found:
         return found
