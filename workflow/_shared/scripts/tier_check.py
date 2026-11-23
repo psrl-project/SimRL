@@ -31,6 +31,8 @@ from workspace import git, identity  # noqa: E402
 ROOT = Path(__file__).resolve().parents[3]
 PERMISSIONS = ROOT / "workflow" / "_shared" / "permissions.json"
 SNAPSHOT_FILE = "snapshot.json"
+SCOPE_CLASSES = ("measuring_stick", "engine", "cost", "workload", "behavior", "tests", "docs")
+"""The path classes of a proposal round's diff, in the order they are matched. The first match wins."""
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -239,6 +241,20 @@ def self_test(root: Path = ROOT, permissions_path: Path = PERMISSIONS) -> list[s
         for path in unit.get("insert_only", []):
             if path not in rule["anchors"]:
                 problems.append(f"Insert-only path {path!r} has no anchor.")
+    scope = permissions.get("proposal_scope")
+    if scope is None:
+        problems.append("The permissions have no proposal_scope.")
+    else:
+        names = [entry.get("class") for entry in scope]
+        if names != list(SCOPE_CLASSES):
+            problems.append(f"proposal_scope must list {list(SCOPE_CLASSES)} in that order, not {names}.")
+        for entry in scope:
+            for pattern in entry.get("globs", []):
+                if "*" not in pattern and not (root / pattern).exists():
+                    problems.append(
+                        f"proposal_scope names {pattern!r}, which does not exist, so renaming it would move it "
+                        "out of its class."
+                    )
     return problems
 
 

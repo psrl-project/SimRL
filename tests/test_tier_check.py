@@ -288,3 +288,19 @@ def test_every_hard_forbidden_seam_file_in_the_real_permissions_exists_on_disk()
     assert missing == [], (
         f"hard_forbidden names files that do not exist, so a rename would unprotect them: {missing!r}."
     )
+
+
+def test_self_test_requires_the_proposal_classes_in_their_order(tmp_path):
+    permissions = json.loads(tc.PERMISSIONS.read_text())
+    permissions["proposal_scope"] = list(reversed(permissions["proposal_scope"]))
+    path = tmp_path / "permissions.json"
+    path.write_text(json.dumps(permissions))
+    assert any("proposal_scope" in problem for problem in tc.self_test(permissions_path=path))
+
+
+def test_self_test_names_a_proposal_scope_path_that_does_not_exist(tmp_path):
+    permissions = json.loads(tc.PERMISSIONS.read_text())
+    permissions["proposal_scope"][0]["globs"].append("srl/simulator/gone.py")
+    path = tmp_path / "permissions.json"
+    path.write_text(json.dumps(permissions))
+    assert any("gone.py" in problem for problem in tc.self_test(permissions_path=path))

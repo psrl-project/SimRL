@@ -44,6 +44,14 @@
         "srl/simulator/simulator.py",
         "srl/telemetry/writer.py"
       ]
+    },
+    "proposal-reviewer": {
+      "create": [],
+      "append_only": [
+        "workflow/proposal/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": []
     }
   },
   "insert_rule": {
@@ -56,5 +64,18 @@
       "self\\.probes\\.[a-z_]+\\(([A-Za-z_][A-Za-z0-9_]*(, [A-Za-z_][A-Za-z0-9_]*)*)?\\)"
     ],
     "forbidden_tokens": "\\b(return|raise|del|if|else|elif|for|while|with|assert|lambda|yield|await|import)\\b|="
-  }
+  },
+  "proposal_scope": [
+    {"class": "measuring_stick", "globs": [
+      "srl/simulator/measure.py", "srl/simulator/breakpoint/**", "srl/telemetry/**", "srl/diagnosis/**",
+      "srl/visualizer/**", "srl/_discovery.py", "workflow/**", "tests/conftest.py", "pyproject.toml", ".gitignore",
+      ".claude/**"
+    ]},
+    {"class": "engine", "globs": ["srl/component/rollout/engine_cpp/**", "srl/_engine_cpp*.so"]},
+    {"class": "cost", "globs": ["srl/cost/**"]},
+    {"class": "workload", "globs": ["srl/workload/**"]},
+    {"class": "behavior", "globs": ["srl/**"]},
+    {"class": "tests", "globs": ["tests/**"]},
+    {"class": "docs", "globs": ["docs/**", "notes/**", "*.md", "**/*.md"]}
+  ]
 }
