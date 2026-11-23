@@ -436,31 +436,32 @@ def _summaries(stdout: str) -> list[dict[str, Any]]:
 
 def _span_of(value: Any) -> tuple[float | None, str | None]:
     """Return `value` as a span, or why it is no measurement."""
-    if value is not None and not isinstance(value, bool) and isinstance(value, (int, float)):
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
         try:
             span = float(value)
         except OverflowError:
             span = math.inf
         if math.isfinite(span) and span >= 0:
             return span, None
-    if value is None:
-        return None, None
     return None, f"The span {value!r:.80} is not a finite non-negative number, so it is no measurement."
 
 
 def _measured(stdout: str) -> tuple[dict[str, Any], float | None, str | None]:
     """
-    Return the values a dev run printed, its span, and why the span was refused, if it was.
+    Return the values a dev run printed, its span, and why there is no span, if there is none.
 
-    The values are the latest top-level JSON object of `stdout` that holds a `span`, however it is indented and
-    whatever text follows it, so a log line printed after the summary does not hide it. When none holds a span, they
-    are the latest object. A span that is not a finite non-negative number is no measurement.
+    Everything comes from the last top-level JSON object of `stdout`, however it is indented and whatever text
+    follows it, because a reported number must come from the object the driver ended with. When that object holds no
+    `span`, or one that is not a finite non-negative number, there is no span. Output with no such object gives no
+    values and no span.
     """
     found = _summaries(stdout)
-    for value in reversed(found):
-        if "span" in value:
-            return (value, *_span_of(value["span"]))
-    return (found[-1] if found else {}), None, None
+    if not found:
+        return {}, None, None
+    last = found[-1]
+    if "span" not in last:
+        return last, None, "The last JSON object the driver printed carried no span."
+    return (last, *_span_of(last["span"]))
 
 
 def _driver_inside(tree: Path, script: str) -> bool:
@@ -518,16 +519,17 @@ def _dev_locked(root: Path, round_id: str, point_path: Path, script: str) -> dic
         root, "run", workspace, "--", sys.executable, script, "--point", str(point_file.resolve()), check=False
     )
     gated, span, span_problem = _measured(done.stdout)
+    # The budget is charged first, so a failure to write the artifact leaves the run counted.
+    ledger.append(directory, "dev_run", {
+        "n": n, "spec_sha256": _sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()),
+        "script": script, "returncode": done.returncode, "span": span, "gated": gated,
+    })
     (target / f"{n}.json").write_text(
         json.dumps({"n": n, "spec": spec, "script": script, "returncode": done.returncode, "gated": gated,
                     "span": span, "span_problem": span_problem, "stdout_tail": done.stdout[-2000:],
                     "stderr_tail": done.stderr[-2000:]},
                    indent=1, sort_keys=True) + "\n"
     )
-    ledger.append(directory, "dev_run", {
-        "n": n, "spec_sha256": _sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()),
-        "script": script, "returncode": done.returncode, "span": span, "gated": gated,
-    })
     return {"n": n, "spec": spec, "gated": gated, "span": span, "returncode": done.returncode}
 
 

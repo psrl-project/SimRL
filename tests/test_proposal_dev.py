@@ -250,19 +250,25 @@ def test_two_separate_top_level_summaries_give_the_later_one():
 
 
 @pytest.mark.parametrize("log", ['{"level": "info"}', json.dumps({"level": "info", "ok": True}, indent=1)])
-def test_a_structured_log_line_after_the_summary_does_not_hide_it(log):
-    found, span, _ = commands._measured(json.dumps(OBJECT, indent=1) + "\n" + log + "\n")
-    assert found == OBJECT and span == 124.0
+def test_a_log_object_after_the_summary_means_no_span_and_says_so(log):
+    found, span, problem = commands._measured(json.dumps(OBJECT, indent=1) + "\n" + log + "\n")
+    assert found == json.loads(log) and span is None and "carried no span" in problem
+
+
+def test_an_earlier_objects_span_is_never_reported_for_the_last_object():
+    text = '{"step": 1, "span": 55.0}\n{"step": 2, "span": 50.0}\n{"final": true}\n'
+    found, span, problem = commands._measured(text)
+    assert found == {"final": True} and span is None and "carried no span" in problem
 
 
 def test_objects_without_a_span_give_the_latest_object_and_no_measurement():
     found, span, problem = commands._measured('{"a": 1}\n{"b": 2}\n')
-    assert found == {"b": 2} and span is None and problem is None
+    assert found == {"b": 2} and span is None and "carried no span" in problem
 
 
 def test_a_span_nested_in_a_spanless_summary_is_not_a_measurement():
-    found, span, _ = commands._measured(json.dumps({"arms": [{"span": 7.0}]}, indent=0) + "\n")
-    assert found == {"arms": [{"span": 7.0}]} and span is None
+    found, span, problem = commands._measured(json.dumps({"arms": [{"span": 7.0}]}, indent=0) + "\n")
+    assert found == {"arms": [{"span": 7.0}]} and span is None and "carried no span" in problem
 
 
 def test_text_that_breaks_the_json_decoder_is_skipped_not_raised():
@@ -284,3 +290,20 @@ def test_a_run_whose_output_breaks_the_decoder_still_consumes_its_slot(repo, tmp
     assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
     events = _dev_events(repo)
     assert len(events) == 1 and events[0]["data"]["span"] is None and events[0]["data"]["returncode"] == 0
+
+
+def test_a_failure_to_write_the_artifact_leaves_the_run_counted(repo, tmp_path, monkeypatch):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    rel = _driver(tree)
+    real = commands.Path.write_text
+
+    def failing(self, *args, **kwargs):
+        if self.name == "1.json":
+            raise OSError(122, "Disk quota exceeded")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(commands.Path, "write_text", failing)
+    with pytest.raises(OSError):
+        _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel)
+    assert [e["data"]["n"] for e in _dev_events(repo)] == [1]
