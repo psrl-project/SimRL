@@ -1,9 +1,12 @@
 # Workflow
 
-Each subfolder is one validation unit that can be handed to a subagent and run end to end.
+Each subfolder is one unit. `validate` and `analysis` are validation units that can be handed to a
+subagent and run end to end. `proposal` is read by a human-led session instead, because its first
+phase needs a real conversation with a person.
 
 | Folder | What it does |
 |---|---|
+| `proposal/` | Turn a confirmed idea for a change to `srl/` into a tested, committed change, inside a dev workspace. Interactive only, mandates brainstorming → writing-plans → subagent-driven-development. |
 | `validate/` | Decide whether a scheduling or system change improves end-to-end performance, using real simulator runs. |
 | `analysis/` | Diagnose where span goes in one run. Re-runs a selected `validate` row with full telemetry and attributes its idle time. |
 | `_shared/` | Not a unit. The lessons every unit reads, and the permissions that say what each unit may change. |
