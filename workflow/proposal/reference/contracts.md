@@ -45,9 +45,9 @@ does not hold.
 - For `performance` and `fidelity`, at least one `wired` contract whose rule is `differs`.
 - For `refactor`, every contract is `identical`, and no `wired` one is needed.
 
-`review.py check` reads `record.json` as the ledger froze it, and `proposal reviewed` reads the record with its
-amendments. If `points` or `flag` were amended, the second decides, so ask for the effective values in the dispatch
-prompt.
+The contracts are checked against the effective record, the frozen one with every amendment applied. Get it with
+`python workflow/proposal/scripts/proposal --root <root> record <id>`, and give that file, not the ledger's
+`record.json`, to `review.py check --record`.
 
 ## What the checker requires of the summary
 

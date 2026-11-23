@@ -105,6 +105,7 @@ The global option `--root` names any checkout of the repository and goes before 
 | `note ID TEXT` | any but closed | Annotates. |
 | `amend ID FIELD --value J --by W` | any but closed | Amends. |
 | `scope ID` | | Classifies the diff since `head_at_open` by path class. |
+| `record ID` | any | Prints the effective record, the frozen one with every amendment applied. |
 | `status ID` | | Prints the state and the next step. |
 | `ls [--json]` | | Lists every round. |
 

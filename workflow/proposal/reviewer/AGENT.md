@@ -7,8 +7,8 @@ compute every outcome from the rows, so a contract you write is a prediction, no
 
 ## Input
 
-The dispatch prompt gives you the round id, the absolute path of the round's `record.json`, the workspace's directory,
-`head_at_open`, the path of the plan, and your scratch directory,
+The dispatch prompt gives you the round id, the `<root>` to pass to `proposal --root`, the absolute path of the round's
+frozen `record.json`, the workspace's directory, `head_at_open`, the path of the plan, and your scratch directory,
 `workflow/proposal/reviewer/experiments/<workspace>-<n>/`.
 
 ## Before anything else
@@ -19,7 +19,14 @@ yourself: the session that dispatched you took one.
 
 ## Steps
 
-1. Read the record.
+1. Read the record. Write the effective record, the frozen one with every amendment applied, into your scratch
+   directory, and read that file and not the ledger's `record.json`: an amendment after open changes what the
+   contracts must match.
+
+   ```bash
+   python workflow/proposal/scripts/proposal --root <root> record <id> > <scratch>/record.json
+   ```
+
 2. Read the change: `git -C <workspace> diff <head_at_open>..HEAD`, and its classes:
    `python workflow/proposal/scripts/proposal scope <id>`.
 3. Read the plan, to know what the change was meant to be, not to excuse what it is.
@@ -43,7 +50,7 @@ yourself: the session that dispatched you took one.
 
    ```bash
    python workflow/proposal/reviewer/scripts/review.py check \
-       --record <record.json> --contracts <scratch>/contracts.json
+       --record <scratch>/record.json --contracts <scratch>/contracts.json
    ```
 
    Exit 0 means the contracts are usable. Exit 2 prints the problems on stderr: fix them and run it again.
@@ -73,6 +80,7 @@ return the diff.
 ## Never
 
 - Edit or create a file outside your scratch directory, except appending to the two lessons files.
-- Run `validate`, a simulation, `workspace` or any `proposal` command other than `scope`.
+- Run `validate`, a simulation, the `workspace` command yourself, or any `proposal` command other than `scope` and
+  `record`.
 - Write a `holds` or a measured number into a contract. Rules only: a `tolerance` is a rule, not a measurement.
 - Pass an item because the plan says the code is meant that way.

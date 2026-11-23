@@ -461,6 +461,7 @@ def _parser() -> argparse.ArgumentParser:
     closer.add_argument("--as", dest="result", choices=ledger.RESULTS, required=True)
     closer.add_argument("--yes", action="store_true", help="Also do it, after the person agreed to the plan.")
     sub.add_parser("status").add_argument("id")
+    sub.add_parser("record").add_argument("id")
     sub.add_parser("ls").add_argument("--json", action="store_true")
     return parser
 
@@ -507,6 +508,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             _, _, _, events, _ = round_state(root, args.id)
             current = ledger.state(events)
             print(json.dumps({"id": args.id, "state": current, "next": NEXT[current]}, indent=1))
+            return 0
+        if args.command == "record":
+            *_, rec = round_state(root, args.id)
+            print(json.dumps(rec, indent=1, sort_keys=True))
             return 0
         if args.command == "close":
             code, text = cmd_close(root, args.id, args.result, yes=args.yes)

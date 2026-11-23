@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,8 @@ from proposal_fixtures import (
 )
 
 from proposal import commands, ledger
+
+REVIEW_CLI = Path(__file__).resolve().parents[1] / "workflow" / "proposal" / "reviewer" / "scripts" / "review.py"
 
 hypotheses = commands._hypotheses()
 
@@ -194,6 +198,35 @@ def test_status_and_ls(repo, tmp_path, capsys):
     assert _cli(repo, "ls", "--json") == 0
     listed = json.loads(capsys.readouterr().out)
     assert [item["id"] for item in listed] == ["ws-a/1"] and listed[0]["state"] == "opened"
+
+
+def test_record_prints_the_effective_record_that_review_accepts_after_points_were_amended(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    assert _cli(repo, "amend", "ws-a/1", "points", "--value", '["p1", "p2", "p3"]', "--by", "person") == 0
+    capsys.readouterr()
+    assert _cli(repo, "record", "ws-a/1") == 0
+    printed = json.loads(capsys.readouterr().out)
+    frozen = json.loads((ledger.round_dir(repo, "ws-a", 1) / "record.json").read_text())
+    assert printed["points"] == ["p1", "p2", "p3"] and frozen["points"] == ["p1", "p2"]
+    assert printed == commands.record.effective(frozen, [{"field": "points", "value": ["p1", "p2", "p3"]}])
+    document = json.loads((review_files(tmp_path) / "contracts.json").read_text())
+    document["contracts"][1]["points"] = ["p3"]
+    contracts_path = tmp_path / "contracts.json"
+    contracts_path.write_text(json.dumps(document))
+    printed_path = tmp_path / "effective.json"
+    printed_path.write_text(json.dumps(printed))
+    review = [sys.executable, str(REVIEW_CLI), "check", "--contracts", str(contracts_path), "--record"]
+    assert subprocess.run([*review, str(printed_path)], capture_output=True).returncode == 0
+    assert subprocess.run([*review, str(ledger.round_dir(repo, "ws-a", 1) / "record.json")],
+                          capture_output=True).returncode == 2
+
+
+def test_record_reads_a_round_in_any_state_and_refuses_an_unknown_round(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    assert _cli(repo, "record", "ws-a/1") == 0
+    assert _cli(repo, "record", "ws-a/2") == 2
 
 
 def test_open_reuses_a_round_directory_a_crash_left_without_events(repo, tmp_path):
