@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -396,6 +397,95 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     return result
 
 
+def _budget_problem(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> str | None:
+    """Return why the budget forbids another dev run, or None. A run already under way is never stopped."""
+    budget = rec.get("budget")
+    if budget is None:
+        return "A round with no budget takes no dev runs, which only a non-interactive round does."
+    done = sum(1 for event in events if event["kind"] == "dev_run")
+    if done >= budget["dev_runs"]:
+        return f"The budget allows {budget['dev_runs']} dev runs and {done} were taken."
+    spent = (time.time() - ledger.opened_at(events)) / 3600.0
+    if spent > budget["wall_hours"]:
+        return f"The budget allows {budget['wall_hours']} wall hours and {spent:.2f} have passed."
+    return None
+
+
+def _measured(stdout: str) -> tuple[dict[str, Any], float | None]:
+    """Return the values a dev run printed and its span, both from the last JSON object on stdout."""
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                found = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(found, dict):
+                span = found.get("span")
+                is_number = isinstance(span, (int, float)) and not isinstance(span, bool)
+                return found, float(span) if is_number else None
+    return {}, None
+
+
+def _driver_inside(tree: Path, script: str) -> bool:
+    """Return whether `script` names an existing file that lies inside the workspace `tree` itself."""
+    path = Path(script)
+    if path.is_absolute() or ".." in path.parts or not (tree / path).is_file():
+        return False
+    return (tree / path).resolve().is_relative_to(tree.resolve())
+
+
+def cmd_dev(root: Path, round_id: str, point_path: Path, script: str) -> dict[str, Any]:
+    """
+    Run one point of the round through the workspace runner, and record what it measured.
+
+    The run counts against the budget whatever it returns, because it consumed the budget. Only a refusal that never
+    started a run appends nothing.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        round_id (str): The round, as `<workspace>/<n>`.
+        point_path (Path): A JSON file holding the spec of one point as an object.
+        script (str): The driver, a path inside the workspace, since that is the code the run uses.
+
+    Returns:
+        dict[str, Any]: The number of this dev run, its spec, the values it printed, its span and its return code.
+
+    Raises:
+        ProposalError: When the state, the budget, the point or the script forbids the run.
+    """
+    directory, workspace, _, events, rec = round_state(root, round_id)
+    _require(events, ledger.IMPLEMENTING, "dev")
+    problem = _budget_problem(rec, events)
+    if problem is not None:
+        raise ProposalError(problem)
+    tree = tree_of(root, workspace)
+    if not _driver_inside(tree, script):
+        raise ProposalError(f"The script {script!r} must be a path inside {workspace} that exists.")
+    spec = _load_json(point_path)
+    if not isinstance(spec, dict):
+        raise ProposalError(f"{point_path} must hold a JSON object describing one point.")
+    n = sum(1 for event in events if event["kind"] == "dev_run") + 1
+    target = directory / "dev"
+    target.mkdir(parents=True, exist_ok=True)
+    point_file = target / f"{n}.point.json"
+    point_file.write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
+    done = runner.workspace(
+        root, "run", workspace, "--", sys.executable, script, "--point", str(point_file.resolve()), check=False
+    )
+    gated, span = _measured(done.stdout)
+    (target / f"{n}.json").write_text(
+        json.dumps({"n": n, "spec": spec, "script": script, "returncode": done.returncode, "gated": gated,
+                    "span": span, "stdout_tail": done.stdout[-2000:], "stderr_tail": done.stderr[-2000:]},
+                   indent=1, sort_keys=True) + "\n"
+    )
+    ledger.append(directory, "dev_run", {
+        "n": n, "spec_sha256": _sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()),
+        "script": script, "returncode": done.returncode, "span": span, "gated": gated,
+    })
+    return {"n": n, "spec": spec, "gated": gated, "span": span, "returncode": done.returncode}
+
+
 def cmd_reviewed(root: Path, round_id: str, source: Path) -> str:
     """Take the reviewer's `review.json` and `contracts.json` into the ledger, and return the review's verdict."""
     directory, workspace, _, events, rec = round_state(root, round_id)
@@ -746,6 +836,10 @@ def _parser() -> argparse.ArgumentParser:
     validator.add_argument("id")
     validator.add_argument("--summary", type=Path, required=True)
     sub.add_parser("judge").add_argument("id")
+    developer = sub.add_parser("dev")
+    developer.add_argument("id")
+    developer.add_argument("--point", type=Path, required=True, help="A JSON file holding one point's spec.")
+    developer.add_argument("--script", required=True, help="A driver path relative to the workspace.")
     analyser = sub.add_parser("analysed")
     analyser.add_argument("id")
     analyser.add_argument("--hypotheses", type=Path, required=True)
@@ -803,6 +897,12 @@ def _do_validated(root: Path, args: argparse.Namespace) -> int:
     return 0 if outcome["ok"] else 1
 
 
+def _do_dev(root: Path, args: argparse.Namespace) -> int:
+    result = cmd_dev(root, args.id, args.point, args.script)
+    print(json.dumps(result, indent=1))
+    return 0 if result["returncode"] == 0 else 1
+
+
 def _do_status(root: Path, args: argparse.Namespace) -> int:
     _, _, _, events, _ = round_state(root, args.id)
     current = ledger.state(events)
@@ -851,6 +951,7 @@ HANDLERS = {
     "check": _do_check,
     "reviewed": _do_simple(lambda root, args: print(cmd_reviewed(root, args.id, args.source))),
     "validated": _do_validated,
+    "dev": _do_dev,
     "judge": _do_simple(lambda root, args: print(json.dumps(cmd_judge(root, args.id), indent=1))),
     "analysed": _do_simple(lambda root, args: _cmd_analysed(root, args.id, args.hypotheses)),
     "status": _do_status,
