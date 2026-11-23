@@ -138,9 +138,10 @@ Writes readers, probes and figures as scratch files, and never creates a file in
 
 ### proposal-reviewer
 
-Reviews a proposal round and writes `review.json` and `contracts.json` into its scratch directory
-`workflow/proposal/reviewer/experiments/<workspace>-<n>/`, which is gitignored. It creates nothing on the tracked
-tree.
+Reviews a proposal round and writes `record.json`, a working copy of the effective record, `review.json` and
+`contracts.json` into its scratch directory `workflow/proposal/reviewer/experiments/<workspace>-<n>/`, which is
+gitignored. The scratch directory and the lessons appends below are in the main checkout, not in the round's
+workspace. It creates nothing on the tracked tree.
 
 | May | Paths |
 |---|---|

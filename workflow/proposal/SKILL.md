@@ -12,12 +12,12 @@ under `outputs/proposal/` what it claimed, what was reviewed, what was measured 
 
 Ask the person once whether this round is **interactive**, where they take part in the design and approve each step,
 or **non-interactive**, where they agree the record and a subagent implements it unattended, unless they already said.
-The answer is the record's `mode` and never changes within a round. To switch, close the round as `kept` and open the
-next one in the other mode.
+The answer is the record's `mode`, `interactive` or `noninteractive`, and never changes within a round. To switch,
+close the round as `kept` and open the next one in the other mode.
 
 - Interactive: read `interactive.md` in this folder and follow it.
 - Non-interactive: not built yet. Say so and offer the interactive mode. Never improvise an unattended round from
   these files.
 
 Both modes end in `review-half.md`. The record, the ledger and the commands are in `reference/record.md`, the
-reviewer's contracts in `reference/contracts.md`. Every command below is `python workflow/proposal/scripts/proposal`.
+reviewer's contracts in `reference/contracts.md`.
