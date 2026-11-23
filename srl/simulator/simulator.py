@@ -2109,12 +2109,8 @@ class Simulator:
                 f"capacity {self.cfg.training_gpu_memory_bytes}."
             )
 
-        # The three durations sum first, then the clock. Float addition is not
-        # associative and `self.t` is three orders of magnitude larger than the
-        # durations by late in a run, so `self.t + a + b + c` rounds differently
-        # from `self.t + (a + b + c)` -- it moved the published deadline in the
-        # last two digits, which the byte-identity gate caught and three
-        # synthetic event traces did not.
+        # Sum the durations first, then add the clock. Float addition is not
+        # associative, so `self.t + a + b` rounds differently from `self.t + (a + b)`.
         total_duration = estimate.latency_s + sync_time + recompute_time
         if self.cfg.colocate:
             total_duration = self.cfg.rollout_to_train_time + total_duration + self.cfg.train_to_rollout_time
@@ -2165,7 +2161,8 @@ class Simulator:
         return len(aborted), sum(req.ctx for req in aborted)
 
     def _bring_fleet_online(self) -> None:
-        """Give the GPUs back to rollout. The publish's own staging dispatch then places partials and the new batch."""
+        """Give the GPUs back to rollout. The publish then places the queued partials with its staging
+        dispatch, or with `_dispatch_router`'s fallback when the final publish stages no new batch."""
         assert all(inst.n_active == 0 for inst in self.instances), (
             "A colocated fleet came back from training still holding requests."
         )

@@ -146,9 +146,31 @@ def _strictly_inside(t: float, windows) -> bool:
 
 class TestTrainingCycle:
     def test_staleness_zero_is_classic_colocate(self):
-        """One batch admitted per publish: it is complete before training, so nothing is ever cut off."""
-        result = _colocate_sim(policy=VerlV1Policy(num_warmup_batches=1.0), ingress_window_groups=4).run()
+        """One batch admitted per publish: it is complete before training, so nothing is ever cut off.
+
+        What makes the claim non-vacuous is the invariant checked below: one admitted batch at
+        every takeover. The ingress window only sets that up.
+        """
+        sim = _colocate_sim(policy=VerlV1Policy(num_warmup_batches=1.0), ingress_window_groups=4)
+        admitted: list[int] = []
+        original = sim._start_training
+
+        def recording(batch):
+            # Every admitted response not yet consumed, whether it is still generating or done.
+            admitted.append(
+                len(sim.inv.inflight)
+                + len(sim.inv.ready)
+                + sum(len(group) for group in sim.inv.pending.values())
+            )
+            original(batch)
+
+        sim._start_training = recording
+        result = sim.run()
         assert not result.livelocked and result.versions_done == 4
+        assert admitted, "Training must start at least once."
+        assert max(admitted) <= sim.cfg.batch_size * sim.cfg.group_size, (
+            "At most one batch may be admitted when training takes over."
+        )
         assert all(req.num_aborts == 0 for req in result.consumed)
 
     def test_the_deadline_is_both_handovers_around_train_and_sync(self):
