@@ -35,7 +35,7 @@ SHAPE = {"n_instances": 2, "kv_blocks": 120}
 KEYED = {**SHAPE, "policy": PSRLPolicy, "staleness": 2}
 """A shape whose policy exposes an inventory, so every duplicate-sample key is populated."""
 SHAPES = [pytest.param(SHAPE, id="plain"), pytest.param(KEYED, id="keyed")]
-PREEMPT_SHAPE = {"n_instances": 4, "kv_blocks": 90}
+PREEMPT_SHAPE = {"n_instances": 2, "kv_blocks": 90}
 """The shape stage 1's digest tests use to force eviction, where blocks are shared, freed and evicted."""
 BACKENDS = ["native", "cpp"]
 

@@ -33,6 +33,7 @@ def test_a_bare_pytest_imports_the_srl_beside_its_tests(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_where.py").write_text(WHERE)
     shutil.copy(ROOT / "tests" / "conftest.py", tmp_path / "tests" / "conftest.py")
+    shutil.copy(ROOT / "tests" / "git_fixtures.py", tmp_path / "tests" / "git_fixtures.py")
     shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     done = subprocess.run(

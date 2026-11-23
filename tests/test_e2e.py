@@ -471,6 +471,12 @@ def _is_partial_abort(row: dict) -> bool:
     )
 
 
+def _publish_times(detail_rows: list[dict], trains: list[dict]) -> list[float | None]:
+    """Each train's first `instance_detail` stamp at or after its end, on the instance clock."""
+    times = sorted({row["t"] for row in detail_rows})
+    return [next((t for t in times if t >= train["end"]), None) for train in trains]
+
+
 class TestPartialRolloutPublish:
     def test_abort_after_train_and_sync_not_at_train_start(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
@@ -508,10 +514,10 @@ class TestPartialRolloutPublish:
         assert inst_rows
         assert detail_rows
 
-        train_ends = [train["end"] for train in trains]
+        publish_times = _publish_times(detail_rows, trains)
         for row in detail_rows:
             if _is_partial_abort(row):
-                assert any(abs(row["t"] - end) < 1e-9 for end in train_ends), (
+                assert row["t"] in publish_times, (
                     "Partial abort should only occur after train+sync."
                 )
 
@@ -529,7 +535,7 @@ class TestPartialRolloutPublish:
                 assert any(r["num_running_reqs"] > 0 for r in during), (
                     "Rollout should keep generating during training and sync."
                 )
-            at_end = [r for r in detail_rows if abs(r["t"] - end) < 1e-9]
+            at_end = [r for r in detail_rows if r["t"] == publish_times[index]]
             if any(_is_partial_abort(r) for r in at_end):
                 saw_abort = True
         assert saw_abort, "Expected at least one partial abort after train+sync."
