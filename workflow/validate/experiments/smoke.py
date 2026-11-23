@@ -4,12 +4,18 @@ Copy this file, change the point, the arms, and the flags, then run it. It drive
 harness, measures each arm with `collect.measure`, attaches the rerun field each row needs, and
 prints the gate verdicts.
 
-Usage:
+Usage, every arm in one workspace:
     python workflow/_shared/scripts/workspace run root -- python workflow/validate/experiments/smoke.py
+
+One side of a comparison across workspaces, gated later by `gates.py combine`, with `--rows-out` under
+`outputs/simulate/<experiment>/rows/`:
+    python workflow/_shared/scripts/workspace run <workspace> -- python workflow/validate/experiments/smoke.py
+        --arms treatment --rows-out outputs/simulate/<experiment>/rows/treatment.json
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import sys
@@ -43,6 +49,8 @@ ARMS = {
     "control": {"strategy": "inventory_deadline", "strategy_args": {}},
     "treatment": {"strategy": "inventory_deadline", "strategy_args": {"kv_watermark": 0.6}},
 }
+POINTS = {POINT["name"]: {"n_versions": POINT["n_versions"], "batch_size": POINT["batch"]}}
+"""What `gates.judge` needs about every point this experiment runs."""
 
 
 def _load(name: str, path: Path):
@@ -86,61 +94,51 @@ def build(spec: dict, output_dir: Path | None = None):
     return sim, point.n_instances
 
 
-def main() -> int:
-    code = identity.launched_identity()
-    rows = []
-    specs = {}
-    for arm, arm_spec in ARMS.items():
-        spec = {"point": POINT, "cap": CAP, **arm_spec}
+def _parse(argv: list[str] | None) -> argparse.Namespace:
+    """Read which arms to run, and where to write their rows when this process is one side of a comparison."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser.add_argument("--arms", help="Comma separated arms to run, for one side of a comparison. Needs --rows-out.")
+    parser.add_argument("--rows-out", type=Path, help="Write the rows of --arms here, ungated, for gates.py combine.")
+    args = parser.parse_args(argv)
+    if (args.arms is None) != (args.rows_out is None):
+        parser.error("--arms and --rows-out are given together or not at all.")
+    if args.arms is not None:
+        args.arms = args.arms.split(",")
+        unknown = sorted(set(args.arms) - set(ARMS))
+        if unknown:
+            parser.error(f"Unknown arms {unknown}, this experiment has {sorted(ARMS)}.")
+    return args
+
+
+def _run_arms(names: list[str], code: dict) -> list[dict]:
+    """Run `names` at `POINT` in this process and return their rows, each able to be re-run."""
+    rows, specs = [], {}
+    for arm in names:
+        spec = {"point": POINT, "cap": CAP, **ARMS[arm]}
         sim, n_instances = build(spec)
         result = sim.run()
         rows.append({"point": POINT["name"], "arm": arm, **collect.measure(sim, result, n_instances)})
         specs[rerunspec.row_id(POINT["name"], arm)] = spec
+    return rerunspec.attach(rows, Path(__file__), specs, ROOT, code)
 
-    rows = collect.compare_rows(rows, "control")
-    rows = rerunspec.attach(rows, Path(__file__), specs, ROOT, code)
-    control = next(row for row in rows if row["arm"] == "control")
-    broken = [
-        gate
-        for gate in (
-            gates.gate_completed(control, POINT["n_versions"]),
-            gates.gate_consumed_groups(control, POINT["batch"] * POINT["n_versions"]),
-        )
-        if not gate.ok
-    ]
-    if broken:
-        for gate in broken:
-            print(f"control [FAIL] {gate.name}: {gate.detail}")
-        print("The control did not finish its workload, so no speedup against it can be reported.")
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse(argv)
+    code = identity.launched_identity()
+    if args.rows_out is not None:
+        rows = _run_arms(args.arms, code)
+        args.rows_out.parent.mkdir(parents=True, exist_ok=True)
+        args.rows_out.write_text(json.dumps({"rows": rows, "points": POINTS}, indent=1))
+        print(f"{len(rows)} rows of {args.arms} written to {args.rows_out}.")
+        return 0
+    judgement = gates.judge(_run_arms(list(ARMS), code), control="control", points=POINTS)
+    print(gates.render(judgement))
+    if judgement["control_failures"]:
         return 1
     out_dir = ROOT / "outputs" / "simulate" / "validate_smoke"
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    verdicts = []
-    for row in rows:
-        if row["arm"] == "control":
-            continue
-        found = gates.evaluate_point(
-            row, control, n_versions=POINT["n_versions"], batch_size=POINT["batch"]
-        )
-        verdicts.append(
-            {
-                "name": row["row_id"],
-                "speedup": row["speedup"],
-                "gates": [{"name": gate.name, "ok": gate.ok, "detail": gate.detail} for gate in found],
-            }
-        )
-        print(f"{row['arm']}: span={row['span']:.0f} speedup={row['speedup']:.4f} "
-              f"conc={row['mean_concurrency']:.1f} groups={row['consumed_groups']}")
-        for gate in found:
-            print(f"  [{'PASS' if gate.ok else 'FAIL'}] {gate.name}: {gate.detail}")
-
-    same_code = gates.gate_same_code(rows)
-    print(f"[{'PASS' if same_code.ok else 'FAIL'}] {same_code.name}: {same_code.detail}")
-    summary = gates.summarize(verdicts)
-    (out_dir / "summary.json").write_text(json.dumps({"rows": rows, "summary": summary}, indent=1))
-    print(json.dumps(summary, indent=1))
-    return 0 if summary["n_gated"] == len(verdicts) and same_code.ok else 1
+    (out_dir / "summary.json").write_text(json.dumps(gates.summary_document(judgement, None), indent=1))
+    return 0 if judgement["ok"] else 1
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -149,3 +151,80 @@ def test_a_row_with_no_code_root_fails(tmp_path):
     rows = [{"row_id": "p/control", "arm": "control", "code": {"fingerprint": "a" * 40}}]
     gate = gates.gate_same_code(rows, {"control": tmp_path})
     assert not gate.ok and "p/control" in gate.detail and "no code.root" in gate.detail, gate
+
+
+POINTS = {"p": {"n_versions": 2, "batch_size": 4}}
+
+
+def _measured(arm, *, span, concurrency, root, fingerprint="a" * 40, sha="d" * 64, groups=8, versions=2):
+    return {
+        "point": "p", "arm": arm, "row_id": f"p/{arm}", "span": span, "versions_done": versions,
+        "livelocked": False, "consumed_groups": groups, "tokens_per_group": 100.0, "consumed_tokens": 800,
+        "mean_concurrency": concurrency, "peak_concurrency": concurrency + 1,
+        "code": {"fingerprint": fingerprint, "root": str(root)},
+        "rerun": {"script": "workflow/validate/experiments/x.py", "script_sha256": sha, "spec": {}},
+    }
+
+
+def test_judge_gates_a_treatment_against_the_control_at_its_point(tmp_path):
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=tmp_path),
+        _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path),
+    ]
+    judgement = gates.judge(rows, control="control", points=POINTS)
+    assert judgement["ok"], judgement
+    assert judgement["summary"]["per_point"] == {"p/treatment": 2.0}, judgement["summary"]
+    assert [row["speedup"] for row in judgement["rows"]] == [1.0, 2.0], judgement["rows"]
+    assert judgement["gates"]["same_code"]["ok"] and judgement["gates"]["same_driver"]["ok"], judgement["gates"]
+
+
+def test_judge_reports_a_control_that_did_not_finish(tmp_path):
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=tmp_path, versions=1),
+        _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path),
+    ]
+    judgement = gates.judge(rows, control="control", points=POINTS)
+    assert not judgement["ok"] and "p" in judgement["control_failures"], judgement
+
+
+def test_judge_is_not_ok_when_the_drivers_differ(tmp_path):
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=tmp_path),
+        _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path, sha="e" * 64),
+    ]
+    judgement = gates.judge(rows, control="control", points=POINTS)
+    assert not judgement["ok"] and not judgement["gates"]["same_driver"]["ok"], judgement["gates"]
+
+
+def test_judge_passes_the_declared_workspaces_to_g5(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=a, fingerprint="a" * 40),
+        _measured("treatment", span=100.0, concurrency=5.0, root=b, fingerprint="b" * 40),
+    ]
+    assert not gates.judge(rows, control="control", points=POINTS)["ok"]
+    assert gates.judge(rows, control="control", points=POINTS, arm_roots={"control": a, "treatment": b})["ok"]
+
+
+def test_judge_refuses_a_point_with_no_control(tmp_path):
+    rows = [_measured("treatment", span=100.0, concurrency=5.0, root=tmp_path)]
+    with pytest.raises(ValueError, match="control"):
+        gates.judge(rows, control="control", points=POINTS)
+
+
+def test_judge_refuses_a_row_at_a_point_it_was_not_told_about(tmp_path):
+    rows = [_measured("control", span=200.0, concurrency=4.0, root=tmp_path)]
+    with pytest.raises(ValueError, match="n_versions"):
+        gates.judge(rows, control="control", points={})
+
+
+def test_summary_document_carries_rows_summary_gates_and_workspaces(tmp_path):
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=tmp_path),
+        _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path),
+    ]
+    judgement = gates.judge(rows, control="control", points=POINTS)
+    document = gates.summary_document(judgement, None)
+    assert set(document) == {"rows", "summary", "gates", "workspaces"}, document
+    assert document["workspaces"] is None and document["rows"] == judgement["rows"], document
+    assert "p/treatment" in gates.render(judgement), gates.render(judgement)

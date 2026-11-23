@@ -6,6 +6,7 @@ performance number of its own, apart from the ratios the report needs.
 
 from __future__ import annotations
 
+import json
 import math
 import statistics
 from dataclasses import dataclass
@@ -229,4 +230,113 @@ def summarize(points: Sequence[Mapping[str, Any]]) -> dict:
         "geomean_speedup": geometric_mean([row["speedup"] for row in gated]) if gated else float("nan"),
         "per_point": {row["name"]: row["speedup"] for row in gated},
         "failed": {row["name"]: [g["name"] for g in row["gates"] if not g["ok"]] for row in failed},
+    }
+
+
+def _as_dict(gate: Gate) -> dict[str, Any]:
+    return {"name": gate.name, "ok": gate.ok, "detail": gate.detail}
+
+
+def judge(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    control: str,
+    points: Mapping[str, Mapping[str, int]],
+    arm_roots: Mapping[str, str | Path] | None = None,
+) -> dict[str, Any]:
+    """
+    Gate one comparison: the control's completion at every point, every other arm against it, G5 and the driver gate.
+
+    Args:
+        rows (Sequence[Mapping[str, Any]]): Rows from `rerunspec.attach`, from one process or merged from several.
+        control (str): The arm every other arm is compared with.
+        points (Mapping[str, Mapping[str, int]]): `{"n_versions", "batch_size"}` of every point the rows are at.
+        arm_roots (Mapping[str, str | Path] | None): Passed to `gate_same_code`.
+
+    Returns:
+        dict: `rows` with `speedup` added, `control_failures`, `verdicts`, `summary`, `gates` and `ok`, which is true
+            only when every control finished, every verdict passed, and both set-level gates passed.
+
+    Raises:
+        ValueError: When a row is at a point `points` does not describe, or a point has no control row.
+    """
+    unknown = sorted({row["point"] for row in rows} - set(points))
+    if unknown:
+        raise ValueError(f"Rows at {unknown} have no n_versions and batch_size in points.")
+    controls = {row["point"]: row for row in rows if row["arm"] == control}
+    missing = sorted({row["point"] for row in rows} - set(controls))
+    if missing:
+        raise ValueError(f"No {control!r} row at {missing}, so no speedup can be measured there.")
+    rows = [{**row, "speedup": speedup(controls[row["point"]], row)} for row in rows]
+    control_failures: dict[str, list[dict[str, Any]]] = {}
+    for name, base in controls.items():
+        want = points[name]
+        checks = (
+            gate_completed(base, want["n_versions"]),
+            gate_consumed_groups(base, want["batch_size"] * want["n_versions"]),
+        )
+        broken = [_as_dict(gate) for gate in checks if not gate.ok]
+        if broken:
+            control_failures[name] = broken
+    verdicts = []
+    for row in rows:
+        if row["arm"] == control:
+            continue
+        want = points[row["point"]]
+        found = evaluate_point(
+            row, controls[row["point"]], n_versions=want["n_versions"], batch_size=want["batch_size"]
+        )
+        verdicts.append(
+            {"name": row["row_id"], "speedup": row["speedup"], "gates": [_as_dict(gate) for gate in found]}
+        )
+    same_code, same_driver = gate_same_code(rows, arm_roots), gate_same_driver(rows)
+    summary = summarize(verdicts)
+    ok = not control_failures and summary["n_gated"] == len(verdicts) and same_code.ok and same_driver.ok
+    return {
+        "rows": rows,
+        "control_failures": control_failures,
+        "verdicts": verdicts,
+        "summary": summary,
+        "gates": {"same_code": _as_dict(same_code), "same_driver": _as_dict(same_driver)},
+        "ok": ok,
+    }
+
+
+def render(judgement: Mapping[str, Any]) -> str:
+    """Return the lines an experiment prints for a `judge` result."""
+    lines = []
+    for name, broken in judgement["control_failures"].items():
+        lines.extend(f"control at {name} [FAIL] {gate['name']}: {gate['detail']}" for gate in broken)
+    if judgement["control_failures"]:
+        lines.append("A control did not finish its workload, so no speedup against it can be reported.")
+    by_id = {row["row_id"]: row for row in judgement["rows"]}
+    for verdict in judgement["verdicts"]:
+        row = by_id[verdict["name"]]
+        lines.append(
+            f"{verdict['name']}: span={row['span']:.0f} speedup={verdict['speedup']:.4f} "
+            f"conc={row['mean_concurrency']:.1f} groups={row['consumed_groups']}"
+        )
+        lines.extend(f"  [{'PASS' if g['ok'] else 'FAIL'}] {g['name']}: {g['detail']}" for g in verdict["gates"])
+    lines.extend(f"[{'PASS' if g['ok'] else 'FAIL'}] {g['name']}: {g['detail']}" for g in judgement["gates"].values())
+    lines.append(json.dumps(judgement["summary"], indent=1))
+    return "\n".join(lines)
+
+
+def summary_document(judgement: Mapping[str, Any], workspaces: Mapping[str, Mapping[str, str]] | None) -> dict:
+    """
+    Return the content of a comparison's `summary.json`.
+
+    Args:
+        judgement (Mapping[str, Any]): What `judge` returned.
+        workspaces (Mapping[str, Mapping[str, str]] | None): `{arm: {"name", "path"}}` for a comparison across
+            workspaces, None for one workspace.
+
+    Returns:
+        dict: `rows`, `summary`, `gates` and `workspaces`. The analysis unit reads `rows`.
+    """
+    return {
+        "rows": judgement["rows"],
+        "summary": judgement["summary"],
+        "gates": judgement["gates"],
+        "workspaces": None if workspaces is None else {arm: dict(side) for arm, side in workspaces.items()},
     }
