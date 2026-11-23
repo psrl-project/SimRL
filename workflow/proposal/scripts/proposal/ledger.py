@@ -105,18 +105,25 @@ def pointer_path(main: Path) -> Path:
 
 
 def write_pointer(main: Path, round_id: str, workspace: str, path: str | Path) -> None:
-    """Name `round_id` as the round being implemented. It is an index, never the authority on the round's state."""
+    """
+    Name `round_id` as the round being implemented, replacing the pointer whole or not at all.
+
+    It is an index for a write guard, never the authority on the round's state.
+    """
     target = pointer_path(main)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps({"id": round_id, "workspace": workspace, "path": str(path)}, sort_keys=True) + "\n")
+    temporary = target.with_name(POINTER + ".tmp")
+    body = {"id": round_id, "workspace": workspace, "path": str(path)}
+    temporary.write_text(json.dumps(body, sort_keys=True) + "\n")
+    os.replace(temporary, target)
 
 
 def read_pointer(main: Path) -> dict[str, str] | None:
     """
     Return the pointer of `main`, or None when there is none or it cannot be trusted.
 
-    A pointer that is missing, unreadable, not an object or missing a field reads as None, so a caller that refuses
-    on None refuses on a damaged pointer too.
+    A pointer that is missing, unreadable, not an object, missing a field, whose workspace is not the id's, or whose
+    path is not absolute reads as None, so a caller that refuses on None refuses on a damaged pointer too.
     """
     try:
         found = json.loads(pointer_path(main).read_text())
@@ -125,6 +132,12 @@ def read_pointer(main: Path) -> dict[str, str] | None:
     if not isinstance(found, dict) or set(found) != _POINTER_KEYS:
         return None
     if not all(isinstance(found[key], str) and found[key].strip() for key in _POINTER_KEYS):
+        return None
+    try:
+        named, _ = parse_id(found["id"])
+    except LedgerError:
+        return None
+    if named != found["workspace"] or not Path(found["path"]).is_absolute():
         return None
     return found
 

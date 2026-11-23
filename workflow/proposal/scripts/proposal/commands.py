@@ -229,6 +229,30 @@ def _expect_text(signature: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _unclosed_noninteractive(main: Path) -> list[str]:
+    """
+    Return the ids of the rounds in `main` that are non-interactive and not closed.
+
+    The rounds themselves are read, never the implementing pointer, which is only an index. A round whose record or
+    events cannot be read, or whose chain is not intact, counts as unclosed, since nothing says it is not.
+    """
+    found: list[str] = []
+    for workspace, n in ledger.all_rounds(main):
+        directory = ledger.round_dir(main, workspace, n)
+        try:
+            mode = _load_json(directory / ledger.RECORD)["mode"]
+            if mode == "interactive":
+                continue
+            events = ledger.read(directory)
+            unclosed = mode != "noninteractive" or bool(ledger.verify(directory))
+            unclosed = unclosed or ledger.state(events) != "closed"
+        except (ProposalError, KeyError, TypeError):
+            unclosed = True
+        if unclosed:
+            found.append(f"{workspace}/{n}")
+    return found
+
+
 def cmd_open(root: Path, record_path: Path) -> str:
     """Check the record, take the test baseline in the workspace, freeze the record, and return the new round's id."""
     given = _load_json(record_path)
@@ -248,16 +272,12 @@ def cmd_open(root: Path, record_path: Path) -> str:
     source = dict(given["source"])
     if "hypotheses" in source:
         source["observation"] = _confirmed_observation(Path(source["hypotheses"]), source["node"])
-    pointed = ledger.read_pointer(main)
-    if pointed is not None and given["mode"] == "noninteractive":
-        other = pointed["id"]
-        try:
-            busy = ledger.state(ledger.read(ledger.round_dir(main, *ledger.parse_id(other)))) in ledger.IMPLEMENTING
-        except ProposalError:
-            busy = True
+    if given["mode"] == "noninteractive":
+        busy = _unclosed_noninteractive(main)
         if busy:
             raise ProposalError(
-                f"The non-interactive round {other} is still being implemented, and only one may be at a time."
+                f"The non-interactive round {busy[0]} is not closed, and only one may be at a time. "
+                f"Rounds that count: {', '.join(busy)}."
             )
     n = max(ledger.rounds(main, workspace), default=0) + 1
     filled = {

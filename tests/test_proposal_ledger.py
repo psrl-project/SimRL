@@ -356,3 +356,41 @@ def test_reseal_refuses_a_lost_sidecar_over_a_forged_last_event(tmp_path):
         ledger.reseal(directory)
     assert not (directory / ledger.SIDECAR).exists()
     assert len(ledger.read(directory)) == 3, "A refused reseal should append nothing."
+
+
+def test_a_pointer_whose_workspace_contradicts_its_id_reads_as_none(tmp_path):
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-b", "/w/ws-b")
+    assert ledger.read_pointer(tmp_path) is None
+
+
+def test_a_pointer_whose_id_is_not_a_round_id_reads_as_none(tmp_path):
+    ledger.write_pointer(tmp_path, "ws-a", "ws-a", "/w/ws-a")
+    assert ledger.read_pointer(tmp_path) is None
+
+
+def test_a_pointer_with_a_relative_path_reads_as_none(tmp_path):
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "w/ws-a")
+    assert ledger.read_pointer(tmp_path) is None
+
+
+def test_a_pointer_write_that_fails_leaves_the_old_pointer_whole(tmp_path, monkeypatch):
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "/w/ws-a")
+
+    def refuse(*_):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(ledger.os, "replace", refuse)
+    with pytest.raises(OSError):
+        ledger.write_pointer(tmp_path, "ws-b/2", "ws-b", "/w/ws-b")
+    monkeypatch.undo()
+    assert ledger.read_pointer(tmp_path) == {"id": "ws-a/1", "workspace": "ws-a", "path": "/w/ws-a"}
+
+
+def test_reseal_refuses_a_sidecar_one_event_behind(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    events = ledger.read(directory)
+    (directory / ledger.SIDECAR).write_text(json.dumps({"count": 2, "sha": events[1]["sha"]}) + "\n")
+    assert ledger.verify(directory) == [], "A sidecar one behind is what a crash leaves, and verify tolerates it."
+    with pytest.raises(ledger.LedgerError, match="needs no repair"):
+        ledger.reseal(directory)
+    assert len(ledger.read(directory)) == 3, "A refused reseal should append nothing."

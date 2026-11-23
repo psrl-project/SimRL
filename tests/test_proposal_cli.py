@@ -928,3 +928,67 @@ def test_a_noninteractive_round_whose_pointer_is_lost_reads_as_unpointed(repo, t
     ledger.pointer_path(repo).unlink()
     assert ledger.read_pointer(repo) is None, "A guard that refuses on None refuses on a lost pointer."
     assert ledger.state(_events(repo)) == "opened", "The round is still being implemented, only unpointed."
+
+
+NONINTERACTIVE = {"mode": "noninteractive", "budget": {"dev_runs": 4, "wall_hours": 2.0}}
+
+
+def _open_in(repo, tmp_path, workspace, **changes):
+    path = tmp_path / f"{workspace}.json"
+    path.write_text(json.dumps(given_record(workspace, **changes)))
+    return _cli(repo, "open", "--record", str(path))
+
+
+def test_a_lost_or_damaged_pointer_does_not_let_a_second_noninteractive_round_open(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path, **NONINTERACTIVE)
+    for damage in (lambda: ledger.pointer_path(repo).unlink(), lambda: ledger.pointer_path(repo).write_text("{no")):
+        damage()
+        capsys.readouterr()
+        assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+        assert "ws-a/1" in capsys.readouterr().err
+    assert ledger.rounds(repo, "ws-b") == []
+
+
+def test_a_noninteractive_round_that_cannot_be_read_counts_as_not_closed(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path, **NONINTERACTIVE)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    (directory / ledger.RECORD).write_text("{not json")
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    assert "ws-a/1" in capsys.readouterr().err
+    (directory / ledger.RECORD).write_text("[]")
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+
+
+def test_a_round_with_no_events_counts_as_not_closed(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path, **NONINTERACTIVE)
+    (ledger.round_dir(repo, "ws-a", 1) / ledger.EVENTS).write_text("")
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    assert "ws-a/1" in capsys.readouterr().err
+
+
+def test_an_implemented_noninteractive_round_still_holds_the_one_slot(repo, tmp_path, capsys):
+    tree = new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path, **NONINTERACTIVE)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert ledger.state(_events(repo)) == "implemented"
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    assert "ws-a/1" in capsys.readouterr().err
+    assert ledger.rounds(repo, "ws-b") == []
+
+
+def test_an_open_interactive_round_does_not_hold_the_noninteractive_slot(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path)
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 0
