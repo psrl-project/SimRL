@@ -237,3 +237,37 @@ def test_a_rows_file_without_points_is_a_usage_error(tmp_path, capsys):
     code = gates.main(["combine", str(broken), "--control", "control", "--out", str(tmp_path / "summary.json")])
     assert code == 2
     assert "broken.json" in capsys.readouterr().err
+
+
+def test_out_naming_a_rows_file_is_refused_and_the_file_survives(tmp_path, capsys):
+    a, b = _sides(tmp_path, control_root=tmp_path, treatment_root=tmp_path)
+    before = a.read_text()
+    code = gates.main(["combine", str(a), str(b), "--control", "control", "--out", str(a)])
+    assert code == 2 and a.read_text() == before, "combine removed or rewrote one of its own inputs."
+    assert str(a) in capsys.readouterr().err
+
+
+def test_out_naming_a_rows_file_through_a_symlink_is_refused(tmp_path):
+    a, b = _sides(tmp_path, control_root=gates.workspace_path("root"), treatment_root=gates.workspace_path("side-b"))
+    link = tmp_path / "link.json"
+    link.symlink_to(a)
+    assert gates.main(["combine", str(a), str(b), "--control", "control", "--out", str(link)]) == 2
+    assert a.exists()
+
+
+def test_an_arm_with_no_declaration_is_an_input_error_once_any_is_given(tmp_path, capsys):
+    a, b = _sides(tmp_path, control_root=tmp_path, treatment_root=tmp_path)
+    out = tmp_path / "summary.json"
+    code = gates.main(["combine", str(a), str(b), "--control", "control", "--workspace", "control=root",
+                       "--out", str(out)])
+    assert code == 2 and not out.exists(), "A partial declaration still wrote a summary."
+    assert "treatment" in capsys.readouterr().err
+
+
+def test_a_row_missing_a_measured_field_is_an_input_error(tmp_path, capsys):
+    a, b = _sides(tmp_path, control_root=tmp_path, treatment_root=tmp_path)
+    document = json.loads(b.read_text())
+    del document["rows"][0]["span"]
+    b.write_text(json.dumps(document))
+    code = gates.main(["combine", str(a), str(b), "--control", "control", "--out", str(tmp_path / "summary.json")])
+    assert code == 2 and "span" in capsys.readouterr().err

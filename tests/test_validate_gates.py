@@ -312,3 +312,33 @@ def test_sides_of_refuses_a_row_with_no_code_root():
     row["code"] = {"fingerprint": "a" * 40}
     with pytest.raises(ValueError, match="p/control"):
         gates.sides_of([row])
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["span", "versions_done", "consumed_groups", "tokens_per_group", "consumed_tokens", "mean_concurrency",
+     "peak_concurrency"],
+)
+def test_judge_refuses_a_row_missing_a_measured_field(tmp_path, field):
+    broken = _measured("treatment", span=100.0, concurrency=5.0, root=tmp_path)
+    del broken[field]
+    rows = [_measured("control", span=200.0, concurrency=4.0, root=tmp_path), broken]
+    with pytest.raises(ValueError, match=field):
+        gates.judge(rows, control="control", points=POINTS)
+
+
+@pytest.mark.parametrize("span", [0.0, -5.0, "100", None, True])
+def test_judge_refuses_a_span_that_is_not_a_positive_number(tmp_path, span):
+    rows = [
+        _measured("control", span=200.0, concurrency=4.0, root=tmp_path),
+        _measured("treatment", span=span, concurrency=5.0, root=tmp_path),
+    ]
+    with pytest.raises(ValueError, match="span"):
+        gates.judge(rows, control="control", points=POINTS)
+
+
+def test_workspace_name_refuses_a_child_that_is_no_valid_workspace_name():
+    base = gates.workspace_path("side-b").parent
+    for bad in (".runs", "Bad_Name"):
+        with pytest.raises(ValueError, match=bad):
+            gates.workspace_name(base / bad)

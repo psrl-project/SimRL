@@ -254,8 +254,15 @@ def _as_dict(gate: Gate) -> dict[str, Any]:
     return {"name": gate.name, "ok": gate.ok, "detail": gate.detail}
 
 
+MEASURED_KEYS = (
+    "span", "versions_done", "consumed_groups", "tokens_per_group", "consumed_tokens", "mean_concurrency",
+    "peak_concurrency",
+)
+"""Fields `collect.measure` records that the gates and the report read from every row."""
+
+
 def _check_rows(rows: Sequence[Any]) -> None:
-    """Raise `ValueError` naming the rows that are malformed or share a `row_id`."""
+    """Raise `ValueError` naming the rows that are malformed, miss a measured field, or share a `row_id`."""
     malformed = [
         index
         for index, row in enumerate(rows)
@@ -263,6 +270,13 @@ def _check_rows(rows: Sequence[Any]) -> None:
     ]
     if malformed:
         raise ValueError(f"Rows at positions {malformed} are not a mapping with a string point, arm and row_id.")
+    for row in rows:
+        absent = [key for key in MEASURED_KEYS if key not in row]
+        if absent:
+            raise ValueError(f"The row {row['row_id']!r} has no {absent}.")
+        span = row["span"]
+        if isinstance(span, bool) or not isinstance(span, (int, float)) or not span > 0:
+            raise ValueError(f"The row {row['row_id']!r} has span {span!r}, which is not a positive number.")
     seen: dict[str, int] = {}
     for index, row in enumerate(rows):
         key = row["row_id"]
@@ -292,8 +306,9 @@ def judge(
             only when every control finished, every verdict passed, and both set-level gates passed.
 
     Raises:
-        ValueError: When a row is not a mapping with string `point`, `arm` and `row_id`, when two rows share a
-            `row_id`, when a row is at a point `points` does not describe, or when a point has no control row.
+        ValueError: When a row is not a mapping with string `point`, `arm` and `row_id`, lacks a measured field or has
+            no positive `span`, when two rows share a `row_id`, when a row is at a point `points` does not describe,
+            or when a point has no control row.
     """
     _check_rows(rows)
     unknown = sorted({row["point"] for row in rows} - set(points))
@@ -439,6 +454,9 @@ def workspace_name(path: str | Path) -> str:
     if resolved == main:
         return registry.ROOT
     if resolved.parent == base:
+        problem = registry.name_problem(resolved.name)
+        if problem is not None:
+            raise ValueError(f"{path} is under {base} but is not a workspace: {problem}")
         return resolved.name
     raise ValueError(f"{path} is neither the main checkout {main} nor a workspace directly under {base}.")
 
@@ -545,6 +563,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     combine.add_argument("--out", type=Path, required=True, help="Where summary.json is written.")
     args = parser.parse_args(argv)
+    if args.out.resolve() in {Path(path).resolve() for path in args.rows}:
+        print(f"gates combine: --out {args.out} is one of the rows files and would overwrite it.", file=sys.stderr)
+        return 2
     args.out.unlink(missing_ok=True)
     try:
         names = _declarations(args.workspace)
@@ -558,6 +579,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         unused = sorted(set(declared) - ran)
         if unused:
             raise ValueError(f"--workspace declares {unused}, which have no rows.")
+        undeclared = sorted(ran - set(declared)) if declared else []
+        if undeclared:
+            raise ValueError(f"--workspace is given but does not declare {undeclared}, whose rows are in the files.")
         sides = declared or sides_of(judgement["rows"])
     except ValueError as error:
         print(f"gates combine: {error}", file=sys.stderr)
