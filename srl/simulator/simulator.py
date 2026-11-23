@@ -808,9 +808,10 @@ class Simulator:
 
         The stop is exact. The engine pauses inside its loop once every event at
         or before the target is committed, rolling back what it had produced past
-        it, without aligning the fleet. A round that returns past the target (a
-        step that publishes exactly on it, or an instance whose clock was already
-        ahead) still reports its own time.
+        it, without aligning the fleet. The reported time is never earlier than
+        the committed clock, so a committing event that aligned the fleet to an
+        instance whose clock was already ahead reports the time after that
+        alignment, not the target.
 
         A later call continues from where this one stopped.
 
@@ -899,9 +900,11 @@ class Simulator:
 
                 if paused:
                     self._resume = _Resume(had_batch, before)
-                    self._paused_at = self._pause_target
+                    # The last commit may have aligned the fleet to an instance already ahead.
+                    t_pause = max(self.t, self._pause_target)
+                    self._paused_at = t_pause
                     self._settled = True
-                    return Pause(t=self._pause_target, train_version=self.train_version)
+                    return Pause(t=t_pause, train_version=self.train_version)
 
                 if had_batch:
                     pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
