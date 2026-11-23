@@ -16,8 +16,11 @@ next.
    again. A pass appends `implemented`.
 2. **Review.** Empty the scratch directory `<root>/workflow/proposal/reviewer/experiments/<workspace>-<n>/` first, so a
    file of an earlier round cannot reach `reviewed`. Take
-   `python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`, then
-   dispatch the `proposal-reviewer` agent with `model: "sonnet"` and, in the prompt:
+   `python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`, and
+   beside it note which of the two lessons files are clean:
+   `git -C <root> status --porcelain -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md` prints nothing
+   for a clean one. Keep that note, since step 7 needs it. Then dispatch the
+   `proposal-reviewer` agent with `model: "sonnet"` and, in the prompt:
    - the id,
    - `<root>`, which it passes to `proposal --root` and runs every command from,
    - the absolute path of `<root>/outputs/proposal/<workspace>/<n>/record.json`,
@@ -65,9 +68,10 @@ next.
    `--expect <root>/outputs/proposal/<workspace>/<n>/expect.txt`. When it has a conclusion,
    `python <root>/workflow/proposal/scripts/proposal --root <root> analysed <id> --hypotheses <hypotheses.json>` and
    `judge` again.
-7. **Close, as the person decides.** Ask whether to keep the workspace, discard it, or merge it. Run from `<root>`,
-   because `discarded` and `merged` delete the workspace's directory, which must not be the directory the session is
-   in. Every close starts with
+7. **Close, as the person decides.** The session prepares and shows, and the person decides: never merge, discard or
+   keep on your own. Ask whether to keep the workspace, discard it, or merge it. Run from `<root>`, because
+   `discarded` and `merged` delete the workspace's directory, which must not be the directory the session is in.
+   Every close starts with
    `python <root>/workflow/proposal/scripts/proposal --root <root> close <id> --as <merged|discarded|kept>` without
    `--yes`: show the plan, and only after the person agrees to that plan run it again with `--yes`.
    - `kept` is the normal ending in this repository. It leaves the workspace as a node to continue in later or fork
@@ -75,13 +79,19 @@ next.
    - `discarded` removes the workspace. Its change stays in the ledger as `change.patch`.
    - `merged` needs a judged round, and merging into root is a separate, deliberate act, not the routine ending:
      `workspace merge` into root refuses while root holds any uncommitted change, and root is shared, so it is usually
-     dirty with other sessions' work. A person takes it when root is clean, and runs `close --as merged` with `--yes`
-     only after the dry run shows no blockers. The reviewer's lessons appends belong to that act. Before it, run
-     `git -C <root> diff -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md` and commit only if the
-     diff shows nothing but the reviewer's own appended lines, with
-     `git -C <root> commit -m "..." -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md`. If the diff
-     shows anything else, do not commit, stash or revert: stop and show the person, because the rest belongs to
-     another session.
+     dirty with other sessions' work. It goes in this order:
+     1. Run `close <id> --as merged` without `--yes` and read the blockers. If root is dirty only with the reviewer's
+        lessons appends, go on. If another session's work blocks it, show the person and stop.
+     2. The lessons files are append-only for every session, so another session's append looks the same as the
+        reviewer's in a diff. Use the note step 2 took, and commit a lessons path only if it was clean then and
+        `git -C <root> diff -- <path>` now shows nothing but appended lines. A path that was already dirty before the
+        reviewer ran is never committed by this session: stop and show the person, because it holds another session's
+        lines. Commit what is allowed with one narrow command, for example
+        `git -C <root> commit -m "docs(lessons): the proposal reviewer's notes" -m "Co-Authored-By: <your trailer>"
+        -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md`, naming only the allowed paths and ending
+        with your own `Co-Authored-By:` trailer line. Never stash or revert.
+     3. Run the dry run again and show it.
+     4. Only if the person decides to merge, run `close <id> --as merged --yes`.
    - A workspace whose parent is another dev workspace merges into that parent and needs no clean root, so the lessons
      step does not apply there.
    - A round whose workspace is already gone, removed or merged by hand, closes as `discarded` or `kept` on the record
