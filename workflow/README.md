@@ -106,9 +106,10 @@ inside that workspace.
 `combine` writes `summary.json` whenever its inputs are valid, a failed control included. Its top-level keys are `rows`,
 `summary`, `gates`, `workspaces` (`{arm: {"name", "path"}}` for the arms in the rows, taken from the declarations or,
 when nothing was declared, from each row's `code.root`), `ok` and `control_failures`. It exits 0 when every gate passed,
-1 when any did not, and 2 on an input error, where it also removes an existing `--out` so that an older summary never
-passes for the current one. One rows file per point per side is enough, and a `row_id` that appears twice across the
-files is an input error.
+1 when any did not, and 2 on an input error. Once its arguments parse, and before it reads any input, it removes an
+existing `--out`, so that an older summary never passes for the current one, and `--out` may not be one of the rows
+files. When any `--workspace` is given it must declare every arm in the rows and no other. One rows file per point per
+side is enough, and a `row_id` that appears twice across the files is an input error.
 
 ### Re-examining an output
 
