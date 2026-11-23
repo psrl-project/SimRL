@@ -110,8 +110,17 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def _run_arms(names: list[str], code: dict) -> list[dict]:
-    """Run `names` at `POINT` in this process and return their rows, each able to be re-run."""
+def _run_arms(names: list[str], code: dict, digest: str) -> list[dict]:
+    """Run `names` at `POINT` in this process and return their rows, each able to be re-run.
+
+    Args:
+        names (list[str]): Arms to run.
+        code (dict): The identity of the code this process launched.
+        digest (str): `rerunspec.driver_digest` of this file, taken before any simulation.
+
+    Returns:
+        list[dict]: One row per arm.
+    """
     rows, specs = [], {}
     for arm in names:
         spec = {"point": POINT, "cap": CAP, **ARMS[arm]}
@@ -119,19 +128,20 @@ def _run_arms(names: list[str], code: dict) -> list[dict]:
         result = sim.run()
         rows.append({"point": POINT["name"], "arm": arm, **collect.measure(sim, result, n_instances)})
         specs[rerunspec.row_id(POINT["name"], arm)] = spec
-    return rerunspec.attach(rows, Path(__file__), specs, ROOT, code)
+    return rerunspec.attach(rows, Path(__file__), specs, ROOT, code, digest)
 
 
 def main(argv: list[str] | None = None) -> int:
+    digest = rerunspec.driver_digest(Path(__file__))
     args = _parse(argv)
     code = identity.launched_identity()
     if args.rows_out is not None:
-        rows = _run_arms(args.arms, code)
+        rows = _run_arms(args.arms, code, digest)
         args.rows_out.parent.mkdir(parents=True, exist_ok=True)
         args.rows_out.write_text(json.dumps({"rows": rows, "points": POINTS}, indent=1))
         print(f"{len(rows)} rows of {args.arms} written to {args.rows_out}.")
         return 0
-    judgement = gates.judge(_run_arms(list(ARMS), code), control="control", points=POINTS)
+    judgement = gates.judge(_run_arms(list(ARMS), code, digest), control="control", points=POINTS)
     print(gates.render(judgement))
     if judgement["control_failures"]:
         return 1
