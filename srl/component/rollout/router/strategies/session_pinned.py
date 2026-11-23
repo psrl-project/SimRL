@@ -77,8 +77,15 @@ class SessionPinnedStrategy:
         if not self._placed_anything and window:
             return window[0]
         instance_ids = {view.instance_id for view in views}
+        # With the router's trajectory-sticky on, the request's own last placement
+        # *is* the decision, so offering it here hands the choice to the sticky
+        # layer instead of to a pin written before routing. Without it, an
+        # unpinned request has no target and must wait for a scheduler tick.
+        sticky = getattr(self, "trajectory_sticky", False)
         for req in window:
             target = self._pins.get(req.rid)
+            if target is None and sticky:
+                target = req.instance_id
             if target is not None and target in instance_ids:
                 return req
         return None

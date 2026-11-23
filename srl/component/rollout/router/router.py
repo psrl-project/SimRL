@@ -125,6 +125,12 @@ class Router:
         """
         self.enable_group_sticky = enable_group_sticky
         self.enable_trajectory_sticky = enable_trajectory_sticky
+        # A strategy that places only what it was told needs to know whether the
+        # router owns the resume decision, so it can offer a request whose own
+        # instance is the answer instead of waiting for a pin that the sticky
+        # layer deliberately did not write. Plain attribute: strategies that do
+        # not place from pins ignore it.
+        strategy.trajectory_sticky = enable_trajectory_sticky
         """Pin a resumed request to the instance it was already on.
 
         Covers three of the loopback paths that re-enqueue an already-placed

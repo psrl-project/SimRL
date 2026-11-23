@@ -1091,8 +1091,19 @@ class Simulator:
         # capacity check, no re-placement. A strategy that places only what it
         # is told therefore has to be told here, before the dispatch that
         # follows this resume.
+        #
+        # Unless trajectory-sticky is on: then the router owns this decision,
+        # and writing a pin here would hand the request to the strategy before
+        # the sticky layer ran, making the flag's priority a fiction. The
+        # strategy still has to offer the request to dispatch (`pick_queued`),
+        # which it does for any request whose own instance is live when the
+        # router set `trajectory_sticky` on it.
         set_pin = getattr(self.router.strategy, "set_pin", None)
-        if callable(set_pin) and resumed.instance_id is not None:
+        if (
+            not self.router.enable_trajectory_sticky
+            and callable(set_pin)
+            and resumed.instance_id is not None
+        ):
             set_pin(resumed.rid, resumed.instance_id)
         self.router.enqueue([resumed], self.t)
 
@@ -1233,6 +1244,20 @@ class Simulator:
         """
         instances, sessions = self._session_snapshot()
         to_hang, to_continue = self.agent_proxy.scheduler.decide(instances, sessions)
+        if self.router.enable_trajectory_sticky:
+            # Sticky means a resumed session never changes instance. The
+            # scheduler's own packing can name a different one -- the original
+            # variant's `continue_scope="global"` is built to re-pack across the
+            # fleet -- so replace every target with the session's own last
+            # placement here, before `apply_continue` rewrites the request and
+            # before the strategy is told where to put it. A session that never
+            # ran has no origin and keeps the scheduler's answer.
+            origin = {
+                info.session_id: info.instance_id
+                for info in sessions
+                if info.instance_id is not None
+            }
+            to_continue = [(sid, origin.get(sid, iid)) for sid, iid in to_continue]
         hang_result = self.agent_proxy.apply_hang(to_hang)
         self._apply_deferred_hang_mode(hang_result.deferred)
 
