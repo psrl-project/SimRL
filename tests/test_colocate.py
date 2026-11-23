@@ -121,3 +121,120 @@ class TestHydraPlacement:
 
         with pytest.raises(ValueError, match="Unknown placement mode"):
             build_placement(self._compose("placement.mode=hybrid").placement)
+
+
+from srl.policy.verl import VerlPolicy  # noqa: E402
+from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn  # noqa: E402
+
+
+def _record_placements(sim) -> list[tuple[float, bool]]:
+    """`(time, was_partial)` for every placement the run commits, in order."""
+    placements: list[tuple[float, bool]] = []
+    original = sim._commit_router_placement
+
+    def recording(req, instance_id, decision_trace=None):
+        placements.append((sim.t, req.generated > 0))
+        original(req, instance_id, decision_trace)
+
+    sim._commit_router_placement = recording
+    return placements
+
+
+def _strictly_inside(t: float, windows) -> bool:
+    return any(start + 1e-9 < t < end - 1e-9 for start, end in windows)
+
+
+class TestTrainingCycle:
+    def test_staleness_zero_is_classic_colocate(self):
+        """One batch admitted per publish: it is complete before training, so nothing is ever cut off."""
+        result = _colocate_sim(policy=VerlV1Policy(num_warmup_batches=1.0), ingress_window_groups=4).run()
+        assert not result.livelocked and result.versions_done == 4
+        assert all(req.num_aborts == 0 for req in result.consumed)
+
+    def test_the_deadline_is_both_handovers_around_train_and_sync(self):
+        result = _colocate_sim(sync_time=0.3).run()
+        for start, end in result.train_timestamps:
+            assert end - start == pytest.approx(0.7 + 2.0 + 0.3 + 0.4)
+
+    def test_training_takes_the_whole_fleet_and_keeps_every_token(self):
+        sim = _colocate_sim()
+        interrupted_per_step = []
+        original = sim._start_training
+
+        def checked(batch):
+            residents = [req for inst in sim.instances for req in (*inst.running, *inst.waiting)]
+            generated = {req.rid: req.generated for req in residents}
+            queued_before = len(sim.router)
+            original(batch)
+            interrupted_per_step.append(len(residents))
+            assert all(inst.n_active == 0 for inst in sim.instances), "Training must leave no resident."
+            assert sim.router.awake == frozenset(), "Placement must be closed while training holds the GPUs."
+            assert len(sim.router) == queued_before + len(residents)
+            for req in residents:
+                assert req.generated == generated[req.rid] and req.prefilled == 0
+
+        sim._start_training = checked
+        result = sim.run()
+        assert not result.livelocked
+        assert sum(interrupted_per_step) > 0, "A second batch in flight must be interrupted at least once."
+        partial = [req for req in result.consumed if req.num_aborts > 0]
+        assert partial and all(req.reprefill_tokens > 0 for req in partial)
+        assert any(req.v_max > req.v_min for req in partial), "A partial must finish on the new weights."
+
+    def test_placements_wait_for_publish_and_partials_go_first(self):
+        sim = _colocate_sim()
+        placements = _record_placements(sim)
+        result = sim.run()
+        windows = result.train_timestamps
+        assert not any(_strictly_inside(t, windows) for t, _ in placements)
+        for _, end in windows:
+            at_publish = [partial for t, partial in placements if t == end]
+            assert at_publish == sorted(at_publish, reverse=True), "Older-version partials are placed first."
+        assert any(partial for _, partial in placements)
+
+    def test_a_tool_call_returning_during_training_waits_for_publish(self):
+        trajectory = AgenticTrajectory(
+            first_gen_len=20,
+            turns=(ToolTurn(tool_tokens=4, tool_latency=1.0, next_gen_len=20),) * 3,
+        )
+        # One admitted group parks longer than it takes another to finish, so its call returns mid-step.
+        lagging = AgenticTrajectory(
+            first_gen_len=20,
+            turns=(
+                ToolTurn(tool_tokens=4, tool_latency=3.0, next_gen_len=20),
+                ToolTurn(tool_tokens=4, tool_latency=1.0, next_gen_len=20),
+                ToolTurn(tool_tokens=4, tool_latency=1.0, next_gen_len=20),
+            ),
+        )
+        groups = [AgenticGroup(group_id=g, prompt_len=32, trajectories=(trajectory, trajectory)) for g in range(8)]
+        groups[0] = AgenticGroup(group_id=0, prompt_len=32, trajectories=(lagging, lagging))
+        sim = Simulator(
+            rollout_cost=COST,
+            training_cost=TrainingCostModel(FixedTrainingLatency(5.0), FixedTrainingMemory(0)),
+            policy=VerlPolicy(staleness_threshold=2.0),
+            cfg=SimConfig(
+                batch_size=1,
+                group_size=2,
+                n_versions=3,
+                agentic_workload=AgenticWorkload.from_groups(groups),
+                workload=GroupedWorkload.from_lengths([32], [1]),
+                ingress_window_groups=4,
+                colocate=True,
+                rollout_to_train_time=0.5,
+                train_to_rollout_time=0.5,
+            ),
+        )
+        placements = _record_placements(sim)
+        returns: list[float] = []
+        original = sim._resume_from_tool_call
+
+        def recording(t_event):
+            returns.append(t_event)
+            original(t_event)
+
+        sim._resume_from_tool_call = recording
+        result = sim.run()
+        windows = result.train_timestamps
+        assert not result.livelocked
+        assert any(_strictly_inside(t, windows) for t in returns), "The scenario must return a tool call mid-step."
+        assert not any(_strictly_inside(t, windows) for t, _ in placements)

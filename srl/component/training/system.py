@@ -40,7 +40,7 @@ class TrainingStep:
     batch: list[Request]
     """The requests being trained on. Already out of inventory."""
     deadline: float
-    """Absolute time this step publishes at: start + train + sync + recompute."""
+    """Absolute time this step publishes at: start + handovers + recompute + train + sync."""
     started_at: float
     """When the batch was taken, for the train row's span."""
     dropped_before: int
@@ -51,6 +51,14 @@ class TrainingStep:
     sync_time: float
     recompute_time: float
     total_tokens: int
+    rollout_to_train_time: float
+    """Colocated handover into this step, zero when disaggregated."""
+    train_to_rollout_time: float
+    """Colocated handover out of this step, zero when disaggregated."""
+    n_interrupted: int
+    """Requests a colocated step cut off when it took the GPUs, zero when disaggregated."""
+    interrupted_reprefill_tokens: int
+    """Context those requests must compute again once rollout has the GPUs back."""
 
 
 @dataclass

@@ -1952,7 +1952,9 @@ class Simulator:
         policy's publish hook runs first, then rollout loads the new weights, interrupts
         in-flight work if the policy's pause mode is `abort`, rebases unstarted staged
         groups, and opens one new dataset batch -- unless this was the last training
-        step, in which case there is nothing left to overlap the new batch with.
+        step, in which case there is nothing left to overlap the new batch with. Under
+        colocate the fleet is already empty, so rollout gets its GPUs back here instead
+        of being paused.
         """
         previous_rollout_version = self.rollout_version
         self.train_version += 1
@@ -1973,7 +1975,11 @@ class Simulator:
                 assert req.generated == 0
                 req.v_traj = self.rollout_version
             self.router.rekey(staged)
-        if weights_changed and pause_mode == "abort" and self.inv.inflight:
+        if self.cfg.colocate:
+            # Reopened before staging, so the partials and the batch this publish unlocks are both
+            # queued before either is placed, and the version-ordered queue decides between them.
+            self._bring_fleet_online()
+        elif weights_changed and pause_mode == "abort" and self.inv.inflight:
             aborted: list[Request] = []
             for inst in self.instances:
                 aborted.extend(inst.abort_all(requeue=False))
@@ -2084,11 +2090,13 @@ class Simulator:
 
         Rollout keeps the previous `rollout_version` until train+sync finish, and
         the policy decides at publish which live groups the new version makes
-        worthless.
+        worthless. Under colocate the step also takes every GPU first
+        (`_take_fleet_offline`), so nothing generates until it publishes.
         """
         started_at = self.t
         dropped_before = len(self.inv.dropped)
         self._consume_batch(batch)
+        n_interrupted, interrupted_reprefill = self._take_fleet_offline() if self.cfg.colocate else (0, 0)
 
         sequence_lengths = tuple(self._training_sequence_length(req) for req in batch)
         estimate, workload, sync_time, recompute_time = self._train_cycle(sequence_lengths)
@@ -2108,6 +2116,8 @@ class Simulator:
         # last two digits, which the byte-identity gate caught and three
         # synthetic event traces did not.
         total_duration = estimate.latency_s + sync_time + recompute_time
+        if self.cfg.colocate:
+            total_duration = self.cfg.rollout_to_train_time + total_duration + self.cfg.train_to_rollout_time
         deadline = self.t + total_duration
         self.training_system.start(
             TrainingStep(
@@ -2121,12 +2131,45 @@ class Simulator:
                 sync_time=sync_time,
                 recompute_time=recompute_time,
                 total_tokens=sum(sequence_lengths),
+                rollout_to_train_time=self.cfg.rollout_to_train_time,
+                train_to_rollout_time=self.cfg.train_to_rollout_time,
+                n_interrupted=n_interrupted,
+                interrupted_reprefill_tokens=interrupted_reprefill,
             )
         )
         # Mirrors the deadline for `SchedulingRuntime.train_state`, which a
         # strategy forecasting the training pipeline reads. Cleared in
         # `_finish_training`.
         self._training_end = deadline
+
+    def _take_fleet_offline(self) -> tuple[int, int]:
+        """
+        Hand every GPU to training: interrupt the whole fleet and close placement until the publish.
+
+        Each resident keeps its tokens and loses its KV, the interrupt a weight update's `abort_all`
+        applies, and waits in the router. Emptying `Router.awake` is what stops every path that
+        reaches the router, a returning tool call or a session continue included, from placing
+        anything while training holds the GPUs.
+
+        Returns:
+            tuple[int, int]: How many requests were cut off, and the context they must re-prefill.
+        """
+        aborted: list[Request] = []
+        for inst in self.instances:
+            aborted.extend(inst.abort_all(requeue=False))
+        self.router.enqueue(aborted, self.t)
+        self.router.awake = frozenset()
+        self.policy.on_interrupt(aborted, self._state())
+        self.telemetry.emit_instance_all(self.instances)
+        self.telemetry.emit_gateway(self.t, self.router, self.instances)
+        return len(aborted), sum(req.ctx for req in aborted)
+
+    def _bring_fleet_online(self) -> None:
+        """Give the GPUs back to rollout. The publish's own staging dispatch then places partials and the new batch."""
+        assert all(inst.n_active == 0 for inst in self.instances), (
+            "A colocated fleet came back from training still holding requests."
+        )
+        self.router.awake = None
 
     def _finish_training(self, step: TrainingStep) -> None:
         """The step's deadline fired: publish the new weights and report it.
