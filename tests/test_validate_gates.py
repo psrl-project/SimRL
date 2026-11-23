@@ -83,3 +83,54 @@ def test_a_row_without_a_driver_hash_fails():
 def test_no_rows_fail_the_driver_gate():
     gate = gates.gate_same_driver([])
     assert not gate.ok and "no rows" in gate.detail, gate
+
+
+def _placed(row_id, arm, fingerprint, root):
+    return {"row_id": row_id, "arm": arm, "code": {"fingerprint": fingerprint, "root": str(root)}}
+
+
+def test_two_arms_in_one_workspace_with_two_fingerprints_fail(tmp_path):
+    rows = [_placed("p/control", "control", "a" * 40, tmp_path), _placed("p/treatment", "treatment", "b" * 40, tmp_path)]
+    gate = gates.gate_same_code(rows, {"control": tmp_path, "treatment": tmp_path})
+    assert not gate.ok and "p/control" in gate.detail and "p/treatment" in gate.detail, gate
+
+
+def test_two_arms_declared_in_two_workspaces_with_two_fingerprints_pass(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    rows = [_placed("p/control", "control", "a" * 40, a), _placed("p/treatment", "treatment", "b" * 40, b)]
+    gate = gates.gate_same_code(rows, {"control": a, "treatment": b})
+    assert gate.ok, gate
+    assert ("a" * 12) in gate.detail and ("b" * 12) in gate.detail, gate
+
+
+def test_one_arm_spread_over_two_fingerprints_in_its_workspace_fails(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    rows = [
+        _placed("p1/control", "control", "a" * 40, a),
+        _placed("p2/control", "control", "c" * 40, a),
+        _placed("p1/treatment", "treatment", "b" * 40, b),
+    ]
+    gate = gates.gate_same_code(rows, {"control": a, "treatment": b})
+    assert not gate.ok and "p1/control" in gate.detail and "p2/control" in gate.detail, gate
+
+
+def test_a_row_outside_its_declared_workspace_fails(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    rows = [_placed("p/control", "control", "a" * 40, a), _placed("p/treatment", "treatment", "b" * 40, a)]
+    gate = gates.gate_same_code(rows, {"control": a, "treatment": b})
+    assert not gate.ok and "p/treatment" in gate.detail and "outside" in gate.detail, gate
+
+
+def test_a_row_whose_arm_has_no_declared_workspace_fails(tmp_path):
+    rows = [_placed("p/control", "control", "a" * 40, tmp_path), _placed("p/other", "other", "a" * 40, tmp_path)]
+    gate = gates.gate_same_code(rows, {"control": tmp_path})
+    assert not gate.ok and "p/other" in gate.detail, gate
+
+
+def test_a_declared_root_reached_through_a_symlink_matches(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    rows = [_placed("p/control", "control", "a" * 40, tmp_path / "link")]
+    gate = gates.gate_same_code(rows, {"control": real})
+    assert gate.ok, gate

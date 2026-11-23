@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 PASS, FAIL = "pass", "fail"
@@ -86,21 +87,63 @@ def gate_same_driver(rows: Sequence[Mapping[str, Any]]) -> Gate:
     return Gate("same_driver", False, f"{len(by_driver)} different drivers: {spread}")
 
 
-def gate_same_code(rows: Sequence[Mapping[str, Any]]) -> Gate:
-    """Check every row ran on the same code, by fingerprint."""
+def _fingerprint(row: Mapping[str, Any]) -> str | None:
+    return (_get(row, "code") or {}).get("fingerprint")
+
+
+def _resolved(path: str | Path | None) -> str | None:
+    return str(Path(path).resolve()) if path else None
+
+
+def gate_same_code(rows: Sequence[Mapping[str, Any]], arm_roots: Mapping[str, str | Path] | None = None) -> Gate:
+    """
+    Check the rows of one comparison ran on one code per workspace, by fingerprint.
+
+    Args:
+        rows (Sequence[Mapping[str, Any]]): Every row of the comparison.
+        arm_roots (Mapping[str, str | Path] | None): The directory each arm was declared to run in, or None when
+            every arm ran in one workspace. Rows are grouped by their arm's declared directory, never by arm, so an
+            edit between two arms of one workspace still fails. Each row's `code.root` must be the directory its arm
+            declared.
+
+    Returns:
+        Gate: `same_code`, passing when every group holds exactly one fingerprint.
+    """
     if not rows:
         return Gate("same_code", False, "no rows")
-    by_code: dict[str | None, list[str]] = {}
-    for row in rows:
-        found = (_get(row, "code") or {}).get("fingerprint") or None
-        by_code.setdefault(found, []).append(str(_get(row, "row_id", "?")))
+    by_code = _spread(rows, _fingerprint)
     if None in by_code:
         return Gate("same_code", False, f"no code identity on {sorted(by_code[None])}")
-    if len(by_code) == 1:
-        (only,) = by_code
-        return Gate("same_code", True, f"code {only[:12]} on {len(rows)} rows")
-    spread = {key[:12]: sorted(ids) for key, ids in by_code.items()}
-    return Gate("same_code", False, f"{len(by_code)} different fingerprints: {spread}")
+    if arm_roots is None:
+        if len(by_code) == 1:
+            (only,) = by_code
+            return Gate("same_code", True, f"code {only[:12]} on {len(rows)} rows")
+        spread = {key[:12]: sorted(ids) for key, ids in by_code.items()}
+        return Gate("same_code", False, f"{len(by_code)} different fingerprints: {spread}")
+    declared = {arm: _resolved(path) for arm, path in arm_roots.items()}
+    undeclared = sorted(str(_get(row, "row_id", "?")) for row in rows if _get(row, "arm") not in declared)
+    if undeclared:
+        return Gate("same_code", False, f"no workspace declared for the arm of {undeclared}")
+    outside = sorted(
+        str(_get(row, "row_id", "?"))
+        for row in rows
+        if _resolved((_get(row, "code") or {}).get("root")) != declared[_get(row, "arm")]
+    )
+    if outside:
+        return Gate("same_code", False, f"ran outside its declared workspace: {outside}")
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(declared[_get(row, "arm")], []).append(row)
+    spread = {where: _spread(members, _fingerprint) for where, members in groups.items()}
+    split = {
+        where: {key[:12]: sorted(ids) for key, ids in found.items()}
+        for where, found in spread.items()
+        if len(found) > 1
+    }
+    if split:
+        return Gate("same_code", False, f"more than one fingerprint in a workspace: {split}")
+    shown = {where: next(iter(found))[:12] for where, found in spread.items()}
+    return Gate("same_code", True, f"one fingerprint per workspace on {len(rows)} rows: {shown}")
 
 
 SOFT_KEYS = ("span", "consumed_tokens", "mean_concurrency", "peak_concurrency")
