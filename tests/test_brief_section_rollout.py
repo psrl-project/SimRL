@@ -312,6 +312,11 @@ def test_colocated_training_is_offline_not_idle(tmp_path):
         store.write("rollout_step", t=t, instance_id=0, phase="decode", steps=1, n_prefill=0, n_prefill_hit=0,
                     n_prefill_computed=0, n_decode=2, n_tokens=2, dt=1.0, dt_prefill=0.0, saturated=False,
                     saturated_steps=0)
+    # A step whose interval reaches into the offline window: the offline label must win over the
+    # phase even where a rollout step is active.
+    store.write("rollout_step", t=9.0, instance_id=0, phase="decode", steps=1, n_prefill=0, n_prefill_hit=0,
+                n_prefill_computed=0, n_decode=2, n_tokens=2, dt=1.0, dt_prefill=0.0, saturated=False,
+                saturated_steps=0)
     store.write("offline", t=15.0, start=8.0, end=15.0, version=1, rollout_to_train_time=0.5,
                 train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
     store.close()
@@ -322,3 +327,23 @@ def test_colocated_training_is_offline_not_idle(tmp_path):
     by_band = {seg["bands"][2]: (seg["t0"], seg["t1"]) for seg in segments}
     assert by_band["offline"] == (8.0, 15.0)
     assert by_band["idle"] == (5.0, 8.0), "Idle time before the step is still idle."
+
+
+def test_offline_window_edges_need_no_occupancy_sample_to_bound_the_band(tmp_path):
+    from srl.telemetry.brief.windows import TrainWindow
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=0.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    store.write("instance/0", t=30.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    store.write("offline", t=20.0, start=10.0, end=20.0, version=1, rollout_to_train_time=0.5,
+                train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+
+    window = TrainWindow(version=1, t0=0.0, t1=30.0, duration_s=30.0, wait_s=10.0, active_s=10.0)
+    segments = Rollout().read(store, window, {"min_segment_s": 0.5})["segments"]["0"]
+    by_band = {seg["bands"][2]: (seg["t0"], seg["t1"]) for seg in segments}
+    assert by_band["offline"] == (10.0, 20.0), (
+        "The offline band must be bounded by the window edges even when no occupancy sample sits on them."
+    )
