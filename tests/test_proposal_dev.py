@@ -235,3 +235,52 @@ def test_a_second_dev_is_refused_while_one_is_under_way_and_the_lock_is_released
     assert _cli(repo, "dev", "ws-a/1", "--point", str(bad), "--script", rel) == 2
     assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
     assert len(_dev_events(repo)) == 1
+
+
+def test_an_indent_zero_summary_is_not_read_through_its_nested_objects():
+    summary = {"span": 124.0, "arms": [{"name": "a", "span": 9.0}, {"name": "b", "span": 7.0}]}
+    found, span, problem = commands._measured(json.dumps(summary, indent=0) + "\n")
+    assert found == summary and span == 124.0 and problem is None
+
+
+def test_two_separate_top_level_summaries_give_the_later_one():
+    first, second = {"span": 1.0, "tag": "a"}, {"span": 2.0, "tag": "b"}
+    text = json.dumps(first, indent=0) + "\nbetween\n" + json.dumps(second, indent=0) + "\n"
+    assert commands._measured(text)[:2] == (second, 2.0)
+
+
+@pytest.mark.parametrize("log", ['{"level": "info"}', json.dumps({"level": "info", "ok": True}, indent=1)])
+def test_a_structured_log_line_after_the_summary_does_not_hide_it(log):
+    found, span, _ = commands._measured(json.dumps(OBJECT, indent=1) + "\n" + log + "\n")
+    assert found == OBJECT and span == 124.0
+
+
+def test_objects_without_a_span_give_the_latest_object_and_no_measurement():
+    found, span, problem = commands._measured('{"a": 1}\n{"b": 2}\n')
+    assert found == {"b": 2} and span is None and problem is None
+
+
+def test_a_span_nested_in_a_spanless_summary_is_not_a_measurement():
+    found, span, _ = commands._measured(json.dumps({"arms": [{"span": 7.0}]}, indent=0) + "\n")
+    assert found == {"arms": [{"span": 7.0}]} and span is None
+
+
+def test_text_that_breaks_the_json_decoder_is_skipped_not_raised():
+    assert commands._measured("{" + '"a": [' * 20000 + "\n") == ({}, None, None)
+    assert commands._measured('{"span": 1' + "0" * 5000 + "}\n") == ({}, None, None)
+    found, span, problem = commands._measured('{"span": 1' + "0" * 400 + "}\n")
+    assert span is None and "span" in problem and "span" in found
+
+
+@pytest.mark.parametrize("line", [
+    "'{\"a\": ' + '[' * 100000 + ']' * 100000 + '}'",
+    "'{\"a\": ' + '[' * 100000",
+    "'{\"span\": 1' + '0' * 5000 + '}'",
+], ids=["deeply-nested", "unterminated-nesting", "huge-integer"])
+def test_a_run_whose_output_breaks_the_decoder_still_consumes_its_slot(repo, tmp_path, line):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    rel = _driver(tree, f"print({line})\n", "hostile.py")
+    assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
+    events = _dev_events(repo)
+    assert len(events) == 1 and events[0]["data"]["span"] is None and events[0]["data"]["returncode"] == 0

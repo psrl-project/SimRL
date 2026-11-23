@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import re
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -412,28 +413,54 @@ def _budget_problem(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]])
     return None
 
 
+def _summaries(stdout: str) -> list[dict[str, Any]]:
+    """
+    Return the top-level JSON objects of `stdout` that start in the first column of a line, in print order.
+
+    An object that lies inside an earlier parsed one is part of it and is skipped, so an `indent=0` summary does
+    not offer its own nested objects. Text that does not parse, however deeply nested or large, is skipped.
+    """
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    end = 0
+    for match in re.finditer(r"^\{", stdout, re.MULTILINE):
+        if match.start() < end:
+            continue
+        try:
+            value, end = decoder.raw_decode(stdout, match.start())
+        except (ValueError, RecursionError):
+            continue
+        found.append(value)
+    return found
+
+
+def _span_of(value: Any) -> tuple[float | None, str | None]:
+    """Return `value` as a span, or why it is no measurement."""
+    if value is not None and not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            span = float(value)
+        except OverflowError:
+            span = math.inf
+        if math.isfinite(span) and span >= 0:
+            return span, None
+    if value is None:
+        return None, None
+    return None, f"The span {value!r:.80} is not a finite non-negative number, so it is no measurement."
+
+
 def _measured(stdout: str) -> tuple[dict[str, Any], float | None, str | None]:
     """
     Return the values a dev run printed, its span, and why the span was refused, if it was.
 
-    The values are the last JSON object that starts at the first column of a line of `stdout`, however it is indented
-    and whatever text follows it. A span that is not a finite non-negative number is no measurement.
+    The values are the latest top-level JSON object of `stdout` that holds a `span`, however it is indented and
+    whatever text follows it, so a log line printed after the summary does not hide it. When none holds a span, they
+    are the latest object. A span that is not a finite non-negative number is no measurement.
     """
-    decoder = json.JSONDecoder()
-    starts = [0] if stdout.startswith("{") else []
-    starts += [at + 1 for at, char in enumerate(stdout) if char == "\n" and stdout.startswith("{", at + 1)]
-    for at in reversed(starts):
-        try:
-            found, _ = decoder.raw_decode(stdout, at)
-        except json.JSONDecodeError:
-            continue
-        span = found.get("span")
-        if span is None:
-            return found, None, None
-        if isinstance(span, bool) or not isinstance(span, (int, float)) or not math.isfinite(span) or span < 0:
-            return found, None, f"The span {span!r} is not a finite non-negative number, so it is no measurement."
-        return found, float(span), None
-    return {}, None, None
+    found = _summaries(stdout)
+    for value in reversed(found):
+        if "span" in value:
+            return (value, *_span_of(value["span"]))
+    return (found[-1] if found else {}), None, None
 
 
 def _driver_inside(tree: Path, script: str) -> bool:
