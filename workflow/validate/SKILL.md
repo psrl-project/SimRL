@@ -51,11 +51,23 @@ caller's context.
 **Parallelize a grid of independent points.** A sweep over independent `(spec) -> build -> run`
 points (no point's result depends on another's) gains nothing from a plain `for` loop on a
 real-engine workload: a 12-point sweep once ran ~2 hours on one core of a 384-core host. Use
-`scripts/parallel.run_grid(fn, specs, on_result=...)` instead of writing your own loop. Its default
-worker count is deliberately conservative, not `os.cpu_count()` -- see the module docstring for why
-(redundant per-worker cost-model loads, a shared host, and the `ProcessPoolExecutor` import race
-`workflow/_shared/lessons.md` already records). Keep writing the partial summary from `on_result`,
-the same way a serial loop writes it after every point.
+`scripts/parallel.run_grid(fn, specs, on_result=...)` instead of writing your own loop, and pass an
+explicit `max_workers` for any grid you care about the wall clock of: the default is deliberately
+conservative (capped at 8, further cut by the current load average), not `os.cpu_count()` -- see the
+module docstring for why (redundant per-worker cost-model loads, a shared host, and the
+`ProcessPoolExecutor` import race `workflow/_shared/lessons.md` already records). Read the run log's
+per-point timings before choosing the count: cost scales with the work a point consumes
+(`batch_size * group_size * turns`), so on this deployment a `batch_size=64` point takes ~10x a
+`batch_size=16` one and dominates the total. Keep writing the partial summary from `on_result`, the
+same way a serial loop writes it after every point.
+
+**Opt a point into full telemetry only when its deliverable needs it.** The sweep default above stays
+`"off"`. Turn `telemetry_level="full"` on per point for exactly two things: the re-run fidelity
+check, and a point whose deliverable is a figure or a reader-backed diagnosis. It is also a
+wall-clock cost -- on an agentic run it dominates the per-point time -- so a 12-point grid that only
+needs spans must not pay it. Never put a full-telemetry arm and an off arm in one comparison table:
+the logging level changes the simulated trajectory itself (`workflow/_shared/lessons.md`), so their
+spans are not comparable.
 
 **Model split, to control cost.** Writing the experiment script (step 2) and reading the gated
 result to write the report (step 7) are the steps that need judgment: which arms, which workload
