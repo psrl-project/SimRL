@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import matplotlib.pyplot as plt
 import pytest
 
 from srl.cost.rollout import UnifiedRoofline
@@ -425,3 +426,36 @@ class TestColocatedLoad:
     def test_the_figure_renders(self, tmp_path):
         path = SimPlotter(self._store(tmp_path, True), tmp_path / "plots").plot_instance_load()
         assert path.exists() and path.stat().st_size > 0
+
+    def _render_and_capture(self, tmp_path, monkeypatch, colocated: bool):
+        """Render one figure and return it after the plotter closes it."""
+        captured: dict[str, object] = {}
+        monkeypatch.setattr(plt, "close", lambda fig=None: captured.setdefault("fig", fig))
+        SimPlotter(self._store(tmp_path, colocated), tmp_path / "plots").plot_instance_load()
+        return captured["fig"]
+
+    @staticmethod
+    def _rows(fig):
+        primary = [ax for ax in fig.axes if ax.get_ylabel() == "# requests"]
+        twins = [ax for ax in fig.axes if ax.get_ylabel() == "KV util"]
+        return primary, twins
+
+    def test_the_instance_legend_draws_on_the_axis_that_covers_it(self, tmp_path, monkeypatch):
+        """The cover lives on the twin axis, so the legend must move there to stay legible."""
+        fig = self._render_and_capture(tmp_path, monkeypatch, colocated=True)
+        primary, twins = self._rows(fig)
+        assert len(primary) == 2 and len(twins) == 2, "EXPECTED ONE PRIMARY AND ONE KV AXIS PER ROW."
+        for ax, twin in zip(primary, twins):
+            assert fig.axes.index(twin) > fig.axes.index(ax), "THE COVER AXIS MUST DRAW AFTER THE PRIMARY AXIS."
+            assert twin.patches, "THE COLOCATED COVER MUST STILL BE DRAWN."
+            assert twin.get_legend() is not None, "THE LEGEND MUST SIT ON THE COVER AXIS OR THE COVER HIDES IT."
+            assert ax.get_legend() is None, "A LEGEND ON THE PRIMARY AXIS IS PAINTED OVER BY THE COVER."
+
+    def test_a_disaggregated_row_keeps_its_legend_on_the_primary_axis(self, tmp_path, monkeypatch):
+        fig = self._render_and_capture(tmp_path, monkeypatch, colocated=False)
+        primary, twins = self._rows(fig)
+        assert len(primary) == 2 and len(twins) == 2, "EXPECTED ONE PRIMARY AND ONE KV AXIS PER ROW."
+        for ax, twin in zip(primary, twins):
+            assert ax.get_legend() is not None, "A DISAGGREGATED ROW KEEPS ITS LEGEND ON THE PRIMARY AXIS."
+            assert twin.get_legend() is None, "WITHOUT A COVER THE LEGEND MUST NOT MOVE."
+            assert not twin.patches, "A DISAGGREGATED ROW MUST NOT DRAW A COVER."

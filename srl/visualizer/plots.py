@@ -321,7 +321,6 @@ class SimPlotter:
                 ax.step(ts, total, where="post", color=_ORANGE, label="request_num", zorder=2)
                 ax.step(ts, running, where="post", color=_AQUA, label="running_request_num", zorder=2)
                 ax.set_ylabel("# requests")
-                ax.legend(loc="upper left")
 
                 # KV is interpolated, not stepped: a committed decode segment
                 # covers many steps with no event in between, and every running
@@ -342,6 +341,15 @@ class SimPlotter:
                 # On the twin axis, which draws above both the request lines and the KV fill.
                 for start, end, colour in offline_covers:
                     kv_ax.axvspan(start, end, color=colour, alpha=1.0, zorder=5)
+                # The cover lives on the twin axis, which matplotlib renders after
+                # the primary one, so a legend on the primary axis is painted over.
+                # Move it to the twin axis with the primary axis's handles.
+                if offline_covers:
+                    handles, labels = ax.get_legend_handles_labels()
+                    legend = kv_ax.legend(handles, labels, loc="upper left")
+                    legend.set_zorder(6)
+                else:
+                    ax.legend(loc="upper left")
             tp = tp_by_instance.get(iid)
             if tp is None:
                 ax.set_title(f"instance {iid}")
