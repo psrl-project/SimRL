@@ -18,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from proposal import contracts  # noqa: E402
+from proposal import record as record_module  # noqa: E402
 from proposal.errors import ProposalError  # noqa: E402
 
 
@@ -37,6 +38,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"review: {error}", file=sys.stderr)
         return 2
     try:
+        if not isinstance(record, dict):
+            found = ["A record is a JSON object."]
+        else:
+            found = record_module.problems(record, opened=True)
+        if found:
+            print("\n".join(found), file=sys.stderr)
+            return 2
         found = contracts.problems(document, record)
         if found:
             print("\n".join(found), file=sys.stderr)

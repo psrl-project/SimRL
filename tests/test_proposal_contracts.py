@@ -15,6 +15,12 @@ from proposal.errors import ProposalError
 REVIEW_CLI = ROOT / "workflow" / "proposal" / "reviewer" / "scripts" / "review.py"
 
 
+def _opened_record(**changes):
+    """Return a record as `open` would leave it, the shape `review.py` always reads."""
+    return {**given_record(**changes), "id": "ws-a/1", "head_at_open": "a" * 40,
+            "created": "2026-11-23T10:00:00+00:00", "base": "root"}
+
+
 def _contract(**changes):
     contract = {
         "id": "c1", "kind": "wired", "surface": "the flag on", "reason": "the change must alter the run",
@@ -147,7 +153,7 @@ def test_a_failed_item_needs_a_location_and_makes_the_verdict_revise():
 
 def test_review_cli_checks_a_document_and_its_outcome(tmp_path):
     record_path, contracts_path, summary_path = tmp_path / "r.json", tmp_path / "c.json", tmp_path / "s.json"
-    record_path.write_text(json.dumps(given_record()))
+    record_path.write_text(json.dumps(_opened_record()))
     contracts_path.write_text(json.dumps(_document()))
     summary_path.write_text(json.dumps(_summary(ROWS)))
     base = [sys.executable, str(REVIEW_CLI), "check", "--record", str(record_path), "--contracts", str(contracts_path)]
@@ -180,7 +186,7 @@ def test_a_summary_without_a_gate_or_with_odd_workspaces_raises_a_proposal_error
 
 def test_review_cli_maps_an_unreadable_or_non_json_file_to_exit_two(tmp_path):
     record_path, contracts_path = tmp_path / "r.json", tmp_path / "c.json"
-    record_path.write_text(json.dumps(given_record()))
+    record_path.write_text(json.dumps(_opened_record()))
     contracts_path.write_text(json.dumps(_document()))
     base = [sys.executable, str(REVIEW_CLI), "check", "--record", str(record_path), "--contracts", str(contracts_path)]
     assert subprocess.run([*base, "--summary", str(tmp_path / "absent.json")], capture_output=True).returncode == 2
@@ -192,12 +198,22 @@ def test_review_cli_maps_an_unreadable_or_non_json_file_to_exit_two(tmp_path):
 
 def test_review_cli_maps_a_malformed_summary_to_exit_two(tmp_path):
     record_path, contracts_path, summary_path = tmp_path / "r.json", tmp_path / "c.json", tmp_path / "s.json"
-    record_path.write_text(json.dumps(given_record()))
+    record_path.write_text(json.dumps(_opened_record()))
     contracts_path.write_text(json.dumps(_document()))
     summary_path.write_text(json.dumps({"rows": [], "gates": {}, "workspaces": {}}))
     command = [sys.executable, str(REVIEW_CLI), "check", "--record", str(record_path), "--contracts",
                str(contracts_path), "--summary", str(summary_path)]
     assert subprocess.run(command, capture_output=True).returncode == 2
+
+
+def test_review_cli_maps_a_malformed_record_to_exit_two(tmp_path):
+    record_path, contracts_path = tmp_path / "r.json", tmp_path / "c.json"
+    record_path.write_text(json.dumps({}))
+    contracts_path.write_text(json.dumps(_document()))
+    command = [sys.executable, str(REVIEW_CLI), "check", "--record", str(record_path), "--contracts",
+               str(contracts_path)]
+    result = subprocess.run(command, capture_output=True)
+    assert result.returncode == 2 and result.stderr
 
 
 
