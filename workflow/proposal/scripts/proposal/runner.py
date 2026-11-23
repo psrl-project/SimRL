@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from proposal.errors import ProposalError
+from workspace import identity
 
 ROOT = Path(__file__).resolve().parents[4]
 WORKSPACE_CLI = ROOT / "workflow" / "_shared" / "scripts" / "workspace"
@@ -104,3 +105,16 @@ def is_ancestor(path: Path, ancestor: str, descendant: str) -> bool:
 def changed_paths(path: Path, base: str) -> list[str]:
     """Return the paths the commits after `base` changed in the repository at `path`, sorted."""
     return sorted(line for line in git(path, "diff", "--name-only", base, "HEAD").splitlines() if line)
+
+
+def fingerprint(tree: Path) -> str:
+    """
+    Return the code fingerprint of the worktree `tree`, the value `workspace run` records on every row it produces.
+
+    Raises:
+        WorkspaceProblem: When the tree cannot be fingerprinted.
+    """
+    try:
+        return identity.fingerprint(Path(tree))
+    except (identity.PinError, identity.git.GitError) as error:
+        raise WorkspaceProblem(f"The code of {tree} cannot be fingerprinted: {error}") from error

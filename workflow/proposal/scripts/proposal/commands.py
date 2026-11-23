@@ -11,9 +11,8 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -61,6 +60,10 @@ def _read_bytes(path: Path) -> bytes:
         raise ProposalError(f"{path} cannot be read: {error}") from error
 
 
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def _amendments(events: Sequence[dict]) -> list[dict]:
     return [event["data"] for event in events if event["kind"] == "amend"]
 
@@ -97,6 +100,58 @@ def tree_of(root: Path, workspace: str) -> Path:
     if row["status"] != "active":
         raise ProposalError(f"The workspace {workspace} is {row['status']}, not active.")
     return Path(row["path"])
+
+
+def _require_reviewed_tree(root: Path, workspace: str, events: Sequence[dict]) -> None:
+    """
+    Raise unless the workspace stands exactly where the last passing `check` left it.
+
+    Raises:
+        ProposalError: When the workspace is gone, its head is not the last `implemented` head, or it holds
+            uncommitted changes.
+    """
+    tree = tree_of(root, workspace)
+    if not tree.is_dir():
+        raise ProposalError(f"The directory of the workspace {workspace} is missing, so its tree cannot be checked.")
+    wanted = ledger.last(events, "implemented")["data"]["head"]
+    head = runner.git(tree, "rev-parse", "HEAD")
+    if head != wanted:
+        raise ProposalError(
+            f"The head of {workspace} is {head[:12]} and the last check passed {wanted[:12]}. Run check again."
+        )
+    if runner.git(tree, "status", "--porcelain"):
+        raise ProposalError(f"The workspace {workspace} holds uncommitted changes since the last check.")
+
+
+def _reviewed_contracts(directory: Path, events: Sequence[dict]) -> tuple[int, dict]:
+    """
+    Return the number of the last review and its contracts, after checking both of its files against the ledger.
+
+    Raises:
+        ProposalError: When `review.json` or `contracts.json` no longer matches the sha `reviewed` recorded.
+    """
+    data = ledger.last(events, "reviewed")["data"]
+    number = data["round"]
+    contents = {}
+    for name, key in (("review.json", "review_sha256"), ("contracts.json", "contracts_sha256")):
+        raw = _read_bytes(directory / "review" / str(number) / name)
+        if _sha256(raw) != data[key]:
+            raise ProposalError(f"review/{number}/{name} no longer matches the sha recorded when it was reviewed.")
+        contents[name] = raw
+    try:
+        return number, json.loads(contents["contracts.json"])
+    except json.JSONDecodeError as error:
+        raise ProposalError(f"review/{number}/contracts.json cannot be read as JSON: {error}") from error
+
+
+def _stray_fingerprints(summary: dict, workspace: str, fingerprint: str) -> list[str]:
+    """Return the ids of the rows of this round's own workspace that were not measured on `fingerprint`."""
+    sides = summary["workspaces"].items()
+    own = {arm for arm, side in sides if isinstance(side, Mapping) and side.get("name") == workspace}
+    return sorted(
+        str(row["row_id"]) for row in summary["rows"]
+        if row.get("arm") in own and (row.get("code") or {}).get("fingerprint") != fingerprint
+    )
 
 
 def _confirmed_observation(path: Path, node_id: str) -> str:
@@ -163,7 +218,7 @@ def cmd_open(root: Path, record_path: Path) -> str:
 def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     """Check what the round changed. On a pass, unless `dry_run`, append `implemented`."""
     directory, workspace, _, events, rec = round_state(root, round_id)
-    _require(events, ("opened", "revising"), "check")
+    current = _require(events, ("opened", "revising"), "check")
     tree = tree_of(root, workspace)
     base = rec["head_at_open"]
     problems = []
@@ -171,6 +226,9 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
         problems.append("The workspace holds uncommitted changes.")
     if not runner.is_ancestor(tree, base, "HEAD"):
         problems.append(f"The head no longer descends from {base[:12]}, where the round opened.")
+    head = runner.git(tree, "rev-parse", "HEAD")
+    if current == "revising" and head == ledger.last(events, "implemented")["data"]["head"]:
+        problems.append("The head is where the last check passed, so nothing was changed to answer the review.")
     paths = runner.changed_paths(tree, base)
     if not paths:
         problems.append("Nothing was committed since the round opened.")
@@ -183,35 +241,44 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     new = suite.new_failures(root, workspace, rec["tests"], baseline)
     if new:
         problems.append(f"Tests fail now that passed when the round opened: {new}.")
-    result = {"ok": not problems, "problems": problems, "scope": report, "new_failures": new,
-              "head": runner.git(tree, "rev-parse", "HEAD")}
+    result = {"ok": not problems, "problems": problems, "scope": report, "new_failures": new, "head": head}
     if result["ok"] and not dry_run:
-        ledger.append(directory, "implemented", {"head": result["head"], "scope": report})
+        ledger.append(directory, "implemented", {
+            "head": head, "fingerprint": runner.fingerprint(tree), "scope": report,
+        })
     return result
 
 
 def cmd_reviewed(root: Path, round_id: str, source: Path) -> str:
     """Take the reviewer's `review.json` and `contracts.json` into the ledger, and return the review's verdict."""
-    directory, _, _, events, rec = round_state(root, round_id)
+    directory, workspace, _, events, rec = round_state(root, round_id)
     _require(events, ("implemented",), "reviewed")
-    review = _load_json(Path(source) / "review.json")
-    document = _load_json(Path(source) / "contracts.json")
+    _require_reviewed_tree(root, workspace, events)
+    raws = {name: _read_bytes(Path(source) / name) for name in ("review.json", "contracts.json")}
+    try:
+        review, document = (json.loads(raws[name]) for name in ("review.json", "contracts.json"))
+    except json.JSONDecodeError as error:
+        raise ProposalError(f"The reviewer's files cannot be read as JSON: {error}") from error
     found = codereview.problems(review) + contracts.problems(document, rec)
     if found:
         raise ProposalError("The review cannot be taken. " + " ".join(found))
     number = sum(1 for event in events if event["kind"] == "reviewed") + 1
     target = directory / "review" / str(number)
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(Path(source) / "review.json", target / "review.json")
-    shutil.copyfile(Path(source) / "contracts.json", target / "contracts.json")
-    ledger.append(directory, "reviewed", {"round": number, "verdict": review["verdict"]})
+    for name, raw in raws.items():
+        (target / name).write_bytes(raw)
+    ledger.append(directory, "reviewed", {
+        "round": number, "verdict": review["verdict"],
+        "review_sha256": _sha256(raws["review.json"]), "contracts_sha256": _sha256(raws["contracts.json"]),
+    })
     return review["verdict"]
 
 
 def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, Any]:
     """Record a validate summary and recompute the last review's contracts from it."""
-    directory, _, _, events, _ = round_state(root, round_id)
+    directory, workspace, _, events, _ = round_state(root, round_id)
     _require(events, ("reviewed", "validated"), "validated")
+    _require_reviewed_tree(root, workspace, events)
     raw = _read_bytes(summary_path)
     try:
         summary = json.loads(raw)
@@ -220,13 +287,18 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
     missing = [key for key in SUMMARY_KEYS if not isinstance(summary, dict) or key not in summary]
     if missing:
         raise ProposalError(f"{summary_path} is not a summary written by gates.summary_document, it lacks {missing}.")
-    number = ledger.last(events, "reviewed")["data"]["round"]
-    document = _load_json(directory / "review" / str(number) / "contracts.json")
+    number, document = _reviewed_contracts(directory, events)
     outcome = contracts.check(document, summary)
+    strays = _stray_fingerprints(summary, workspace, ledger.last(events, "implemented")["data"]["fingerprint"])
+    if strays:
+        raise ProposalError(
+            f"The rows {strays} of {workspace} were not measured on the code the last check passed, so they do not "
+            "measure this round's change. Run them again on the current tree."
+        )
     target = directory / "validate" / str(number)
     target.mkdir(parents=True, exist_ok=True)
     (target / "summary.json").write_bytes(raw)
-    digest = hashlib.sha256(raw).hexdigest()
+    digest = _sha256(raw)
     ledger.append(directory, "validated", {"round": number, "summary": str(Path(summary_path).resolve()),
                                            "summary_sha256": digest})
     ledger.append(directory, "contracts", {"round": number, **outcome})
@@ -239,15 +311,18 @@ def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
     _require(events, ("contracts", "judged", "analysed"), "judge")
     if record.sha256(_load_json(directory / ledger.RECORD)) != events[0]["data"]["record_sha256"]:
         raise ProposalError("record.json no longer matches the sha frozen at open.")
-    number = ledger.last(events, "reviewed")["data"]["round"]
+    number, document = _reviewed_contracts(directory, events)
+    stored = _read_bytes(directory / "validate" / str(number) / "summary.json")
+    if _sha256(stored) != ledger.last(events, "validated")["data"]["summary_sha256"]:
+        raise ProposalError(f"validate/{number}/summary.json no longer matches the sha recorded when it was taken.")
     analysed = ledger.last(events, "analysed")
     amended = sorted({item["field"] for item in _amendments(events)} & set(record.PREDICTION_FIELDS))
     result = judge.verdict(
         rec,
         implemented=ledger.last(events, "implemented")["data"],
-        contracts_doc=_load_json(directory / "review" / str(number) / "contracts.json"),
+        contracts_doc=document,
         contracts_outcome=ledger.last(events, "contracts")["data"],
-        summary=_load_json(directory / "validate" / str(number) / "summary.json"),
+        summary=json.loads(stored),
         amended=amended,
         analysis=None if analysed is None else analysed["data"],
     )

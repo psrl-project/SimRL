@@ -109,10 +109,30 @@ def review_files(tmp_path: Path, verdict: str = "pass") -> Path:
     return scratch
 
 
-def summary_file(tmp_path: Path, head_on_p1: float = 150.0) -> Path:
-    """Write a validate summary in which head_on beats base on p1 and return its path."""
+def recorded_fingerprint(tmp_path: Path, workspace: str = "ws-a") -> str:
+    """Return the fingerprint the latest passing check of `workspace` recorded in the throwaway repository."""
+    from proposal import ledger
+
+    main = tmp_path / "repo"
+    for n in sorted(ledger.rounds(main, workspace), reverse=True):
+        found = ledger.last(ledger.read(ledger.round_dir(main, workspace, n)), "implemented")
+        if found is not None:
+            return found["data"]["fingerprint"]
+    return "f" * 40
+
+
+def summary_file(tmp_path: Path, head_on_p1: float = 150.0, *, fingerprint: str | None = None) -> Path:
+    """
+    Write a validate summary in which head_on beats base on p1 and return its path.
+
+    The rows of the arms that ran in ws-a carry the fingerprint the latest check recorded, unless `fingerprint` says
+    another one.
+    """
+    own = fingerprint or recorded_fingerprint(tmp_path)
+
     def row(point, arm, span):
-        return {"row_id": f"{point}/{arm}", "point": point, "arm": arm, "span": span}
+        code = {"fingerprint": own if arm.startswith("head") else "r" * 40, "root": "/w"}
+        return {"row_id": f"{point}/{arm}", "point": point, "arm": arm, "span": span, "code": code}
 
     rows = [row("p1", "base", 200.0), row("p1", "head_off", 200.0), row("p1", "head_on", head_on_p1),
             row("p2", "base", 200.0), row("p2", "head_on", 200.0)]

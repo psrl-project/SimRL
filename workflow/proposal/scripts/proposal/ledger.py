@@ -2,16 +2,20 @@
 append-only event file whose every line carries the hash of the line before, and the state each round is in, derived
 from its events and never stored.
 
-The chain detects an edited, removed, reordered or duplicated line, and a last line left without its newline. It does
-not detect the removal of trailing lines, nor a chain recomputed as a whole, so it guards against accidents and
-careless edits and not against a determined forger. One writer per round is the rule, and `append` holds an exclusive
-lock on `LOCK` while it checks and writes, so a second writer waits instead of interleaving."""
+The chain alone detects an edited, reordered or duplicated line, a removed line that is not the last, and a last line
+left without its newline. It cannot see the removal of trailing lines, since what is left is a shorter intact chain.
+The sidecar `SIDECAR` beside the events holds the count and the hash of the last event, written by `append` under the
+same lock. `verify` reports a file that no longer ends where the sidecar says, and a round that has no sidecar. A chain
+and a sidecar recomputed together are still not detected, so the ledger guards against accidents and careless edits
+and not against a determined forger. One writer per round is the rule, and `append` holds an exclusive lock on `LOCK`
+while it checks and writes, so a second writer waits instead of interleaving."""
 
 from __future__ import annotations
 
 import fcntl
 import hashlib
 import json
+import os
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
@@ -22,6 +26,7 @@ from proposal.errors import ProposalError
 
 EVENTS = "events.jsonl"
 LOCK = ".events.lock"
+SIDECAR = ".events.head"
 RECORD = "record.json"
 EVENT_KINDS = (
     "opened", "note", "amend", "dev_run", "implemented", "reviewed", "validated", "contracts", "judged", "analysed",
@@ -113,6 +118,40 @@ def _load(directory: Path) -> tuple[list[dict[str, Any]], str]:
     return _parse(path, text), text
 
 
+def _read_sidecar(directory: Path) -> dict[str, Any] | None:
+    """Return the sidecar's `{"count", "sha"}`, None when there is none, and an unusable marker when it is garbled."""
+    path = Path(directory) / SIDECAR
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    ok = isinstance(data, dict) and set(data) == {"count", "sha"}
+    return data if ok and isinstance(data["count"], int) and isinstance(data["sha"], str) else {}
+
+
+def _sidecar_problems(directory: Path, events: Sequence[Mapping[str, Any]]) -> list[str]:
+    """
+    Return how the event file disagrees with the sidecar.
+
+    A sidecar one event behind is what a crash between the two writes leaves, and the next `append` mends it, so it is
+    not reported. A sidecar ahead of the file means lines were removed.
+    """
+    sidecar = _read_sidecar(directory)
+    if sidecar is None:
+        return ["The round has no sidecar recording where its events end."] if events else []
+    if not sidecar:
+        return [f"The sidecar {SIDECAR} cannot be read."]
+    count, sha = sidecar["count"], sidecar["sha"]
+    tail = [event.get("sha") for event in events]
+    if count == len(events) and (not events or tail[-1] == sha):
+        return []
+    if 0 < count == len(events) - 1 and tail[count - 1] == sha:
+        return []
+    return [f"The sidecar records {count} events ending {sha[:12]!r}, and the file holds {len(events)}."]
+
+
 def _problems(events: Sequence[Mapping[str, Any]], text: str) -> list[str]:
     found: list[str] = []
     if text and not text.endswith("\n"):
@@ -134,6 +173,13 @@ def _problems(events: Sequence[Mapping[str, Any]], text: str) -> list[str]:
     return found
 
 
+def _write_sidecar(directory: Path, count: int, sha: str) -> None:
+    path = Path(directory) / SIDECAR
+    temporary = path.with_name(SIDECAR + ".tmp")
+    temporary.write_text(json.dumps({"count": count, "sha": sha}) + "\n")
+    os.replace(temporary, path)
+
+
 def read(directory: Path) -> list[dict[str, Any]]:
     """
     Return the events of the round at `directory`, oldest first, or an empty list when it has none.
@@ -145,9 +191,9 @@ def read(directory: Path) -> list[dict[str, Any]]:
 
 
 def verify(directory: Path) -> list[str]:
-    """Return every way the event file at `directory` is not an intact chain starting with `opened`."""
+    """Return every way the event file at `directory` is not an intact chain that ends where its sidecar says."""
     events, text = _load(directory)
-    return _problems(events, text)
+    return _problems(events, text) + _sidecar_problems(directory, events)
 
 
 def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
@@ -172,7 +218,7 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
     with (Path(directory) / LOCK).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         events, text = _load(directory)
-        found = _problems(events, text)
+        found = _problems(events, text) + _sidecar_problems(directory, events)
         if found:
             raise LedgerError(f"The ledger at {directory} is not intact, so nothing is appended: {found}")
         if not events and kind != "opened":
@@ -187,6 +233,7 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
         entry["sha"] = _digest(entry)
         with (Path(directory) / EVENTS).open("a") as handle:
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        _write_sidecar(directory, entry["seq"], entry["sha"])
     return entry
 
 

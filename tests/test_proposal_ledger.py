@@ -202,3 +202,33 @@ def test_append_holds_an_exclusive_lock_before_it_writes(tmp_path, monkeypatch):
     monkeypatch.setattr(ledger.fcntl, "flock", spy)
     ledger.append(directory, "note", {"text": "a"}, now=NOW)
     assert seen[0] == (ledger.fcntl.LOCK_EX, 1), "The exclusive lock was not taken before the write."
+
+
+def test_removed_trailing_lines_are_reported_by_the_sidecar(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    path = directory / ledger.EVENTS
+    lines = path.read_text().splitlines(keepends=True)
+    path.write_text("".join(lines[:2]))
+    assert ledger.verify(directory), "A removed last line passed verification."
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "note", {"text": "late"}, now=NOW)
+    path.write_text(lines[0])
+    assert ledger.verify(directory)
+
+
+def test_a_round_without_a_sidecar_is_a_problem(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
+    (directory / ledger.SIDECAR).unlink()
+    assert ledger.verify(directory)
+    (directory / ledger.SIDECAR).write_text("not json")
+    assert ledger.verify(directory)
+
+
+def test_a_sidecar_one_event_behind_is_what_a_crash_leaves_and_append_mends_it(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
+    older = json.loads((directory / ledger.EVENTS).read_text().splitlines()[0])
+    (directory / ledger.SIDECAR).write_text(json.dumps({"count": 1, "sha": older["sha"]}))
+    assert ledger.verify(directory) == []
+    ledger.append(directory, "note", {"text": "b"}, now=NOW)
+    assert ledger.verify(directory) == []
+    assert json.loads((directory / ledger.SIDECAR).read_text())["count"] == 3

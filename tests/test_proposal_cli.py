@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -135,6 +136,7 @@ def test_a_revise_review_and_failing_contracts_send_the_round_back(repo, tmp_pat
     assert _cli(repo, "check", "ws-a/1") == 0
     assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path, "revise"))) == 0
     assert ledger.state(_events(repo)) == "revising"
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full2'\n")
     assert _cli(repo, "check", "ws-a/1") == 0
     assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
     assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path, head_on_p1=200.0))) == 1
@@ -330,3 +332,153 @@ def test_analysed_refuses_a_tree_without_a_conclusion_and_the_wrong_state(repo, 
     assert _cli(repo, "judge", "ws-a/1") == 0
     assert _cli(repo, "analysed", "ws-a/1", "--hypotheses", str(_concluded_tree(tmp_path, False))) == 2
     assert ledger.state(_events(repo)) == "judged"
+
+
+def _verdict_of(repo):
+    return json.loads((ledger.round_dir(repo, "ws-a", 1) / "verdict.json").read_text())
+
+
+def _moved_default_path_summary(tmp_path):
+    """Return a summary in which the default path moved, so the default-path contract fails."""
+    bad = summary_file(tmp_path)
+    doc = json.loads(bad.read_text())
+    for row in doc["rows"]:
+        if row["row_id"] == "p1/head_off":
+            row["span"] = 180.0
+    bad.write_text(json.dumps(doc))
+    return bad
+
+
+def _reach_failed_contracts(repo, tmp_path):
+    """Take a round to `revising` through a failing default-path contract, and return its workspace and summary."""
+    tree = _reach_reviewed(repo, tmp_path)
+    bad = _moved_default_path_summary(tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(bad)) == 1
+    assert ledger.state(_events(repo)) == "revising"
+    return tree, bad
+
+
+def test_judge_refuses_a_stored_summary_that_no_longer_matches_its_recorded_hash(repo, tmp_path, capsys):
+    """Pins C1: editing a span in the stored summary used to flip the verdict with the chain intact."""
+    _reach_reviewed(repo, tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path, 199.0))) == 0
+    assert _cli(repo, "judge", "ws-a/1") == 0
+    assert _verdict_of(repo)["verdict"] == "not_supported"
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    stored = directory / "validate" / "1" / "summary.json"
+    doc = json.loads(stored.read_text())
+    for row in doc["rows"]:
+        if row["row_id"] == "p1/head_on":
+            row["span"] = 150.0
+    stored.write_text(json.dumps(doc))
+    capsys.readouterr()
+    assert _cli(repo, "judge", "ws-a/1") == 2
+    assert "summary.json no longer matches" in capsys.readouterr().err
+    assert _verdict_of(repo)["verdict"] == "not_supported"
+    assert ledger.verify(directory) == []
+
+
+def test_a_rewritten_contracts_file_is_refused_where_it_is_read_back(repo, tmp_path):
+    """Pins C2: rewriting the stored contracts used to make failing contracts hold."""
+    tree, _ = _reach_failed_contracts(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full2'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    scratch = review_files(tmp_path)
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(scratch)) == 0
+    stored = ledger.round_dir(repo, "ws-a", 1) / "review" / "2" / "contracts.json"
+    weak = json.loads(stored.read_text())
+    for contract in weak["contracts"]:
+        contract["fields"] = ["point" if contract["kind"] == "default_path" else "arm"]
+    stored.write_text(json.dumps(weak))
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_moved_default_path_summary(tmp_path))) == 2
+    assert ledger.state(_events(repo)) == "reviewed"
+
+
+def test_judge_refuses_contracts_or_a_review_changed_after_validated(repo, tmp_path):
+    """Pins C2 at judge: both of the reviewer's files are checked against the recorded hashes."""
+    _reach_reviewed(repo, tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
+    reviewed = ledger.last(_events(repo), "reviewed")["data"]
+    assert set(reviewed) == {"round", "verdict", "review_sha256", "contracts_sha256"}
+    directory = ledger.round_dir(repo, "ws-a", 1) / "review" / "1"
+    for name in ("contracts.json", "review.json"):
+        original = (directory / name).read_bytes()
+        (directory / name).write_bytes(original + b"\n")
+        assert _cli(repo, "judge", "ws-a/1") == 2, name
+        (directory / name).write_bytes(original)
+    assert _cli(repo, "judge", "ws-a/1") == 0
+
+
+def test_validated_refuses_a_tree_that_moved_after_the_review(repo, tmp_path):
+    """Pins C3 head: a change reverted after a passing check and review used to still be judged supported."""
+    tree = _reach_reviewed(repo, tmp_path)
+    reviewed_head = ledger.last(_events(repo), "implemented")["data"]["head"]
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'base'\n", "revert it")
+    assert commands.runner.git(tree, "rev-parse", "HEAD") != reviewed_head
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 2
+    assert ledger.state(_events(repo)) == "reviewed"
+    assert not (ledger.round_dir(repo, "ws-a", 1) / "validate").exists()
+
+
+def test_reviewed_and_validated_refuse_a_dirty_or_vanished_workspace(repo, tmp_path):
+    """Pins C3 clean and gone: a workspace that cannot be checked is a refusal."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    (tree / "srl" / "policy" / "router.py").write_text("STRATEGY = 'dirty'\n")
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 2
+    (tree / "srl" / "policy" / "router.py").write_text("STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    summary = summary_file(tmp_path)
+    (tree / "untracked.py").write_text("x = 1\n")
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    (tree / "untracked.py").unlink()
+    shutil.rmtree(tree)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    assert ledger.state(_events(repo)) == "reviewed"
+
+
+def test_check_records_the_fingerprint_beside_the_head(repo, tmp_path):
+    """Pins C3 fingerprint: `check` records the code identity the measured rows must carry."""
+    tree = _reach_reviewed(repo, tmp_path)
+    implemented = ledger.last(_events(repo), "implemented")["data"]
+    assert implemented["fingerprint"] == commands.runner.fingerprint(tree)
+    assert implemented["head"] == commands.runner.git(tree, "rev-parse", "HEAD")
+
+
+def test_validated_refuses_rows_of_the_rounds_workspace_on_other_code(repo, tmp_path, capsys):
+    """Pins C3 rows: rows of an arm that ran in the round's workspace carry the recorded fingerprint."""
+    _reach_reviewed(repo, tmp_path)
+    capsys.readouterr()
+    other = summary_file(tmp_path, fingerprint="0" * 40)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(other)) == 2
+    error = capsys.readouterr().err
+    assert "p1/head_on" in error and "p1/head_off" in error and "p1/base" not in error
+    bare = json.loads(summary_file(tmp_path).read_text())
+    del bare["rows"][2]["code"]
+    other.write_text(json.dumps(bare))
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(other)) == 2
+    assert ledger.state(_events(repo)) == "reviewed"
+
+
+def test_check_in_revising_needs_a_new_head(repo, tmp_path):
+    """Pins C3 revise: a revise cannot be cleared by running check on an unchanged tree."""
+    tree, _ = _reach_failed_contracts(repo, tmp_path)
+    assert _cli(repo, "check", "ws-a/1") == 1
+    assert ledger.state(_events(repo)) == "revising"
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full2'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert ledger.state(_events(repo)) == "implemented"
+
+
+def test_dropping_the_last_event_line_cannot_reopen_a_failed_contract_check(repo, tmp_path):
+    """Pins I6: removed trailing lines used to leave an intact chain and a state that skipped `revising`."""
+    _reach_failed_contracts(repo, tmp_path)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    path = directory / "events.jsonl"
+    lines = path.read_text().splitlines(keepends=True)
+    path.write_text("".join(lines[:-1]))
+    assert ledger.verify(directory), "The removed last line passed verification."
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 2
+    assert _cli(repo, "judge", "ws-a/1") == 2
