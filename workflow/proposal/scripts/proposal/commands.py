@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -411,20 +412,28 @@ def _budget_problem(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]])
     return None
 
 
-def _measured(stdout: str) -> tuple[dict[str, Any], float | None]:
-    """Return the values a dev run printed and its span, both from the last JSON object on stdout."""
-    for line in reversed(stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                found = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(found, dict):
-                span = found.get("span")
-                is_number = isinstance(span, (int, float)) and not isinstance(span, bool)
-                return found, float(span) if is_number else None
-    return {}, None
+def _measured(stdout: str) -> tuple[dict[str, Any], float | None, str | None]:
+    """
+    Return the values a dev run printed, its span, and why the span was refused, if it was.
+
+    The values are the last JSON object that starts at the first column of a line of `stdout`, however it is indented
+    and whatever text follows it. A span that is not a finite non-negative number is no measurement.
+    """
+    decoder = json.JSONDecoder()
+    starts = [0] if stdout.startswith("{") else []
+    starts += [at + 1 for at, char in enumerate(stdout) if char == "\n" and stdout.startswith("{", at + 1)]
+    for at in reversed(starts):
+        try:
+            found, _ = decoder.raw_decode(stdout, at)
+        except json.JSONDecodeError:
+            continue
+        span = found.get("span")
+        if span is None:
+            return found, None, None
+        if isinstance(span, bool) or not isinstance(span, (int, float)) or not math.isfinite(span) or span < 0:
+            return found, None, f"The span {span!r} is not a finite non-negative number, so it is no measurement."
+        return found, float(span), None
+    return {}, None, None
 
 
 def _driver_inside(tree: Path, script: str) -> bool:
@@ -452,8 +461,16 @@ def cmd_dev(root: Path, round_id: str, point_path: Path, script: str) -> dict[st
         dict[str, Any]: The number of this dev run, its spec, the values it printed, its span and its return code.
 
     Raises:
-        ProposalError: When the state, the budget, the point or the script forbids the run.
+        ProposalError: When the state, the budget, the point or the script forbids the run, or another dev run of
+            this round is under way.
     """
+    directory = round_state(root, round_id)[0]
+    with ledger.dev_exclusive(directory):
+        return _dev_locked(root, round_id, point_path, script)
+
+
+def _dev_locked(root: Path, round_id: str, point_path: Path, script: str) -> dict[str, Any]:
+    """Run `cmd_dev` while the caller holds the dev lock, reading the round afresh so the count is current."""
     directory, workspace, _, events, rec = round_state(root, round_id)
     _require(events, ledger.IMPLEMENTING, "dev")
     problem = _budget_problem(rec, events)
@@ -473,10 +490,11 @@ def cmd_dev(root: Path, round_id: str, point_path: Path, script: str) -> dict[st
     done = runner.workspace(
         root, "run", workspace, "--", sys.executable, script, "--point", str(point_file.resolve()), check=False
     )
-    gated, span = _measured(done.stdout)
+    gated, span, span_problem = _measured(done.stdout)
     (target / f"{n}.json").write_text(
         json.dumps({"n": n, "spec": spec, "script": script, "returncode": done.returncode, "gated": gated,
-                    "span": span, "stdout_tail": done.stdout[-2000:], "stderr_tail": done.stderr[-2000:]},
+                    "span": span, "span_problem": span_problem, "stdout_tail": done.stdout[-2000:],
+                    "stderr_tail": done.stderr[-2000:]},
                    indent=1, sort_keys=True) + "\n"
     )
     ledger.append(directory, "dev_run", {

@@ -153,3 +153,85 @@ def test_a_script_that_climbs_out_of_the_workspace_is_refused(repo, tmp_path):
     for script in ("../outside.py", "link.py"):
         assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", script) == 2, script
     assert not _dev_events(repo), "A refused run must append nothing."
+
+
+OBJECT = {"span": 124.0, "consumed_groups": 8, "nested": {"a": [1, {"b": 2}]}}
+
+
+@pytest.mark.parametrize("stdout", [
+    json.dumps(OBJECT) + "\n",
+    json.dumps(OBJECT, indent=1) + "\n",
+    json.dumps(OBJECT, indent=2) + "\n",
+    "loading the table\nstep 3 of 3\n" + json.dumps(OBJECT, indent=1) + "\n",
+    json.dumps(OBJECT, indent=2) + "\ndone in 3.2s\n",
+    json.dumps(OBJECT) + "\ndone in 3.2s\n",
+    "{not json\n" + json.dumps(OBJECT, indent=1) + "\n",
+    json.dumps({"span": 1.0}) + "\n" + json.dumps(OBJECT, indent=1) + "\n",
+], ids=["one-line", "indent-1", "indent-2", "log-before", "log-after-indented", "log-after-one-line",
+        "broken-brace-before", "last-object-wins"])
+def test_the_last_json_object_is_found_however_it_is_formatted(stdout):
+    found, span, problem = commands._measured(stdout)
+    assert found == OBJECT and span == 124.0 and problem is None
+
+
+@pytest.mark.parametrize("stdout", [
+    "", "no json here\n", "[1, 2, 3]\n", '[{"span": 5.0}]\n', json.dumps([{"span": 5.0}], indent=1) + "\n", "5\n",
+    '"span"\n', "null\n", "  " + json.dumps({"span": 5.0}) + "\n", "{broken\n",
+])
+def test_output_without_a_json_object_gives_no_measurement(stdout):
+    assert commands._measured(stdout) == ({}, None, None)
+
+
+@pytest.mark.parametrize("span", ["-1.0", "NaN", "Infinity", "-Infinity", "true", '"fast"'])
+def test_a_span_that_is_no_measurement_is_refused_with_a_reason(span):
+    found, value, problem = commands._measured('{"span": ' + span + ', "consumed_groups": 8}\n')
+    assert found["consumed_groups"] == 8 and value is None and "span" in problem
+
+
+def test_an_indented_driver_output_is_measured_end_to_end(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    text = DRIVER.replace("print(json.dumps(", "print('warming up'); print(json.dumps(").replace(
+        '"versions_done": 2})', '"versions_done": 2}, indent=1)')
+    rel = _driver(tree, text, "pretty.py")
+    assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
+    run = ledger.last(ledger.read(ledger.round_dir(repo, "ws-a", 1)), "dev_run")["data"]
+    assert run["span"] == 124.0 and run["gated"]["versions_done"] == 2, run
+
+
+def test_json_on_stderr_alone_is_no_measurement(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    text = 'import json, sys\nprint(json.dumps({"span": 5.0}), file=sys.stderr)\n'
+    rel = _driver(tree, text, "stderr.py")
+    assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
+    run = ledger.last(ledger.read(ledger.round_dir(repo, "ws-a", 1)), "dev_run")["data"]
+    assert run["span"] is None and run["gated"] == {} and run["n"] == 1, run
+
+
+def test_a_negative_span_is_recorded_as_a_run_with_no_measurement(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    rel = _driver(tree, 'import json\nprint(json.dumps({"span": -3.0, "consumed_groups": 8}))\n', "negative.py")
+    assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    run = ledger.last(ledger.read(directory), "dev_run")["data"]
+    assert run["returncode"] == 0 and run["span"] is None and run["n"] == 1, run
+    stored = json.loads((directory / "dev" / "1.json").read_text())
+    assert stored["span"] is None and "-3.0" in stored["span_problem"]
+
+
+def test_a_second_dev_is_refused_while_one_is_under_way_and_the_lock_is_released(repo, tmp_path, capsys):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    rel = _driver(tree)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    with ledger.dev_exclusive(directory):
+        assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 2
+        assert "already under way" in capsys.readouterr().err
+        assert not _dev_events(repo), "A refused run must append nothing."
+    bad = tmp_path / "bad.json"
+    bad.write_text("[]")
+    assert _cli(repo, "dev", "ws-a/1", "--point", str(bad), "--script", rel) == 2
+    assert _cli(repo, "dev", "ws-a/1", "--point", str(_point(tmp_path)), "--script", rel) == 0
+    assert len(_dev_events(repo)) == 1

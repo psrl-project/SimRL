@@ -29,6 +29,8 @@ from proposal.errors import ProposalError
 EVENTS = "events.jsonl"
 LOCK = ".events.lock"
 SIDECAR = ".events.head"
+DEV_LOCK = ".dev.lock"
+"""Held by one `dev` invocation from its budget check to its append, so two cannot both spend the last run."""
 POINTER = ".implementing"
 """Names the one non-interactive round being implemented, so a write guard reads one file instead of every round."""
 IMPLEMENTING = ("opened", "revising")
@@ -241,6 +243,25 @@ def _locked(directory: Path) -> Iterator[None]:
     """Hold the exclusive lock of the round at `directory`, so a second writer waits instead of interleaving."""
     with (Path(directory) / LOCK).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def dev_exclusive(directory: Path) -> Iterator[None]:
+    """
+    Hold the dev lock of the round at `directory`, or refuse at once when another invocation holds it.
+
+    The lock is a different file from `LOCK`, and every holder of it takes `LOCK` only inside `append`, which holds
+    nothing else. No code takes `DEV_LOCK` while holding `LOCK`, so the two cannot wait on each other.
+
+    Raises:
+        LedgerError: When a dev run of this round is already under way.
+    """
+    with (Path(directory) / DEV_LOCK).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise LedgerError(f"A dev run of the round at {directory} is already under way.") from error
         yield
 
 
