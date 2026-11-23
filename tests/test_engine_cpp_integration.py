@@ -81,6 +81,22 @@ def _compare_results(native_result, cpp_result, *, rtol=1e-9):
         assert n_req.v_traj == c_req.v_traj
         assert n_req.group_id == c_req.group_id
         assert n_req.staleness_true() == c_req.staleness_true()
+        assert n_req.num_aborts == c_req.num_aborts, (
+            f"Num aborts differ at rid {n_req.rid}: native={n_req.num_aborts}, "
+            f"cpp={c_req.num_aborts}."
+        )
+        assert n_req.prefilled == c_req.prefilled, (
+            f"Prefilled counts differ at rid {n_req.rid}: native={n_req.prefilled}, "
+            f"cpp={c_req.prefilled}."
+        )
+        assert n_req.reprefill_tokens == c_req.reprefill_tokens, (
+            f"Re-prefill tokens differ at rid {n_req.rid}: native={n_req.reprefill_tokens}, "
+            f"cpp={c_req.reprefill_tokens}."
+        )
+        assert n_req.prefix_hit_tokens == c_req.prefix_hit_tokens, (
+            f"Prefix hit tokens differ at rid {n_req.rid}: native={n_req.prefix_hit_tokens}, "
+            f"cpp={c_req.prefix_hit_tokens}."
+        )
 
 
 class TestCppBackendMatchesNative:
@@ -283,3 +299,29 @@ class TestCppBackendAutoDetection:
             backend="auto",
         )
         assert sim._backend == "cpp"
+
+
+def test_colocated_run_matches_across_backends():
+    from srl.policy.verl_v1 import VerlV1Policy
+
+    def cfg():
+        return SimConfig(
+            batch_size=4,
+            n_versions=4,
+            n_instances=2,
+            training_dp=2,
+            workload=GroupedWorkload.from_lengths([128], uniform(64, 40, 200, seed=3)),
+            colocate=True,
+            rollout_to_train_time=0.7,
+            train_to_rollout_time=0.4,
+        )
+
+    native = _make_sim(VerlV1Policy(num_warmup_batches=2.0), cfg(), "native").run()
+    cpp = _make_sim(VerlV1Policy(num_warmup_batches=2.0), cfg(), "cpp").run()
+    assert sum(r.num_aborts for r in native.consumed) > 0, "The scenario must interrupt something."
+    _compare_results(native, cpp)
+    interrupted = [r for r in cpp.consumed if r.num_aborts > 0 and r.reprefill_tokens > 0]
+    assert interrupted, "The C++ backend recorded no interrupted partial with re-prefill."
+    assert any(r.generated > r.prompt_len for r in interrupted), (
+        "The C++ backend's interrupted partial must have generated more than its prompt."
+    )

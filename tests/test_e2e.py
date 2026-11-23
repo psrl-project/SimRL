@@ -996,3 +996,22 @@ class TestRunManifest:
         manifest = read_manifest(output_dir)
         assert not any(stream.startswith("instance") for stream in manifest["streams"])
         assert any(stream == "request" for stream in manifest["streams"])
+
+
+class TestColocatedCli:
+    def test_a_colocated_run_writes_one_offline_row_per_step(self, tmp_path):
+        _simulate_cli(
+            tmp_path,
+            extra_overrides=[
+                "placement.mode=colocate",
+                "placement.rollout_to_train_s=1.0",
+                "placement.train_to_rollout_s=2.0",
+            ],
+        )
+        offline = (tmp_path / "logs" / "offline.jsonl").read_text().splitlines()
+        train = (tmp_path / "logs" / "train.jsonl").read_text().splitlines()
+        assert len(offline) == len(train) == 2, "Every training step writes one offline row."
+
+    def test_colocate_without_handover_times_is_refused(self, tmp_path):
+        with pytest.raises(ValueError, match="rollout_to_train_s"):
+            _simulate_cli(tmp_path, extra_overrides=["placement.mode=colocate"])
