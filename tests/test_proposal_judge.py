@@ -120,3 +120,39 @@ def test_a_performance_prediction_without_points_is_never_supported():
     verdict = _verdict(record)
     assert verdict["verdict"] == "not_supported" and any("point" in r for r in verdict["reasons"]), verdict
     assert not judge.prediction_outcome(record, _summary())["holds"]
+
+
+def _two_points(p1_control, p1_head, p2_control=200.0, p2_head=200.0):
+    rows = [_row("p1", "base", p1_control), _row("p1", "head_on", p1_head), _row("p2", "base", p2_control),
+            _row("p2", "head_on", p2_head)]
+    return {"rows": rows, "ok": True, "gates": {}, "workspaces": {}, "summary": {}, "control_failures": {}}
+
+
+def test_a_change_exactly_at_the_threshold_holds():
+    assert judge.prediction_outcome(given_record(), _two_points(2.3, 2.254))["holds"]
+
+
+def test_an_unchanged_point_exactly_at_the_tolerance_holds():
+    assert judge.prediction_outcome(given_record(), _two_points(200.0, 150.0, 0.1, 0.101))["holds"]
+
+
+def test_the_increase_direction_holds_on_a_rise_and_not_on_a_fall():
+    base = given_record()
+    record = {**base, "prediction": {**base["prediction"], "direction": "increase"}}
+    assert judge.prediction_outcome(record, _summary(p1_head=250.0))["holds"]
+    assert not judge.prediction_outcome(record, _summary(p1_head=150.0))["holds"]
+
+
+def test_a_negative_control_does_not_invert_the_direction():
+    outcome = judge.prediction_outcome(given_record(), _two_points(-200.0, -250.0))
+    assert outcome["points"]["p1"]["relative_change"] == -0.25 and outcome["holds"], outcome
+
+
+def test_the_problems_of_a_prediction_that_does_not_hold_are_reasons():
+    verdict = _verdict(summary=_with_value("head_on", "p1", None))
+    assert any("finite" in r for r in verdict["reasons"]), verdict
+
+
+def test_a_measuring_stick_change_with_failing_contracts_is_still_a_persons_and_says_so():
+    verdict = _verdict(contracts_ok=False, scope={**SCOPE, "measuring_stick": True})
+    assert verdict["verdict"] == "needs_human" and "A contract does not hold." in verdict["reasons"], verdict

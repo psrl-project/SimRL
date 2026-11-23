@@ -7,6 +7,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 VERDICTS = ("supported", "not_supported", "needs_human")
+_EPS = 1e-9
+"""Slack that keeps a change exactly at its threshold from failing on floating point noise."""
 
 
 def _finite(value: Any) -> bool:
@@ -44,7 +46,7 @@ def prediction_outcome(record: Mapping[str, Any], summary: Mapping[str, Any]) ->
         if control == 0:
             problems.append(f"The control's {metric} at {point} is zero, so no relative change exists.")
             return None
-        return {"control": control, "treatment": treatment, "relative_change": (treatment - control) / control}
+        return {"control": control, "treatment": treatment, "relative_change": (treatment - control) / abs(control)}
 
     if not prediction["points"]:
         problems.append("The prediction names no point where it should help.")
@@ -54,12 +56,12 @@ def prediction_outcome(record: Mapping[str, Any], summary: Mapping[str, Any]) ->
         if found is not None:
             change = found["relative_change"]
             want = prediction["min_relative_change"]
-            found["holds"] = change <= -want if prediction["direction"] == "decrease" else change >= want
+            found["holds"] = change <= -want + _EPS if prediction["direction"] == "decrease" else change >= want - _EPS
             points[point] = found
     for point in prediction["unchanged"]:
         found = entry(point)
         if found is not None:
-            found["holds"] = abs(found["relative_change"]) <= prediction["unchanged_tolerance"]
+            found["holds"] = abs(found["relative_change"]) <= prediction["unchanged_tolerance"] + _EPS
             unchanged[point] = found
     holds = not problems and all(item["holds"] for item in [*points.values(), *unchanged.values()])
     return {"holds": holds, "points": points, "unchanged": unchanged, "problems": problems}
@@ -103,6 +105,7 @@ def verdict(
             reasons.append("The prediction names no point where it should help.")
         elif not prediction["holds"]:
             reasons.append("The prediction does not hold.")
+            reasons.extend(prediction["problems"])
         result = "supported" if not reasons else "not_supported"
     elif kind == "refactor":
         loose = [c["id"] for c in contracts_doc["contracts"] if c["rule"] != "identical"]
