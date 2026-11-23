@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from proposal_fixtures import commit_file, make_repo, new_workspace
 
@@ -67,3 +69,54 @@ def test_a_run_leaves_no_pytest_cache_and_a_clean_status(repo):
     assert suite.failing(repo, "ws-a", ["tests"]) == set()
     assert runner.git(tree, "status", "--porcelain") == ""
     assert not (tree / ".pytest_cache").exists()
+
+
+def test_a_refusal_of_the_workspace_command_is_an_error_not_an_empty_set(repo):
+    with pytest.raises(suite.SuiteError, match="without a pytest summary"):
+        suite.failing(repo, "ws-unknown", ["tests"])
+
+
+def test_exit_one_with_a_summary_but_no_readable_id_is_an_error(repo, monkeypatch):
+    done = subprocess.CompletedProcess([], 1, stdout="1 failed, 2 passed in 0.12s\n", stderr="")
+    monkeypatch.setattr(runner, "workspace", lambda *args, **kwargs: done)
+    with pytest.raises(suite.SuiteError, match="no failing test id"):
+        suite.failing(repo, "ws-a", ["tests"])
+
+
+def test_ids_with_spaces_are_read_whole_and_confirmed(repo):
+    tree = new_workspace(repo, "ws-a")
+    spaced = (
+        "import pytest\n\n\n@pytest.mark.parametrize('x', ['a b', 'a c'])\n"
+        "def test_spaced(x):\n    assert x == 0\n"
+    )
+    commit_file(tree, "tests/test_spaced.py", spaced)
+    ids = {"tests/test_spaced.py::test_spaced[a b]", "tests/test_spaced.py::test_spaced[a c]"}
+    assert suite.failing(repo, "ws-a", ["tests"]) == ids
+    assert suite.new_failures(repo, "ws-a", ["tests"], []) == sorted(ids)
+
+
+def test_a_test_that_fails_once_and_then_passes_is_not_a_new_failure(repo):
+    tree = new_workspace(repo, "ws-a")
+    flaky = (
+        "from pathlib import Path\n\n\ndef test_flaky():\n"
+        "    marker = Path(__file__).parents[1] / 'outputs' / 'flaky_marker'\n"
+        "    seen = marker.exists()\n"
+        "    marker.parent.mkdir(exist_ok=True)\n"
+        "    marker.touch()\n"
+        "    assert seen\n"
+    )
+    commit_file(tree, "tests/test_flaky.py", flaky)
+    assert suite.new_failures(repo, "ws-a", ["tests"], []) == []
+
+
+def test_main_checkout_without_a_root_row_is_a_workspace_problem(repo, monkeypatch):
+    monkeypatch.setattr(runner, "_rows", lambda root: [{"name": "ws-a", "kind": "dev", "path": "x"}])
+    with pytest.raises(runner.WorkspaceProblem):
+        runner.main_checkout(repo)
+
+
+def test_a_listing_that_is_not_json_is_a_workspace_problem(repo, monkeypatch):
+    done = subprocess.CompletedProcess([], 0, stdout="not json", stderr="")
+    monkeypatch.setattr(runner, "workspace", lambda *args, **kwargs: done)
+    with pytest.raises(runner.WorkspaceProblem):
+        runner.dev_row(repo, "ws-a")

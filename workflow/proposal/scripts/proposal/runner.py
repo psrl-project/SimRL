@@ -40,12 +40,24 @@ def workspace(root: Path, *args: str, check: bool = True) -> subprocess.Complete
 
 
 def _rows(root: Path) -> list[dict]:
-    return json.loads(workspace(root, "ls", "--json").stdout)
+    out = workspace(root, "ls", "--json").stdout
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError as error:
+        raise WorkspaceProblem(f"workspace ls --json did not print JSON: {out[:200]!r}") from error
 
 
 def main_checkout(root: Path) -> Path:
-    """Return the main checkout of the repository of `root`, where the ledger lives."""
-    return Path(next(row["path"] for row in _rows(root) if row["kind"] == "root"))
+    """
+    Return the main checkout of the repository of `root`, where the ledger lives.
+
+    Raises:
+        WorkspaceProblem: When the workspace command lists no root row.
+    """
+    for row in _rows(root):
+        if row["kind"] == "root":
+            return Path(row["path"])
+    raise WorkspaceProblem("The workspace command lists no root row.")
 
 
 def dev_row(root: Path, name: str) -> dict:
