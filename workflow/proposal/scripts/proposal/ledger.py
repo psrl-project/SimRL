@@ -164,7 +164,8 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
         dict: The event written.
 
     Raises:
-        LedgerError: When `kind` is unknown, the first event would not be `opened`, or the chain is broken.
+        LedgerError: When `kind` is unknown, the first event would not be `opened`, `opened` would not be the first
+        event, or the chain is broken.
     """
     if kind not in EVENT_KINDS:
         raise LedgerError(f"{kind!r} is not an event kind.")
@@ -176,6 +177,8 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
             raise LedgerError(f"The ledger at {directory} is not intact, so nothing is appended: {found}")
         if not events and kind != "opened":
             raise LedgerError("The first event of a round is opened.")
+        if events and kind == "opened":
+            raise LedgerError("A round that has events is open already, so opened is not appended again.")
         stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
         entry: dict[str, Any] = {
             "seq": len(events) + 1, "kind": kind, "at": stamp, "data": dict(data),

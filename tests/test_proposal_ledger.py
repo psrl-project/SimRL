@@ -76,6 +76,13 @@ def test_the_first_event_must_be_opened(tmp_path):
         ledger.append(directory, "note", {"text": "first"}, now=NOW)
 
 
+def test_a_second_opened_is_refused_while_the_round_has_events(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}))
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "opened", {"record_sha256": "other"}, now=NOW)
+    assert len(ledger.read(directory)) == 1
+
+
 @pytest.mark.parametrize(
     ("kinds", "expected"),
     [

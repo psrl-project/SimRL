@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from proposal import codereview, contracts, judge, ledger, record, runner, scope, suite
+from proposal import closing, codereview, contracts, judge, ledger, record, runner, scope, suite
 from proposal.errors import ProposalError
 
 ROOT = runner.ROOT
@@ -256,6 +256,56 @@ def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
     return result
 
 
+def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int, str]:
+    """
+    Close a round as `merged`, `discarded` or `kept`, or, without `yes`, only say what that would do.
+
+    The patch and the docs are written before the workspace command runs, so a discarded workspace still leaves its
+    change behind, and `closed` is appended only once everything succeeded.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        round_id (str): The round to close.
+        result (str): One of `ledger.RESULTS`.
+        yes (bool): Do it, after the person agreed to the plan.
+
+    Returns:
+        tuple[int, str]: The exit code and the text to print.
+
+    Raises:
+        ProposalError: When the round is closed already, or merges before it was judged.
+    """
+    directory, workspace, _, events, rec = round_state(root, round_id)
+    current = _require(events, tuple(s for s in ledger.STATES if s != "closed"), "close")
+    if result == "merged" and current not in ("judged", "analysed"):
+        raise ProposalError("A round merges only after judge has run.")
+    tree = tree_of(root, workspace)
+    verb = {"merged": "merge", "discarded": "discard"}.get(result)
+    lines = [
+        f"Write change.patch, the diff of {workspace} against {rec['head_at_open'][:12]}, untracked files left out.",
+        "Copy the record's spec and the specs and plans under docs/superpowers written since the round opened.",
+    ]
+    if verb is None:
+        lines.append(f"Leave {workspace} live, for a later round in it or a workspace forked from it.")
+    else:
+        plan = runner.workspace(root, verb, workspace, check=False)
+        if plan.returncode != 0:
+            return 1, (plan.stderr or plan.stdout).strip()
+        lines.append(plan.stdout.strip())
+    if not yes:
+        return 0, "\n".join(lines)
+    head = runner.git(tree, "rev-parse", "HEAD")
+    patch = closing.write_patch(tree, rec["head_at_open"], directory / "change.patch")
+    spec = rec["source"].get("spec")
+    closing.copy_docs(tree, directory / "docs", since=ledger.opened_at(events), extra=[spec] if spec else [])
+    if verb is not None:
+        done = runner.workspace(root, verb, workspace, "--yes", check=False)
+        if done.returncode != 0:
+            return 1, (done.stderr or done.stdout).strip()
+    ledger.append(directory, "closed", {"result": result, "head": head, "patch_sha256": patch})
+    return 0, f"Closed {round_id} as {result}."
+
+
 def _cmd_analysed(root: Path, round_id: str, hypotheses_path: Path) -> None:
     directory, _, _, events, _ = round_state(root, round_id)
     _require(events, ("judged", "analysed"), "analysed")
@@ -321,6 +371,10 @@ def _parser() -> argparse.ArgumentParser:
     analyser = sub.add_parser("analysed")
     analyser.add_argument("id")
     analyser.add_argument("--hypotheses", type=Path, required=True)
+    closer = sub.add_parser("close")
+    closer.add_argument("id")
+    closer.add_argument("--as", dest="result", choices=ledger.RESULTS, required=True)
+    closer.add_argument("--yes", action="store_true", help="Also do it, after the person agreed to the plan.")
     sub.add_parser("status").add_argument("id")
     sub.add_parser("ls").add_argument("--json", action="store_true")
     return parser
@@ -369,6 +423,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             current = ledger.state(events)
             print(json.dumps({"id": args.id, "state": current, "next": NEXT[current]}, indent=1))
             return 0
+        if args.command == "close":
+            code, text = cmd_close(root, args.id, args.result, yes=args.yes)
+            print(text, file=sys.stdout if code == 0 else sys.stderr)
+            return code
         listing = _listing(root)
         if args.json:
             print(json.dumps(listing, indent=1))
