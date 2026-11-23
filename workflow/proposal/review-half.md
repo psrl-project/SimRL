@@ -19,7 +19,8 @@ next.
    `python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`, and
    beside it note which of the two lessons files are clean:
    `git -C <root> status --porcelain -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md` prints nothing
-   for a clean one. Keep that note, since step 7 needs it. Then dispatch the
+   for a clean one. Write the clean paths, one per line, to `/tmp/simrl_tier/<workspace>-<n>/lessons_clean.txt`, empty
+   if none is clean, because a round spans many turns and memory does not survive them. Then dispatch the
    `proposal-reviewer` agent with `model: "sonnet"` and, in the prompt:
    - the id,
    - `<root>`, which it passes to `proposal --root` and runs every command from,
@@ -83,13 +84,15 @@ next.
      1. Run `close <id> --as merged` without `--yes` and read the blockers. If root is dirty only with the reviewer's
         lessons appends, go on. If another session's work blocks it, show the person and stop.
      2. The lessons files are append-only for every session, so another session's append looks the same as the
-        reviewer's in a diff. Use the note step 2 took, and commit a lessons path only if it was clean then and
+        reviewer's in a diff. Read `/tmp/simrl_tier/<workspace>-<n>/lessons_clean.txt` from step 2, not your memory. If
+        the file is missing, treat both paths as dirty and stop. Commit a lessons path only if it is listed there and
         `git -C <root> diff -- <path>` now shows nothing but appended lines. A path that was already dirty before the
         reviewer ran is never committed by this session: stop and show the person, because it holds another session's
         lines. Commit what is allowed with one narrow command, for example
         `git -C <root> commit -m "docs(lessons): the proposal reviewer's notes" -m "Co-Authored-By: <your trailer>"
         -- workflow/_shared/lessons.md workflow/proposal/memory/lessons.md`, naming only the allowed paths and ending
-        with your own `Co-Authored-By:` trailer line. Never stash or revert.
+        with your own `Co-Authored-By:` trailer line. Never stash or revert. If the reviewer appended nothing,
+        the commit exits non-zero with "nothing to commit", which is fine: go on to the next sub-step.
      3. Run the dry run again and show it.
      4. Only if the person decides to merge, run `close <id> --as merged --yes`.
    - A workspace whose parent is another dev workspace merges into that parent and needs no clean root, so the lessons
