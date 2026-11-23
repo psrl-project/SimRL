@@ -363,6 +363,10 @@ class Router:
             "only happen after an event commits, or the placement could be rolled "
             "back while the router still believes it happened."
         )
+        # A colocated fleet empties `awake` to hand its GPUs to training, and a
+        # strategy context cannot describe a fleet with no instance in it.
+        if not self._active_instances():
+            return []
         begin = getattr(self.strategy, "begin_dispatch", None)
         if callable(begin):
             begin(t)
