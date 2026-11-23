@@ -1,0 +1,143 @@
+"""The ledger: an append-only, hash-chained event file per round, and the state derived from it."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import proposal_fixtures  # noqa: F401
+import pytest
+
+from proposal import ledger
+
+NOW = datetime(2026, 11, 23, 10, 0, tzinfo=timezone.utc)
+
+
+def _round(tmp_path, *kinds_and_data):
+    directory = ledger.round_dir(tmp_path, "ws-a", 1)
+    directory.mkdir(parents=True)
+    for kind, data in kinds_and_data:
+        ledger.append(directory, kind, data, now=NOW)
+    return directory
+
+
+def test_ids_round_trip_and_bad_ids_are_refused():
+    assert ledger.parse_id("ws-a/3") == ("ws-a", 3)
+    for bad in ("ws-a", "ws-a/0", "ws-a/x", "/1", "a/b/1"):
+        with pytest.raises(ledger.LedgerError):
+            ledger.parse_id(bad)
+
+
+def test_the_ledger_lives_under_the_main_checkouts_outputs(tmp_path):
+    assert ledger.round_dir(tmp_path, "ws-a", 2) == tmp_path / "outputs" / "proposal" / "ws-a" / "2"
+
+
+def test_appended_events_chain_and_verify(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}), ("note", {"text": "hi"}))
+    events = ledger.read(directory)
+    assert [e["seq"] for e in events] == [1, 2] and events[0]["prev"] == "" and events[1]["prev"] == events[0]["sha"]
+    assert ledger.verify(directory) == []
+
+
+def test_an_edited_line_breaks_the_chain(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}), ("note", {"text": "hi"}))
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    first = json.loads(lines[0])
+    first["data"]["record_sha256"] = "forged"
+    lines[0] = json.dumps(first)
+    (directory / ledger.EVENTS).write_text("\n".join(lines) + "\n")
+    assert ledger.verify(directory), "An edited first event passed verification."
+
+
+def test_a_removed_line_breaks_the_chain(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    (directory / ledger.EVENTS).write_text("\n".join([lines[0], lines[2]]) + "\n")
+    assert ledger.verify(directory)
+
+
+def test_append_refuses_to_extend_a_broken_chain(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}))
+    (directory / ledger.EVENTS).write_text((directory / ledger.EVENTS).read_text().replace('"r"', '"x"'))
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "note", {"text": "late"}, now=NOW)
+
+
+def test_an_unknown_event_kind_is_refused(tmp_path):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}))
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "merged", {}, now=NOW)
+
+
+def test_the_first_event_must_be_opened(tmp_path):
+    directory = ledger.round_dir(tmp_path, "ws-a", 1)
+    directory.mkdir(parents=True)
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "note", {"text": "first"}, now=NOW)
+
+
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        ([("opened", {})], "opened"),
+        ([("opened", {}), ("note", {}), ("amend", {})], "opened"),
+        ([("opened", {}), ("implemented", {})], "implemented"),
+        ([("opened", {}), ("implemented", {}), ("reviewed", {"verdict": "revise"})], "revising"),
+        ([("opened", {}), ("implemented", {}), ("reviewed", {"verdict": "pass"})], "reviewed"),
+        ([("opened", {}), ("implemented", {}), ("reviewed", {"verdict": "pass"}), ("validated", {}),
+          ("contracts", {"ok": False})], "revising"),
+        ([("opened", {}), ("implemented", {}), ("reviewed", {"verdict": "pass"}), ("validated", {}),
+          ("contracts", {"ok": True})], "contracts"),
+        ([("opened", {}), ("judged", {}), ("analysed", {})], "analysed"),
+        ([("opened", {}), ("closed", {"result": "kept"})], "closed"),
+    ],
+)
+def test_state_follows_the_events(kinds, expected):
+    events = [{"kind": kind, "data": data} for kind, data in kinds]
+    assert ledger.state(events) == expected
+
+
+def test_rounds_and_the_open_round_of_a_workspace(tmp_path):
+    first = _round(tmp_path, ("opened", {}), ("closed", {"result": "kept"}))
+    second = ledger.round_dir(tmp_path, "ws-a", 2)
+    second.mkdir(parents=True)
+    ledger.append(second, "opened", {}, now=NOW)
+    assert first.name == "1"
+    assert ledger.rounds(tmp_path, "ws-a") == [1, 2]
+    assert ledger.open_round(tmp_path, "ws-a") == 2
+    assert ledger.open_round(tmp_path, "ws-b") is None
+    assert ledger.all_rounds(tmp_path) == [("ws-a", 1), ("ws-a", 2)]
+
+
+def test_last_and_opened_at(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    events = ledger.read(directory)
+    assert ledger.last(events, "note")["data"] == {"text": "b"} and ledger.last(events, "judged") is None
+    assert ledger.opened_at(events) == NOW.timestamp()
+
+
+@pytest.mark.parametrize(
+    "bad", ["Ws/1", "-a/1", "a_b/1", "a b/1", "ws-a/1\n", "ws-a/-1", "ws-a/00", "ws-a/01", " ws-a/1"]
+)
+def test_parse_id_refuses_a_bad_workspace_or_a_non_positive_number(bad):
+    with pytest.raises(ledger.LedgerError):
+        ledger.parse_id(bad)
+
+
+def test_every_id_parse_id_accepts_names_a_positive_round():
+    for good in ("a/1", "ws-a/10", "0a-/7"):
+        workspace, n = ledger.parse_id(good)
+        assert n >= 1 and ledger.round_dir("main", workspace, n).name == str(n)
+
+
+@pytest.mark.parametrize("line", ["{not json", "[1, 2]", "42", "null"])
+def test_a_line_that_is_not_a_json_event_is_a_ledger_error(tmp_path, line):
+    directory = _round(tmp_path, ("opened", {"record_sha256": "r"}))
+    with (directory / ledger.EVENTS).open("a") as handle:
+        handle.write(line + "\n")
+    with pytest.raises(ledger.LedgerError):
+        ledger.read(directory)
+    with pytest.raises(ledger.LedgerError):
+        ledger.verify(directory)
+    with pytest.raises(ledger.LedgerError):
+        ledger.append(directory, "note", {"text": "late"}, now=NOW)
