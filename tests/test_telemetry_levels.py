@@ -6,7 +6,18 @@ from srl.telemetry.levels import LEVELS, TURNS, check_level, writes
 from srl.telemetry.store import JsonlStore
 from srl.telemetry.writer import SimTelemetry
 
-STANDARD = ("instance/0", "instance/7", "rollout_step", "train", "request", "gateway", "buffer", "reshape", "agent")
+STANDARD = (
+    "instance/0",
+    "instance/7",
+    "rollout_step",
+    "train",
+    "request",
+    "gateway",
+    "buffer",
+    "reshape",
+    "offline",
+    "agent",
+)
 FULL_ONLY = ("instance_detail/0", TURNS, "route_decision")
 
 

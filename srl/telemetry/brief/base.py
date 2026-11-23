@@ -9,6 +9,7 @@ import weakref
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ..offline import OfflineWindow, offline_windows
 from .segments import EventList, Segment
 
 if TYPE_CHECKING:
@@ -39,6 +40,12 @@ def cached_events(store: "JsonlStore", key: tuple, build: Callable[[], list[dict
     """`cached_per_store` for an event list, held as an `EventList` so `integrate`, `peak` and
     `delta` sort it once for every window that reuses it."""
     return cached_per_store(store, key, lambda: EventList(build()))
+
+
+def cached_offline_windows(store: "JsonlStore") -> tuple[OfflineWindow, ...]:
+    """`cached_per_store` for the colocated training windows, held as a tuple so every section
+    that reuses them gets the same immutable value."""
+    return cached_per_store(store, ("offline",), lambda: tuple(offline_windows(store)))
 
 
 def segment_to_dict(segment: Segment) -> dict:

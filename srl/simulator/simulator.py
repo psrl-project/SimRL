@@ -196,6 +196,9 @@ class Simulator:
             )
             self.instances = self._dynamic_fleet.instances
 
+        if cfg.colocate:
+            self._check_colocate()
+
         bind_runtime = getattr(self.router.strategy, "bind_runtime", None)
         if callable(bind_runtime):
             bind_runtime(SchedulingRuntime(self))
@@ -312,6 +315,21 @@ class Simulator:
         The three kinds differ in what they do when their event fires, and in
         what firing must take back. They do not differ in how the loop asks.
         """
+
+    def _check_colocate(self) -> None:
+        """Refuse a colocated run whose two sides do not hold the same GPUs, or whose strategy forecasts overlap."""
+        rollout_gpus = sum(inst.tp for inst in self.instances)
+        training_gpus = self.training_parallelism.world_size
+        if rollout_gpus != training_gpus:
+            raise ValueError(
+                f"Colocate needs rollout and training on the same GPUs, got {rollout_gpus} rollout GPUs "
+                f"over {len(self.instances)} instances and {training_gpus} training GPUs (tp*pp*dp*cp)."
+            )
+        if callable(getattr(self.router.strategy, "bind_runtime", None)):
+            raise ValueError(
+                f"Router strategy {self.cfg.routing_strategy!r} forecasts rollout running through training, "
+                "which never happens under colocate."
+            )
 
     def _build_dynamic_fleet(
         self, cfg: SimConfig, rollout_costs: dict[int, RolloutCostModel] | None
@@ -1959,7 +1977,9 @@ class Simulator:
         policy's publish hook runs first, then rollout loads the new weights, interrupts
         in-flight work if the policy's pause mode is `abort`, rebases unstarted staged
         groups, and opens one new dataset batch -- unless this was the last training
-        step, in which case there is nothing left to overlap the new batch with.
+        step, in which case there is nothing left to overlap the new batch with. Under
+        colocate the fleet is already empty, so rollout gets its GPUs back here instead
+        of being paused.
         """
         previous_rollout_version = self.rollout_version
         self.train_version += 1
@@ -1980,7 +2000,11 @@ class Simulator:
                 assert req.generated == 0
                 req.v_traj = self.rollout_version
             self.router.rekey(staged)
-        if weights_changed and pause_mode == "abort" and self.inv.inflight:
+        if self.cfg.colocate:
+            # Reopened before staging, so the partials and the batch this publish unlocks are both
+            # queued before either is placed, and the version-ordered queue decides between them.
+            self._bring_fleet_online()
+        elif weights_changed and pause_mode == "abort" and self.inv.inflight:
             aborted: list[Request] = []
             for inst in self.instances:
                 aborted.extend(inst.abort_all(requeue=False))
@@ -2091,11 +2115,13 @@ class Simulator:
 
         Rollout keeps the previous `rollout_version` until train+sync finish, and
         the policy decides at publish which live groups the new version makes
-        worthless.
+        worthless. Under colocate the step also takes every GPU first
+        (`_take_fleet_offline`), so nothing generates until it publishes.
         """
         started_at = self.t
         dropped_before = len(self.inv.dropped)
         self._consume_batch(batch)
+        n_interrupted, interrupted_reprefill = self._take_fleet_offline() if self.cfg.colocate else (0, 0)
 
         sequence_lengths = tuple(self._training_sequence_length(req) for req in batch)
         estimate, workload, sync_time, recompute_time = self._train_cycle(sequence_lengths)
@@ -2108,13 +2134,11 @@ class Simulator:
                 f"capacity {self.cfg.training_gpu_memory_bytes}."
             )
 
-        # The three durations sum first, then the clock. Float addition is not
-        # associative and `self.t` is three orders of magnitude larger than the
-        # durations by late in a run, so `self.t + a + b + c` rounds differently
-        # from `self.t + (a + b + c)` -- it moved the published deadline in the
-        # last two digits, which the byte-identity gate caught and three
-        # synthetic event traces did not.
+        # Sum the durations first, then add the clock. Float addition is not
+        # associative, so `self.t + a + b` rounds differently from `self.t + (a + b)`.
         total_duration = estimate.latency_s + sync_time + recompute_time
+        if self.cfg.colocate:
+            total_duration = self.cfg.rollout_to_train_time + total_duration + self.cfg.train_to_rollout_time
         deadline = self.t + total_duration
         self.training_system.start(
             TrainingStep(
@@ -2128,12 +2152,46 @@ class Simulator:
                 sync_time=sync_time,
                 recompute_time=recompute_time,
                 total_tokens=sum(sequence_lengths),
+                rollout_to_train_time=self.cfg.rollout_to_train_time,
+                train_to_rollout_time=self.cfg.train_to_rollout_time,
+                n_interrupted=n_interrupted,
+                interrupted_reprefill_tokens=interrupted_reprefill,
             )
         )
         # Mirrors the deadline for `SchedulingRuntime.train_state`, which a
         # strategy forecasting the training pipeline reads. Cleared in
         # `_finish_training`.
         self._training_end = deadline
+
+    def _take_fleet_offline(self) -> tuple[int, int]:
+        """
+        Hand every GPU to training: interrupt the whole fleet and close placement until the publish.
+
+        Each resident keeps its tokens and loses its KV, the interrupt a weight update's `abort_all`
+        applies, and waits in the router. Emptying `Router.awake` is what stops every path that
+        reaches the router, a returning tool call or a session continue included, from placing
+        anything while training holds the GPUs.
+
+        Returns:
+            tuple[int, int]: How many requests were cut off, and the context they must re-prefill.
+        """
+        aborted: list[Request] = []
+        for inst in self.instances:
+            aborted.extend(inst.abort_all(requeue=False))
+        self.router.enqueue(aborted, self.t)
+        self.router.awake = frozenset()
+        self.policy.on_interrupt(aborted, self._state())
+        self.telemetry.emit_instance_all(self.instances)
+        self.telemetry.emit_gateway(self.t, self.router, self.instances)
+        return len(aborted), sum(req.ctx for req in aborted)
+
+    def _bring_fleet_online(self) -> None:
+        """Give the GPUs back to rollout. The publish then places the queued partials with its staging
+        dispatch, or with `_dispatch_router`'s fallback when the final publish stages no new batch."""
+        assert all(inst.n_active == 0 for inst in self.instances), (
+            "A colocated fleet came back from training still holding requests."
+        )
+        self.router.awake = None
 
     def _finish_training(self, step: TrainingStep) -> None:
         """The step's deadline fired: publish the new weights and report it.
@@ -2173,6 +2231,17 @@ class Simulator:
             n_dropped_step=len(self.inv.dropped) - step.dropped_before,
             extrapolation_notes=step.estimate.diagnostics.get("extrapolation_notes"),
         )
+        if self.cfg.colocate:
+            self.telemetry.write_offline(
+                t=self.t,
+                start=step.started_at,
+                end=self.t,
+                version=self.train_version,
+                rollout_to_train_time=step.rollout_to_train_time,
+                train_to_rollout_time=step.train_to_rollout_time,
+                n_interrupted=step.n_interrupted,
+                reprefill_tokens=step.interrupted_reprefill_tokens,
+            )
         self.policy.check_invariants(self._state())
         self._check_inventory()
 

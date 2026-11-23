@@ -37,6 +37,10 @@ def _step(deadline: float) -> TrainingStep:
         sync_time=0.0,
         recompute_time=0.0,
         total_tokens=8,
+        rollout_to_train_time=0.0,
+        train_to_rollout_time=0.0,
+        n_interrupted=0,
+        interrupted_reprefill_tokens=0,
     )
 
 

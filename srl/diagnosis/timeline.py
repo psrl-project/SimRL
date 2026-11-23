@@ -34,6 +34,8 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 from itertools import pairwise
 
+from ..telemetry.offline import offline_windows
+
 PHASE_KINDS = (
     "router_queue",
     "engine_wait",
@@ -41,6 +43,7 @@ PHASE_KINDS = (
     "reprefill",
     "decode",
     "weight_load",
+    "offline",
     "tool_wait",
     "hang",
 )
@@ -295,27 +298,29 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
     return phases
 
 
-def _weight_load_windows(store) -> list[tuple[float, float]]:
-    """Return the `[start, end]` windows a publish spent loading weights.
+def _paused_windows(store) -> list[tuple[float, float, str]]:
+    """Return every `[start, end]` the system kept work off the instances, with the phase it counts as.
 
-    The `train` record carries `dt` and the three priced components, so the
-    remainder is the rollout-side weight load the publish paused for.
+    A colocated step is `offline` from the interrupt to the publish. Otherwise the remainder of a
+    `train` record after its priced components, and after a colocated step's handovers, is the
+    rollout-side weight load the publish paused for.
     """
-    windows = []
+    offline = offline_windows(store)
+    handover = {w.version: w.rollout_to_train_s + w.train_to_rollout_s for w in offline}
+    windows = [(w.start, w.end, "offline") for w in offline]
     for rec in store.iter("train"):
-        charged = rec["train_time"] + rec["sync_time"] + rec["recompute_time"]
+        charged = rec["train_time"] + rec["sync_time"] + rec["recompute_time"] + handover.get(rec["version"], 0.0)
         load = rec["dt"] - charged
         if load > 1e-12:
-            windows.append((rec["end"] - load, rec["end"]))
+            windows.append((rec["end"] - load, rec["end"], "weight_load"))
     return windows
 
 
-def _fill_gaps(line: RequestTimeline, windows: list[tuple[float, float]]) -> list[Phase]:
+def _fill_gaps(line: RequestTimeline, windows: list[tuple[float, float, str]]) -> list[Phase]:
     """Cover a request's lifetime completely, labelling uncovered stretches.
 
-    An uncovered stretch is time the request was admitted and unfinished while
-    on no instance, which is router queueing, except where it overlaps a
-    weight-load window.
+    An uncovered stretch is time the request was admitted and unfinished while on no instance,
+    which is router queueing, except where it overlaps one of the paused `windows`.
     """
     out = list(line.phases)
     cursor = line.admit_time
@@ -330,16 +335,14 @@ def _fill_gaps(line: RequestTimeline, windows: list[tuple[float, float]]) -> lis
     return out
 
 
-def _label_gap(t0: float, t1: float, windows: list[tuple[float, float]], attempt: int) -> list[Phase]:
-    """Split `[t0, t1)` into router-queue and weight-load pieces."""
-    cuts = sorted({t0, t1} | {bound for window in windows for bound in window if t0 < bound < t1})
+def _label_gap(t0: float, t1: float, windows: list[tuple[float, float, str]], attempt: int) -> list[Phase]:
+    """Split `[t0, t1)` into router-queue pieces and the paused pieces `windows` label."""
+    cuts = sorted({t0, t1} | {bound for start, end, _ in windows for bound in (start, end) if t0 < bound < t1})
     pieces = []
     for left, right in zip(cuts, cuts[1:]):
         middle = (left + right) / 2.0
-        paused = any(start <= middle <= end for start, end in windows)
-        pieces.append(
-            Phase("weight_load" if paused else "router_queue", left, right, None, 0, 0, attempt)
-        )
+        kind = next((kind for start, end, kind in windows if start <= middle <= end), "router_queue")
+        pieces.append(Phase(kind, left, right, None, 0, 0, attempt))
     return pieces
 
 
@@ -411,7 +414,7 @@ def request_phases(store) -> tuple[dict[int, RequestTimeline], list[Check]]:
     if not timelines:
         return {}, [Check("has_consumed_requests", False, "The request stream holds no consume events.")]
     engine = _engine_phases(store, timelines)
-    windows = _weight_load_windows(store)
+    windows = _paused_windows(store)
     for rid, line in timelines.items():
         line.phases = [*engine.get(rid, []), *waits[rid]]
         line.phases = _fill_gaps(line, windows)

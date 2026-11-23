@@ -283,6 +283,17 @@ class SimConfig:
     This is separate from `sync_time`, which covers the NIXL transfer
     to the training nodes.
     """
+    colocate: bool = False
+    """Whether rollout and training take turns on one set of GPUs.
+
+    Taking a batch interrupts every instance: each resident goes back to the router with its
+    tokens and without its KV, and nothing is placed until the step publishes. False runs the
+    two on separate GPUs, where rollout keeps generating through a training step.
+    """
+    rollout_to_train_time: float = 0.0
+    """Seconds to hand the GPUs from rollout to training. Charged at the start of every colocated step."""
+    train_to_rollout_time: float = 0.0
+    """Seconds to hand them back. Charged at the end of every colocated step, before the publish."""
     max_waiting_after_preempt: int | None = None
     """Instance queue depth past which preempted requests return to the router.
 
@@ -346,6 +357,23 @@ class SimConfig:
                 f"group_size {self.group_size} does not match the workload's "
                 f"{active_group_size}."
             )
+        handovers = (self.rollout_to_train_time, self.train_to_rollout_time)
+        if not self.colocate:
+            if any(handovers):
+                raise ValueError(
+                    f"rollout_to_train_time and train_to_rollout_time only apply under colocate, "
+                    f"got {handovers!r}."
+                )
+            return
+        if self.dynamic_parallel is not None:
+            raise ValueError("Colocate cannot run with dynamic_parallel. Training takes every GPU, not a slot subset.")
+        if self.weight_load_time > 0:
+            raise ValueError(
+                f"weight_load_time={self.weight_load_time!r} would be charged twice under colocate, "
+                "where train_to_rollout_time already covers loading the new weights. Set it to 0."
+            )
+        if min(handovers) < 0:
+            raise ValueError(f"Handover times must be non-negative, got {handovers!r}.")
 
     @property
     def responses_per_step(self) -> int:

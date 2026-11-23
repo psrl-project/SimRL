@@ -5,7 +5,7 @@ It just calls the methods below with the values it already computed. This
 class owns:
 
 - the stream schemas (`instance/*`, the opt-in `instance_detail/*`, `rollout_step`,
-  `train`, `request`),
+  `train`, `request`, `offline`),
 - the small amount of bookkeeping needed to log *committed* state only (a
   de-dup key per instance, and a flush cursor into
   `RolloutBackend.step_stats`), and
@@ -460,6 +460,46 @@ class SimTelemetry:
             slots_slept=sorted(from_awake - to_awake),
             slots_woken=sorted(to_awake - from_awake),
             n_aborted=n_aborted,
+            reprefill_tokens=reprefill_tokens,
+        )
+
+    # --- colocated training windows ("offline" stream) -------------------
+
+    def write_offline(
+        self,
+        t: float,
+        start: float,
+        end: float,
+        version: int,
+        rollout_to_train_time: float,
+        train_to_rollout_time: float,
+        n_interrupted: int,
+        reprefill_tokens: int,
+    ) -> None:
+        """
+        Log one colocated training step, the window every rollout instance spent without its GPUs.
+
+        Args:
+            t: Simulation time the step published at, equal to `end`.
+            start: When the step took the GPUs, the same instant as its `train` row's `start`.
+            end: When it gave them back and published.
+            version: The version it published, matching its `train` row.
+            rollout_to_train_time: Handover charged at `start`.
+            train_to_rollout_time: Handover charged just before `end`.
+            n_interrupted: Requests cut off at `start` and sent back to the router.
+            reprefill_tokens: Context those requests must compute again after `end`.
+        """
+        if self._suppressed("offline"):
+            return
+        self.store.write(
+            "offline",
+            t=t,
+            start=start,
+            end=end,
+            version=version,
+            rollout_to_train_time=rollout_to_train_time,
+            train_to_rollout_time=train_to_rollout_time,
+            n_interrupted=n_interrupted,
             reprefill_tokens=reprefill_tokens,
         )
 

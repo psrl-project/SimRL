@@ -5,7 +5,8 @@ is a sequence of discrete, non-overlapping intervals (one per committed engine s
 phase). Neither alone has the full picture: KV comes only from `instance/*`, and "what kind of
 work" comes only from `rollout_step`. `_events` merges them into one event list carrying both,
 with a `phase` of None wherever no `rollout_step` interval is active, which is this section's
-definition of idle.
+definition of idle. Inside a colocated training window (`offline` stream) the instance holds no
+GPU, and that time is `offline` instead.
 """
 
 from __future__ import annotations
@@ -14,8 +15,15 @@ import bisect
 from typing import TYPE_CHECKING
 
 from ...store import JsonlStore
-from ..base import BriefSection, cached_events, cached_per_store, register_brief_section, segment_to_dict
-from ..segments import cut_segments, delta, fixed_bins, integrate, peak
+from ..base import (
+    BriefSection,
+    cached_events,
+    cached_offline_windows,
+    cached_per_store,
+    register_brief_section,
+    segment_to_dict,
+)
+from ..segments import cut_segments, delta, fixed_bins, integrate_spans, peak, subtract_spans
 
 if TYPE_CHECKING:
     from ..windows import TrainWindow
@@ -71,7 +79,12 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
     occ = sorted(store.iter(f"instance/{instance_id}"), key=lambda r: r["t"])
     intervals = _phase_intervals(store, instance_id)
     starts = [start for start, _, _ in intervals]
-    boundary_ts = sorted({start for start, _, _ in intervals} | {end for _, end, _ in intervals})
+    windows = cached_offline_windows(store)
+    boundary_ts = sorted(
+        {start for start, _, _ in intervals}
+        | {end for _, end, _ in intervals}
+        | {bound for w in windows for bound in (w.start, w.end)}
+    )
     events: list[dict] = []
     for row in occ:
         events.append(
@@ -116,8 +129,11 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
             continue
         events.append({"t": t, **state})
     events.sort(key=lambda e: e["t"])
+    offline_starts = [w.start for w in windows]
     for event in events:
         event["phase"] = _phase_at(starts, intervals, event["t"])
+        i = bisect.bisect_right(offline_starts, event["t"]) - 1
+        event["offline"] = i >= 0 and event["t"] < windows[i].end
     return events
 
 
@@ -131,7 +147,10 @@ def _band_fn(kv_low: float, kv_high: float):
     def band(event: dict) -> tuple[str, ...]:
         waiting_band = "waiting>0" if event["waiting"] > 0 else "waiting=0"
         phase = event["phase"]
-        step_band = "idle" if phase is None else _PHASE_BAND[phase]
+        if event["offline"]:
+            step_band = "offline"
+        else:
+            step_band = "idle" if phase is None else _PHASE_BAND[phase]
         return (_kv_band(event["kv"], kv_low, kv_high), waiting_band, step_band)
 
     return band
@@ -176,27 +195,38 @@ def _attributed_steps(store: JsonlStore, instance_id: int, t0: float, t1: float)
     return [rows[i] for i in sorted(order[lo:hi])]
 
 
-def _numbers_fn(store: JsonlStore, instance_id: int):
+def _numbers_fn(store: JsonlStore, instance_id: int, holes: tuple[tuple[float, float], ...] = ()):
     """Per-segment numbers. `prefix_hit_rate` is hits over hits plus computed prefill tokens,
-    since `n_prefill` counts computed tokens only."""
+    since `n_prefill` counts computed tokens only.
+
+    `holes` are the colocated training windows. They are removed from every mean and from the
+    throughput denominators, so a segment straddling a step reports the rate over the time the
+    GPUs belonged to rollout rather than deflating it with time they did not. `duration_s` still
+    reports the segment's full width.
+    """
     def numbers(events, t0, t1) -> dict:
         width = t1 - t0
+        online = subtract_spans(t0, t1, holes)
+        online_width = sum(end - start for start, end in online)
         steps = _attributed_steps(store, instance_id, t0, t1)
         n_prefill = sum(r["n_prefill"] for r in steps)
         n_prefill_hit = sum(r["n_prefill_hit"] for r in steps)
         n_prefill_computed = sum(r["n_prefill_computed"] for r in steps)
         n_prompt = n_prefill_hit + n_prefill_computed
         n_decode = sum(r["n_decode"] for r in steps)
+        running_total, running_cover = integrate_spans(events, online, lambda e: e["running"])
+        waiting_total, waiting_cover = integrate_spans(events, online, lambda e: e["waiting"])
+        kv_total, kv_cover = integrate_spans(events, online, lambda e: e["kv"])
         return {
             "duration_s": width,
-            "mean_running": integrate(events, t0, t1, lambda e: e["running"]),
+            "mean_running": running_total / running_cover if running_cover else 0.0,
             "peak_running": peak(events, t0, t1, lambda e: e["running"]),
-            "mean_waiting": integrate(events, t0, t1, lambda e: e["waiting"]),
+            "mean_waiting": waiting_total / waiting_cover if waiting_cover else 0.0,
             "peak_waiting": peak(events, t0, t1, lambda e: e["waiting"]),
-            "mean_kv": integrate(events, t0, t1, lambda e: e["kv"]),
+            "mean_kv": kv_total / kv_cover if kv_cover else 0.0,
             "peak_kv": peak(events, t0, t1, lambda e: e["kv"]),
-            "prefill_tok_s": n_prefill / width if width else 0.0,
-            "decode_tok_s": n_decode / width if width else 0.0,
+            "prefill_tok_s": n_prefill / online_width if online_width else 0.0,
+            "decode_tok_s": n_decode / online_width if online_width else 0.0,
             "prefix_hit_rate": n_prefill_hit / n_prompt if n_prompt else 0.0,
             "saturated_share": (sum(1 for r in steps if r["saturated"]) / len(steps)) if steps else 0.0,
             "preemptions": delta(events, t0, t1, lambda e: e["preemptions"]),
@@ -216,9 +246,10 @@ class Rollout(BriefSection):
         n_bins = thresholds.get("n_bins", 10)
         segments: dict[str, list[dict]] = {}
         bins: dict[str, list[dict]] = {}
+        holes = tuple((window.start, window.end) for window in cached_offline_windows(store))
         for instance_id in _instance_ids(store):
             events = _events(store, instance_id)
-            numbers_fn = _numbers_fn(store, instance_id)
+            numbers_fn = _numbers_fn(store, instance_id, holes)
             segs = cut_segments(
                 events, window.t0, window.t1,
                 band_fn=_band_fn(kv_low, kv_high), numbers_fn=numbers_fn, min_segment_s=min_segment_s,

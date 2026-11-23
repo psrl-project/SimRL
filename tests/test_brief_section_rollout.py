@@ -101,6 +101,64 @@ def test_build_rollout_rows_runs_once_per_instance_across_many_windows(tmp_path,
     )
 
 
+def _colocated_store(tmp_path):
+    """Three colocated training steps, enough to catch a per-window rescan of the `offline` stream."""
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    for version in (1, 2, 3):
+        start = 10.0 * (version - 1)
+        end = start + 10.0
+        store.write(
+            "train", t=end, start=start, end=end, version=version, train_time=6.0,
+            recompute_time=2.0, sync_time=1.0, total_tokens=100, n_reqs=2,
+        )
+        store.write(
+            "offline", t=end, start=start, end=end, version=version, rollout_to_train_time=0.5,
+            train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0,
+        )
+        store.write(
+            "instance/0", t=start, instance_id=0, num_running_reqs=1, num_waiting_reqs=0,
+            kv_cache_usage=0.2,
+        )
+        store.write(
+            "rollout_step", t=end, instance_id=0, phase="decode", steps=1, n_prefill=0,
+            n_prefill_hit=0, n_prefill_computed=0, n_decode=10, n_tokens=10, dt=9.0,
+            dt_prefill=0.0, saturated=False, saturated_steps=0,
+        )
+    store.close()
+    return JsonlStore(tmp_path / "logs")
+
+
+def test_offline_windows_runs_once_per_store_across_many_windows(tmp_path, monkeypatch):
+    """Both the rollout and training sections read the colocated windows once per window they
+    are handed, so without a shared cache a brief build on a run with many windows re-reads the
+    whole `offline` stream that many times. The cache must make it one read per store."""
+    import srl.telemetry.brief.base as base_mod
+    from srl.telemetry.brief.sections.training import Training
+
+    store = _colocated_store(tmp_path)
+    windows = training_windows(store)
+    assert len(windows) > 1, "This regression needs more than one window to be meaningful."
+
+    calls = []
+    real_windows = base_mod.offline_windows
+
+    def counting_windows(target):
+        calls.append(target)
+        return real_windows(target)
+
+    monkeypatch.setattr(base_mod, "offline_windows", counting_windows)
+    for window in windows:
+        Rollout().read(store, window, {})
+        Training().read(store, window, {})
+
+    assert len(calls) == 1, (
+        f"offline_windows ran {len(calls)} times across {len(windows)} windows. "
+        "Expected exactly one run per store."
+    )
+
+
 def test_every_segment_of_every_instance_stays_inside_its_window(tmp_path):
     store = run_mixed(tmp_path)
     windows = training_windows(store)
@@ -297,3 +355,98 @@ def test_prefix_hit_rate_is_hits_over_hits_plus_computed(tmp_path):
     event = {"t": 0.0, "running": 1, "waiting": 0, "kv": 0.5, "preemptions": 0}
     assert _numbers_fn(store, 0)([event], 0.0, 3.0)["prefix_hit_rate"] == pytest.approx(0.75)
     assert _numbers_fn(store, 1)([event], 0.0, 3.0)["prefix_hit_rate"] == 0.0
+
+
+def test_colocated_training_is_offline_not_idle(tmp_path):
+    from srl.telemetry.brief.windows import TrainWindow
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=0.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    store.write("instance/0", t=5.0, instance_id=0, num_running_reqs=0, num_waiting_reqs=0, kv_cache_usage=0.0)
+    store.write("instance/0", t=8.0, instance_id=0, num_running_reqs=0, num_waiting_reqs=0, kv_cache_usage=0.0)
+    store.write("instance/0", t=15.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    for t in (1.0, 2.0, 3.0, 4.0, 5.0, 16.0, 17.0, 18.0, 19.0, 20.0):
+        store.write("rollout_step", t=t, instance_id=0, phase="decode", steps=1, n_prefill=0, n_prefill_hit=0,
+                    n_prefill_computed=0, n_decode=2, n_tokens=2, dt=1.0, dt_prefill=0.0, saturated=False,
+                    saturated_steps=0)
+    # A step whose interval reaches into the offline window: the offline label must win over the
+    # phase even where a rollout step is active.
+    store.write("rollout_step", t=9.0, instance_id=0, phase="decode", steps=1, n_prefill=0, n_prefill_hit=0,
+                n_prefill_computed=0, n_decode=2, n_tokens=2, dt=1.0, dt_prefill=0.0, saturated=False,
+                saturated_steps=0)
+    store.write("offline", t=15.0, start=8.0, end=15.0, version=1, rollout_to_train_time=0.5,
+                train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+
+    window = TrainWindow(version=1, t0=0.0, t1=20.0, duration_s=20.0, wait_s=8.0, active_s=12.0)
+    segments = Rollout().read(store, window, {"min_segment_s": 0.5})["segments"]["0"]
+    by_band = {seg["bands"][2]: (seg["t0"], seg["t1"]) for seg in segments}
+    assert by_band["offline"] == (8.0, 15.0)
+    assert by_band["idle"] == (5.0, 8.0), "Idle time before the step is still idle."
+
+
+def test_offline_window_edges_need_no_occupancy_sample_to_bound_the_band(tmp_path):
+    from srl.telemetry.brief.windows import TrainWindow
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=0.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    store.write("instance/0", t=30.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    store.write("offline", t=20.0, start=10.0, end=20.0, version=1, rollout_to_train_time=0.5,
+                train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+
+    window = TrainWindow(version=1, t0=0.0, t1=30.0, duration_s=30.0, wait_s=10.0, active_s=10.0)
+    segments = Rollout().read(store, window, {"min_segment_s": 0.5})["segments"]["0"]
+    by_band = {seg["bands"][2]: (seg["t0"], seg["t1"]) for seg in segments}
+    assert by_band["offline"] == (10.0, 20.0), (
+        "The offline band must be bounded by the window edges even when no occupancy sample sits on them."
+    )
+
+
+def _numbers_store(tmp_path):
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("rollout_step", t=9.0, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=100, n_tokens=100, dt=1.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.close()
+    return JsonlStore(tmp_path / "logs")
+
+
+def test_a_segment_outside_an_offline_window_is_unchanged(tmp_path):
+    from srl.telemetry.brief.sections.rollout import _numbers_fn
+
+    store = _numbers_store(tmp_path)
+    events = [
+        {"t": 0.0, "running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0},
+        {"t": 6.0, "running": 8, "waiting": 2, "kv": 0.5, "preemptions": 1},
+    ]
+    base = _numbers_fn(store, 0)(events, 0.0, 10.0)
+    elsewhere = _numbers_fn(store, 0, ((100.0, 110.0),))(events, 0.0, 10.0)
+    assert elsewhere == base, "An offline window outside the segment must change nothing."
+
+
+def test_a_segment_straddling_an_offline_window_reports_online_rates_and_means(tmp_path):
+    from srl.telemetry.brief.sections.rollout import _numbers_fn
+
+    store = _numbers_store(tmp_path)
+    events = [
+        {"t": 0.0, "running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0},
+        {"t": 6.0, "running": 8, "waiting": 2, "kv": 0.5, "preemptions": 1},
+    ]
+    base = _numbers_fn(store, 0)(events, 0.0, 10.0)
+    online = _numbers_fn(store, 0, ((4.0, 6.0),))(events, 0.0, 10.0)
+
+    assert base["decode_tok_s"] == pytest.approx(100 / 10.0)
+    assert online["decode_tok_s"] == pytest.approx(100 / 8.0)
+    assert base["mean_running"] == pytest.approx(8 * 4 / 10.0)
+    assert online["mean_running"] == pytest.approx(8 * 4 / 8.0)
+    assert online["mean_waiting"] == pytest.approx(2 * 4 / 8.0)
+    assert online["mean_kv"] == pytest.approx(0.5 * 4 / 8.0)
+    assert online["duration_s"] == 10.0, "The segment's own extent is still the full width."
+    assert online["peak_running"] == base["peak_running"] == 8

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..telemetry.offline import offline_windows
 from .pricer import SoloPricer
 from .timeline import RequestTimeline
 
@@ -49,6 +50,8 @@ class Decomposition:
     its tool ran, which a solo run pays too. `hang_seconds` and `recompute_seconds` are the two things a
     solo run would not pay: a scheduler holding the session back after its tool returned, and a resumed
     turn computing context that an instance had evicted while the session waited.
+    `offline_seconds` is a colocated training step holding the request's GPUs, which a solo run on the
+    same deployment pays too.
     """
 
     rid: int
@@ -61,6 +64,7 @@ class Decomposition:
     tool_wait_seconds: float = 0.0
     hang_seconds: float = 0.0
     recompute_seconds: float = 0.0
+    offline_seconds: float = 0.0
 
     def shares(self) -> dict[str, float]:
         """Return each component as a fraction of the observed lifetime."""
@@ -71,6 +75,7 @@ class Decomposition:
             "queue": self.queue_seconds,
             "reprefill": self.reprefill_seconds,
             "weight_load": self.weight_load_seconds,
+            "offline": self.offline_seconds,
             "tool_wait": self.tool_wait_seconds,
             "hang": self.hang_seconds,
             "recompute": self.recompute_seconds,
@@ -101,6 +106,7 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
             consumed_at.setdefault(rec["consume_version"], []).append(rec["group_id"])
 
     records = sorted(store.iter("train"), key=lambda rec: rec["version"])
+    handovers = {window.version: window for window in offline_windows(store)}
     out: list[StepWait] = []
     previous_end = 0.0
     for rec in records:
@@ -111,6 +117,11 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
         members = [line for gid in group_ids for line in by_group.get(gid, ())]
         idle = max(0.0, rec["start"] - previous_end)
         train_seconds = rec["train_time"] + rec["sync_time"] + rec["recompute_time"]
+        # A colocated step holds the GPUs through both handovers as well, and the
+        # train row does not carry them. They are fixed time too, not headroom.
+        window = handovers.get(version)
+        if window is not None:
+            train_seconds += window.rollout_to_train_s + window.train_to_rollout_s
         binding = max(members, key=lambda line: line.complete_time) if members else None
         spread = 0.0
         cause = "no_wait" if idle <= _TIME_EPS else "unexplained"
@@ -185,12 +196,13 @@ def decompose(
     queue = line.seconds_in("router_queue") + line.seconds_in("engine_wait")
     reprefill = line.seconds_in("reprefill")
     weight_load = line.seconds_in("weight_load")
+    offline = line.seconds_in("offline")
     tool_wait = line.seconds_in("tool_wait")
     hang = line.seconds_in("hang")
     # Solo price can exceed the observed time of a phase the engine batched
     # efficiently, so clamp rather than report negative interference.
     interference = max(0.0, observed_work - solo)
-    solo = observed - interference - queue - reprefill - weight_load - tool_wait - hang - recompute
+    solo = observed - interference - queue - reprefill - weight_load - offline - tool_wait - hang - recompute
     return Decomposition(
         rid=line.rid,
         solo_seconds=solo,
@@ -202,4 +214,5 @@ def decompose(
         tool_wait_seconds=tool_wait,
         hang_seconds=hang,
         recompute_seconds=recompute,
+        offline_seconds=offline,
     )

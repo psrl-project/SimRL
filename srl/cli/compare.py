@@ -17,7 +17,9 @@ Metrics, grouped by what they would implicate:
   utilisation): admission control, the KV denominator, and the workload.
 - **Idle fraction**: the share of wall clock with an instance at zero running
   requests. Time-weighted, not sample-counted, so it reflects the loop rather
-  than the two sides' differing logging cadences.
+  than the two sides' differing logging cadences. A colocated run's training
+  windows are reported separately as the **offline fraction**, since its
+  instances hold no GPU then.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .._logging import setup_logging
+from ..telemetry.offline import offline_timeline, offline_windows
 from ..telemetry.store import JsonlStore
 
 
@@ -46,6 +49,7 @@ class Series:
     peak_kv: float
     mean_kv_busy: float
     idle_fraction: float
+    offline_fraction: float
 
     @classmethod
     def from_store(cls, store: JsonlStore, label: str) -> Series:
@@ -58,6 +62,7 @@ class Series:
             raise ValueError(f"{label}: no instance streams found.")
 
         train = sorted(store.iter("train"), key=lambda r: r["start"])
+        timeline = offline_timeline(offline_windows(store))
 
         def phase(key: str) -> float:
             values = [float(r.get(key, 0.0) or 0.0) for r in train]
@@ -77,6 +82,7 @@ class Series:
         running_integral = 0.0
         kv_integral = 0.0
         idle_time = 0.0
+        offline_time = 0.0
         span = 0.0
         for iid in instance_ids:
             rows = list(store.iter(f"instance/{iid}"))
@@ -91,12 +97,15 @@ class Series:
                 peak_kv = max(peak_kv, usage)
                 if width <= 0:
                     continue
+                offline = timeline.before(following["t"]) - timeline.before(current["t"])
+                online = width - offline
+                offline_time += offline
                 if n_running > 0:
-                    busy_time += width
-                    running_integral += n_running * width
-                    kv_integral += usage * width
+                    busy_time += online
+                    running_integral += n_running * online
+                    kv_integral += usage * online
                 else:
-                    idle_time += width
+                    idle_time += online
             last = rows[-1]
             peak_running = max(peak_running, float(last["num_running_reqs"]))
             peak_kv = max(peak_kv, float(last.get("kv_cache_usage", 0.0)))
@@ -114,6 +123,11 @@ class Series:
             peak_kv=peak_kv,
             mean_kv_busy=kv_integral / busy_time if busy_time else 0.0,
             idle_fraction=idle_time / (idle_time + busy_time) if (idle_time + busy_time) else 0.0,
+            offline_fraction=(
+                offline_time / (offline_time + idle_time + busy_time)
+                if (offline_time + idle_time + busy_time)
+                else 0.0
+            ),
         )
 
 
@@ -129,6 +143,7 @@ _ROWS = (
     ("peak KV util", "peak_kv", "{:.3f}", True),
     ("mean KV util (busy)", "mean_kv_busy", "{:.3f}", True),
     ("idle fraction", "idle_fraction", "{:.3f}", False),
+    ("offline fraction", "offline_fraction", "{:.3f}", False),
 )
 
 

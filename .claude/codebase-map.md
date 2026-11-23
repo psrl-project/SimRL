@@ -44,6 +44,16 @@ calls `_maybe_reshape` after every batch-ending completion. The only shipped pla
 threshold. Nothing has yet measured whether a reshape pays for its `abort_all` re-prefill tax on a
 real workload.
 
+`placement.mode=colocate` (`SimConfig.colocate`) runs rollout and training on one GPU pool that must
+satisfy `n_instances x rollout TP == training tp*pp*dp*cp`. `Simulator._start_training` calls
+`_take_fleet_offline`: every instance's `abort_all` goes to the router with its tokens kept, and
+`Router.awake = frozenset()` closes placement. The deadline adds `rollout_to_train_time` and
+`train_to_rollout_time`. `_publish_weights` calls `_bring_fleet_online` before it stages, so
+interrupted partials and the new batch are placed together, oldest version first. Each step writes an
+`offline` row (`srl/telemetry/offline.py:offline_windows`), which the plot, the timeline's `offline`
+phase, the brief's `offline` band and `srl-compare`'s offline fraction read. Colocate refuses
+`dynamic_parallel`, `weight_load_time > 0` and any strategy with `bind_runtime`.
+
 Configuration is Hydra: structured dataclasses in `config/schema.py`, typed policy presets in
 `config/policies/`, YAML defaults in `config/defaults/`, overrides via `srl key=value`.
 

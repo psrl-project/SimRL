@@ -521,6 +521,18 @@ class RolloutConfig:
 
 
 @dataclass
+class PlacementConfig:
+    """Whether rollout and training run on separate GPUs or take turns on the same ones."""
+
+    # disaggregate | colocate. Colocate hands every GPU to training when a batch is taken and
+    # back to rollout when it publishes, interrupting whatever was generating.
+    mode: str = "disaggregate"
+    # Colocate only, and required there: the seconds each handover costs on the deployment.
+    rollout_to_train_s: float | None = None
+    train_to_rollout_s: float | None = None
+
+
+@dataclass
 class TelemetryConfig:
     level: str = "standard"
     exclude: list[str] = field(default_factory=list)
@@ -545,6 +557,7 @@ class SimulateConfig:
     recompute_cost: RecomputeCostConfig = field(default_factory=RecomputeCostConfig)
     job: JobConfig = field(default_factory=JobConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
+    placement: PlacementConfig = field(default_factory=PlacementConfig)
     output_dir: str = "outputs"
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     log_level: str = "INFO"

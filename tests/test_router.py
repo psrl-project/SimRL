@@ -214,6 +214,17 @@ class TestDispatch:
         router.enqueue([_req(0)], t=0.0)
         assert len(router.dispatch(t=0.0)) == 1
 
+    def test_nothing_is_placed_while_no_instance_is_awake(self):
+        """A colocated fleet hands its GPUs to training by emptying `awake`."""
+        instances = _instances(2)
+        router = _router(instances)
+        router.awake = frozenset()
+        router.enqueue([_req(i) for i in range(3)], t=0.0)
+        assert router.dispatch(t=0.0) == []
+        assert len(router) == 3
+        router.awake = None
+        assert len(router.dispatch(t=0.0)) == 3
+
 
 class TestStrategyHooks:
     def test_enqueue_shows_a_strategy_the_whole_group_once(self):
