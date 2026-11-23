@@ -88,10 +88,17 @@ def gate_same_driver(rows: Sequence[Mapping[str, Any]]) -> Gate:
 
 
 def _fingerprint(row: Mapping[str, Any]) -> str | None:
+    """Return the row's code fingerprint, or None when absent."""
     return (_get(row, "code") or {}).get("fingerprint")
 
 
+def _root(row: Mapping[str, Any]) -> str | None:
+    """Return the row's recorded code root, or None when absent."""
+    return (_get(row, "code") or {}).get("root")
+
+
 def _resolved(path: str | Path | None) -> str | None:
+    """Return the real absolute form of path, or None when path is empty or missing."""
     return str(Path(path).resolve()) if path else None
 
 
@@ -120,29 +127,35 @@ def gate_same_code(rows: Sequence[Mapping[str, Any]], arm_roots: Mapping[str, st
             return Gate("same_code", True, f"code {only[:12]} on {len(rows)} rows")
         spread = {key[:12]: sorted(ids) for key, ids in by_code.items()}
         return Gate("same_code", False, f"{len(by_code)} different fingerprints: {spread}")
-    declared = {arm: _resolved(path) for arm, path in arm_roots.items()}
+    declared: dict[str, str] = {}
+    for arm, path in arm_roots.items():
+        resolved = _resolved(path)
+        if resolved is None:
+            return Gate("same_code", False, f"no directory declared for the arm {arm!r}")
+        declared[arm] = resolved
     undeclared = sorted(str(_get(row, "row_id", "?")) for row in rows if _get(row, "arm") not in declared)
     if undeclared:
         return Gate("same_code", False, f"no workspace declared for the arm of {undeclared}")
+    rootless = sorted(str(_get(row, "row_id", "?")) for row in rows if not _root(row))
+    if rootless:
+        return Gate("same_code", False, f"no code.root recorded on {rootless}")
     outside = sorted(
-        str(_get(row, "row_id", "?"))
-        for row in rows
-        if _resolved((_get(row, "code") or {}).get("root")) != declared[_get(row, "arm")]
+        str(_get(row, "row_id", "?")) for row in rows if _resolved(_root(row)) != declared[_get(row, "arm")]
     )
     if outside:
         return Gate("same_code", False, f"ran outside its declared workspace: {outside}")
     groups: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         groups.setdefault(declared[_get(row, "arm")], []).append(row)
-    spread = {where: _spread(members, _fingerprint) for where, members in groups.items()}
+    per_workspace = {where: _spread(members, _fingerprint) for where, members in groups.items()}
     split = {
         where: {key[:12]: sorted(ids) for key, ids in found.items()}
-        for where, found in spread.items()
+        for where, found in per_workspace.items()
         if len(found) > 1
     }
     if split:
         return Gate("same_code", False, f"more than one fingerprint in a workspace: {split}")
-    shown = {where: next(iter(found))[:12] for where, found in spread.items()}
+    shown = {where: next(iter(found))[:12] for where, found in per_workspace.items()}
     return Gate("same_code", True, f"one fingerprint per workspace on {len(rows)} rows: {shown}")
 
 

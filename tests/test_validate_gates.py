@@ -90,7 +90,10 @@ def _placed(row_id, arm, fingerprint, root):
 
 
 def test_two_arms_in_one_workspace_with_two_fingerprints_fail(tmp_path):
-    rows = [_placed("p/control", "control", "a" * 40, tmp_path), _placed("p/treatment", "treatment", "b" * 40, tmp_path)]
+    rows = [
+        _placed("p/control", "control", "a" * 40, tmp_path),
+        _placed("p/treatment", "treatment", "b" * 40, tmp_path),
+    ]
     gate = gates.gate_same_code(rows, {"control": tmp_path, "treatment": tmp_path})
     assert not gate.ok and "p/control" in gate.detail and "p/treatment" in gate.detail, gate
 
@@ -134,3 +137,15 @@ def test_a_declared_root_reached_through_a_symlink_matches(tmp_path):
     rows = [_placed("p/control", "control", "a" * 40, tmp_path / "link")]
     gate = gates.gate_same_code(rows, {"control": real})
     assert gate.ok, gate
+
+
+def test_a_declared_workspace_with_no_path_fails(tmp_path):
+    rows = [_placed("p/control", "control", "a" * 40, tmp_path)]
+    gate = gates.gate_same_code(rows, {"control": ""})
+    assert not gate.ok and "no directory declared" in gate.detail and "control" in gate.detail, gate
+
+
+def test_a_row_with_no_code_root_fails(tmp_path):
+    rows = [{"row_id": "p/control", "arm": "control", "code": {"fingerprint": "a" * 40}}]
+    gate = gates.gate_same_code(rows, {"control": tmp_path})
+    assert not gate.ok and "p/control" in gate.detail and "no code.root" in gate.detail, gate
