@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from proposal_fixtures import given_record
 
 from proposal import record
@@ -39,10 +38,16 @@ def test_a_flag_whose_off_equals_on_is_refused():
     assert any("flag" in problem for problem in found), found
 
 
-def test_prediction_points_must_be_record_points_and_disjoint_from_unchanged():
-    prediction = {**given_record()["prediction"], "points": ["p9"], "unchanged": ["p9"]}
+def test_prediction_points_must_be_record_points():
+    prediction = {**given_record()["prediction"], "points": ["p9"]}
     found = record.problems(given_record(prediction=prediction))
-    assert any("p9" in problem for problem in found), found
+    assert any("p9" in problem and "not in points" in problem for problem in found), found
+
+
+def test_a_point_cannot_be_both_changing_and_unchanged():
+    prediction = {**given_record()["prediction"], "points": ["p1"], "unchanged": ["p1"]}
+    found = record.problems(given_record(prediction=prediction))
+    assert any("both as changing and as unchanged" in problem for problem in found), found
 
 
 def test_prediction_arms_must_differ():
@@ -70,6 +75,7 @@ def test_a_noninteractive_record_needs_a_budget_and_an_interactive_one_has_none(
     budget = {"dev_runs": 4, "wall_hours": 2.0}
     assert record.problems(given_record(mode="noninteractive", budget=budget)) == []
     assert any("budget" in p for p in record.problems(given_record(budget=budget)))
+    assert any("budget" in p for p in record.problems(given_record(budget=None)))
 
 
 def test_an_opened_record_needs_what_open_sets():
@@ -100,8 +106,32 @@ def test_an_agent_may_amend_only_scope_risks_and_complexity():
 
 
 def test_frozen_fields_are_never_amended():
-    for field in ("mode", "kind", "workspace", "source", "id", "head_at_open", "created"):
-        assert record.amend_problem(_opened(), field, "x", "person") is not None, field
+    valid_other = {
+        "mode": "noninteractive", "kind": "fidelity", "workspace": "ws-b", "source": {"user": "other words"},
+        "id": "ws-a/2", "head_at_open": "b" * 40, "created": "2026-11-24T10:00:00+00:00",
+    }
+    for field, value in valid_other.items():
+        reason = record.amend_problem(_opened(), field, value, "person")
+        assert reason is not None and "frozen" in reason, (field, reason)
+
+
+def test_a_signature_whose_windows_is_not_a_list_is_a_problem_not_a_crash():
+    for windows in (5, None):
+        signature = {"text": "Fewer admissions wait.", "windows": windows}
+        found = record.problems(given_record(mechanism_signature=signature))
+        assert any("windows" in problem for problem in found), (windows, found)
+
+
+def test_a_non_finite_number_is_refused():
+    nan = float("nan")
+    prediction = {**given_record()["prediction"], "min_relative_change": nan}
+    assert any("min_relative_change" in p for p in record.problems(given_record(prediction=prediction)))
+    prediction = {**given_record()["prediction"], "unchanged_tolerance": float("inf")}
+    assert any("unchanged_tolerance" in p for p in record.problems(given_record(prediction=prediction)))
+    budget = {"dev_runs": 4, "wall_hours": float("inf")}
+    assert any("budget" in p for p in record.problems(given_record(mode="noninteractive", budget=budget)))
+    signature = {"text": "Fewer admissions wait.", "windows": [[0, nan]]}
+    assert any("windows" in p for p in record.problems(given_record(mechanism_signature=signature)))
 
 
 def test_an_amendment_that_breaks_the_record_is_refused():

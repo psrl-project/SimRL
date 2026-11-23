@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -40,7 +41,9 @@ def _text(value: Any) -> bool:
 
 
 def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _texts(value: Any) -> bool:
@@ -149,6 +152,8 @@ def problems(record: Mapping[str, Any], *, opened: bool = False) -> list[str]:
     signature = record["mechanism_signature"]
     if not isinstance(signature, dict) or not _text(signature.get("text")) or set(signature) - {"text", "windows"}:
         found.append("mechanism_signature must hold a text and optional windows.")
+    elif "windows" in signature and not isinstance(signature["windows"], list):
+        found.append("mechanism_signature.windows is not a list of pairs.")
     elif any(
         not (isinstance(w, list) and len(w) == 2 and all(_number(t) for t in w) and w[0] < w[1])
         for w in signature.get("windows", [])
@@ -168,7 +173,7 @@ def problems(record: Mapping[str, Any], *, opened: bool = False) -> list[str]:
                 and isinstance(budget["dev_runs"], int) and not isinstance(budget["dev_runs"], bool)
                 and budget["dev_runs"] >= 0 and _number(budget["wall_hours"]) and budget["wall_hours"] > 0):
             found.append("A noninteractive record needs a budget of dev_runs and wall_hours.")
-    elif budget is not None:
+    elif "budget" in record:
         found.append("An interactive record has no budget.")
     return found
 
