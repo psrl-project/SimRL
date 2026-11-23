@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 
 import pytest
 from git_fixtures import write
-from proposal_fixtures import given_record, make_repo, new_workspace
+from proposal_fixtures import given_record, make_repo, new_workspace, workspace_cli
 
 from proposal import commands, guard, ledger
 
@@ -265,3 +266,27 @@ def test_an_absent_allowed_append_is_allowed_for_its_first_append(repo, tmp_path
     assert not target.exists()
     code, said = commands.cmd_guard(repo, _hook(target))
     assert code == 0, said
+
+
+def test_a_workspace_that_is_no_longer_active_refuses(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    done = workspace_cli(repo, "discard", "ws-a", "--yes")
+    assert done.returncode == 0, done.stderr
+    code, said = commands.cmd_guard(repo, _hook(tree / "srl" / "policy" / "new.py"))
+    assert code == 2 and "discarded" in said and "nothing may be written" in said, said
+
+
+def test_a_decision_runs_only_the_allows_subprocess(repo, tmp_path, monkeypatch):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    real, asked = commands.runner.workspace, []
+
+    def recording(root, *args, **kwargs):
+        asked.append(args[0])
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(commands.runner, "workspace", recording)
+    monkeypatch.setattr("sys.stdin", io.StringIO(_hook(tree / "srl" / "policy" / "new.py")))
+    assert commands.main(["--root", str(repo), "guard"]) == 0
+    assert asked == ["allows"], asked

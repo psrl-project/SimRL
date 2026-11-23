@@ -292,16 +292,13 @@ def test_a_failing_ls_makes_close_refuse_instead_of_closing_as_gone(repo, tmp_pa
     new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
     real = commands.runner.workspace
-    listings = []
 
-    def ls_fails_after_the_first(root, *args, check=True):
+    def ls_fails(root, *args, check=True):
         if args[:1] == ("ls",):
-            listings.append(args)
-            if len(listings) > 1:
-                raise commands.runner.WorkspaceProblem("workspace ls exited 1: ls failed for the test")
+            raise commands.runner.WorkspaceProblem("workspace ls exited 1: ls failed for the test")
         return real(root, *args, check=check)
 
-    monkeypatch.setattr(commands.runner, "workspace", ls_fails_after_the_first)
+    monkeypatch.setattr(commands.runner, "workspace", ls_fails)
     assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 2
     assert "ls failed for the test" in capsys.readouterr().err
     assert _state(repo) == "opened"

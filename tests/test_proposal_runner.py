@@ -109,10 +109,17 @@ def test_a_test_that_fails_once_and_then_passes_is_not_a_new_failure(repo):
     assert suite.new_failures(repo, "ws-a", ["tests"], []) == []
 
 
-def test_main_checkout_without_a_root_row_is_a_workspace_problem(repo, monkeypatch):
-    monkeypatch.setattr(runner, "_rows", lambda root: [{"name": "ws-a", "kind": "dev", "path": "x"}])
+def test_main_checkout_of_a_directory_in_no_repository_is_a_workspace_problem(tmp_path):
     with pytest.raises(runner.WorkspaceProblem):
-        runner.main_checkout(repo)
+        runner.main_checkout(tmp_path)
+
+
+def test_the_registry_record_agrees_with_the_listing_row(repo):
+    new_workspace(repo, "ws-a")
+    record, row = runner.registered(repo, "ws-a"), runner.dev_row(repo, "ws-a")
+    assert record == {key: row[key] for key in ("name", "path", "parent", "status")}
+    with pytest.raises(runner.NotRegistered):
+        runner.registered(repo, "ws-z")
 
 
 def test_a_listing_that_is_not_json_is_a_workspace_problem(repo, monkeypatch):

@@ -87,7 +87,8 @@ def implementing(main: Path) -> tuple[str, Path]:
 
     The pointer is an index. It says which round to look at, and the round's own events say whether that round is still
     being implemented, so a stale pointer refuses rather than permits. The directory it names is not trusted either:
-    the workspace its id names is looked up in the registry, and the pointer's path must be that workspace's directory.
+    the workspace its id names is looked up in the registry file, and the pointer's path must be that workspace's
+    directory. Nothing here lists the workspaces or runs git per workspace, since the guard runs before every edit.
 
     Args:
         main (Path): The main checkout, where the ledger and the pointer live.
@@ -117,7 +118,7 @@ def implementing(main: Path) -> tuple[str, Path]:
     state = ledger.state(events)
     if state not in ledger.IMPLEMENTING:
         raise ProposalError(f"The round {round_id} is {state}, not being implemented, so nothing may be written.")
-    row = runner.dev_row(main, workspace)
+    row = runner.registered(main, workspace)
     if row["status"] != "active":
         raise ProposalError(f"The workspace {workspace} is {row['status']}, so nothing may be written.")
     tree = Path(row["path"])

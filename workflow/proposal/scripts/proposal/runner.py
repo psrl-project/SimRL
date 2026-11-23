@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from proposal.errors import ProposalError
-from workspace import identity
+from workspace import git as workspace_git
+from workspace import identity, registry, store
 
 ROOT = Path(__file__).resolve().parents[4]
 WORKSPACE_CLI = ROOT / "workflow" / "_shared" / "scripts" / "workspace"
@@ -56,13 +57,38 @@ def main_checkout(root: Path) -> Path:
     """
     Return the main checkout of the repository of `root`, where the ledger lives.
 
+    This is the first worktree git lists, which is also the path of the root row of `workspace ls`. It is read in
+    process, since the listing computes the live state of every workspace and a caller that needs only the path
+    must not pay for that.
+
     Raises:
-        WorkspaceProblem: When the workspace command lists no root row.
+        WorkspaceProblem: When git lists no working tree for `root`.
     """
-    for row in _rows(root):
-        if row["kind"] == "root":
-            return Path(row["path"])
-    raise WorkspaceProblem("The workspace command lists no root row.")
+    try:
+        return Path(workspace_git.main_checkout(root))
+    except workspace_git.GitError as error:
+        raise WorkspaceProblem(f"The main checkout of {root} cannot be found: {error}") from error
+
+
+def registered(root: Path, name: str) -> dict:
+    """
+    Return the registry's own record of the dev workspace `name`: its `name`, `path`, `parent` and `status`.
+
+    The record is read from the registry file in process and the path is the registry's relative path under the main
+    checkout, so nothing here runs git per workspace. Use `dev_row` for the live state of a workspace.
+
+    Raises:
+        NotRegistered: When no dev workspace of that name is registered.
+        WorkspaceProblem: When the registry cannot be read or git cannot find the main checkout.
+    """
+    main = main_checkout(root)
+    try:
+        entry = registry.get(store.load(main), name)
+    except (registry.RegistryError, workspace_git.GitError) as error:
+        raise WorkspaceProblem(f"The registry of {main} cannot be read: {error}") from error
+    if entry is None:
+        raise NotRegistered(f"No dev workspace {name!r} is registered.")
+    return {"name": entry.name, "path": str(main / entry.path), "parent": entry.parent, "status": entry.status}
 
 
 def dev_row(root: Path, name: str) -> dict:
