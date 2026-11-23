@@ -394,3 +394,17 @@ def test_reseal_refuses_a_sidecar_one_event_behind(tmp_path):
     with pytest.raises(ledger.LedgerError, match="needs no repair"):
         ledger.reseal(directory)
     assert len(ledger.read(directory)) == 3, "A refused reseal should append nothing."
+
+
+def test_damage_tells_a_lost_sidecar_from_a_disagreeing_one_from_a_broken_chain(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    assert ledger.damage(directory) == ("intact", [])
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    (directory / ledger.EVENTS).write_text("\n".join(lines[:2]) + "\n")
+    assert ledger.damage(directory)[0] == "sidecar_disagrees"
+    (directory / ledger.SIDECAR).unlink()
+    assert ledger.damage(directory)[0] == "sidecar_lost"
+    edited = json.loads(lines[1])
+    edited["data"] = {"text": "forged"}
+    (directory / ledger.EVENTS).write_text(lines[0] + "\n" + json.dumps(edited, sort_keys=True) + "\n")
+    assert ledger.damage(directory)[0] == "chain", "A chain problem is reported over a lost sidecar."

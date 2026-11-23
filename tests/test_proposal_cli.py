@@ -1012,3 +1012,69 @@ def test_the_refusal_of_an_unreadable_round_names_what_is_wrong_and_both_exits(r
     assert "reseal" not in err, "A readable round needs no reseal."
     assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
     assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 0
+
+
+def _two_workspaces(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    _open(repo, tmp_path, **NONINTERACTIVE)
+    return ledger.round_dir(repo, "ws-a", 1)
+
+
+def test_a_closed_round_never_holds_the_slot_whatever_its_sidecar_or_record_says(repo, tmp_path):
+    directory = _two_workspaces(repo, tmp_path)
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    (directory / ledger.SIDECAR).unlink()
+    (directory / ledger.RECORD).write_text("{not json")
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 0
+
+
+def test_the_refusal_for_a_forged_chain_promises_no_close(repo, tmp_path, capsys):
+    directory = _two_workspaces(repo, tmp_path)
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    edited = json.loads(lines[0])
+    edited["data"] = {"record_sha256": "forged", "failing_at_open": 0}
+    (directory / ledger.EVENTS).write_text(json.dumps(edited, sort_keys=True) + "\n")
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    err = capsys.readouterr().err
+    assert "ws-a/1" in err and "No command repairs this" in err, err
+    assert "proposal close" not in err and "proposal reseal" not in err, err
+
+
+def test_the_refusal_for_a_disagreeing_sidecar_says_to_show_it_to_a_person(repo, tmp_path, capsys):
+    directory = _two_workspaces(repo, tmp_path)
+    assert _cli(repo, "note", "ws-a/1", "later") == 0
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    (directory / ledger.EVENTS).write_text(lines[0] + "\n")
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    err = capsys.readouterr().err
+    assert "show it to a person" in err and "delete the sidecar" in err, err
+    assert "proposal reseal ws-a/1" in err and "proposal close ws-a/1" in err, err
+
+
+def test_editing_a_round_to_interactive_does_not_free_the_slot(repo, tmp_path, capsys):
+    directory = _two_workspaces(repo, tmp_path)
+    saved = json.loads((directory / ledger.RECORD).read_text())
+    saved["mode"] = "interactive"
+    (directory / ledger.RECORD).write_text(json.dumps(saved, indent=1, sort_keys=True) + "\n")
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    err = capsys.readouterr().err
+    assert "ws-a/1" in err and "not the one it was opened with" in err, err
+
+
+def test_a_round_whose_events_cannot_be_opened_holds_the_slot_instead_of_crashing(repo, tmp_path, monkeypatch, capsys):
+    _two_workspaces(repo, tmp_path)
+    real = commands.ledger.read
+
+    def read(directory):
+        if "ws-a" in str(directory):
+            raise PermissionError("denied")
+        return real(directory)
+
+    monkeypatch.setattr(commands.ledger, "read", read)
+    capsys.readouterr()
+    assert _open_in(repo, tmp_path, "ws-b", **NONINTERACTIVE) == 2
+    assert "ws-a/1" in capsys.readouterr().err

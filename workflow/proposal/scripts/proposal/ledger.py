@@ -260,6 +260,28 @@ def verify(directory: Path) -> list[str]:
     return _problems(events, text) + _sidecar_problems(directory, events)
 
 
+def damage(directory: Path) -> tuple[str, list[str]]:
+    """
+    Return what is wrong with the round at `directory`, and the problems that say so.
+
+    The kind is `intact`, `chain` (an edited, reordered or malformed event file, which no command repairs),
+    `sidecar_lost` (no sidecar, which `reseal` repairs) or `sidecar_disagrees` (a sidecar that does not match the
+    events, which reports removed trailing events and must be shown to a person). A chain problem is reported over a
+    sidecar problem, since the sidecar cannot be trusted to seal a chain that is not intact.
+
+    Raises:
+        LedgerError: When a line of the event file is not a JSON object.
+    """
+    events, text = _load(directory)
+    chain = _problems(events, text)
+    if chain:
+        return "chain", chain
+    sidecar = _sidecar_problems(directory, events)
+    if sidecar:
+        return ("sidecar_disagrees" if (Path(directory) / SIDECAR).exists() else "sidecar_lost"), sidecar
+    return "intact", []
+
+
 def begin(directory: Path) -> None:
     """Write the sidecar of a round that has no events yet, so even its first event is covered by it."""
     _write_sidecar(directory, 0, "")
