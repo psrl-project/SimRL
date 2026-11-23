@@ -52,11 +52,12 @@ yourself: the session that dispatched you took one.
 
    R2 is decided by `scope`'s `classes`, with no judgement. The classes, by the first glob that matches a path, are
    `measuring_stick`, `engine`, `cost`, `workload`, `behavior`, `tests`, `docs` and `other`. R2 fails when the diff
-   touches a class the record's `kind` does not justify:
+   touches a class the record's `kind` does not justify. The table is this unit's policy and the code does not enforce
+   it, so when R2 fails, your note names the class you judged unjustified and why.
 
    | Kind | Justifies |
    |---|---|
-   | performance | `behavior`, `tests`, `docs` |
+   | performance | `behavior`, `engine`, `tests`, `docs` |
    | fidelity | `cost`, `workload`, `behavior`, `tests`, `docs` |
    | refactor | any class except `measuring_stick` and `other` |
    | tooling | `measuring_stick`, `tests`, `docs` |

@@ -68,9 +68,10 @@ A change under the `measuring_stick` path class makes every verdict `needs_human
 ## Amendments
 
 `proposal amend <id> <field> --value <json> --by person|agent`, in any state but closed. `mode`, `kind`, `workspace`,
-`source`, `id`, `head_at_open` and `created` are frozen. Every other field, `base` and `budget` included, a person may
-amend. An agent may amend only `scope`, `risks` and `complexity`. The amended record must still be a valid opened
-record. `judge` names any amended `change`, `prediction` or `refutes_if`.
+`source`, `id`, `head_at_open` and `created` are frozen. Every other field, `base` included, a person may amend.
+`budget` is amendable only on a noninteractive round, as a change of its value, because an amended record is validated
+again and an interactive record may not carry a budget. An agent may amend only `scope`, `risks` and `complexity`. The
+amended record must still be a valid opened record. `judge` names any amended `change`, `prediction` or `refutes_if`.
 
 ## The ledger
 

@@ -58,6 +58,9 @@ row may carry more, such as `logging`.
 When either row of a point lacks a compared field, the check names the contract, the point and the field, and the
 contract does not hold, whatever its rule. A misspelled field therefore cannot make an `identical` contract hold.
 
+`review.py check` without `--summary` validates only the shape of the contracts. A field name that no row carries is
+caught later, by `proposal validated`, after `validate` has run.
+
 ## Mandatory contracts
 
 - With a flag, at least one `default_path` contract about the flag off.
