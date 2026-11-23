@@ -54,6 +54,13 @@ def _load_json(path: Path) -> Any:
         raise ProposalError(f"{path} cannot be read as JSON: {error}") from error
 
 
+def _read_bytes(path: Path) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    except OSError as error:
+        raise ProposalError(f"{path} cannot be read: {error}") from error
+
+
 def _amendments(events: Sequence[dict]) -> list[dict]:
     return [event["data"] for event in events if event["kind"] == "amend"]
 
@@ -145,7 +152,7 @@ def cmd_open(root: Path, record_path: Path) -> str:
         raise ProposalError("The filled record is not valid. " + " ".join(found))
     baseline = suite.failing(root, workspace, filled["tests"])
     directory = ledger.round_dir(main, workspace, n)
-    directory.mkdir(parents=True)
+    directory.mkdir(parents=True, exist_ok=True)
     (directory / ledger.RECORD).write_text(json.dumps(filled, indent=1, sort_keys=True) + "\n")
     (directory / "expect.txt").write_text(_expect_text(filled["mechanism_signature"]))
     (directory / "tests_at_open.json").write_text(json.dumps(sorted(baseline), indent=1) + "\n")
@@ -194,7 +201,7 @@ def cmd_reviewed(root: Path, round_id: str, source: Path) -> str:
         raise ProposalError("The review cannot be taken. " + " ".join(found))
     number = sum(1 for event in events if event["kind"] == "reviewed") + 1
     target = directory / "review" / str(number)
-    target.mkdir(parents=True)
+    target.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(source) / "review.json", target / "review.json")
     shutil.copyfile(Path(source) / "contracts.json", target / "contracts.json")
     ledger.append(directory, "reviewed", {"round": number, "verdict": review["verdict"]})
@@ -205,7 +212,11 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
     """Record a validate summary and recompute the last review's contracts from it."""
     directory, _, _, events, _ = round_state(root, round_id)
     _require(events, ("reviewed", "validated"), "validated")
-    summary = _load_json(summary_path)
+    raw = _read_bytes(summary_path)
+    try:
+        summary = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ProposalError(f"{summary_path} cannot be read as JSON: {error}") from error
     missing = [key for key in SUMMARY_KEYS if not isinstance(summary, dict) or key not in summary]
     if missing:
         raise ProposalError(f"{summary_path} is not a summary written by gates.summary_document, it lacks {missing}.")
@@ -214,8 +225,8 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
     outcome = contracts.check(document, summary)
     target = directory / "validate" / str(number)
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(summary_path, target / "summary.json")
-    digest = hashlib.sha256(Path(summary_path).read_bytes()).hexdigest()
+    (target / "summary.json").write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
     ledger.append(directory, "validated", {"round": number, "summary": str(Path(summary_path).resolve()),
                                            "summary_sha256": digest})
     ledger.append(directory, "contracts", {"round": number, **outcome})
