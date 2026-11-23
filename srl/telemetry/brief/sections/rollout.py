@@ -5,7 +5,8 @@ is a sequence of discrete, non-overlapping intervals (one per committed engine s
 phase). Neither alone has the full picture: KV comes only from `instance/*`, and "what kind of
 work" comes only from `rollout_step`. `_events` merges them into one event list carrying both,
 with a `phase` of None wherever no `rollout_step` interval is active, which is this section's
-definition of idle.
+definition of idle. Inside a colocated training window (`offline` stream) the instance holds no
+GPU, and that time is `offline` instead.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import bisect
 from typing import TYPE_CHECKING
 
+from ...offline import offline_windows
 from ...store import JsonlStore
 from ..base import BriefSection, cached_events, cached_per_store, register_brief_section, segment_to_dict
 from ..segments import cut_segments, delta, fixed_bins, integrate, peak
@@ -71,7 +73,12 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
     occ = sorted(store.iter(f"instance/{instance_id}"), key=lambda r: r["t"])
     intervals = _phase_intervals(store, instance_id)
     starts = [start for start, _, _ in intervals]
-    boundary_ts = sorted({start for start, _, _ in intervals} | {end for _, end, _ in intervals})
+    windows = offline_windows(store)
+    boundary_ts = sorted(
+        {start for start, _, _ in intervals}
+        | {end for _, end, _ in intervals}
+        | {bound for w in windows for bound in (w.start, w.end)}
+    )
     events: list[dict] = []
     for row in occ:
         events.append(
@@ -116,8 +123,11 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
             continue
         events.append({"t": t, **state})
     events.sort(key=lambda e: e["t"])
+    offline_starts = [w.start for w in windows]
     for event in events:
         event["phase"] = _phase_at(starts, intervals, event["t"])
+        i = bisect.bisect_right(offline_starts, event["t"]) - 1
+        event["offline"] = i >= 0 and event["t"] < windows[i].end
     return events
 
 
@@ -131,7 +141,10 @@ def _band_fn(kv_low: float, kv_high: float):
     def band(event: dict) -> tuple[str, ...]:
         waiting_band = "waiting>0" if event["waiting"] > 0 else "waiting=0"
         phase = event["phase"]
-        step_band = "idle" if phase is None else _PHASE_BAND[phase]
+        if event["offline"]:
+            step_band = "offline"
+        else:
+            step_band = "idle" if phase is None else _PHASE_BAND[phase]
         return (_kv_band(event["kv"], kv_low, kv_high), waiting_band, step_band)
 
     return band

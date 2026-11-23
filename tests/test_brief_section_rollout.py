@@ -297,3 +297,28 @@ def test_prefix_hit_rate_is_hits_over_hits_plus_computed(tmp_path):
     event = {"t": 0.0, "running": 1, "waiting": 0, "kv": 0.5, "preemptions": 0}
     assert _numbers_fn(store, 0)([event], 0.0, 3.0)["prefix_hit_rate"] == pytest.approx(0.75)
     assert _numbers_fn(store, 1)([event], 0.0, 3.0)["prefix_hit_rate"] == 0.0
+
+
+def test_colocated_training_is_offline_not_idle(tmp_path):
+    from srl.telemetry.brief.windows import TrainWindow
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("instance/0", t=0.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    store.write("instance/0", t=5.0, instance_id=0, num_running_reqs=0, num_waiting_reqs=0, kv_cache_usage=0.0)
+    store.write("instance/0", t=8.0, instance_id=0, num_running_reqs=0, num_waiting_reqs=0, kv_cache_usage=0.0)
+    store.write("instance/0", t=15.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
+    for t in (1.0, 2.0, 3.0, 4.0, 5.0, 16.0, 17.0, 18.0, 19.0, 20.0):
+        store.write("rollout_step", t=t, instance_id=0, phase="decode", steps=1, n_prefill=0, n_prefill_hit=0,
+                    n_prefill_computed=0, n_decode=2, n_tokens=2, dt=1.0, dt_prefill=0.0, saturated=False,
+                    saturated_steps=0)
+    store.write("offline", t=15.0, start=8.0, end=15.0, version=1, rollout_to_train_time=0.5,
+                train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+
+    window = TrainWindow(version=1, t0=0.0, t1=20.0, duration_s=20.0, wait_s=8.0, active_s=12.0)
+    segments = Rollout().read(store, window, {"min_segment_s": 0.5})["segments"]["0"]
+    by_band = {seg["bands"][2]: (seg["t0"], seg["t1"]) for seg in segments}
+    assert by_band["offline"] == (8.0, 15.0)
+    assert by_band["idle"] == (5.0, 8.0), "Idle time before the step is still idle."
