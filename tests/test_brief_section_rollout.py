@@ -101,6 +101,64 @@ def test_build_rollout_rows_runs_once_per_instance_across_many_windows(tmp_path,
     )
 
 
+def _colocated_store(tmp_path):
+    """Three colocated training steps, enough to catch a per-window rescan of the `offline` stream."""
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    for version in (1, 2, 3):
+        start = 10.0 * (version - 1)
+        end = start + 10.0
+        store.write(
+            "train", t=end, start=start, end=end, version=version, train_time=6.0,
+            recompute_time=2.0, sync_time=1.0, total_tokens=100, n_reqs=2,
+        )
+        store.write(
+            "offline", t=end, start=start, end=end, version=version, rollout_to_train_time=0.5,
+            train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0,
+        )
+        store.write(
+            "instance/0", t=start, instance_id=0, num_running_reqs=1, num_waiting_reqs=0,
+            kv_cache_usage=0.2,
+        )
+        store.write(
+            "rollout_step", t=end, instance_id=0, phase="decode", steps=1, n_prefill=0,
+            n_prefill_hit=0, n_prefill_computed=0, n_decode=10, n_tokens=10, dt=9.0,
+            dt_prefill=0.0, saturated=False, saturated_steps=0,
+        )
+    store.close()
+    return JsonlStore(tmp_path / "logs")
+
+
+def test_offline_windows_runs_once_per_store_across_many_windows(tmp_path, monkeypatch):
+    """Both the rollout and training sections read the colocated windows once per window they
+    are handed, so without a shared cache a brief build on a run with many windows re-reads the
+    whole `offline` stream that many times. The cache must make it one read per store."""
+    import srl.telemetry.brief.base as base_mod
+    from srl.telemetry.brief.sections.training import Training
+
+    store = _colocated_store(tmp_path)
+    windows = training_windows(store)
+    assert len(windows) > 1, "This regression needs more than one window to be meaningful."
+
+    calls = []
+    real_windows = base_mod.offline_windows
+
+    def counting_windows(target):
+        calls.append(target)
+        return real_windows(target)
+
+    monkeypatch.setattr(base_mod, "offline_windows", counting_windows)
+    for window in windows:
+        Rollout().read(store, window, {})
+        Training().read(store, window, {})
+
+    assert len(calls) == 1, (
+        f"offline_windows ran {len(calls)} times across {len(windows)} windows. "
+        "Expected exactly one run per store."
+    )
+
+
 def test_every_segment_of_every_instance_stays_inside_its_window(tmp_path):
     store = run_mixed(tmp_path)
     windows = training_windows(store)

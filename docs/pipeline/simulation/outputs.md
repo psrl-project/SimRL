@@ -65,6 +65,7 @@ A run's `output_dir` is a bundle: `manifest.json`, `logs/` and `plots/`. Both a 
 │   ├── rollout_step.jsonl
 │   ├── gateway.jsonl
 │   ├── buffer.jsonl
+│   ├── offline.jsonl
 │   ├── agent.jsonl
 │   ├── instance/
 │   │   ├── 0.jsonl
@@ -91,7 +92,7 @@ knobs that decide what a run writes.
 | Setting | Effect |
 |---|---|
 | `telemetry.level=off` | nothing but `run.log` is written: no `logs/`, no `manifest.json`, no plots |
-| `telemetry.level=standard` (default) | `instance/*`, `rollout_step`, `train`, the `request` stream's lifecycle rows, `gateway`, `buffer`, `reshape` and `agent` |
+| `telemetry.level=standard` (default) | `instance/*`, `rollout_step`, `train`, the `request` stream's lifecycle rows, `gateway`, `buffer`, `reshape`, `offline` and `agent` |
 | `telemetry.level=full` | `standard` plus `instance_detail/*`, the `request` stream's `park`/`hold`/`resume` rows and `route_decision` |
 | `telemetry.exclude=[instance,rollout_step]` | suppresses streams by name or prefix (`instance` covers every `instance/N` but not `instance_detail/N`, which is excluded by its own name) at the source, without building their records, regardless of level. For sweeps whose analysis reads only `request.jsonl` |
 
@@ -239,6 +240,21 @@ every reshape is a distinct event, not a continuous occupancy sample.
 | `n_aborted` | requests aborted off slots leaving the awake set |
 | `reprefill_tokens` | total context those requests must re-prefill |
 
+### `offline.jsonl`: colocated training windows
+
+One record per colocated training step, written only when `colocate` is on. The step takes the
+GPUs from rollout at `start` and gives them back at `end`, so the rollout instances run nothing
+in between.
+
+| Field | Meaning |
+|---|---|
+| `t` | time the step published at, equal to `end` |
+| `start`, `end` | the window the rollout instances held no GPU, the same extent as the `train` row |
+| `version` | the training version the step produced |
+| `rollout_to_train_time`, `train_to_rollout_time` | the two GPU handovers, the first charged at `start`, the second just before `end` |
+| `n_interrupted` | requests cut off at `start` and sent back to the router |
+| `reprefill_tokens` | context those requests must compute again after `end` |
+
 ### `gateway.jsonl`: router queue
 
 One record per change in the router's queue, deduplicated the same way.
@@ -282,7 +298,7 @@ cannot distinguish a tool wait from a scheduler hold.
 
 | File | Contents |
 |---|---|
-| `instance_load.png` | router queue depth on top (when `gateway` exists), below it an agent proxy row (when `agent` exists) showing `n_in_tool` always and `n_held` only when the source populated it, then a training band, then one subplot per instance with request count (waiting plus running, and running), and KV utilisation shaded on a second axis. The band splits each training block into `recompute`, `train` and `sync` from the recorded durations, lightest to darkest. A phase with zero duration is not drawn. KV is interpolated rather than stepped, because a decode segment grows blocks continuously between events. A heterogeneous fleet is labelled by TP degree |
+| `instance_load.png` | router queue depth on top (when `gateway` exists), below it an agent proxy row (when `agent` exists) showing `n_in_tool` always and `n_held` only when the source populated it, then a training band, then one subplot per instance with request count (waiting plus running, and running), and KV utilisation shaded on a second axis. The band splits each training block into `recompute`, `train` and `sync` from the recorded durations, lightest to darkest. A colocated run adds the two GPU handovers around the band and paints the training step over each instance row, since the instances hold no GPU while it runs. A phase with zero duration is not drawn. KV is interpolated rather than stepped, because a decode segment grows blocks continuously between events. A heterogeneous fleet is labelled by TP degree |
 | `rollout_step.png` | per instance, `dt` of each `mixed` step and `decode` segment against time, with training intervals shaded |
 | `staleness_distribution.png` | counts of consumed responses at each integer staleness, true and reported side by side |
 | `request_timeline.png` | generation duration against admission time for consumed responses, coloured by output length |

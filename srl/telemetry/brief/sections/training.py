@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ...offline import OfflineWindow, offline_windows
+from ...offline import OfflineWindow
 from ...store import JsonlStore
-from ..base import BriefSection, register_brief_section, segment_to_dict
+from ..base import BriefSection, cached_offline_windows, register_brief_section, segment_to_dict
 from ..segments import EventList, cut_segments, fixed_bins
 
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ def _row_ending(store: JsonlStore, window: TrainWindow) -> dict | None:
 
 
 def _handover(store: JsonlStore, version: int) -> OfflineWindow | None:
-    return next((window for window in offline_windows(store) if window.version == version), None)
+    return next((window for window in cached_offline_windows(store) if window.version == version), None)
 
 
 def _events(row: dict, window: TrainWindow, handover: OfflineWindow | None) -> list[dict]:

@@ -14,9 +14,15 @@ from __future__ import annotations
 import bisect
 from typing import TYPE_CHECKING
 
-from ...offline import offline_windows
 from ...store import JsonlStore
-from ..base import BriefSection, cached_events, cached_per_store, register_brief_section, segment_to_dict
+from ..base import (
+    BriefSection,
+    cached_events,
+    cached_offline_windows,
+    cached_per_store,
+    register_brief_section,
+    segment_to_dict,
+)
 from ..segments import cut_segments, delta, fixed_bins, integrate_spans, peak, subtract_spans
 
 if TYPE_CHECKING:
@@ -73,7 +79,7 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
     occ = sorted(store.iter(f"instance/{instance_id}"), key=lambda r: r["t"])
     intervals = _phase_intervals(store, instance_id)
     starts = [start for start, _, _ in intervals]
-    windows = offline_windows(store)
+    windows = cached_offline_windows(store)
     boundary_ts = sorted(
         {start for start, _, _ in intervals}
         | {end for _, end, _ in intervals}
@@ -240,7 +246,7 @@ class Rollout(BriefSection):
         n_bins = thresholds.get("n_bins", 10)
         segments: dict[str, list[dict]] = {}
         bins: dict[str, list[dict]] = {}
-        holes = tuple((offline_window.start, offline_window.end) for offline_window in offline_windows(store))
+        holes = tuple((window.start, window.end) for window in cached_offline_windows(store))
         for instance_id in _instance_ids(store):
             events = _events(store, instance_id)
             numbers_fn = _numbers_fn(store, instance_id, holes)
