@@ -40,8 +40,9 @@ what is compared.
 Fill `reference/report.md`. Return the gated table, the failed-gate list, and what is not
 established. Do not return unprocessed run logs.
 
-Every row of `summary.json` must carry `row_id`, `rerun` and `code`, built with
-`scripts/rerunspec.attach` and `identity.launched_identity()`. The analysis unit re-runs a row from those
+Every row of `summary.json` must carry `row_id`, `rerun` and `code`, built with `scripts/rerunspec.attach`,
+`identity.launched_identity()` and the `rerunspec.driver_digest` of the driver taken when the process started, which
+`attach` checks again so that a driver edited during the run writes no rows. The analysis unit re-runs a row from those
 fields alone, so a row without them is a dead end. `build` must accept `output_dir` and, when given one, write full
 telemetry there without changing anything else about the run.
 

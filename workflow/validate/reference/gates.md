@@ -37,8 +37,10 @@ the baseline. Report the wiring bug and fix it before reading anything into the 
 
 `gate_same_code` over every row of the comparison. Each row's `code.fingerprint` is present. Rows are grouped by the
 workspace their arm was declared in with `gates.py combine --workspace <arm>=<workspace>`, every arm in one group when
-nothing was declared, and each group carries exactly one fingerprint. Each row's `code.root` is the directory its arm
-was declared in. Rows are never grouped by arm, since that would let an edit between two arms of one workspace pass.
+nothing was declared, and each group carries exactly one fingerprint. For declared arms, each row's `code.root` is the
+directory its arm was declared in, and the declared directories and the recorded roots must be absolute paths, since a
+relative one would resolve against the directory `combine` runs in. Rows are never grouped by arm, since that would let
+an edit between two arms of one workspace pass.
 
 Why: another session editing `srl/` or rebuilding the extension changes the model under a running sweep. A
 fingerprint is the hash of every tracked source, of the tracked compiled engine and of the untracked files git does not
@@ -54,6 +56,8 @@ different code on purpose, and the report names the fingerprint of each.
 
 Why: the experiment script is gitignored, so the fingerprint does not see it, and each workspace holds its own copy
 from the moment it was made. Two sides built by two versions of the script measure different things under one name.
+The driver's digest is taken when the process starts, and `rerunspec.attach` refuses to write rows for a driver whose
+bytes changed while it ran.
 
 ## Baseline discipline
 

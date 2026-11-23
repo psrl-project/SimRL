@@ -99,7 +99,16 @@ gates the rows together and records which workspace each arm ran in. `combine` i
 `root` may be one of the workspaces. It runs the main checkout as it stands, uncommitted edits of other sessions
 included, so say so in the report when `git status` shows any. The experiment script is gitignored and not in the
 fingerprint, so every row records the sha256 of the driver that built it, and the gate `same_driver` requires one value
-across the comparison: both workspaces must hold the same copy of the script.
+across the comparison: both workspaces must hold the same copy of the script. A workspace made earlier lacks `--arms`
+and `script_sha256`, so bring each workspace used as a side up to date first, with `git merge` of the main branch run
+inside that workspace.
+
+`combine` writes `summary.json` whenever its inputs are valid, a failed control included. Its top-level keys are `rows`,
+`summary`, `gates`, `workspaces` (`{arm: {"name", "path"}}` for the arms in the rows, taken from the declarations or,
+when nothing was declared, from each row's `code.root`), `ok` and `control_failures`. It exits 0 when every gate passed,
+1 when any did not, and 2 on an input error, where it also removes an existing `--out` so that an older summary never
+passes for the current one. One rows file per point per side is enough, and a `row_id` that appears twice across the
+files is an input error.
 
 ### Re-examining an output
 

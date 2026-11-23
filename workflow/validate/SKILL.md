@@ -18,8 +18,9 @@ These are the only fixed rules. Everything else, including how you slice the exp
    Never substitute an analytic estimate, a microbenchmark, a single-instance timing, or a partial
    re-run.
 2. **Baselines are re-run, not remembered.** Every comparison arm is produced in the same session
-   with the same workload, the same model, the same TP, and the same code. A number from an old
-   results file is a hint, not a baseline.
+   with the same workload, the same model, the same TP, and the same code, either one workspace for
+   every arm or two declared workspaces each at its latest state. A number from an old results file
+   is a hint, not a baseline.
 3. **Same consumed work.** A speedup counts only if the arm consumed the same work as the
    baseline. Check `consumed_groups == batch_size * n_versions` and
    `tokens_per_group` within 1% of the baseline. If either fails, the run ended early or trained
@@ -60,7 +61,7 @@ the same way a serial loop writes it after every point.
 result to write the report (step 7) are the steps that need judgment: which arms, which workload
 shape, which failure is a real gate miss versus an unwired flag, what the report's "Not
 established" section should say. Do those at the caller's own model (Sonnet or above). The
-mechanical middle (run every arm in one workspace, smoke it, run the sweep, check `gates.py`, write `results.json` and plots, steps
+mechanical middle (run every arm in its workspace, smoke it, run the sweep, check `gates.py`, write `results.json` and plots, steps
 3-6) is comparatively rote once the script exists, and is the part worth delegating to
 the `validate` subagent with an explicit `model: "haiku"` override on that `Agent` call. Do not
 delegate script-authoring or report-writing to a Haiku-backed call: that is where a wrong workload
@@ -93,7 +94,10 @@ through uncaught.
    experiment script, which gate `same_driver` checks. The script is gitignored and not in the fingerprint, so after
    editing it, run every arm again. `run root` runs in the main checkout where it stands, which other sessions may
    edit, so use it for a single one-off command, or as one side of a comparison when its current state is the point.
-4. **Smoke it.** Run one point first, in the workspace of step 3. Confirm the control arm reproduces the baseline
+   A workspace made before this version of `gates.py`, `rerunspec.py` and the driver lacks `--arms` and
+   `script_sha256`, so bring a workspace used as a side up to date first, with `git merge` of the main branch run
+   inside that workspace.
+4. **Smoke it.** Run one point first, in a workspace of step 3. Confirm the control arm reproduces the baseline
    and the treatment arm differs. Read `reference/gates.md` before trusting anything.
 5. **Run the sweep.** One process per point, results under `outputs/simulate/<experiment>/`. Start it with
    `workspace run <workspace> -- python workflow/validate/experiments/<name>.py`, and pass
