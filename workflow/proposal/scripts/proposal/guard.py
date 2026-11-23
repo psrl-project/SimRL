@@ -4,7 +4,6 @@ because a subagent's `cd` does not persist between its Bash calls."""
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -55,47 +54,31 @@ def target(found: dict[str, Any]) -> Any:
     return named[0] if named else None
 
 
-def _links_inside(main: Path, info: os.stat_result) -> int:
+def _append_verdict(main: Path, candidate: Path) -> list[str] | None:
     """
-    Return how many plain files under `main` share the device and inode of `info`, not looking inside `.git`.
+    Judge a write to one of `ALLOWED_APPENDS` in `main`.
 
-    `st_nlink` only says that other hard links exist somewhere, so the links are counted by walking the checkout, never
-    following a symbolic link. This mirrors `_links_inside` in `workflow/_shared/scripts/workspace/guard.py`, which
-    applies the same rule to every other path, and the two must stay in step.
-    """
-    found = 0
-    for dirpath, dirnames, filenames in os.walk(main, followlinks=False):
-        dirnames[:] = [name for name in dirnames if name != ".git"]
-        for name in filenames:
-            try:
-                entry = os.lstat(os.path.join(dirpath, name))
-            except OSError:
-                continue
-            if entry.st_dev == info.st_dev and entry.st_ino == info.st_ino:
-                found += 1
-    return found
+    The file must be that path itself, not reached through a symbolic link, and either absent or a regular file with a
+    single hard link. These are single-purpose append-only files, so a second hard link is refused outright, since a
+    write through it would also reach whatever else shares the file.
 
-
-def _is_plain_append_target(main: Path, candidate: Path) -> bool:
-    """
-    Return whether `candidate` is one of `ALLOWED_APPENDS` in `main` and writing it changes nothing else.
-
-    It must be that path itself, not reached through a symbolic link, and either absent or a regular file. A regular
-    file with several hard links is allowed only when every link lies inside `main`, since a write through the others
-    would reach a file outside the checkout.
+    Returns:
+        list[str] | None: None when `candidate` is not one of them, empty when the write is allowed, otherwise why not.
     """
     for rel in ALLOWED_APPENDS:
         if candidate != main / rel:
             continue
         if candidate.resolve() != main.resolve() / rel or candidate.is_symlink():
-            return False
+            return [f"{candidate} is reached through a symbolic link, so it is not written."]
         if not candidate.exists():
-            return True
+            return []
         if not candidate.is_file():
-            return False
-        info = candidate.stat()
-        return info.st_nlink == 1 or _links_inside(main.resolve(), info) >= info.st_nlink
-    return False
+            return [f"{candidate} is not a regular file, so it is not written."]
+        links = candidate.stat().st_nlink
+        if links > 1:
+            return [f"{candidate} has {links} hard links and an append file has one, so it is not written."]
+        return []
+    return None
 
 
 def implementing(main: Path) -> tuple[str, Path]:
@@ -164,8 +147,9 @@ def decide_write(root: Path, main: Path, path: str) -> list[str]:
     if not candidate.is_absolute():
         return [f"The path {path!r} is not absolute, and the hook gives no directory to resolve it against."]
     _, tree = implementing(main)
-    if _is_plain_append_target(main, candidate):
-        return []
+    verdict = _append_verdict(main, candidate)
+    if verdict is not None:
+        return verdict
     done = runner.workspace(root, "allows", "--cwd", str(tree), path, check=False)
     if done.returncode == 0:
         return []

@@ -242,15 +242,15 @@ def test_a_hard_link_to_a_file_outside_the_checkout_is_refused(repo, tmp_path):
     elsewhere.write_text("# Lessons\n")
     os.link(elsewhere, target)
     code, said = commands.cmd_guard(repo, _hook(target))
-    assert code == 2, said
+    assert code == 2 and "2 hard links" in said, said
 
 
-def test_a_hard_link_whose_other_link_is_inside_the_checkout_is_allowed(repo, tmp_path):
+def test_a_hard_link_inside_the_checkout_is_refused_too(repo, tmp_path):
     target = _append_target(repo, tmp_path)
     target.write_text("# Lessons\n")
     os.link(target, repo / "workflow" / "twin.md")
     code, said = commands.cmd_guard(repo, _hook(target))
-    assert code == 0, said
+    assert code == 2 and "2 hard links" in said, said
 
 
 def test_a_plain_regular_file_at_an_allowed_append_is_allowed(repo, tmp_path):
