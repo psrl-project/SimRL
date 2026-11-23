@@ -1,0 +1,370 @@
+"""The command line of proposal rounds. Every command reads and writes the ledger through `ledger`, and only these
+commands write it.
+
+Exit codes: 0 success, 1 a check that ran and did not pass or a refusal of the workspace command, 2 an input or state
+error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import shutil
+import sys
+from collections.abc import Sequence
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from proposal import codereview, contracts, judge, ledger, record, runner, scope, suite
+from proposal.errors import ProposalError
+
+ROOT = runner.ROOT
+_HYPOTHESES = ROOT / "workflow" / "analysis" / "scripts" / "hypotheses.py"
+SUMMARY_KEYS = ("rows", "summary", "gates", "workspaces", "ok", "control_failures")
+NEXT = {
+    "opened": "implement the change and commit it, then run check",
+    "revising": "fix what the review or the contracts found and commit it, then run check",
+    "implemented": "dispatch proposal-reviewer, then run reviewed",
+    "reviewed": "dispatch validate with the contracts and the record's points, then run validated",
+    "validated": "run validated again, since the contracts were not recorded",
+    "contracts": "run judge",
+    "judged": "show the verdict to the person, who stops here or runs analysis and then analysed",
+    "analysed": "run judge again, then ask the person how to close",
+    "closed": "nothing, the round is closed",
+}
+
+
+def _hypotheses():
+    name = "proposal_hypotheses"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, _HYPOTHESES)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def _load_json(path: Path) -> Any:
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ProposalError(f"{path} cannot be read as JSON: {error}") from error
+
+
+def _amendments(events: Sequence[dict]) -> list[dict]:
+    return [event["data"] for event in events if event["kind"] == "amend"]
+
+
+def round_state(root: Path, round_id: str) -> tuple[Path, str, int, list[dict], dict]:
+    """
+    Return the ledger directory, the workspace, the number, the events and the effective record of `round_id`.
+
+    Raises:
+        ProposalError: When the round has no events or its chain is broken.
+    """
+    workspace, n = ledger.parse_id(round_id)
+    directory = ledger.round_dir(runner.main_checkout(root), workspace, n)
+    events = ledger.read(directory)
+    if not events:
+        raise ProposalError(f"There is no round {round_id} in {directory.parent}.")
+    broken = ledger.verify(directory)
+    if broken:
+        raise ProposalError(f"The ledger of {round_id} is not intact: {broken}")
+    base = _load_json(directory / ledger.RECORD)
+    return directory, workspace, n, events, record.effective(base, _amendments(events))
+
+
+def _require(events: Sequence[dict], allowed: Sequence[str], command: str) -> str:
+    current = ledger.state(events)
+    if current not in allowed:
+        raise ProposalError(f"{command} needs the round to be {' or '.join(allowed)}, and it is {current}.")
+    return current
+
+
+def tree_of(root: Path, workspace: str) -> Path:
+    """Return the directory of the active dev workspace `workspace`."""
+    row = runner.dev_row(root, workspace)
+    if row["status"] != "active":
+        raise ProposalError(f"The workspace {workspace} is {row['status']}, not active.")
+    return Path(row["path"])
+
+
+def _confirmed_observation(path: Path, node_id: str) -> str:
+    tree = _hypotheses()
+    nodes = tree.load(Path(path))
+    node = next((item for item in nodes if item.id == node_id), None)
+    if not isinstance(node, tree.Hypothesis):
+        raise ProposalError(f"{path} has no hypothesis {node_id}.")
+    if node.status != "confirmed" or (node.confidence or 0.0) < tree.THRESHOLD:
+        raise ProposalError(
+            f"Hypothesis {node_id} is {node.status} at confidence {node.confidence}, and a round starts only from "
+            f"one confirmed at {tree.THRESHOLD} or more."
+        )
+    return tree.root_observation(nodes, node_id)
+
+
+def _expect_text(signature: dict) -> str:
+    lines = [signature["text"]]
+    lines.extend(f"window {t0} {t1}" for t0, t1 in signature.get("windows", []))
+    return "\n".join(lines) + "\n"
+
+
+def cmd_open(root: Path, record_path: Path) -> str:
+    """Check the record, take the test baseline in the workspace, freeze the record, and return the new round's id."""
+    given = _load_json(record_path)
+    found = record.problems(given) if isinstance(given, dict) else ["A record is a JSON object."]
+    if found:
+        raise ProposalError("The record cannot be opened. " + " ".join(found))
+    main = runner.main_checkout(root)
+    workspace = given["workspace"]
+    tree = tree_of(root, workspace)
+    still = ledger.open_round(main, workspace)
+    if still is not None:
+        raise ProposalError(f"Round {workspace}/{still} is not closed, so no new round opens in {workspace}.")
+    if runner.git(tree, "status", "--porcelain"):
+        raise ProposalError(
+            f"The workspace {workspace} holds uncommitted changes, so its head is not where the round starts."
+        )
+    source = dict(given["source"])
+    if "hypotheses" in source:
+        source["observation"] = _confirmed_observation(Path(source["hypotheses"]), source["node"])
+    n = max(ledger.rounds(main, workspace), default=0) + 1
+    filled = {
+        **given,
+        "id": f"{workspace}/{n}",
+        "head_at_open": runner.git(tree, "rev-parse", "HEAD"),
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "base": given.get("base", runner.dev_row(root, workspace)["parent"]),
+        "source": source,
+    }
+    found = record.problems(filled, opened=True)
+    if found:
+        raise ProposalError("The filled record is not valid. " + " ".join(found))
+    baseline = suite.failing(root, workspace, filled["tests"])
+    directory = ledger.round_dir(main, workspace, n)
+    directory.mkdir(parents=True)
+    (directory / ledger.RECORD).write_text(json.dumps(filled, indent=1, sort_keys=True) + "\n")
+    (directory / "expect.txt").write_text(_expect_text(filled["mechanism_signature"]))
+    (directory / "tests_at_open.json").write_text(json.dumps(sorted(baseline), indent=1) + "\n")
+    ledger.append(directory, "opened", {"record_sha256": record.sha256(filled), "failing_at_open": len(baseline)})
+    return filled["id"]
+
+
+def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
+    """Check what the round changed. On a pass, unless `dry_run`, append `implemented`."""
+    directory, workspace, _, events, rec = round_state(root, round_id)
+    _require(events, ("opened", "revising"), "check")
+    tree = tree_of(root, workspace)
+    base = rec["head_at_open"]
+    problems = []
+    if runner.git(tree, "status", "--porcelain"):
+        problems.append("The workspace holds uncommitted changes.")
+    if not runner.is_ancestor(tree, base, "HEAD"):
+        problems.append(f"The head no longer descends from {base[:12]}, where the round opened.")
+    paths = runner.changed_paths(tree, base)
+    if not paths:
+        problems.append("Nothing was committed since the round opened.")
+    merges = runner.git(tree, "rev-list", "--merges", f"{base}..HEAD").split()
+    if merges:
+        problems.append(f"Merge commits came in after the round opened: {merges}.")
+    report = scope.report(paths, scope.load_classes())
+    problems.extend(report["problems"])
+    baseline = _load_json(directory / "tests_at_open.json")
+    new = suite.new_failures(root, workspace, rec["tests"], baseline)
+    if new:
+        problems.append(f"Tests fail now that passed when the round opened: {new}.")
+    result = {"ok": not problems, "problems": problems, "scope": report, "new_failures": new,
+              "head": runner.git(tree, "rev-parse", "HEAD")}
+    if result["ok"] and not dry_run:
+        ledger.append(directory, "implemented", {"head": result["head"], "scope": report})
+    return result
+
+
+def cmd_reviewed(root: Path, round_id: str, source: Path) -> str:
+    """Take the reviewer's `review.json` and `contracts.json` into the ledger, and return the review's verdict."""
+    directory, _, _, events, rec = round_state(root, round_id)
+    _require(events, ("implemented",), "reviewed")
+    review = _load_json(Path(source) / "review.json")
+    document = _load_json(Path(source) / "contracts.json")
+    found = codereview.problems(review) + contracts.problems(document, rec)
+    if found:
+        raise ProposalError("The review cannot be taken. " + " ".join(found))
+    number = sum(1 for event in events if event["kind"] == "reviewed") + 1
+    target = directory / "review" / str(number)
+    target.mkdir(parents=True)
+    shutil.copyfile(Path(source) / "review.json", target / "review.json")
+    shutil.copyfile(Path(source) / "contracts.json", target / "contracts.json")
+    ledger.append(directory, "reviewed", {"round": number, "verdict": review["verdict"]})
+    return review["verdict"]
+
+
+def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, Any]:
+    """Record a validate summary and recompute the last review's contracts from it."""
+    directory, _, _, events, _ = round_state(root, round_id)
+    _require(events, ("reviewed", "validated"), "validated")
+    summary = _load_json(summary_path)
+    missing = [key for key in SUMMARY_KEYS if not isinstance(summary, dict) or key not in summary]
+    if missing:
+        raise ProposalError(f"{summary_path} is not a summary written by gates.summary_document, it lacks {missing}.")
+    number = ledger.last(events, "reviewed")["data"]["round"]
+    document = _load_json(directory / "review" / str(number) / "contracts.json")
+    outcome = contracts.check(document, summary)
+    target = directory / "validate" / str(number)
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(summary_path, target / "summary.json")
+    digest = hashlib.sha256(Path(summary_path).read_bytes()).hexdigest()
+    ledger.append(directory, "validated", {"round": number, "summary": str(Path(summary_path).resolve()),
+                                           "summary_sha256": digest})
+    ledger.append(directory, "contracts", {"round": number, **outcome})
+    return outcome
+
+
+def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
+    """Verify the frozen record and the chain, compute the verdict, write `verdict.json` and append `judged`."""
+    directory, _, _, events, rec = round_state(root, round_id)
+    _require(events, ("contracts", "judged", "analysed"), "judge")
+    if record.sha256(_load_json(directory / ledger.RECORD)) != events[0]["data"]["record_sha256"]:
+        raise ProposalError("record.json no longer matches the sha frozen at open.")
+    number = ledger.last(events, "reviewed")["data"]["round"]
+    analysed = ledger.last(events, "analysed")
+    amended = sorted({item["field"] for item in _amendments(events)} & set(record.PREDICTION_FIELDS))
+    result = judge.verdict(
+        rec,
+        implemented=ledger.last(events, "implemented")["data"],
+        contracts_doc=_load_json(directory / "review" / str(number) / "contracts.json"),
+        contracts_outcome=ledger.last(events, "contracts")["data"],
+        summary=_load_json(directory / "validate" / str(number) / "summary.json"),
+        amended=amended,
+        analysis=None if analysed is None else analysed["data"],
+    )
+    (directory / "verdict.json").write_text(json.dumps(result, indent=1) + "\n")
+    ledger.append(directory, "judged", {"verdict": result["verdict"]})
+    return result
+
+
+def _cmd_analysed(root: Path, round_id: str, hypotheses_path: Path) -> None:
+    directory, _, _, events, _ = round_state(root, round_id)
+    _require(events, ("judged", "analysed"), "analysed")
+    conclusion = _hypotheses().load_conclusion(Path(hypotheses_path))
+    if conclusion is None:
+        raise ProposalError(f"{hypotheses_path} has no conclusion yet.")
+    ledger.append(directory, "analysed", {
+        "hypotheses": str(Path(hypotheses_path).resolve()), "summary": conclusion.summary,
+        "confidence": conclusion.confidence, "verdicts": list(conclusion.verdicts),
+    })
+
+
+def _cmd_amend(root: Path, round_id: str, field: str, raw: str, by: str) -> None:
+    directory, _, _, events, rec = round_state(root, round_id)
+    _require(events, tuple(s for s in ledger.STATES if s != "closed"), "amend")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ProposalError(f"--value is not JSON: {error}") from error
+    problem = record.amend_problem(rec, field, value, by)
+    if problem:
+        raise ProposalError(problem)
+    runs = sum(1 for event in events if event["kind"] == "dev_run")
+    ledger.append(directory, "amend", {"field": field, "value": value, "by": by, "dev_runs": runs})
+
+
+def _listing(root: Path) -> list[dict[str, Any]]:
+    main = runner.main_checkout(root)
+    out = []
+    for workspace, n in ledger.all_rounds(main):
+        directory = ledger.round_dir(main, workspace, n)
+        events = ledger.read(directory)
+        rec = record.effective(_load_json(directory / ledger.RECORD), _amendments(events))
+        out.append({"id": rec["id"], "mode": rec["mode"], "kind": rec["kind"], "state": ledger.state(events),
+                    "change": rec["change"]})
+    return out
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="proposal", description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Any checkout of the repository.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("open").add_argument("--record", type=Path, required=True)
+    noter = sub.add_parser("note")
+    noter.add_argument("id")
+    noter.add_argument("text")
+    amender = sub.add_parser("amend")
+    amender.add_argument("id")
+    amender.add_argument("field")
+    amender.add_argument("--value", required=True, help="The new value, as JSON.")
+    amender.add_argument("--by", choices=("person", "agent"), required=True)
+    sub.add_parser("scope").add_argument("id")
+    checker = sub.add_parser("check")
+    checker.add_argument("id")
+    checker.add_argument("--dry-run", action="store_true", help="Check only, appending nothing.")
+    reviewer = sub.add_parser("reviewed")
+    reviewer.add_argument("id")
+    reviewer.add_argument("--from", dest="source", type=Path, required=True)
+    validator = sub.add_parser("validated")
+    validator.add_argument("id")
+    validator.add_argument("--summary", type=Path, required=True)
+    sub.add_parser("judge").add_argument("id")
+    analyser = sub.add_parser("analysed")
+    analyser.add_argument("id")
+    analyser.add_argument("--hypotheses", type=Path, required=True)
+    sub.add_parser("status").add_argument("id")
+    sub.add_parser("ls").add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one command and return its exit code."""
+    args = _parser().parse_args(argv)
+    root = args.root
+    try:
+        if args.command == "open":
+            print(cmd_open(root, args.record))
+            return 0
+        if args.command == "note":
+            directory, _, _, events, _ = round_state(root, args.id)
+            _require(events, tuple(s for s in ledger.STATES if s != "closed"), "note")
+            ledger.append(directory, "note", {"text": args.text})
+            return 0
+        if args.command == "amend":
+            _cmd_amend(root, args.id, args.field, args.value, args.by)
+            return 0
+        if args.command == "scope":
+            _, workspace, _, _, rec = round_state(root, args.id)
+            paths = runner.changed_paths(tree_of(root, workspace), rec["head_at_open"])
+            print(json.dumps(scope.report(paths, scope.load_classes()), indent=1))
+            return 0
+        if args.command == "check":
+            result = cmd_check(root, args.id, dry_run=args.dry_run)
+            print(json.dumps(result, indent=1))
+            return 0 if result["ok"] else 1
+        if args.command == "reviewed":
+            print(cmd_reviewed(root, args.id, args.source))
+            return 0
+        if args.command == "validated":
+            outcome = cmd_validated(root, args.id, args.summary)
+            print(json.dumps(outcome, indent=1))
+            return 0 if outcome["ok"] else 1
+        if args.command == "judge":
+            print(json.dumps(cmd_judge(root, args.id), indent=1))
+            return 0
+        if args.command == "analysed":
+            _cmd_analysed(root, args.id, args.hypotheses)
+            return 0
+        if args.command == "status":
+            _, _, _, events, _ = round_state(root, args.id)
+            current = ledger.state(events)
+            print(json.dumps({"id": args.id, "state": current, "next": NEXT[current]}, indent=1))
+            return 0
+        listing = _listing(root)
+        if args.json:
+            print(json.dumps(listing, indent=1))
+        else:
+            for item in listing:
+                print(f"{item['id']}  {item['state']}  {item['mode']}  {item['kind']}  {item['change']}")
+        return 0
+    except ProposalError as error:
+        print(f"proposal: {error}", file=sys.stderr)
+        return 2
