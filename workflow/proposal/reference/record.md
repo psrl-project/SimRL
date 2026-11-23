@@ -38,10 +38,10 @@ when it is absent, and freezes it. Later changes are `proposal amend` events.
 | `base` | What "before" means by default in a contract: the name of a workspace, `root` for the main checkout. Default: the parent of `workspace`. |
 | `source` | `{"user": <words>}` or `{"hypotheses": <file>, "node": <id>}`, the node confirmed at confidence 0.8 or more. `open` adds `observation`. An optional `spec` is the path of the approved spec relative to the workspace. |
 | `motivation`, `mechanism`, `change` | Why, which constraint the change relaxes, and one sentence naming the single change. |
-| `scope` | Path globs the change is expected to touch. |
+| `scope` | Path globs the change may touch. `check` lists every changed path no glob matches as a problem. |
 | `flag` | `{key, off, on}`, a Hydra override key with two different values, or null. |
 | `default_path` | The author's claim about flag off against base, `identical` or `differs`, with a reason. The reviewer decides. |
-| `prediction` | The metric of a summary row, its direction, the least relative change at `points`, the most at `unchanged`, and the `control` and `treatment` arm names `validate` must use. |
+| `prediction` | The metric of a summary row, its direction, the least relative change at `points` (at least 0.01, the tolerance of the consumption-set gate), the most at `unchanged`, and the `control` and `treatment` arm names `validate` must use. |
 | `refutes_if` | What result would refute the idea. |
 | `points` | The points the plain `validate` runs. Every prediction and contract point is one of them. |
 | `mechanism_signature` | What `analysis` should see, written to `expect.txt`, with optional `windows` of `[t0, t1]` for `zoom`. |
@@ -80,7 +80,7 @@ amended record must still be a valid opened record. `judge` names any amended `c
 | File | Content |
 |---|---|
 | `record.json`, `expect.txt`, `tests_at_open.json` | The frozen record, the expectation for `analysis`, the tests failing at open. |
-| `events.jsonl` | Append only, hash chained. Event kinds: `opened`, `note`, `amend`, `dev_run`, `implemented`, `reviewed`, `validated`, `contracts`, `judged`, `analysed`, `closed`. |
+| `events.jsonl`, `.events.head` | Append only, hash chained, with a sidecar holding the count and the last hash so removed trailing events are reported. Event kinds: `opened`, `note`, `amend`, `dev_run`, `implemented`, `reviewed`, `validated`, `contracts`, `judged`, `analysed`, `closed`. |
 | `review/<round>/` | `review.json` and `contracts.json` of each review. |
 | `validate/<round>/summary.json` | The summary the contracts of that review were checked on. |
 | `verdict.json` | The last verdict. |
@@ -98,10 +98,10 @@ The global option `--root` names any checkout of the repository and goes before 
 | Command | In state | Does |
 |---|---|---|
 | `open --record F` | | Checks, takes the test baseline, freezes. Prints the id. |
-| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, no merge, something committed, engine sources and the compiled engine changed together, no new test failure. Appends `implemented`, unless `--dry-run`. |
-| `reviewed ID --from DIR` | implemented | Takes the reviewer's two files from `DIR` and prints the review's verdict. |
-| `validated ID --summary F` | reviewed, validated | Records the summary and recomputes the contracts. |
-| `judge ID` | contracts, judged, analysed | Verifies the record and the chain, writes `verdict.json`. |
+| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, a new head when revising, no merge, something committed, every changed path inside `scope`, engine sources and the compiled engine changed together, no new test failure. Appends `implemented` with `head`, `fingerprint` and the path `classes`, unless `--dry-run`. |
+| `reviewed ID --from DIR` | implemented | Needs the workspace clean and at the `implemented` head. Takes the reviewer's two files from `DIR`, records their sha256 and prints the review's verdict. |
+| `validated ID --summary F` | reviewed, validated | Needs the same tree, and every row of the round's own workspace on the recorded fingerprint. Checks the contracts file against its sha, records the summary and recomputes the contracts. |
+| `judge ID` | contracts, judged, analysed | Verifies the record, the chain, and the stored summary and contracts against their recorded sha256, writes `verdict.json`. |
 | `analysed ID --hypotheses F` | judged, analysed | Records an analysis the person chose to run. It needs a conclusion. |
 | `close ID --as merged\|discarded\|kept [--yes]` | any but closed, `merged` only in judged or analysed | Prints the plan, or with `--yes` writes the patch and docs, then merges, discards or keeps. |
 | `note ID TEXT` | any but closed | Annotates. |

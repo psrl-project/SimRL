@@ -2,7 +2,8 @@
 
 What every round does once its change is committed, whichever mode made it. `<id>` is the round's id, which has the
 form `<workspace>/<n>`, and `<workspace>-<n>` is the same with a hyphen, for a directory name. `<root>` is the main
-checkout, as `interactive.md` defines it. Every `proposal` command is
+checkout, as `interactive.md` defines it, and `proposal` refuses to run from any other copy, so a round never runs its
+own workspace's code. Every `proposal` command is
 `python <root>/workflow/proposal/scripts/proposal --root <root> <command>`, written out below, and every
 `tier_check.py` is `python <root>/workflow/_shared/scripts/tier_check.py`. The reviewer's scratch files and lessons
 appends are in `<root>`, not in the workspace, so the workspace stays clean for `close`. Run every step from
@@ -11,9 +12,12 @@ appends are in `<root>`, not in the workspace, so the workspace stays clean for 
 next.
 
 1. **Check.** `python <root>/workflow/proposal/scripts/proposal --root <root> check <id>`. It needs a clean workspace
-   with the spec and the plan committed, something committed since `open`, no merge commit, engine sources and binary
-   changed together, and no test failing that passed at `open`. Exit 1 lists what to fix: fix it, commit, and run it
-   again. A pass appends `implemented`.
+   (the spec and the plan stay uncommitted under the ignored `docs/superpowers/`, and `close` copies them into the
+   ledger), something committed since `open`, every changed path inside the record's `scope` globs, no merge commit,
+   engine sources and binary changed together, and no test failing that passed at `open`. After a `revise` or a failed
+   contract it also needs a head other than the one the last check passed. Exit 1 lists what to fix: fix it, commit,
+   and run it again. A pass appends `implemented`, with the head and the code fingerprint. From then on `reviewed` and
+   `validated` need the workspace clean and at that head, so commit nothing and run `check` again after any change.
 2. **Review.** Empty the scratch directory `<root>/workflow/proposal/reviewer/experiments/<workspace>-<n>/` first, so a
    file of an earlier round cannot reach `reviewed`. Take
    `python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`, and
@@ -45,14 +49,20 @@ next.
    `python <root>/workflow/proposal/scripts/proposal --root <root> record <id>`, or the file the reviewer wrote from
    it), the reviewed `contracts.json`
    (`<root>/outputs/proposal/<workspace>/<n>/review/<k>/contracts.json`, `k` the round of the last review), the
-   record's `points` and the workspace each arm must run in. A point name such as `p1` means what the spec says it
+   record's `points`, the round's kind (`performance`, `fidelity`, `refactor` or `tooling`) and the workspace each arm
+   must run in. A point name such as `p1` means what the spec says it
    names: you supply the workload or trace behind each point when you dispatch. Tell it the arm names in the
    record's prediction and in
    the contracts are the arm names it must use, exactly, and that the record's `flag` (`key`, `off`, `on`) says which
-   override makes which arm. Ask for one `summary.json`, from
+   override makes which arm. Ask for one `summary.json`, written by `gates.summary_document` even when every arm ran
+   in one workspace (for two workspaces, from
    `python <root>/workflow/validate/scripts/gates.py combine <rows.json> <rows.json> --control <arm> --workspace
-   <arm>=<workspace> ... --out <summary.json>` when the arms span two workspaces. This is a plain validate, not a
-   held-out sweep.
+   <arm>=<workspace> ... --out <summary.json>`), because `validated` requires its six keys: `rows`, `summary`,
+   `gates`, `workspaces`, `ok` and `control_failures`. Every row of an arm that ran in the round's workspace must have
+   been measured on the tree `check` passed, since `validated` compares its `code.fingerprint` with the recorded one.
+   This is a plain validate, not a held-out sweep. For a `refactor`, tell it that arms whose rows are byte-identical
+   are the expected outcome, that a failing `treatment_differs` gate (G4) and `ok: false` are the point and not a
+   reason to stop, and that it must still return the summary.
 4. **Contracts.**
    `python <root>/workflow/proposal/scripts/proposal --root <root> validated <id> --summary <summary.json>`. It
    recomputes every contract from the rows. Exit 1 means a contract does not hold: the round is then `revising`, and

@@ -26,7 +26,7 @@ when its rule is `within`.
 | `surface`, `reason` | What is compared and why, in words. Neither is empty. |
 | `rule` | `identical`, `differs` or `within`. |
 | `tolerance` | A number of at least 0, only with `within`. |
-| `fields` | The row fields compared, at least one, a field both rows carry. |
+| `fields` | The measured row fields compared, at least one, each among those listed below and carried by both rows. |
 | `points` | The points compared, at least one, each among the record's `points`. |
 | `sides` | Two entries `{arm, workspace}`, with two different arms. `workspace` is `root` for the main checkout. |
 
@@ -41,9 +41,10 @@ does not hold.
 
 ## The row fields
 
-A contract may compare any field that both rows of a point carry. The usual fields, which `collect.measure` and
-`gated_values` write into every row, are below. They guide the choice of fields and are not an enforced list, since a
-row may carry more, such as `logging`.
+A contract compares only the measured fields below, which `collect.measure` and `gated_values` write into every row.
+`proposal.contracts.MEASURED_FIELDS` is that list, and a test pins it to `gates.MEASURED_KEYS` and `GATED_KEYS`. A
+label such as `point`, `arm`, `row_id`, `speedup`, `rerun` or `code` is refused, since a `differs` contract on one
+always holds.
 
 | Field | Meaning |
 |---|---|
@@ -53,10 +54,10 @@ row may carry more, such as `logging`.
 | `preemptions` | Preemptions of the consumed requests. |
 | `versions_done` | Weight versions the run finished. |
 | `dropped` | Requests dropped. |
-| `livelocked` | Whether the run livelocked. |
 
-When either row of a point lacks a compared field, the check names the contract, the point and the field, and the
-contract does not hold, whatever its rule. A misspelled field therefore cannot make an `identical` contract hold.
+When either row of a point lacks a compared field, or holds it as NaN or infinity, the check names the contract, the
+point and the field, and the contract does not hold, whatever its rule. A misspelled or never measured field therefore
+cannot make a contract hold.
 
 `review.py check` without `--summary` validates only the shape of the contracts. A field name that no row carries is
 caught later, by `proposal validated`, after `validate` has run.

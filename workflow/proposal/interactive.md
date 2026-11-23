@@ -32,8 +32,9 @@ not restate how brainstorming asks its questions, how writing-plans sizes a task
 runs its reviews.
 
 1. `superpowers:brainstorming` on the idea. Its output is a design at
-   `docs/superpowers/specs/<date>-<topic>-design.md`. Commit the approved spec in the workspace: `open` refuses a
-   workspace holding any uncommitted change, untracked files included.
+   `docs/superpowers/specs/<date>-<topic>-design.md`. Leave the approved spec uncommitted in the workspace:
+   `docs/superpowers/` is ignored by git, so it never blocks `open` or `check`, and `close` copies it into the ledger.
+   Never force it into git with `git add -f`.
 2. Write the record from the approved design, as `reference/record.md` says, with `mode` `interactive` and the spec's
    path relative to the workspace as `source.spec`. Keep the record file outside the workspace, for example
    `/tmp/<workspace>-record.json`, show it to the person, and run
@@ -41,7 +42,8 @@ runs its reviews.
    `<workspace>/<n>`, which every later command takes as `<id>`. Do this before any code exists: `open` takes the test
    baseline from the workspace as it stands.
 3. `superpowers:writing-plans` on the approved design. Its output is a plan at
-   `docs/superpowers/plans/<date>-<topic>.md`. Commit it too: `check` needs a clean workspace.
+   `docs/superpowers/plans/<date>-<topic>.md`. Leave it uncommitted too, for the same reason: `close` copies the spec
+   and the plan into the ledger.
 4. `superpowers:subagent-driven-development` on the approved plan. Its output is the implemented, tested, committed
    change.
 5. `review-half.md`, from `check` to how the round closes.
