@@ -125,3 +125,18 @@ def test_combine_imports_no_srl(tmp_path):
         "assert 'srl' not in sys.modules, 'combine imported srl.'\n"
     )
     subprocess.run([sys.executable, "-c", probe], check=True, cwd=tmp_path)
+
+
+def test_a_missing_rows_file_is_a_usage_error(tmp_path, capsys):
+    code = gates.main(["combine", str(tmp_path / "absent.json"), "--control", "control",
+                       "--out", str(tmp_path / "summary.json")])
+    assert code == 2
+    assert "gates combine:" in capsys.readouterr().err
+
+
+def test_a_rows_file_without_points_is_a_usage_error(tmp_path, capsys):
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps({"rows": []}))
+    code = gates.main(["combine", str(broken), "--control", "control", "--out", str(tmp_path / "summary.json")])
+    assert code == 2
+    assert "broken.json" in capsys.readouterr().err

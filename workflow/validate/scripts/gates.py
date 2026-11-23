@@ -364,19 +364,22 @@ def workspace_path(name: str) -> Path:
         Path: The main checkout, or the dev workspace's directory under it. The workspace need not exist.
 
     Raises:
-        ValueError: When `name` cannot name a dev workspace.
+        ValueError: When `name` cannot name a dev workspace, or git cannot locate the main checkout.
     """
     shared = str(ROOT / "workflow" / "_shared" / "scripts")
     if shared not in sys.path:
         sys.path.insert(0, shared)
     from workspace import git, registry, store
 
-    if name == registry.ROOT:
-        return git.main_checkout(ROOT)
-    problem = registry.name_problem(name)
-    if problem is not None:
-        raise ValueError(problem)
-    return store.workspaces_dir(ROOT) / name
+    try:
+        if name == registry.ROOT:
+            return git.main_checkout(ROOT)
+        problem = registry.name_problem(name)
+        if problem is not None:
+            raise ValueError(problem)
+        return store.workspaces_dir(ROOT) / name
+    except git.GitError as error:
+        raise ValueError(f"The workspace {name!r} cannot be located: {error}") from error
 
 
 def load_sides(paths: Sequence[Path]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -390,13 +393,18 @@ def load_sides(paths: Sequence[Path]) -> tuple[list[dict[str, Any]], dict[str, A
         tuple: Every row, and the points they share.
 
     Raises:
-        ValueError: When two files describe the points differently, or one arm appears in two files.
+        ValueError: When a file cannot be read or lacks `rows` or `points`, when two files describe the points
+            differently, or when one arm appears in two files.
     """
     rows: list[dict[str, Any]] = []
     points: dict[str, Any] | None = None
     owner: dict[str, Path] = {}
     for path in paths:
-        side = json.loads(Path(path).read_text())
+        try:
+            side = json.loads(Path(path).read_text())
+            side["rows"], side["points"]
+        except (OSError, KeyError, TypeError) as error:
+            raise ValueError(f"{path} is not a rows file with `rows` and `points`: {error!r}.") from error
         if points is None:
             points = side["points"]
         elif side["points"] != points:
