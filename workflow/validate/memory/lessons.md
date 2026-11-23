@@ -139,3 +139,83 @@ Never record result numbers. Remove a bullet when it stops being true.
   dumping every `SimConfig` field per point before and after the edit and diffing, and give the
   finished arm a hard refusal to be rewritten rather than relying on a default. Never `pkill -f`
   a driver name from the same shell command line: the pattern matches the shell itself.
+- 2026-11-23: On `sky_swe_9b_tp_sweep.py`'s single-batch grid, `request_num_balance`'s very high
+  hit rate in every prior report was not its own cache-affinity logic (it has none) -- it was
+  entirely borrowed from `SimConfig.enable_trajectory_sticky`'s then-default, a router-level
+  blanket pin unrelated to the named routing strategy. A routing strategy with no built-in
+  cache-affinity mechanism showing a suspiciously high hit rate is a sign to check that global
+  flag's value explicitly, not an endorsement of the strategy. `ThunderAgent`'s own hit rate is a
+  useful control: it barely moved when that flag was flipped, confirming it carries its own
+  affinity and does not depend on the blanket pin.
+- 2026-11-23: To test an uncommitted (or deliberately not-yet-landed) `srl/workload/agentic`
+  trace-reader patch without editing `srl/`, replicate the transform at the driver call site using
+  `AgenticWorkload.from_groups(...)` plus the public `AgenticGroup`/`AgenticTrajectory`/`ToolTurn`
+  dataclasses, fed from `srl.workload.trace_io.iter_trace_records` read manually -- not
+  `AgenticWorkload.from_trace`, which calls the private reader you can't touch. Verified
+  bit-reproducible against the landed patch's own reported summary statistics (a correlation
+  coefficient and per-slot means) before trusting it for a real comparison.
+- 2026-11-23: `import psrl.workers.ps.staleness` failed at driver start (editable `build/` tree incomplete); the
+  run then dies silently under `nohup` and writes nothing, and `timeout`-wrapped foreground runs hide it. Export
+  `PYTHONPATH=<lhy>/psrl` before launching, and read the log tail, not the output dir, to see a dead launch.
+  A `find /` for a script path hangs the shell for minutes on this host; use `git worktree list` instead.
+- 2026-11-23: The isolation cell for the bullet above (a direct `(byid trace, enable_trajectory_sticky=True)`
+  run on `sky_swe_9b_tp_sweep.py`'s TP1 single-batch points, the cell that was missing) confirms the
+  hit-rate-based inference exactly, not just approximately: every field on `session_pinned`/`thunder_agent_original`
+  rows (span, `rollout_makespan_s`, `train_s`, `hit_rate`, `preemptions`, per-instance `generated`/`complete_time`)
+  came back identical between `sticky=True` and `sticky=False` at every TP1 point checked, including the
+  KV-pressured one. `request_num_balance` (no routing-level affinity of its own) is the only arm the flag moves.
+  A placement whose own hit rate is flag-invariant is the right control to trust without needing the missing
+  cell, but running the missing cell anyway is what turns "barely moved" into "exactly zero delta."
+- 2026-11-23: `sky_swe_9b_tp_sweep.py` predates `rerunspec.attach`'s `script_sha256` parameter (added after this
+  driver was last touched); every one of its five call sites (`_run_sanity`, `_run_grid`, `_write_summary_single`,
+  `_rerun_tp` x2) raised `TypeError: attach() missing 1 required positional argument` the first time this session
+  ran `--single-batch` after that change landed. Fix once at import time
+  (`SCRIPT_SHA256 = rerunspec.driver_digest(Path(__file__))`, module level, before any call site) and pass it at
+  every `attach(...)` call -- the simulate run itself had already finished by the time this raised, so a crash
+  here does not mean the point needs re-running, only the summary-writing tail of the driver.
+- 2026-11-23: Re-ran the ThunderAgent (`session_pinned`/`thunder_agent_original`) arm on the 4 TP1 single-batch
+  points (byid trace) after `router.py`'s `_candidates` fix landed (trajectory-sticky now decides before the
+  strategy, not after -- `b75f68b`, confirmed byte-identical uncommitted-then-committed throughout this
+  session). Every field of every row is still byte-identical to the pre-fix `..._byid_sticky` tree, at every
+  point, flag true or false -- the fix is a real wiring change (confirmed on `request_num_balance` by the
+  2026-11-22/23 entries above) but a genuine no-op for THIS placement, not a sign the fix didn't take. Mechanism
+  check at the one KV-pressured point (`tp1_n4_b64`, 443 preemptions) wrapping `narrow_candidates` directly:
+  0 of 21,355 trajectory-sticky-applicable router dispatch calls ever had the strategy's own narrowed answer
+  disagree with `req.instance_id` -- not just "sticky won anyway," but the two mechanisms never disagreed in the
+  first place, at any KV pressure level tested (the 3 light points have zero `hold` events at all; only `b64` has
+  any, and even there `park->resume` is 0/19895 changed by construction (`simulator.py:1089-1097` hard-codes
+  `set_pin(resumed.rid, resumed.instance_id)` for an active session) while `hold->resume` is 1082/1460 changed
+  (74%) -- but that churn is `ThunderAgentScheduler.decide()`'s own fleet rebalancing at `_session_tick`
+  (`simulator.py:1220-1267`), which calls `set_pin(sid, instance_id)` with ITS OWN chosen target before the
+  router ever runs `_candidates()` again, so `req.instance_id` already equals the strategy's answer by the time
+  the router-level sticky-vs-strategy order could matter. A high instance-change rate on resume is not evidence
+  a pin was ignored; check which upstream call already wrote `req.instance_id` before blaming the router's own
+  candidate-filtering order.
+- 2026-11-23: Re-ran the same 4 points after the follow-up change that makes trajectory-sticky structurally
+  authoritative (`_resume_from_tool_call` no longer writes the pin when `enable_trajectory_sticky` is on;
+  `session_pinned.pick_queued` now offers a request whose own `instance_id` is live instead of waiting for a
+  pin) -- `outputs/simulate/sky_swe_9b_single_batch_byid_stickyowns/`. Every field of every row (`span`,
+  `rollout_makespan_s`, `train_s`, `hit_rate`, `preemptions`, `tokens_per_group`, `consumed_groups`,
+  `max_staleness`, `dropped`) is byte-identical to the pin-path `..._byid_stickyabs` tree at all 4 points, and
+  `session_holds`'s hold->resume cross-instance count is exactly 0/0/0/1082, matching the pin-path run exactly.
+  Same conclusion as the entry above, now confirmed for the authority-moved version too: the router's own
+  `set_pin` write and the strategy's own `req.instance_id` fallback are two routes to the same already-agreed
+  answer on this placement, so moving which one is authoritative is a real wiring change with a genuine null
+  effect here, not evidence either change is unwired. Still worth re-checking on any placement whose own
+  resume path does not already agree with the strategy's narrowed candidate before this ran.
+- 2026-11-23: Forcing `ThunderAgentScheduler`'s own continue targets back to each session's origin instance
+  (overriding `to_continue` with `{session_id: last instance_id}` before `apply_continue`, on
+  `outputs/simulate/sky_swe_9b_single_batch_byid_stickyforce/tp1_n4_b64`) does make `session_holds`'s
+  cross-instance count exactly 0/1,779 (down from 1,082/1,460 on the pre-edit `..._byid_stickyowns` tree, same
+  point, same code otherwise) -- confirms the mechanism, no stall (1024/1024 `complete` events, `versions_done
+  == 1`, not livelocked). But it is a net loss on this point: span +1.74%, `rollout_makespan_s` +2.03%, and
+  **`hit_rate` is also lower** (0.4695 vs 0.4767), not higher, despite forced origin mechanically maximizing
+  nominal cache affinity. `peak_concurrency`/`mean_concurrency` both fall (-18 / -2.2%) and hold episode count
+  *rises* (1460->1779) while total held time and every duration percentile fall -- forcing removes the
+  scheduler's freedom to resume a session on whichever of 4 instances frees next, so it is held and briefly
+  denied more often (shorter episodes, more of them), the run takes longer in elapsed time, and that longer
+  elapsed time gives ordinary LRU eviction more chance to evict the very session's own cached blocks before its
+  one named instance finally reopens -- a hit-rate drop that is the opposite of what "better cache affinity"
+  would suggest, and only visible by reading `hold`/`resume` pairs directly, not from the summary row alone.
+  Preemptions did fall (425 vs 443), so the trade-off runs partly as predicted, but not enough to net positive
+  here.

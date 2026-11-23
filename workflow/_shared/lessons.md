@@ -164,3 +164,27 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   both sides of the boundary and confirm each lands near its own regime's measured cluster, not
   blended across it. Trust that direct check over the holdout gate number for any grid that
   intentionally brackets a known step.
+- 2026-11-23: `tier_check.py check` can flag a file as a tier-2 violation that the current agent
+  never touched, if a different concurrent session committed changes to the shared main checkout
+  after the snapshot was taken -- it diffs file content against the snapshot, not authorship.
+  Before assuming the flagged change is your own: `git status --short` on the flagged paths (clean
+  means no uncommitted diff) and `git log` for commits newer than the snapshot. Clean status plus
+  new commits in that window means someone else's committed work, not yours; do not revert it.
+- 2026-11-23: `workspace run root`'s own code fingerprint is a whole-tree hash, not a hash scoped to
+  `srl/` plus the command's own script. Two `run root` invocations of the same comparison, back to
+  back, got two different fingerprints because a concurrent session committed to
+  `workflow/validate/scripts/gates.py` and `workflow/validate/experiments/smoke.py` in between --
+  files neither arm's driver imports, and `srl/` itself was untouched (confirmed with
+  `git show --stat <commit>` on every commit that landed in the window). The mismatch is real by
+  the letter of "same fingerprint," but is not evidence the two runs saw different simulator code;
+  check which paths actually changed before treating a fingerprint mismatch from a `root` run as a
+  same-code violation, and prefer a dev workspace for any multi-arm comparison so this can't happen.
+- 2026-11-23: The "prefer a dev workspace" advice above does not apply when the change under test is
+  itself uncommitted in the main checkout. `workspace new --from root` forks a branch at `git
+  rev-parse HEAD` via `git worktree add` (`workspace/dev.py::new_dev`/`_fork_source`) -- it carries
+  none of root's uncommitted paths, and warns exactly that ("the main checkout holds N uncommitted
+  paths the new workspace does not get"). Testing an uncommitted `srl/` edit has to run in `root`
+  itself (`run root`, AGENT.md's documented case for "the main checkout as it stands is what is
+  compared"), accepting the whole-tree-fingerprint false positives the entry above describes, not a
+  dev workspace -- a dev workspace there would silently test the *last committed* tree, not the
+  change actually under test.
