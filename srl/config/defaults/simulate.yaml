@@ -228,7 +228,8 @@ output_dir: outputs
 
 # Which telemetry streams the run writes to output_dir/logs, and whether a
 # manifest and plots are produced. off: nothing (validate sweeps). standard:
-# occupancy, steps, train, request lifecycle, router, buffer, agent proxy.
+# occupancy, steps, train, request lifecycle, router, buffer, agent proxy, and
+# the offline windows of a colocated run.
 # full: standard plus per-resident detail, park/hold/resume rows and route
 # decisions (analysis). See srl/telemetry/levels.py.
 telemetry:

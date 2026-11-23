@@ -292,6 +292,7 @@ them.
 | `agent` | Change in the agent proxy's state | `t`, `n_in_tool`, `n_held`, `n_sessions`, `returns`, `continues`, `hangs`. Written for a run that has an agent proxy at all; on a converted psrl run `n_held`, `n_sessions`, `continues` and `hangs` are always `null` |
 | `request` | Lifecycle event of a request | `t`, `event`, request identity and group fields, `admit_time`, `dispatch_time`, `complete_time`, `consume_version`, `prompt_len`, `target_len`, `generated`, `ctx`, `v_traj`, `v_min`, `v_max`, `staleness_true`, `staleness_reported`, `num_preemptions`, `num_aborts`, `num_reroutes`, `reprefill_tokens`, `prefix_hit_tokens`, `drop_reason`, `retry` |
 | `train` | Training step | `t`, `start`, `end`, `dt`, `version`, `n_groups`, `group_size`, `n_reqs`, `total_tokens`, `train_time`, `peak_memory_bytes`, the four training parallelism degrees, `micro_batch_size`, `schedule`, `activation_recompute`, `sync_time`, `recompute_time`, `n_inflight`, `n_ready`, `n_pending`, `n_dropped_step`, and `extrapolation_notes` when a gate was relaxed |
+| `offline` | Colocated training step, from the interrupt that took the GPUs to the publish that returned them. Written only by a colocated run | `t`, `start`, `end`, `version`, `rollout_to_train_time`, `train_to_rollout_time`, `n_interrupted`, `reprefill_tokens` |
 
 `request.event` is one of `enqueue`, `admit`, `complete`, `drop` or `consume`. `staleness_true`
 uses the oldest weight version any token was generated under and `staleness_reported` uses the

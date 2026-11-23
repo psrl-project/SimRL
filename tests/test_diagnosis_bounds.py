@@ -8,7 +8,7 @@ from diagnosis_fixtures import BLOCK_SIZE, _cost_model, run_mixed, run_single_re
 from srl.diagnosis.bounds import span_solo_all, span_tail_only
 from srl.diagnosis.critical_path import steps
 from srl.diagnosis.pricer import SoloPricer
-from srl.diagnosis.timeline import request_phases
+from srl.diagnosis.timeline import RequestTimeline, request_phases
 
 
 def _setup(store):
@@ -62,4 +62,63 @@ def test_tail_only_is_weaker_than_solo_all(tmp_path):
     every = span_solo_all(timelines, found, pricer, {0: 1, 1: 1}, charge_reprefill=True)
     assert every.span <= tail.span + 1e-6, (
         f"span_tail_only is tighter than span_solo_all: tail={tail.span!r} every={every.span!r}."
+    )
+
+
+def _handover_store(tmp_path, handover):
+    """Three steps on one consumed group each, with handovers written only when `handover` is given."""
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    for version in (1, 2, 3):
+        start, end = 10.0 * (version - 1), 10.0 * version
+        store.write(
+            "train", t=end, start=start, end=end, dt=end - start, version=version,
+            train_time=5.0, sync_time=2.0, recompute_time=1.0,
+        )
+        store.write(
+            "request", t=start, event="consume", rid=version, group_id=version - 1,
+            consume_version=version - 1, admit_time=0.0, complete_time=1.0,
+            prompt_len=1, target_len=1, generated=1, num_aborts=0, num_preemptions=0,
+            reprefill_tokens=0,
+        )
+        if handover is not None:
+            store.write(
+                "offline", t=end, start=start, end=end, version=version,
+                rollout_to_train_time=handover[0], train_to_rollout_time=handover[1],
+                n_interrupted=0, reprefill_tokens=0,
+            )
+    store.close()
+    store = JsonlStore(tmp_path / "logs")
+    timelines = {
+        version: RequestTimeline(
+            rid=version, group_id=version - 1, prompt_len=1, target_len=1, generated=1,
+            admit_time=0.0, complete_time=1.0, num_aborts=0, num_preemptions=0, reprefill_tokens=0,
+        )
+        for version in (1, 2, 3)
+    }
+    return store, timelines
+
+
+def test_colocated_handovers_enter_the_bound_as_fixed_time(tmp_path):
+    """A colocated step holds the GPUs through both handovers, so the bound must hold them fixed
+    too. Its train row does not carry them, so only the `offline` row can supply them."""
+    pricer = SoloPricer({1: _cost_model()}, BLOCK_SIZE)
+
+    disaggregated, timelines = _handover_store(tmp_path / "a", None)
+    found = steps(disaggregated, timelines)
+    assert [step.train_seconds for step in found] == [8.0, 8.0, 8.0], (
+        "A disaggregated step keeps the train row's own three phases only."
+    )
+    base = span_solo_all(timelines, found, pricer, {0: 1}, charge_reprefill=True)
+
+    colocated, timelines = _handover_store(tmp_path / "b", (0.75, 0.25))
+    found = steps(colocated, timelines)
+    assert [step.train_seconds for step in found] == [9.0, 9.0, 9.0], (
+        "A colocated step adds its 1.0 s of handovers to the fixed per-step time."
+    )
+    colocated_bound = span_solo_all(timelines, found, pricer, {0: 1}, charge_reprefill=True)
+
+    assert colocated_bound.span == pytest.approx(base.span + 3.0), (
+        "The colocated bound must be the disaggregated bound plus the three 1.0 s handovers."
     )

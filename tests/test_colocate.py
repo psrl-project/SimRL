@@ -289,7 +289,9 @@ class TestOfflineStream:
     def test_no_engine_step_runs_inside_an_offline_window(self, tmp_path):
         store = self._run(tmp_path)
         windows = offline_windows(store)
-        for row in store.iter("rollout_step"):
+        rows = list(store.iter("rollout_step"))
+        assert rows, "The run wrote no rollout_step rows, so no step can be checked."
+        for row in rows:
             assert overlap_s(row["t"] - row["dt"], row["t"], windows) < 1e-9, f"Step {row!r} ran without GPUs."
 
     def test_overlap_sums_every_window_it_crosses(self):
@@ -350,3 +352,20 @@ class TestDiagnosis:
             parts = decompose(line, pricer, {0: 1, 1: 1})
             assert parts.offline_seconds == pytest.approx(line.seconds_in("offline"))
             assert sum(parts.shares().values()) == pytest.approx(1.0)
+
+    def test_a_disaggregated_run_reconstructs_zero_offline_seconds(self, tmp_path):
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        _colocate_sim(
+            store=store,
+            telemetry_level="full",
+            colocate=False,
+            rollout_to_train_time=0.0,
+            train_to_rollout_time=0.0,
+        ).run()
+        store.close()
+        store = JsonlStore(tmp_path / "logs")
+        timelines, _ = request_phases(store)
+        assert timelines, "The fixture produced no request timelines."
+        assert all(line.seconds_in("offline") == 0 for line in timelines.values()), (
+            "A disaggregated run has no offline stream, so no request may be charged offline seconds."
+        )

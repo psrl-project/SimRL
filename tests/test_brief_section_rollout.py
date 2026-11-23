@@ -347,3 +347,48 @@ def test_offline_window_edges_need_no_occupancy_sample_to_bound_the_band(tmp_pat
     assert by_band["offline"] == (10.0, 20.0), (
         "The offline band must be bounded by the window edges even when no occupancy sample sits on them."
     )
+
+
+def _numbers_store(tmp_path):
+    from srl.telemetry.store import JsonlStore
+
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    store.write("rollout_step", t=9.0, instance_id=0, phase="decode", steps=1, n_prefill=0,
+                n_prefill_hit=0, n_prefill_computed=0, n_decode=100, n_tokens=100, dt=1.0,
+                dt_prefill=0.0, saturated=False, saturated_steps=0)
+    store.close()
+    return JsonlStore(tmp_path / "logs")
+
+
+def test_a_segment_outside_an_offline_window_is_unchanged(tmp_path):
+    from srl.telemetry.brief.sections.rollout import _numbers_fn
+
+    store = _numbers_store(tmp_path)
+    events = [
+        {"t": 0.0, "running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0},
+        {"t": 6.0, "running": 8, "waiting": 2, "kv": 0.5, "preemptions": 1},
+    ]
+    base = _numbers_fn(store, 0)(events, 0.0, 10.0)
+    elsewhere = _numbers_fn(store, 0, ((100.0, 110.0),))(events, 0.0, 10.0)
+    assert elsewhere == base, "An offline window outside the segment must change nothing."
+
+
+def test_a_segment_straddling_an_offline_window_reports_online_rates_and_means(tmp_path):
+    from srl.telemetry.brief.sections.rollout import _numbers_fn
+
+    store = _numbers_store(tmp_path)
+    events = [
+        {"t": 0.0, "running": 0, "waiting": 0, "kv": 0.0, "preemptions": 0},
+        {"t": 6.0, "running": 8, "waiting": 2, "kv": 0.5, "preemptions": 1},
+    ]
+    base = _numbers_fn(store, 0)(events, 0.0, 10.0)
+    online = _numbers_fn(store, 0, ((4.0, 6.0),))(events, 0.0, 10.0)
+
+    assert base["decode_tok_s"] == pytest.approx(100 / 10.0)
+    assert online["decode_tok_s"] == pytest.approx(100 / 8.0)
+    assert base["mean_running"] == pytest.approx(8 * 4 / 10.0)
+    assert online["mean_running"] == pytest.approx(8 * 4 / 8.0)
+    assert online["mean_waiting"] == pytest.approx(2 * 4 / 8.0)
+    assert online["mean_kv"] == pytest.approx(0.5 * 4 / 8.0)
+    assert online["duration_s"] == 10.0, "The segment's own extent is still the full width."
+    assert online["peak_running"] == base["peak_running"] == 8

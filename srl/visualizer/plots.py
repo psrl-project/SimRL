@@ -346,6 +346,10 @@ class SimPlotter:
                 # Move it to the twin axis with the primary axis's handles.
                 if offline_covers:
                     handles, labels = ax.get_legend_handles_labels()
+                    # The cover is a patch on this axis, not a plotted line, so it needs its
+                    # own legend entry rather than picking one up from the request curves.
+                    handles.append(Patch(facecolor=_TRAIN_WINDOW_SHADE))
+                    labels.append("GPU held by training")
                     legend = kv_ax.legend(handles, labels, loc="upper left")
                     legend.set_zorder(6)
                 else:

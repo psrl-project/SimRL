@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..telemetry.offline import offline_windows
 from .pricer import SoloPricer
 from .timeline import RequestTimeline
 
@@ -105,6 +106,7 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
             consumed_at.setdefault(rec["consume_version"], []).append(rec["group_id"])
 
     records = sorted(store.iter("train"), key=lambda rec: rec["version"])
+    handovers = {window.version: window for window in offline_windows(store)}
     out: list[StepWait] = []
     previous_end = 0.0
     for rec in records:
@@ -115,6 +117,11 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
         members = [line for gid in group_ids for line in by_group.get(gid, ())]
         idle = max(0.0, rec["start"] - previous_end)
         train_seconds = rec["train_time"] + rec["sync_time"] + rec["recompute_time"]
+        # A colocated step holds the GPUs through both handovers as well, and the
+        # train row does not carry them. They are fixed time too, not headroom.
+        window = handovers.get(version)
+        if window is not None:
+            train_seconds += window.rollout_to_train_s + window.train_to_rollout_s
         binding = max(members, key=lambda line: line.complete_time) if members else None
         spread = 0.0
         cause = "no_wait" if idle <= _TIME_EPS else "unexplained"

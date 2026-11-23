@@ -32,7 +32,7 @@ Scope: SimRL 的 CLI 仿真（`python -m srl.cli.main`，即 `examples/simulate/
 | 设置 | 默认 | 作用 | 覆盖示例 |
 |---|---|---|---|
 | `output_dir` | `outputs` | 本次 run 的根目录 | `output_dir=/dev/shm/run1` |
-| `telemetry.level` | `standard` | 遥测级别总开关。`off` 不建 `logs/`、不写 `manifest.json`、不画图；`standard` 写 `instance/*`、`rollout_step`、`train`、`request`（生命周期行）、`gateway`、`buffer`、`reshape`、`agent`；`full` 在 `standard` 之上加 `instance_detail/*`、`request` 的 `park`/`hold`/`resume` 行、`route_decision` | `telemetry.level=off`、`telemetry.level=full` |
+| `telemetry.level` | `standard` | 遥测级别总开关。`off` 不建 `logs/`、不写 `manifest.json`、不画图；`standard` 写 `instance/*`、`rollout_step`、`train`、`request`（生命周期行）、`gateway`、`buffer`、`reshape`、`offline`（colocate run 才有）、`agent`；`full` 在 `standard` 之上加 `instance_detail/*`、`request` 的 `park`/`hold`/`resume` 行、`route_decision` | `telemetry.level=off`、`telemetry.level=full` |
 | `telemetry.exclude` | `[]` | 流名/前缀列表，在**组装记录之前**跳过，不管 `telemetry.level` 是什么 | `telemetry.exclude=[instance,rollout_step]` |
 | `log_level` | `INFO` | 文本日志级别，只影响 `run.log`/控制台 | `log_level=DEBUG` |
 
@@ -63,6 +63,7 @@ Scope: SimRL 的 CLI 仿真（`python -m srl.cli.main`，即 `examples/simulate/
 ├── run.log                     # 文本日志，始终写
 ├── logs/                       # 遥测，telemetry.level 不是 off 才建
 │   ├── train.jsonl
+│   ├── offline.jsonl           # 只有 colocate run 才写：每个训练 step 的 GPU 交接窗口
 │   ├── request.jsonl
 │   ├── rollout_step.jsonl
 │   ├── gateway.jsonl
@@ -96,6 +97,7 @@ Scope: SimRL 的 CLI 仿真（`python -m srl.cli.main`，即 `examples/simulate/
 | `rollout_step` | 引擎的一步（prefill/decode） | `t, instance_id, phase, steps, n_prefill, n_prefill_hit, n_prefill_computed, n_decode, n_tokens, dt, saturated, saturated_steps` | `telemetry.exclude` 含 `rollout_step` |
 | `request` | 一次请求生命周期事件 | `t, event, rid, group_id, instance_id, prompt_len, target_len, generated, ctx, v_traj/v_min/v_max, staleness_true/reported, num_preemptions, num_aborts, num_reroutes, reprefill_tokens, prefix_hit_tokens, drop_reason, retry` | `telemetry.exclude` 含 `request` |
 | `train` | 一次训练 step | `t, start, end, dt, version, n_groups, group_size, n_reqs, total_tokens, train_time, recompute_time, sync_time, peak_memory_bytes, tp/pp/dp/cp, micro_batch_size, schedule, activation_recompute, n_inflight/n_ready/n_pending/n_dropped_step` | `telemetry.exclude` 含 `train` |
+| `offline` | 一次 colocated 训练 step，从抢占 GPU 到发布归还 | `t, start, end, version, rollout_to_train_time, train_to_rollout_time, n_interrupted, reprefill_tokens` | 非 colocate run 不写 |
 | `gateway` | 路由队列深度采样 | `t, queue_len, queue_by_version, n_routed, n_reroutes, n_cross_instance_reroutes, running_request_num` | 没有 router 时不会写 |
 | `buffer` | PSRL 库存快照 | `t, train_version, rollout_version, buffers[{buffer_id, ready_num_entries, n_occupied, n_reserved, reserved_group_ids}]` | policy 不暴露 `inventory_snapshot` 时（如 verl） |
 | `reshape` | 动态并行舰队的一次重构 | `t, from_awake, to_awake, from_shape, to_shape, slots_slept, slots_woken, n_aborted, reprefill_tokens` | 未配置 `dynamic_parallel` 时 |
@@ -204,7 +206,7 @@ python -m srl.cli.compare outputs/simulate/verl_aligned <converted_real_run_dir>
 
 | 消费者 | 读什么 | 用途 |
 |---|---|---|
-| `srl/visualizer/plots.py`（`srl-plot`） | `instance/*`、`train`、`gateway`、`reshape`、`rollout_step`、`request`、`agent` | 7 张图 |
+| `srl/visualizer/plots.py`（`srl-plot`） | `instance/*`、`train`、`offline`、`gateway`、`reshape`、`rollout_step`、`request`、`agent` | 7 张图 |
 | `srl/cli/compare.py`（`srl-compare`） | `train`、`instance/*` | 量化 sim-vs-real 的训练/占用/KV/空转差异 |
 | `srl/diagnosis/timeline.py` | `instance_detail/*`、`request`、`train` | 逐请求 phase 重建（无 detail 则报错） |
 | `srl/diagnosis/staleness.py` | `request`、`train` | staleness 分布、消费集一致性 |
@@ -221,7 +223,7 @@ python -m srl.cli.compare outputs/simulate/verl_aligned <converted_real_run_dir>
 
 | 图 | 依赖的流 |
 |---|---|
-| `instance_load.png` | `instance/*` + `train` + `gateway` + `reshape` + `agent`（有这条流才多画一行） |
+| `instance_load.png` | `instance/*` + `train` + `offline`（colocate 时画覆盖）+ `gateway` + `reshape` + `agent`（有这条流才多画一行） |
 | `rollout_step.png` | `rollout_step` + `train` |
 | `staleness_distribution.png` | `request`（`consume`） |
 | `request_timeline.png` | `request`（`consume`） |

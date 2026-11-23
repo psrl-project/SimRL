@@ -459,3 +459,19 @@ class TestColocatedLoad:
             assert ax.get_legend() is not None, "A DISAGGREGATED ROW KEEPS ITS LEGEND ON THE PRIMARY AXIS."
             assert twin.get_legend() is None, "WITHOUT A COVER THE LEGEND MUST NOT MOVE."
             assert not twin.patches, "A DISAGGREGATED ROW MUST NOT DRAW A COVER."
+
+    def test_the_cover_has_its_own_legend_entry(self, tmp_path, monkeypatch):
+        fig = self._render_and_capture(tmp_path, monkeypatch, colocated=True)
+        _, twins = self._rows(fig)
+        labels = [text.get_text() for text in twins[0].get_legend().get_texts()]
+        assert labels.count("GPU held by training") == 1, "THE COVER NEEDS ONE EXPLICIT LEGEND ENTRY."
+        phase_labels = [text.get_text() for legend in fig.legends for text in legend.get_texts()]
+        assert {"recompute", "train", "sync"} <= set(phase_labels), (
+            "THE PHASE KEY MUST STILL BE ON THE FIGURE."
+        )
+
+    def test_a_disaggregated_row_has_no_cover_legend_entry(self, tmp_path, monkeypatch):
+        fig = self._render_and_capture(tmp_path, monkeypatch, colocated=False)
+        primary, _ = self._rows(fig)
+        labels = [text.get_text() for text in primary[0].get_legend().get_texts()]
+        assert "GPU held by training" not in labels, "WITHOUT A COVER THERE IS NOTHING TO NAME."

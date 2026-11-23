@@ -47,23 +47,69 @@ def _sorted_with_times(events: Sequence[dict]) -> tuple[list[dict], list[float]]
     return pair
 
 
-def integrate(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
-    """Time-weighted mean of `value_fn` over `[t0, t1)`. An event holds its value until the next one."""
+def subtract_spans(t0: float, t1: float, spans: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """
+    Return the pieces of `[t0, t1)` outside every `(start, end)` in `spans`.
+
+    Args:
+        t0 (float): The interval start.
+        t1 (float): The interval end.
+        spans (Sequence[tuple[float, float]]): Intervals to remove, possibly overlapping.
+
+    Returns:
+        list[tuple[float, float]]: Remaining pieces in time order. `[(t0, t1)]` when no span falls inside.
+    """
+    if t1 <= t0:
+        return []
+    clipped = sorted((max(start, t0), min(end, t1)) for start, end in spans if end > t0 and start < t1)
+    pieces: list[tuple[float, float]] = []
+    cursor = t0
+    for start, end in clipped:
+        if start > cursor:
+            pieces.append((cursor, start))
+        cursor = max(cursor, end)
+    if cursor < t1:
+        pieces.append((cursor, t1))
+    return pieces
+
+
+def integrate_spans(
+    events: Sequence[dict],
+    spans: Sequence[tuple[float, float]],
+    value_fn: Callable[[dict], float],
+) -> tuple[float, float]:
+    """
+    Time-weighted sum of `value_fn` over `spans`, and the width it was summed over.
+
+    Args:
+        events: An event list, each event holding its value until the next one.
+        spans (Sequence[tuple[float, float]]): Intervals to sum over, in any order.
+        value_fn: The value of one event.
+
+    Returns:
+        tuple[float, float]: The weighted sum and the covered width. `(0.0, 0.0)` if no event covers a span.
+    """
     ordered, times = _sorted_with_times(events)
     n = len(ordered)
-    # The segment covering t0 can start at or before t0, at the last event with t <= t0 (or at
-    # index 0 if none precedes t0, matching the original's "no defined value before the first
-    # event" treatment). Nothing before that index can still be active at or after t0.
-    i = max(bisect.bisect_right(times, t0) - 1, 0)
     total = width = 0.0
-    while i < n and times[i] < t1:
-        event = ordered[i]
-        seg0 = max(event["t"], t0)
-        seg1 = min(times[i + 1], t1) if i + 1 < n else t1
-        if seg1 > seg0:
-            total += value_fn(event) * (seg1 - seg0)
-            width += seg1 - seg0
-        i += 1
+    for t0, t1 in spans:
+        if t1 <= t0:
+            continue
+        i = max(bisect.bisect_right(times, t0) - 1, 0)
+        while i < n and times[i] < t1:
+            event = ordered[i]
+            seg0 = max(event["t"], t0)
+            seg1 = min(times[i + 1], t1) if i + 1 < n else t1
+            if seg1 > seg0:
+                total += value_fn(event) * (seg1 - seg0)
+                width += seg1 - seg0
+            i += 1
+    return total, width
+
+
+def integrate(events: Sequence[dict], t0: float, t1: float, value_fn: Callable[[dict], float]) -> float:
+    """Time-weighted mean of `value_fn` over `[t0, t1)`. An event holds its value until the next one."""
+    total, width = integrate_spans(events, ((t0, t1),), value_fn)
     return total / width if width else 0.0
 
 
