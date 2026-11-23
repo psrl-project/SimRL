@@ -13,9 +13,10 @@ next.
 
 1. **Check.** `python <root>/workflow/proposal/scripts/proposal --root <root> check <id>`. It needs a clean workspace
    (the spec and the plan stay uncommitted under the ignored `docs/superpowers/`, and `close` copies them into the
-   ledger), something committed since `open`, every changed path inside the record's `scope` globs, no merge commit,
-   engine sources and binary changed together, and no test failing that passed at `open`. After a `revise` or a failed
-   contract it also needs a head other than the one the last check passed. Exit 1 lists what to fix: fix it, commit,
+   ledger), something committed since `open`, every changed code path inside the record's `scope` globs (paths of the
+   `tests` and `docs` classes are always allowed), no merge commit, engine sources and binary changed together, and no
+   test failing that passed at `open`. After a `revise` or a failed contract it also needs a head other than the one
+   the last check passed. Exit 1 lists what to fix: fix it, commit,
    and run it again. A pass appends `implemented`, with the head and the code fingerprint. From then on `reviewed` and
    `validated` need the workspace clean and at that head, so commit nothing and run `check` again after any change.
 2. **Review.** Empty the scratch directory `<root>/workflow/proposal/reviewer/experiments/<workspace>-<n>/` first, so a

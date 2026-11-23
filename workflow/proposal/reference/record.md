@@ -38,7 +38,7 @@ when it is absent, and freezes it. Later changes are `proposal amend` events.
 | `base` | What "before" means by default in a contract: the name of a workspace, `root` for the main checkout. Default: the parent of `workspace`. |
 | `source` | `{"user": <words>}` or `{"hypotheses": <file>, "node": <id>}`, the node confirmed at confidence 0.8 or more. `open` adds `observation`. An optional `spec` is the path of the approved spec relative to the workspace. |
 | `motivation`, `mechanism`, `change` | Why, which constraint the change relaxes, and one sentence naming the single change. |
-| `scope` | Path globs the change may touch. `check` lists every changed path no glob matches as a problem. |
+| `scope` | Path globs naming the code the change is expected to touch. `check` lists every changed path no glob matches as a problem, except paths of the `tests` and `docs` classes, which are always allowed. |
 | `flag` | `{key, off, on}`, a Hydra override key with two different values, or null. |
 | `default_path` | The author's claim about flag off against base, `identical` or `differs`, with a reason. The reviewer decides. |
 | `prediction` | The metric of a summary row, its direction, the least relative change at `points` (at least 0.01, the tolerance of the consumption-set gate), the most at `unchanged`, and the `control` and `treatment` arm names `validate` must use. |
@@ -98,7 +98,7 @@ The global option `--root` names any checkout of the repository and goes before 
 | Command | In state | Does |
 |---|---|---|
 | `open --record F` | | Checks, takes the test baseline, freezes. Prints the id. |
-| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, a new head when revising, no merge, something committed, every changed path inside `scope`, engine sources and the compiled engine changed together, no new test failure. Appends `implemented` with `head`, `fingerprint` and the path `classes`, unless `--dry-run`. |
+| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, a new head when revising, no merge, something committed, every changed path inside `scope` (tests and docs always allowed), engine sources and the compiled engine changed together, no new test failure. Appends `implemented` with `head`, `fingerprint` and the path `classes`, unless `--dry-run`. |
 | `reviewed ID --from DIR` | implemented | Needs the workspace clean and at the `implemented` head. Takes the reviewer's two files from `DIR`, records their sha256 and prints the review's verdict. |
 | `validated ID --summary F` | reviewed, validated | Needs the same tree, and every row of the round's own workspace on the recorded fingerprint. Checks the contracts file against its sha, records the summary and recomputes the contracts. |
 | `judge ID` | contracts, judged, analysed | Verifies the record, the chain, and the stored summary and contracts against their recorded sha256, writes `verdict.json`. |

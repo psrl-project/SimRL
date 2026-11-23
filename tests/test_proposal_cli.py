@@ -382,7 +382,7 @@ def test_judge_refuses_a_stored_summary_that_no_longer_matches_its_recorded_hash
     assert ledger.verify(directory) == []
 
 
-def test_a_rewritten_contracts_file_is_refused_where_it_is_read_back(repo, tmp_path):
+def test_a_rewritten_contracts_file_is_refused_where_it_is_read_back(repo, tmp_path, capsys):
     """Pins C2: rewriting the stored contracts used to make failing contracts hold."""
     tree, _ = _reach_failed_contracts(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full2'\n")
@@ -394,11 +394,15 @@ def test_a_rewritten_contracts_file_is_refused_where_it_is_read_back(repo, tmp_p
     for contract in weak["contracts"]:
         contract["fields"] = ["point" if contract["kind"] == "default_path" else "arm"]
     stored.write_text(json.dumps(weak))
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_moved_default_path_summary(tmp_path))) == 2
+    # Built after the second check, so its rows carry the recorded fingerprint and only the hash is wrong.
+    summary = _moved_default_path_summary(tmp_path)
+    capsys.readouterr()
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    assert "contracts.json no longer matches" in capsys.readouterr().err
     assert ledger.state(_events(repo)) == "reviewed"
 
 
-def test_judge_refuses_contracts_or_a_review_changed_after_validated(repo, tmp_path):
+def test_judge_refuses_contracts_or_a_review_changed_after_validated(repo, tmp_path, capsys):
     """Pins C2 at judge: both of the reviewer's files are checked against the recorded hashes."""
     _reach_reviewed(repo, tmp_path)
     assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
@@ -408,7 +412,9 @@ def test_judge_refuses_contracts_or_a_review_changed_after_validated(repo, tmp_p
     for name in ("contracts.json", "review.json"):
         original = (directory / name).read_bytes()
         (directory / name).write_bytes(original + b"\n")
+        capsys.readouterr()
         assert _cli(repo, "judge", "ws-a/1") == 2, name
+        assert f"{name} no longer matches" in capsys.readouterr().err
         (directory / name).write_bytes(original)
     assert _cli(repo, "judge", "ws-a/1") == 0
 
@@ -500,6 +506,24 @@ def test_check_lists_paths_outside_the_records_scope(repo, tmp_path, capsys):
     assert any("srl/simulator/measure.py" in p and "scope" in p for p in printed["problems"]), printed
     assert not any("srl/policy/router.py" in p for p in printed["problems"]), printed
     assert ledger.state(_events(repo)) == "opened"
+
+
+def test_tests_and_docs_are_always_inside_the_scope_and_other_code_is_not(repo, tmp_path, capsys):
+    """Pins the scope exemption: a round's own tests and docs never need to be listed in `scope`."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path, scope=["srl/simulator/report.py"])
+    commit_file(tree, "srl/simulator/report.py", "X = 1\n")
+    commit_file(tree, "tests/test_report.py", "def test_report():\n    assert True\n")
+    commit_file(tree, "docs/report.txt", "notes\n")
+    commit_file(tree, "docs/overview.md", "# notes\n")
+    capsys.readouterr()
+    assert _cli(repo, "check", "ws-a/1", "--dry-run") == 0, capsys.readouterr().out
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    capsys.readouterr()
+    assert _cli(repo, "check", "ws-a/1", "--dry-run") == 1
+    problems = json.loads(capsys.readouterr().out)["problems"]
+    assert len(problems) == 1 and "srl/policy/router.py" in problems[0], problems
+    assert "tests/test_report.py" not in problems[0] and "docs/" not in problems[0], problems
 
 
 def test_the_implemented_event_names_its_path_classes_classes(repo, tmp_path):

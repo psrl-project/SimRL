@@ -23,6 +23,8 @@ from proposal.errors import ProposalError
 
 ROOT = runner.ROOT
 _HYPOTHESES = ROOT / "workflow" / "analysis" / "scripts" / "hypotheses.py"
+ALWAYS_ALLOWED = ("tests", "docs")
+"""Path classes a change may touch whatever the record's `scope` says, since new behaviour needs a test."""
 SUMMARY_KEYS = ("rows", "summary", "gates", "workspaces", "ok", "control_failures")
 NEXT = {
     "opened": "implement the change and commit it, then run check",
@@ -254,7 +256,10 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
         problems.append(f"Merge commits came in after the round opened: {merges}.")
     report = scope.report(paths, scope.load_classes())
     problems.extend(report["problems"])
-    strays = [path for path in paths if not tier_check.matches(path, rec["scope"])]
+    strays = [
+        path for path, name in report["paths"].items()
+        if name not in ALWAYS_ALLOWED and not tier_check.matches(path, rec["scope"])
+    ]
     if strays:
         problems.append(f"Paths changed outside the record's scope {rec['scope']}: {strays}.")
     baseline = _load_json(directory / "tests_at_open.json")
