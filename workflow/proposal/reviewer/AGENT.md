@@ -58,7 +58,7 @@ yourself: the session that dispatched you took one.
    |---|---|
    | performance | `behavior`, `tests`, `docs` |
    | fidelity | `cost`, `workload`, `behavior`, `tests`, `docs` |
-   | refactor | every class except `measuring_stick` and `other` |
+   | refactor | any class except `measuring_stick` and `other` |
    | tooling | `measuring_stick`, `tests`, `docs` |
 
    A path in class `other` always fails R2. A `measuring_stick` path outside `tooling` fails R2, and your note says

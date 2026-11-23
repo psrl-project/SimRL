@@ -26,7 +26,7 @@ when its rule is `within`.
 | `surface`, `reason` | What is compared and why, in words. Neither is empty. |
 | `rule` | `identical`, `differs` or `within`. |
 | `tolerance` | A number of at least 0, only with `within`. |
-| `fields` | The row fields compared, at least one, each one of the row fields below. |
+| `fields` | The row fields compared, at least one, a field both rows carry. |
 | `points` | The points compared, at least one, each among the record's `points`. |
 | `sides` | Two entries `{arm, workspace}`, with two different arms. `workspace` is `root` for the main checkout. |
 
@@ -41,7 +41,9 @@ does not hold.
 
 ## The row fields
 
-A field a contract compares is a field of a `validate` row, which `collect.measure` and `gated_values` write.
+A contract may compare any field that both rows of a point carry. The usual fields, which `collect.measure` and
+`gated_values` write into every row, are below. They guide the choice of fields and are not an enforced list, since a
+row may carry more, such as `logging`.
 
 | Field | Meaning |
 |---|---|
@@ -53,9 +55,8 @@ A field a contract compares is a field of a `validate` row, which `collect.measu
 | `dropped` | Requests dropped. |
 | `livelocked` | Whether the run livelocked. |
 
-A field outside that set is refused: when either row of a point lacks it, the check names the contract, the point and
-the field, and the contract does not hold, whatever its rule. A misspelled field therefore cannot make an `identical`
-contract hold.
+When either row of a point lacks a compared field, the check names the contract, the point and the field, and the
+contract does not hold, whatever its rule. A misspelled field therefore cannot make an `identical` contract hold.
 
 ## Mandatory contracts
 
