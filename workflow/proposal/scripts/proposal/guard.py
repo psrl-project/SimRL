@@ -1,0 +1,108 @@
+"""The write guard of the proposal subagent. It decides from the ledger, never from the hook's working directory,
+because a subagent's `cd` does not persist between its Bash calls."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from proposal import ledger, runner
+from proposal.errors import ProposalError
+
+ALLOWED_APPENDS = (
+    "workflow/_shared/lessons.md",
+    "workflow/proposal/memory/lessons.md",
+)
+"""Repository-relative files the agent may append to in the main checkout. `tier_check` holds them to append only."""
+
+
+def payload(stdin_text: str) -> dict[str, Any]:
+    """
+    Return the hook payload a `PreToolUse` hook received.
+
+    Raises:
+        ProposalError: When it is not a JSON object, so a guard that cannot read its input refuses.
+    """
+    try:
+        found = json.loads(stdin_text)
+    except json.JSONDecodeError as error:
+        raise ProposalError(f"The hook payload is not JSON: {error}") from error
+    if not isinstance(found, dict):
+        raise ProposalError("The hook payload is not an object.")
+    return found
+
+
+def implementing(main: Path) -> tuple[str, Path]:
+    """
+    Return the round being implemented and its workspace directory.
+
+    The pointer is an index. It says which round to look at, and the round's own events say whether that round is still
+    being implemented, so a stale pointer refuses rather than permits. The directory it names is not trusted either:
+    the workspace its id names is looked up in the registry, and the pointer's path must be that workspace's directory.
+
+    Args:
+        main (Path): The main checkout, where the ledger and the pointer live.
+
+    Returns:
+        tuple[str, Path]: The round id, and the directory of its workspace as the registry gives it.
+
+    Raises:
+        ProposalError: When there is no usable pointer, its round cannot be read or is not intact, its round is not in
+            an implementing state, or its path is not the directory of the workspace its id names.
+    """
+    pointed = ledger.read_pointer(main)
+    if pointed is None:
+        raise ProposalError(
+            "No non-interactive round is being implemented, so nothing may be written. The proposal subagent runs "
+            "only while a round is open."
+        )
+    round_id = pointed["id"]
+    workspace, n = ledger.parse_id(round_id)
+    directory = ledger.round_dir(main, workspace, n)
+    events = ledger.read(directory)
+    if not events:
+        raise ProposalError(f"The round {round_id} has no events to read, so nothing may be written.")
+    kind, broken = ledger.damage(directory)
+    if kind != "intact":
+        raise ProposalError(f"The ledger of {round_id} is {kind}, so nothing may be written: {broken}")
+    state = ledger.state(events)
+    if state not in ledger.IMPLEMENTING:
+        raise ProposalError(f"The round {round_id} is {state}, not being implemented, so nothing may be written.")
+    row = runner.dev_row(main, workspace)
+    if row["status"] != "active":
+        raise ProposalError(f"The workspace {workspace} is {row['status']}, so nothing may be written.")
+    tree = Path(row["path"])
+    if Path(pointed["path"]).resolve() != tree.resolve():
+        raise ProposalError(
+            f"The pointer names {pointed['path']} for {round_id}, and the workspace {workspace} is at {tree}."
+        )
+    return round_id, tree
+
+
+def decide_write(root: Path, main: Path, path: str) -> list[str]:
+    """
+    Return the reasons the agent may not write `path`, empty when it may.
+
+    Args:
+        root (Path): Any checkout of the repository.
+        main (Path): The main checkout, where the ledger and the pointer live.
+        path (str): The path the tool was asked to write, which must be absolute since the hook gives no directory to
+            resolve a relative one against.
+
+    Returns:
+        list[str]: Why not.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return ["The tool named no path to write."]
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        return [f"The path {path!r} is not absolute, and the hook gives no directory to resolve it against."]
+    _, tree = implementing(main)
+    if any(candidate == main / rel for rel in ALLOWED_APPENDS):
+        return []
+    done = runner.workspace(root, "allows", "--cwd", str(tree), path, check=False)
+    if done.returncode == 0:
+        return []
+    said = (done.stderr or done.stdout).strip()
+    return [said or f"workspace allows refused {path} with exit {done.returncode}."]
