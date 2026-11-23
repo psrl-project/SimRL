@@ -256,12 +256,27 @@ def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
     return result
 
 
+def _gone(root: Path, workspace: str) -> str | None:
+    """Return why the dev workspace `workspace` cannot be worked in, or None when it is registered, active, there."""
+    try:
+        row = runner.dev_row(root, workspace)
+    except runner.WorkspaceProblem as error:
+        return str(error)
+    if row["status"] != "active":
+        return f"The workspace {workspace} is {row['status']}, not active."
+    if row.get("problem") or not Path(row["path"]).is_dir():
+        return f"The directory of the workspace {workspace} is missing."
+    return None
+
+
 def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int, str]:
     """
     Close a round as `merged`, `discarded` or `kept`, or, without `yes`, only say what that would do.
 
     The patch and the docs are written before the workspace command runs, so a discarded workspace still leaves its
-    change behind, and `closed` is appended only once everything succeeded.
+    change behind, and `closed` is appended only once everything succeeded. A round whose workspace is gone, because
+    it was removed, merged or discarded by hand, closes as `discarded` or `kept` on the record alone, and the event
+    says `"workspace": "gone"`. Nothing is merged from a workspace that is gone.
 
     Args:
         root (Path): Any checkout of the repository.
@@ -273,12 +288,24 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
         tuple[int, str]: The exit code and the text to print.
 
     Raises:
-        ProposalError: When the round is closed already, or merges before it was judged.
+        ProposalError: When the round is closed already, merges before it was judged, or merges from a workspace that
+            is gone.
     """
     directory, workspace, _, events, rec = round_state(root, round_id)
     current = _require(events, tuple(s for s in ledger.STATES if s != "closed"), "close")
     if result == "merged" and current not in ("judged", "analysed"):
         raise ProposalError("A round merges only after judge has run.")
+    why_gone = _gone(root, workspace)
+    if why_gone is not None:
+        if result == "merged":
+            raise ProposalError(f"Nothing can be merged from {workspace}. {why_gone}")
+        if not yes:
+            return 0, (
+                f"{why_gone} Close {round_id} as {result} on the record alone: append closed with "
+                '"workspace": "gone", and write no patch, no docs and run no workspace command.'
+            )
+        ledger.append(directory, "closed", {"result": result, "workspace": "gone"})
+        return 0, f"Closed {round_id} as {result}, its workspace being gone."
     tree = tree_of(root, workspace)
     verb = {"merged": "merge", "discarded": "discard"}.get(result)
     lines = [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -85,3 +86,39 @@ def commit_file(tree: Path, rel: str, text: str, message: str = "change") -> Non
     write(tree, rel, text)
     run_git(tree, "add", "--", rel)
     run_git(tree, "commit", "-q", "-m", message, "--", rel)
+
+
+def review_files(tmp_path: Path, verdict: str = "pass") -> Path:
+    """Write a reviewer's `review.json` and `contracts.json` for ws-a under `tmp_path` and return their directory."""
+    items = {item: {"verdict": "pass", "where": "", "note": "ok"} for item in ("R1", "R2", "R3", "R4", "R5", "R6",
+                                                                                "R7", "R8")}
+    if verdict == "revise":
+        items["R7"] = {"verdict": "fail", "where": "srl/policy/router.py:1", "note": "a fallback"}
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    (scratch / "review.json").write_text(json.dumps({"items": items, "verdict": verdict}))
+    contracts = [
+        {"id": "c0", "kind": "default_path", "surface": "flag off", "reason": "untouched", "rule": "identical",
+         "fields": ["span"], "points": ["p1"],
+         "sides": [{"arm": "base", "workspace": "root"}, {"arm": "head_off", "workspace": "ws-a"}]},
+        {"id": "c1", "kind": "wired", "surface": "flag on", "reason": "alters the run", "rule": "differs",
+         "fields": ["span"], "points": ["p1"],
+         "sides": [{"arm": "head_off", "workspace": "ws-a"}, {"arm": "head_on", "workspace": "ws-a"}]},
+    ]
+    (scratch / "contracts.json").write_text(json.dumps({"contracts": contracts}))
+    return scratch
+
+
+def summary_file(tmp_path: Path, head_on_p1: float = 150.0) -> Path:
+    """Write a validate summary in which head_on beats base on p1 and return its path."""
+    def row(point, arm, span):
+        return {"row_id": f"{point}/{arm}", "point": point, "arm": arm, "span": span}
+
+    rows = [row("p1", "base", 200.0), row("p1", "head_off", 200.0), row("p1", "head_on", head_on_p1),
+            row("p2", "base", 200.0), row("p2", "head_on", 200.0)]
+    sides = {"base": {"name": "root", "path": "/r"}, "head_off": {"name": "ws-a", "path": "/w"},
+             "head_on": {"name": "ws-a", "path": "/w"}}
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps({"rows": rows, "summary": {}, "workspaces": sides, "ok": True, "control_failures": {},
+                                "gates": {"same_code": {"ok": True}, "same_driver": {"ok": True}}}))
+    return path

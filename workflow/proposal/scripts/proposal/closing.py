@@ -32,9 +32,17 @@ def write_patch(tree: Path, base: str, target: Path) -> str:
     return hashlib.sha256(patch).hexdigest()
 
 
+def _inside(path: Path, tree: Path) -> bool:
+    return path.resolve().is_relative_to(tree)
+
+
 def copy_docs(tree: Path, target: Path, *, since: float, extra: Sequence[str] = ()) -> list[str]:
     """
     Copy the specs and plans of the workspace into the ledger, since `docs/superpowers/` goes with the workspace.
+
+    Only files that resolve to a place inside the workspace are copied, so a path that points out of it, by `..`, by
+    an absolute path or by a symlink, is skipped. An extra file that sits in neither `specs` nor `plans` is filed under
+    `specs`, unless a file written since `since` has that name already, in which case it is skipped.
 
     Args:
         tree (Path): The workspace directory.
@@ -43,21 +51,29 @@ def copy_docs(tree: Path, target: Path, *, since: float, extra: Sequence[str] = 
         extra (Sequence[str]): Paths relative to `tree` copied whatever their time, the record's spec among them.
 
     Returns:
-        list[str]: The copied paths, relative to `target`.
+        list[str]: The copied paths, relative to `target`, then `skipped:<path>` for each extra file left out because
+        its name was taken.
     """
+    inside = Path(tree).resolve()
     chosen: dict[str, Path] = {}
+    skipped: list[str] = []
     for sub in DOC_DIRS:
         folder = Path(tree) / "docs" / "superpowers" / sub
         if folder.is_dir():
             for path in sorted(folder.glob("*.md")):
-                if path.stat().st_mtime >= since:
+                if path.stat().st_mtime >= since and _inside(path, inside):
                     chosen[f"{sub}/{path.name}"] = path
     for rel in extra:
         path = Path(tree) / rel
-        if path.is_file():
-            sub = path.parent.name if path.parent.name in DOC_DIRS else "specs"
-            chosen[f"{sub}/{path.name}"] = path
+        if not path.is_file() or not _inside(path, inside):
+            continue
+        if path.parent.name in DOC_DIRS:
+            chosen[f"{path.parent.name}/{path.name}"] = path
+        elif f"specs/{path.name}" in chosen:
+            skipped.append(f"skipped:specs/{path.name}")
+        else:
+            chosen[f"specs/{path.name}"] = path
     for rel, path in chosen.items():
         (Path(target) / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, Path(target) / rel)
-    return sorted(chosen)
+    return sorted(chosen) + skipped

@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 
 import pytest
-from proposal_fixtures import commit_file, given_record, make_repo, new_workspace, workspace_cli
+from proposal_fixtures import (
+    commit_file,
+    given_record,
+    make_repo,
+    new_workspace,
+    review_files,
+    summary_file,
+    workspace_cli,
+)
 
-from proposal import commands, ledger
+from proposal import closing, commands, ledger
 
 
 @pytest.fixture
@@ -137,3 +146,122 @@ def test_a_closed_round_accepts_nothing_more(repo, tmp_path):
     assert _cli(repo, "note", "ws-a/1", "late") == 2
     assert _cli(repo, "close", "ws-a/1", "--as", "discarded", "--yes") == 2
     assert workspace_cli(repo, "ls", "--json").returncode == 0
+
+
+def _judged(repo, tmp_path, tree):
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
+    assert _cli(repo, "judge", "ws-a/1") == 0
+    assert _state(repo) == "judged"
+
+
+def _closed_event(repo):
+    return ledger.last(ledger.read(ledger.round_dir(repo, "ws-a", 1)), "closed")
+
+
+def test_merged_merges_the_branch_into_root_and_removes_the_workspace(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    _judged(repo, tmp_path, tree)
+    assert _cli(repo, "close", "ws-a/1", "--as", "merged", "--yes") == 0
+    assert _state(repo) == "closed" and not tree.exists()
+    assert "skip_full" in commands.runner.git(repo, "show", "HEAD:srl/policy/router.py")
+    assert "skip_full" in (ledger.round_dir(repo, "ws-a", 1) / "change.patch").read_text()
+
+
+def test_a_workspace_removed_by_hand_still_lets_the_round_close(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    shutil.rmtree(tree)
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    assert _state(repo) == "closed"
+    assert _closed_event(repo)["data"] == {"result": "kept", "workspace": "gone"}
+    assert not (ledger.round_dir(repo, "ws-a", 1) / "change.patch").exists()
+
+
+def test_a_workspace_discarded_with_the_workspace_command_still_lets_the_round_close(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    assert workspace_cli(repo, "discard", "ws-a", "--yes").returncode == 0
+    assert _cli(repo, "close", "ws-a/1", "--as", "discarded", "--yes") == 0
+    assert _state(repo) == "closed" and _closed_event(repo)["data"]["workspace"] == "gone"
+
+
+def test_the_plan_for_a_gone_workspace_says_it_closes_on_the_record_alone(repo, tmp_path, capsys):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    shutil.rmtree(tree)
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept") == 0
+    assert "record alone" in capsys.readouterr().out
+    assert _state(repo) == "opened"
+
+
+def test_nothing_is_merged_from_a_gone_workspace(repo, tmp_path, capsys):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    _judged(repo, tmp_path, tree)
+    shutil.rmtree(tree)
+    capsys.readouterr()
+    assert _cli(repo, "close", "ws-a/1", "--as", "merged", "--yes") == 2
+    assert "Nothing can be merged" in capsys.readouterr().err
+    assert _state(repo) == "judged"
+
+
+def test_after_a_gone_close_another_workspace_can_open_a_round(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    shutil.rmtree(tree)
+    assert _cli(repo, "close", "ws-a/1", "--as", "discarded", "--yes") == 0
+    assert ledger.open_round(repo, "ws-a") is None
+    new_workspace(repo, "ws-b")
+    path = tmp_path / "record-b.json"
+    path.write_text(json.dumps(given_record("ws-b")))
+    assert _cli(repo, "open", "--record", str(path)) == 0
+    assert _state_of(repo, "ws-b") == "opened"
+
+
+def _state_of(repo, workspace):
+    return ledger.state(ledger.read(ledger.round_dir(repo, workspace, 1)))
+
+
+def _doc(tree, rel, text="x\n"):
+    path = tree / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_copy_docs_skips_a_spec_that_points_out_of_the_workspace(tmp_path):
+    tree = tmp_path / "tree"
+    _doc(tree, "docs/superpowers/specs/ok-design.md", "fine\n")
+    outside = _doc(tmp_path, "outside.md", "secret\n")
+    target = tmp_path / "ledger-docs"
+    copied = closing.copy_docs(
+        tree, target, since=0.0, extra=["docs/superpowers/specs/ok-design.md", "../outside.md", str(outside)]
+    )
+    assert copied == ["specs/ok-design.md"]
+    assert not (target / "specs" / "outside.md").exists()
+    assert (target / "specs" / "ok-design.md").read_text() == "fine\n"
+
+
+def test_copy_docs_skips_a_symlink_that_leaves_the_workspace(tmp_path):
+    tree = tmp_path / "tree"
+    outside = _doc(tmp_path, "outside.md", "secret\n")
+    folder = tree / "docs" / "superpowers" / "plans"
+    folder.mkdir(parents=True)
+    (folder / "link.md").symlink_to(outside)
+    assert closing.copy_docs(tree, tmp_path / "docs", since=0.0) == []
+    assert not (tmp_path / "docs").exists()
+
+
+def test_a_loose_spec_does_not_replace_a_file_written_since_open(tmp_path):
+    tree = tmp_path / "tree"
+    _doc(tree, "docs/superpowers/specs/same.md", "from since open\n")
+    _doc(tree, "notes/same.md", "a loose spec\n")
+    target = tmp_path / "docs"
+    copied = closing.copy_docs(tree, target, since=0.0, extra=["notes/same.md"])
+    assert copied == ["specs/same.md", "skipped:specs/same.md"]
+    assert (target / "specs" / "same.md").read_text() == "from since open\n"

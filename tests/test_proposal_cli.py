@@ -7,7 +7,14 @@ import json
 from pathlib import Path
 
 import pytest
-from proposal_fixtures import commit_file, given_record, make_repo, new_workspace
+from proposal_fixtures import (
+    commit_file,
+    given_record,
+    make_repo,
+    new_workspace,
+    review_files,
+    summary_file,
+)
 
 from proposal import commands, ledger
 
@@ -33,40 +40,6 @@ def _open(repo, tmp_path, **changes):
 def _events(repo, round_id="ws-a/1"):
     workspace, n = ledger.parse_id(round_id)
     return ledger.read(ledger.round_dir(repo, workspace, n))
-
-
-def _review_files(tmp_path, verdict="pass"):
-    items = {item: {"verdict": "pass", "where": "", "note": "ok"} for item in ("R1", "R2", "R3", "R4", "R5", "R6",
-                                                                                "R7", "R8")}
-    if verdict == "revise":
-        items["R7"] = {"verdict": "fail", "where": "srl/policy/router.py:1", "note": "a fallback"}
-    scratch = tmp_path / "scratch"
-    scratch.mkdir(exist_ok=True)
-    (scratch / "review.json").write_text(json.dumps({"items": items, "verdict": verdict}))
-    contracts = [
-        {"id": "c0", "kind": "default_path", "surface": "flag off", "reason": "untouched", "rule": "identical",
-         "fields": ["span"], "points": ["p1"],
-         "sides": [{"arm": "base", "workspace": "root"}, {"arm": "head_off", "workspace": "ws-a"}]},
-        {"id": "c1", "kind": "wired", "surface": "flag on", "reason": "alters the run", "rule": "differs",
-         "fields": ["span"], "points": ["p1"],
-         "sides": [{"arm": "head_off", "workspace": "ws-a"}, {"arm": "head_on", "workspace": "ws-a"}]},
-    ]
-    (scratch / "contracts.json").write_text(json.dumps({"contracts": contracts}))
-    return scratch
-
-
-def _summary_file(tmp_path, head_on_p1=150.0):
-    def row(point, arm, span):
-        return {"row_id": f"{point}/{arm}", "point": point, "arm": arm, "span": span}
-
-    rows = [row("p1", "base", 200.0), row("p1", "head_off", 200.0), row("p1", "head_on", head_on_p1),
-            row("p2", "base", 200.0), row("p2", "head_on", 200.0)]
-    sides = {"base": {"name": "root", "path": "/r"}, "head_off": {"name": "ws-a", "path": "/w"},
-             "head_on": {"name": "ws-a", "path": "/w"}}
-    path = tmp_path / "summary.json"
-    path.write_text(json.dumps({"rows": rows, "summary": {}, "workspaces": sides, "ok": True, "control_failures": {},
-                                "gates": {"same_code": {"ok": True}, "same_driver": {"ok": True}}}))
-    return path
 
 
 def test_open_freezes_the_record_and_takes_the_test_baseline(repo, tmp_path):
@@ -142,8 +115,8 @@ def test_the_review_half_from_check_to_judge(repo, tmp_path):
     _open(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     assert _cli(repo, "check", "ws-a/1") == 0
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path))) == 0
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path))) == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
     assert ledger.state(_events(repo)) == "contracts"
     assert _cli(repo, "judge", "ws-a/1") == 0
     verdict = json.loads((ledger.round_dir(repo, "ws-a", 1) / "verdict.json").read_text())
@@ -156,11 +129,11 @@ def test_a_revise_review_and_failing_contracts_send_the_round_back(repo, tmp_pat
     _open(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     assert _cli(repo, "check", "ws-a/1") == 0
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path, "revise"))) == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path, "revise"))) == 0
     assert ledger.state(_events(repo)) == "revising"
     assert _cli(repo, "check", "ws-a/1") == 0
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path))) == 0
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path, head_on_p1=200.0))) == 1
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path, head_on_p1=200.0))) == 1
     assert ledger.state(_events(repo)) == "revising"
     assert (ledger.round_dir(repo, "ws-a", 1) / "review" / "2" / "contracts.json").is_file()
 
@@ -168,8 +141,8 @@ def test_a_revise_review_and_failing_contracts_send_the_round_back(repo, tmp_pat
 def test_commands_refuse_the_wrong_state(repo, tmp_path):
     new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path))) == 2
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path))) == 2
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 2
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 2
     assert _cli(repo, "judge", "ws-a/1") == 2
     assert [e["kind"] for e in _events(repo)] == ["opened"]
 
@@ -179,8 +152,8 @@ def test_a_malformed_summary_is_refused_before_anything_is_recorded(repo, tmp_pa
     _open(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     _cli(repo, "check", "ws-a/1")
-    _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path)))
-    path = _summary_file(tmp_path)
+    _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path)))
+    path = summary_file(tmp_path)
     broken = json.loads(path.read_text())
     broken["gates"] = {}
     path.write_text(json.dumps(broken))
@@ -194,8 +167,8 @@ def test_judge_refuses_a_tampered_record(repo, tmp_path):
     _open(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     _cli(repo, "check", "ws-a/1")
-    _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path)))
-    _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path)))
+    _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path)))
+    _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path)))
     path = ledger.round_dir(repo, "ws-a", 1) / "record.json"
     path.write_text(path.read_text().replace("skips the fullest", "skips any"))
     assert _cli(repo, "judge", "ws-a/1") == 2
@@ -238,7 +211,7 @@ def _reach_reviewed(repo, tmp_path):
     _open(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     assert _cli(repo, "check", "ws-a/1") == 0
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path))) == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
     return tree
 
 
@@ -248,13 +221,13 @@ def test_reviewed_retries_after_a_crash_left_its_directory(repo, tmp_path):
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     assert _cli(repo, "check", "ws-a/1") == 0
     (ledger.round_dir(repo, "ws-a", 1) / "review" / "1").mkdir(parents=True)
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path))) == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
     assert ledger.state(_events(repo)) == "reviewed"
 
 
 def test_validated_stores_the_bytes_it_hashes(repo, tmp_path, monkeypatch):
     _reach_reviewed(repo, tmp_path)
-    path = _summary_file(tmp_path)
+    path = summary_file(tmp_path)
     given = path.read_bytes()
     original = commands._read_bytes
 
@@ -275,7 +248,7 @@ def test_validated_recovers_from_a_crash_between_its_two_appends(repo, tmp_path)
     directory = ledger.round_dir(repo, "ws-a", 1)
     ledger.append(directory, "validated", {"round": 1, "summary": "x", "summary_sha256": "x"})
     assert ledger.state(_events(repo)) == "validated"
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
     assert ledger.state(_events(repo)) == "contracts"
 
 
@@ -284,11 +257,11 @@ def test_judge_after_a_revise_loop_reads_the_second_implemented(repo, tmp_path):
     _open(repo, tmp_path)
     commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
     assert _cli(repo, "check", "ws-a/1") == 0
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path, "revise"))) == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path, "revise"))) == 0
     commit_file(tree, "srl/simulator/measure.py", "X = 1\n")
     assert _cli(repo, "check", "ws-a/1") == 0
-    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_review_files(tmp_path))) == 0
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path))) == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
     assert _cli(repo, "judge", "ws-a/1") == 0
     verdict = json.loads((ledger.round_dir(repo, "ws-a", 1) / "verdict.json").read_text())
     assert verdict["measuring_stick"] is True and verdict["verdict"] == "needs_human", verdict
@@ -307,7 +280,7 @@ def _concluded_tree(tmp_path, with_conclusion=True):
 
 def test_analysed_records_the_conclusion_and_judge_carries_it(repo, tmp_path):
     _reach_reviewed(repo, tmp_path)
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
     assert _cli(repo, "judge", "ws-a/1") == 0
     assert _cli(repo, "analysed", "ws-a/1", "--hypotheses", str(_concluded_tree(tmp_path))) == 0
     assert ledger.state(_events(repo)) == "analysed"
@@ -320,7 +293,7 @@ def test_analysed_records_the_conclusion_and_judge_carries_it(repo, tmp_path):
 def test_analysed_refuses_a_tree_without_a_conclusion_and_the_wrong_state(repo, tmp_path):
     _reach_reviewed(repo, tmp_path)
     assert _cli(repo, "analysed", "ws-a/1", "--hypotheses", str(_concluded_tree(tmp_path))) == 2
-    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_file(tmp_path))) == 0
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
     assert _cli(repo, "judge", "ws-a/1") == 0
     assert _cli(repo, "analysed", "ws-a/1", "--hypotheses", str(_concluded_tree(tmp_path, False))) == 2
     assert ledger.state(_events(repo)) == "judged"
