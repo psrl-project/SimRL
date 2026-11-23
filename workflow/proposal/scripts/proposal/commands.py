@@ -248,6 +248,17 @@ def cmd_open(root: Path, record_path: Path) -> str:
     source = dict(given["source"])
     if "hypotheses" in source:
         source["observation"] = _confirmed_observation(Path(source["hypotheses"]), source["node"])
+    pointed = ledger.read_pointer(main)
+    if pointed is not None and given["mode"] == "noninteractive":
+        other = pointed["id"]
+        try:
+            busy = ledger.state(ledger.read(ledger.round_dir(main, *ledger.parse_id(other)))) in ledger.IMPLEMENTING
+        except ProposalError:
+            busy = True
+        if busy:
+            raise ProposalError(
+                f"The non-interactive round {other} is still being implemented, and only one may be at a time."
+            )
     n = max(ledger.rounds(main, workspace), default=0) + 1
     filled = {
         **given,
@@ -268,6 +279,8 @@ def cmd_open(root: Path, record_path: Path) -> str:
     (directory / "tests_at_open.json").write_text(json.dumps(sorted(baseline), indent=1) + "\n")
     ledger.begin(directory)
     ledger.append(directory, "opened", {"record_sha256": record.sha256(filled), "failing_at_open": len(baseline)})
+    if filled["mode"] == "noninteractive":
+        ledger.write_pointer(main, filled["id"], workspace, tree)
     return filled["id"]
 
 
@@ -492,6 +505,14 @@ def _keep_what_is_left(
     return {"patch_sha256": patch, "docs": docs}
 
 
+def _clear_pointer_of(root: Path, round_id: str) -> None:
+    """Remove the implementing pointer when it names `round_id`, and leave it when it names another round."""
+    main = runner.main_checkout(root)
+    pointed = ledger.read_pointer(main)
+    if pointed is not None and pointed["id"] == round_id:
+        ledger.clear_pointer(main)
+
+
 def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int, str]:
     """
     Close a round as `merged`, `discarded` or `kept`, or, without `yes`, only say what that would do.
@@ -533,6 +554,7 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
             best_effort=True,
         )
         ledger.append(directory, "closed", {"result": result, "workspace": "gone", **kept})
+        _clear_pointer_of(root, round_id)
         return 0, f"Closed {round_id} as {result}, its workspace being gone."
     if not _is_worktree_top(tree):
         raise ProposalError(
@@ -565,7 +587,24 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
         if done.returncode != 0:
             return 1, (done.stderr or done.stdout).strip()
     ledger.append(directory, "closed", {"result": result, "head": head, **kept})
+    _clear_pointer_of(root, round_id)
     return 0, f"Closed {round_id} as {result}." + (f" {beyond}" if beyond else "")
+
+
+def cmd_reseal(root: Path, round_id: str) -> str:
+    """
+    Rewrite a round's lost sidecar from its chain, and return the sha it sealed at.
+
+    `round_state` is deliberately not used, because it verifies and a lost sidecar is exactly what makes that fail.
+
+    Raises:
+        ProposalError: When the round has no events or its chain is not intact.
+    """
+    workspace, n = ledger.parse_id(round_id)
+    directory = ledger.round_dir(runner.main_checkout(root), workspace, n)
+    if not (directory / ledger.EVENTS).is_file():
+        raise ProposalError(f"There is no round {round_id} to reseal.")
+    return ledger.reseal(directory)
 
 
 def _cmd_analysed(root: Path, round_id: str, hypotheses_path: Path) -> None:
@@ -648,6 +687,7 @@ def _parser() -> argparse.ArgumentParser:
     closer.add_argument("--as", dest="result", choices=ledger.RESULTS, required=True)
     closer.add_argument("--yes", action="store_true", help="Also do it, after the person agreed to the plan.")
     sub.add_parser("status").add_argument("id")
+    sub.add_parser("reseal").add_argument("id")
     sub.add_parser("record").add_argument("id")
     sub.add_parser("ls").add_argument("--json", action="store_true")
     return parser
@@ -747,6 +787,7 @@ HANDLERS = {
     "judge": _do_simple(lambda root, args: print(json.dumps(cmd_judge(root, args.id), indent=1))),
     "analysed": _do_simple(lambda root, args: _cmd_analysed(root, args.id, args.hypotheses)),
     "status": _do_status,
+    "reseal": _do_simple(lambda root, args: print(cmd_reseal(root, args.id))),
     "record": _do_record,
     "close": _do_close,
     "ls": _do_ls,

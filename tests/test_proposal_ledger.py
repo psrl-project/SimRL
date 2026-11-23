@@ -243,3 +243,91 @@ def test_a_sidecar_one_event_behind_is_what_a_crash_leaves_and_append_mends_it(t
     ledger.append(directory, "note", {"text": "b"}, now=NOW)
     assert ledger.verify(directory) == []
     assert json.loads((directory / ledger.SIDECAR).read_text())["count"] == 3
+
+
+def test_the_pointer_round_trips_and_clears(tmp_path):
+    assert ledger.read_pointer(tmp_path) is None
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "/w/ws-a")
+    assert ledger.read_pointer(tmp_path) == {"id": "ws-a/1", "workspace": "ws-a", "path": "/w/ws-a"}
+    assert ledger.pointer_path(tmp_path) == ledger.ledger_root(tmp_path) / ledger.POINTER
+    ledger.clear_pointer(tmp_path)
+    assert ledger.read_pointer(tmp_path) is None
+    ledger.clear_pointer(tmp_path)
+
+
+def test_the_pointer_keeps_a_hyphenated_workspace_whole(tmp_path):
+    ledger.write_pointer(tmp_path, "my-ws-b/12", "my-ws-b", "/w/my-ws-b")
+    found = ledger.read_pointer(tmp_path)
+    assert found is not None
+    assert ledger.parse_id(found["id"]) == ("my-ws-b", 12)
+    assert found["workspace"] == "my-ws-b" and found["path"] == "/w/my-ws-b"
+
+
+def test_an_unreadable_pointer_reads_as_none(tmp_path):
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "/w/ws-a")
+    ledger.pointer_path(tmp_path).write_text("{not json")
+    assert ledger.read_pointer(tmp_path) is None
+
+
+def test_a_pointer_missing_a_field_reads_as_none(tmp_path):
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "/w/ws-a")
+    ledger.pointer_path(tmp_path).write_text('{"id": "ws-a/1"}')
+    assert ledger.read_pointer(tmp_path) is None
+
+
+def test_a_pointer_that_is_not_an_object_reads_as_none(tmp_path):
+    ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "/w/ws-a")
+    ledger.pointer_path(tmp_path).write_text('["id", "workspace", "path"]')
+    assert ledger.read_pointer(tmp_path) is None
+
+
+def test_a_pointer_with_an_empty_or_non_string_field_reads_as_none(tmp_path):
+    for body in (
+        {"id": "ws-a/1", "workspace": "", "path": "/w/ws-a"},
+        {"id": "ws-a/1", "workspace": "ws-a", "path": 7},
+    ):
+        ledger.write_pointer(tmp_path, "ws-a/1", "ws-a", "/w/ws-a")
+        ledger.pointer_path(tmp_path).write_text(json.dumps(body))
+        assert ledger.read_pointer(tmp_path) is None, body
+
+
+def test_reseal_rewrites_a_lost_sidecar_and_says_so(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
+    (directory / ledger.SIDECAR).unlink()
+    assert ledger.verify(directory), "A missing sidecar should be a problem before reseal."
+    sha = ledger.reseal(directory)
+    assert ledger.verify(directory) == []
+    events = ledger.read(directory)
+    assert sha == events[-2]["sha"], "reseal should seal at the chain's last event before its own note."
+    assert events[-1]["kind"] == "note" and "sidecar" in events[-1]["data"]["text"]
+
+
+def test_reseal_of_a_sidecar_that_is_already_right_is_harmless(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
+    before = ledger.read(directory)
+    sha = ledger.reseal(directory)
+    assert sha == before[-1]["sha"], "A correct sidecar should be resealed at the same sha."
+    assert ledger.verify(directory) == []
+    assert len(ledger.read(directory)) == len(before) + 1
+    assert ledger.read(directory)[-1]["kind"] == "note"
+
+
+def test_reseal_refuses_a_broken_chain(tmp_path):
+    directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}), ("note", {"text": "b"}))
+    (directory / ledger.SIDECAR).unlink()
+    lines = (directory / ledger.EVENTS).read_text().splitlines()
+    edited = json.loads(lines[1])
+    edited["data"] = {"text": "forged"}
+    lines[1] = json.dumps(edited, sort_keys=True)
+    (directory / ledger.EVENTS).write_text("\n".join(lines) + "\n")
+    with pytest.raises(ledger.LedgerError, match="not intact"):
+        ledger.reseal(directory)
+    assert not (directory / ledger.SIDECAR).exists(), "A refused reseal should leave the sidecar lost."
+    assert len(ledger.read(directory)) == 3, "A refused reseal should append nothing."
+
+
+def test_reseal_refuses_a_round_with_no_events(tmp_path):
+    directory = ledger.round_dir(tmp_path, "ws-a", 1)
+    directory.mkdir(parents=True)
+    with pytest.raises(ledger.LedgerError, match="no events"):
+        ledger.reseal(directory)

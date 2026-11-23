@@ -875,3 +875,47 @@ def test_the_verdict_names_a_second_review(repo, tmp_path):
     verdict = _verdict_of(repo)
     assert verdict["reviews"] == 2 and verdict["review_round"] == 2
     assert any("2 reviews" in r for r in verdict["reasons"]), verdict
+
+
+def test_open_writes_the_pointer_only_for_a_noninteractive_round(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    assert ledger.read_pointer(repo) is None, "An interactive round has no implementing pointer."
+
+
+def test_a_noninteractive_round_points_at_itself_and_close_clears_it(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path, mode="noninteractive", budget={"dev_runs": 4, "wall_hours": 2.0})
+    pointer = ledger.read_pointer(repo)
+    assert pointer == {"id": "ws-a/1", "workspace": "ws-a", "path": str(tree)}, pointer
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    assert ledger.read_pointer(repo) is None
+
+
+def test_reseal_from_the_cli_and_its_refusals(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    (directory / ledger.SIDECAR).unlink()
+    assert _cli(repo, "status", "ws-a/1") == 2
+    capsys.readouterr()
+    assert _cli(repo, "reseal", "ws-a/1") == 0
+    assert _cli(repo, "status", "ws-a/1") == 0
+    assert _cli(repo, "reseal", "ws-z/1") == 2
+
+
+def test_a_second_noninteractive_round_waits_for_the_first_across_workspaces(repo, tmp_path, capsys):
+    new_workspace(repo, "ws-a")
+    new_workspace(repo, "ws-b")
+    budget = {"dev_runs": 4, "wall_hours": 2.0}
+    _open(repo, tmp_path, mode="noninteractive", budget=budget)
+    second = tmp_path / "second.json"
+    second.write_text(json.dumps(given_record("ws-b", mode="noninteractive", budget=budget)))
+    capsys.readouterr()
+    assert _cli(repo, "open", "--record", str(second)) == 2
+    assert "ws-a/1" in capsys.readouterr().err
+    assert ledger.rounds(repo, "ws-b") == []
+    assert ledger.read_pointer(repo)["id"] == "ws-a/1"
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    assert _cli(repo, "open", "--record", str(second)) == 0
+    assert ledger.read_pointer(repo)["id"] == "ws-b/1"

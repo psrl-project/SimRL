@@ -18,7 +18,8 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,11 @@ from proposal.errors import ProposalError
 EVENTS = "events.jsonl"
 LOCK = ".events.lock"
 SIDECAR = ".events.head"
+POINTER = ".implementing"
+"""Names the one non-interactive round being implemented, so a write guard reads one file instead of every round."""
+IMPLEMENTING = ("opened", "revising")
+"""The states in which a proposal subagent is writing code."""
+_POINTER_KEYS = {"id", "workspace", "path"}
 RECORD = "record.json"
 EVENT_KINDS = (
     "opened", "note", "amend", "dev_run", "implemented", "reviewed", "validated", "contracts", "judged", "analysed",
@@ -91,6 +97,41 @@ def all_rounds(main: Path) -> list[tuple[str, int]]:
     if not base.is_dir():
         return []
     return [(path.name, n) for path in sorted(base.iterdir()) if path.is_dir() for n in rounds(main, path.name)]
+
+
+def pointer_path(main: Path) -> Path:
+    """Return the file naming the non-interactive round being implemented in `main`."""
+    return ledger_root(main) / POINTER
+
+
+def write_pointer(main: Path, round_id: str, workspace: str, path: str | Path) -> None:
+    """Name `round_id` as the round being implemented. It is an index, never the authority on the round's state."""
+    target = pointer_path(main)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"id": round_id, "workspace": workspace, "path": str(path)}, sort_keys=True) + "\n")
+
+
+def read_pointer(main: Path) -> dict[str, str] | None:
+    """
+    Return the pointer of `main`, or None when there is none or it cannot be trusted.
+
+    A pointer that is missing, unreadable, not an object or missing a field reads as None, so a caller that refuses
+    on None refuses on a damaged pointer too.
+    """
+    try:
+        found = json.loads(pointer_path(main).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict) or set(found) != _POINTER_KEYS:
+        return None
+    if not all(isinstance(found[key], str) and found[key].strip() for key in _POINTER_KEYS):
+        return None
+    return found
+
+
+def clear_pointer(main: Path) -> None:
+    """Remove the pointer of `main`, which is already absent without complaint."""
+    pointer_path(main).unlink(missing_ok=True)
 
 
 def _digest(entry: Mapping[str, Any]) -> str:
@@ -182,6 +223,14 @@ def _write_sidecar(directory: Path, count: int, sha: str) -> None:
     os.replace(temporary, path)
 
 
+@contextmanager
+def _locked(directory: Path) -> Iterator[None]:
+    """Hold the exclusive lock of the round at `directory`, so a second writer waits instead of interleaving."""
+    with (Path(directory) / LOCK).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def read(directory: Path) -> list[dict[str, Any]]:
     """
     Return the events of the round at `directory`, oldest first, or an empty list when it has none.
@@ -222,8 +271,7 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
     """
     if kind not in EVENT_KINDS:
         raise LedgerError(f"{kind!r} is not an event kind.")
-    with (Path(directory) / LOCK).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _locked(directory):
         events, text = _load(directory)
         found = _problems(events, text) + _sidecar_problems(directory, events)
         if found:
@@ -242,6 +290,36 @@ def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
         _write_sidecar(directory, entry["seq"], entry["sha"])
     return entry
+
+
+def reseal(directory: Path) -> str:
+    """
+    Rewrite the sidecar of `directory` from its chain, and append a note saying so.
+
+    The chain is asked about alone, since the sidecar is what is being rewritten.
+
+    Args:
+        directory (Path): The round's ledger directory.
+
+    Returns:
+        str: The hash the sidecar was sealed at, the last event's before the note.
+
+    Raises:
+        LedgerError: When the chain itself is not intact, since there is then nothing trustworthy to seal, or when
+            the round has no events.
+    """
+    with _locked(directory):
+        events, text = _load(directory)
+        if not events:
+            raise LedgerError(f"The round at {directory} has no events, so there is nothing to reseal.")
+        broken = _problems(events, text)
+        if broken:
+            raise LedgerError(f"The chain at {directory} is not intact, so it cannot be resealed: {broken}")
+        sha = events[-1]["sha"]
+        _write_sidecar(directory, len(events), sha)
+        count = len(events)
+    append(directory, "note", {"text": f"The sidecar was lost and resealed at event {count}."})
+    return sha
 
 
 def state(events: Sequence[Mapping[str, Any]]) -> str:
