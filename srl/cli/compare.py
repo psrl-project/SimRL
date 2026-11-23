@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .._logging import setup_logging
-from ..telemetry.offline import offline_windows, overlap_s
+from ..telemetry.offline import offline_timeline, offline_windows
 from ..telemetry.store import JsonlStore
 
 
@@ -62,7 +62,7 @@ class Series:
             raise ValueError(f"{label}: no instance streams found.")
 
         train = sorted(store.iter("train"), key=lambda r: r["start"])
-        windows = offline_windows(store)
+        timeline = offline_timeline(offline_windows(store))
 
         def phase(key: str) -> float:
             values = [float(r.get(key, 0.0) or 0.0) for r in train]
@@ -97,7 +97,7 @@ class Series:
                 peak_kv = max(peak_kv, usage)
                 if width <= 0:
                     continue
-                offline = overlap_s(current["t"], following["t"], windows)
+                offline = timeline.before(following["t"]) - timeline.before(current["t"])
                 online = width - offline
                 offline_time += offline
                 if n_running > 0:
