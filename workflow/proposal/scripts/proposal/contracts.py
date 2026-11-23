@@ -3,10 +3,11 @@ judged only from the rows `validate` produced. The reviewer states rules and nev
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
-from .errors import ProposalError
+from proposal.errors import ProposalError
 
 RULES = ("identical", "differs", "within")
 CONTRACT_KINDS = ("default_path", "wired", "other")
@@ -14,6 +15,14 @@ _KEYS = {"id", "kind", "surface", "reason", "rule", "fields", "points", "sides"}
 _BEHAVIOUR_KINDS = ("performance", "fidelity")
 """Kinds whose change must be shown to alter the run."""
 _GATES = ("same_code", "same_driver")
+MEASURED_FIELDS = (
+    "span", "versions_done", "consumed_groups", "tokens_per_group", "consumed_tokens", "mean_concurrency",
+    "peak_concurrency", "preemptions", "dropped",
+)
+"""The row fields a contract may compare: `gates.MEASURED_KEYS` and `srl.simulator.measure.GATED_KEYS` together. They
+are written out here because this module imports neither the validate scripts nor `srl`, and a test pins the set."""
+_LABELS = ("point", "arm", "row_id", "speedup", "rerun", "code")
+"""Row fields that name or derive from a row and are never measured, so comparing them proves nothing."""
 
 
 def _text(value: Any) -> bool:
@@ -43,6 +52,13 @@ def _contract_problems(contract: Any, points: set[str]) -> list[str]:
         found.append(f"Contract {name} needs a tolerance of at least 0.")
     if not (isinstance(contract["fields"], list) and contract["fields"] and all(map(_text, contract["fields"]))):
         found.append(f"Contract {name} compares no fields.")
+    else:
+        labels = [f for f in contract["fields"] if f in _LABELS]
+        unknown = [f for f in contract["fields"] if f not in _LABELS and f not in MEASURED_FIELDS]
+        if labels:
+            found.append(f"Contract {name} compares {labels}, which name a row and are not measured.")
+        if unknown:
+            found.append(f"Contract {name} compares {unknown}, which are not among the measured {MEASURED_FIELDS}.")
     if not (isinstance(contract["points"], list) and contract["points"] and all(map(_text, contract["points"]))):
         found.append(f"Contract {name} names no points.")
     else:
@@ -101,6 +117,11 @@ def problems(document: Any, record: Mapping[str, Any]) -> list[str]:
     return found
 
 
+def _unusable(value: Any) -> bool:
+    """Whether `value` is a float that is NaN or infinite, which no rule can compare."""
+    return isinstance(value, float) and not math.isfinite(value)
+
+
 def _holds(rule: str, tolerance: float, left: Any, right: Any) -> bool:
     if rule == "identical":
         return left == right
@@ -136,8 +157,8 @@ def check(document: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, 
     A contract holds when its rule holds at every one of its points: `identical` when every field is equal,
     `differs` when at least one field differs, `within` when every field differs by at most `tolerance` relative to
     the larger value. A `within` comparison of a field that is not a number does not hold. A field that either row of
-    a point lacks is a problem and the contract does not hold there, whatever its rule, so a misspelled field cannot
-    make an `identical` contract hold vacuously.
+    a point lacks, or holds as NaN or infinity, is a problem and the contract does not hold there, whatever its rule,
+    so a misspelled or never measured field cannot make a contract hold vacuously.
 
     Args:
         document (Mapping[str, Any]): Contracts that passed `problems`.
@@ -174,9 +195,10 @@ def check(document: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, 
                 continue
             left, right = rows[ids[0]], rows[ids[1]]
             absent = [
-                f"{f} is missing from {', '.join(row_id for row_id, row in zip(ids, (left, right)) if f not in row)}"
+                f"{f} is missing or not finite in "
+                f"{', '.join(row_id for row_id, row in zip(ids, (left, right)) if f not in row or _unusable(row[f]))}"
                 for f in contract["fields"]
-                if f not in left or f not in right
+                if f not in left or f not in right or _unusable(left[f]) or _unusable(right[f])
             ]
             if absent:
                 lacks = "; ".join(absent)

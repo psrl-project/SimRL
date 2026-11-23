@@ -5,9 +5,12 @@ from __future__ import annotations
 import pytest
 from proposal_fixtures import given_record
 
-from proposal import judge
+from proposal import judge, record
 
-SCOPE = {"paths": {}, "classes": ["behavior"], "measuring_stick": False, "problems": []}
+CLASSES = {"paths": {}, "classes": ["behavior"], "measuring_stick": False, "problems": []}
+
+
+ARMS = {"base": {"workspace": "root", "specs": {}}}
 
 
 def _row(point, arm, span):
@@ -21,12 +24,12 @@ def _summary(p1_head=150.0, p2_head=200.0, ok=True):
 
 
 def _verdict(
-    record=None, *, summary=None, contracts_ok=True, rules=("identical", "differs"), scope=SCOPE, amended=()
+    record=None, *, summary=None, contracts_ok=True, rules=("identical", "differs"), classes=CLASSES, amended=()
 ):
     record = record or {**given_record(), "id": "ws-a/1"}
     doc = {"contracts": [{"id": f"c{i}", "rule": rule} for i, rule in enumerate(rules)]}
-    return judge.verdict(record, implemented={"head": "h", "scope": scope}, contracts_doc=doc,
-                         contracts_outcome={"ok": contracts_ok, "problems": [], "results": []},
+    return judge.verdict(record, implemented={"head": "h", "classes": classes}, contracts_doc=doc,
+                         contracts_outcome={"ok": contracts_ok, "problems": [], "results": [], "arms": ARMS},
                          summary=summary or _summary(), amended=list(amended), analysis=None)
 
 
@@ -72,8 +75,8 @@ def test_a_refactor_is_supported_by_identical_contracts_alone():
 
 
 def test_a_measuring_stick_change_always_goes_to_a_person():
-    scope = {**SCOPE, "measuring_stick": True}
-    verdict = _verdict(scope=scope)
+    classes = {**CLASSES, "measuring_stick": True}
+    verdict = _verdict(classes=classes)
     assert verdict["verdict"] == "needs_human" and any("measuring" in r for r in verdict["reasons"]), verdict
 
 
@@ -154,5 +157,28 @@ def test_the_problems_of_a_prediction_that_does_not_hold_are_reasons():
 
 
 def test_a_measuring_stick_change_with_failing_contracts_is_still_a_persons_and_says_so():
-    verdict = _verdict(contracts_ok=False, scope={**SCOPE, "measuring_stick": True})
+    verdict = _verdict(contracts_ok=False, classes={**CLASSES, "measuring_stick": True})
     assert verdict["verdict"] == "needs_human" and "A contract does not hold." in verdict["reasons"], verdict
+
+
+def test_no_change_never_satisfies_the_smallest_threshold():
+    """Pins I13: the slack is relative to the threshold, so a change of zero cannot hold."""
+    base = given_record()
+    smallest = {**base, "prediction": {**base["prediction"], "min_relative_change": record.MIN_RELATIVE_CHANGE}}
+    assert not judge.prediction_outcome(smallest, _summary(p1_head=200.0))["holds"]
+    tiny = {**base, "prediction": {**base["prediction"], "min_relative_change": 1e-9}}
+    assert not judge.prediction_outcome(tiny, _summary(p1_head=200.0))["holds"]
+    assert judge.prediction_outcome(smallest, _summary(p1_head=198.0))["holds"]
+    assert not judge.prediction_outcome(smallest, _summary(p1_head=198.1))["holds"]
+
+
+def test_the_verdict_shows_how_every_compared_arm_was_configured():
+    """Pins I4: the person sees the rerun specs of the arms the contracts compared."""
+    assert _verdict()["arms"] == ARMS
+
+
+def test_a_refactor_that_is_supported_with_failed_gates_says_why():
+    record = {**given_record(kind="refactor", flag=None), "id": "ws-a/1"}
+    verdict = _verdict(record, rules=("identical",), summary=_summary(ok=False))
+    assert verdict["verdict"] == "supported" and any("gates" in r for r in verdict["reasons"]), verdict
+    assert not _verdict(record, rules=("identical",))["reasons"]

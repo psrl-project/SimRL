@@ -120,3 +120,20 @@ def test_a_listing_that_is_not_json_is_a_workspace_problem(repo, monkeypatch):
     monkeypatch.setattr(runner, "workspace", lambda *args, **kwargs: done)
     with pytest.raises(runner.WorkspaceProblem):
         runner.dev_row(repo, "ws-a")
+
+
+def test_the_fingerprint_is_the_one_workspace_run_records(tmp_path):
+    root = make_repo(tmp_path)
+    tree = new_workspace(root, "ws-a")
+    from workspace import identity
+
+    assert runner.fingerprint(tree) == identity.fingerprint(tree)
+    before = runner.fingerprint(tree)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert runner.fingerprint(tree) != before
+
+
+def test_the_suite_exit_code_for_changed_code_is_the_one_workspace_run_gives():
+    from workspace import run
+
+    assert suite.CODE_CHANGED == run.EXIT_CHANGED

@@ -239,3 +239,41 @@ def test_differs_holds_when_any_one_field_differs_and_not_only_when_all_do():
     assert contracts.check(_document(_default(), wired), _summary(rows))["ok"]
     rows[2] = _row("p1", "head_on", 200.0)
     assert not contracts.check(_document(_default(), wired), _summary(rows))["ok"]
+
+
+@pytest.mark.parametrize("label", ["point", "arm", "row_id", "speedup", "rerun", "code"])
+def test_a_contract_may_not_compare_a_label_of_a_row(label):
+    """Pins I11: a differs contract on a label always holds, so it measured nothing."""
+    found = contracts.problems(_document(_default(), _contract(fields=[label])), given_record())
+    assert any("c1" in problem and label in problem for problem in found), found
+
+
+def test_a_contract_may_only_compare_measured_fields():
+    found = contracts.problems(_document(_default(), _contract(fields=["spann"])), given_record())
+    assert any("spann" in problem for problem in found), found
+    assert contracts.problems(_document(_default(), _contract(fields=["span", "preemptions"])), given_record()) == []
+
+
+def test_the_measured_fields_are_the_ones_validate_and_the_simulator_measure():
+    """Pins I11: the constant in `contracts` is the union the gates and the simulator define."""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
+    try:
+        import gates
+    finally:
+        sys.path.pop(0)
+    from srl.simulator import measure
+
+    assert set(contracts.MEASURED_FIELDS) == set(gates.MEASURED_KEYS) | set(measure.GATED_KEYS)
+
+
+@pytest.mark.parametrize("rule", ["identical", "differs"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_field_that_is_not_finite_is_a_problem_whatever_the_rule(rule, bad):
+    """Pins I12: NaN used to count as differing, so a field never measured satisfied a differs contract."""
+    rows = [_row("p1", "base", 200.0), _row("p1", "head_off", 200.0), _row("p1", "head_on", bad)]
+    wired = _contract(rule=rule)
+    outcome = contracts.check(_document(_default(), wired), _summary(rows))
+    assert not outcome["ok"] and outcome["results"][1]["holds"] is False, outcome
+    assert any("c1" in p and "span" in p and "p1/head_on" in p for p in outcome["problems"]), outcome

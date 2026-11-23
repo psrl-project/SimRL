@@ -7,8 +7,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 VERDICTS = ("supported", "not_supported", "needs_human")
-_EPS = 1e-9
-"""Slack that keeps a change exactly at its threshold from failing on floating point noise."""
+_SLACK = 1e-6
+"""Relative slack that keeps a change exactly at its threshold from failing on floating point noise. It scales with
+the threshold, so it can never make a change of zero hold."""
 
 
 def _finite(value: Any) -> bool:
@@ -56,12 +57,16 @@ def prediction_outcome(record: Mapping[str, Any], summary: Mapping[str, Any]) ->
         if found is not None:
             change = found["relative_change"]
             want = prediction["min_relative_change"]
-            found["holds"] = change <= -want + _EPS if prediction["direction"] == "decrease" else change >= want - _EPS
+            slack = want * _SLACK
+            if prediction["direction"] == "decrease":
+                found["holds"] = change <= -want + slack
+            else:
+                found["holds"] = change >= want - slack
             points[point] = found
     for point in prediction["unchanged"]:
         found = entry(point)
         if found is not None:
-            found["holds"] = abs(found["relative_change"]) <= prediction["unchanged_tolerance"] + _EPS
+            found["holds"] = abs(found["relative_change"]) <= prediction["unchanged_tolerance"] * (1 + _SLACK)
             unchanged[point] = found
     holds = not problems and all(item["holds"] for item in [*points.values(), *unchanged.values()])
     return {"holds": holds, "points": points, "unchanged": unchanged, "problems": problems}
@@ -82,9 +87,10 @@ def verdict(
 
     Args:
         record (Mapping[str, Any]): The effective record.
-        implemented (Mapping[str, Any]): The data of the last `implemented` event, holding `scope`.
+        implemented (Mapping[str, Any]): The data of the last `implemented` event, holding `classes`.
         contracts_doc (Mapping[str, Any]): The contracts the last review wrote.
-        contracts_outcome (Mapping[str, Any]): What `contracts.check` returned for them.
+        contracts_outcome (Mapping[str, Any]): What `contracts.check` returned for them, and the `arms` they
+            compared with the `rerun.spec` of each of their rows.
         summary (Mapping[str, Any]): The `validate` summary the contracts were checked on.
         amended (Sequence[str]): Fields among `record.PREDICTION_FIELDS` amended after open.
         analysis (Mapping[str, Any] | None): The data of the last `analysed` event, or None.
@@ -112,11 +118,13 @@ def verdict(
         if loose:
             reasons.append(f"A refactor's contracts are all identical, and {loose} are not.")
         result = "supported" if not reasons else "not_supported"
+        if result == "supported" and not gates_ok:
+            reasons.append("The validate gates did not pass, as they do not for a refactor whose arms are identical.")
     else:
         if contracts_ok:
             reasons.append(f"A {kind} round is judged by a person once its contracts hold.")
         result = "needs_human" if contracts_ok else "not_supported"
-    measuring = bool(implemented["scope"]["measuring_stick"])
+    measuring = bool(implemented["classes"]["measuring_stick"])
     if measuring:
         reasons.append("The change touches the measuring stick, so its own numbers cannot judge it.")
         result = "needs_human"
@@ -125,5 +133,5 @@ def verdict(
     return {
         "id": record["id"], "kind": kind, "verdict": result, "reasons": reasons, "contracts_ok": contracts_ok,
         "gates_ok": gates_ok, "prediction": prediction, "measuring_stick": measuring, "amended": list(amended),
-        "analysis": None if analysis is None else dict(analysis),
+        "arms": contracts_outcome["arms"], "analysis": None if analysis is None else dict(analysis),
     }

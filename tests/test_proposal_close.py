@@ -23,8 +23,10 @@ from proposal import closing, commands, ledger
 
 
 @pytest.fixture
-def repo(tmp_path):
-    return make_repo(tmp_path)
+def repo(tmp_path, monkeypatch):
+    path = make_repo(tmp_path)
+    monkeypatch.setattr(commands.runner, "ROOT", path)
+    return path
 
 
 def _cli(repo, *args):

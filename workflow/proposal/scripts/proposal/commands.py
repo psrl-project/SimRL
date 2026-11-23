@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import tier_check
 from proposal import closing, codereview, contracts, judge, ledger, record, runner, scope, suite
 from proposal.errors import ProposalError
 
@@ -144,6 +145,22 @@ def _reviewed_contracts(directory: Path, events: Sequence[dict]) -> tuple[int, d
         raise ProposalError(f"review/{number}/contracts.json cannot be read as JSON: {error}") from error
 
 
+def _compared_arms(document: Mapping[str, Any], rec: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Return, for every arm the contracts and the prediction compare, the workspace it ran in and the `rerun.spec` of
+    each of its rows, so the person sees how each arm was configured.
+    """
+    names = {side["arm"] for contract in document["contracts"] for side in contract["sides"]}
+    names |= {rec["prediction"]["control"], rec["prediction"]["treatment"]}
+    arms: dict[str, Any] = {}
+    for arm in sorted(names):
+        ran = (summary["workspaces"].get(arm) or {}).get("name")
+        rows = [row for row in summary["rows"] if row.get("arm") == arm]
+        specs = {str(row["row_id"]): (row.get("rerun") or {}).get("spec") for row in rows}
+        arms[arm] = {"workspace": ran, "specs": specs}
+    return arms
+
+
 def _stray_fingerprints(summary: dict, workspace: str, fingerprint: str) -> list[str]:
     """Return the ids of the rows of this round's own workspace that were not measured on `fingerprint`."""
     sides = summary["workspaces"].items()
@@ -237,6 +254,9 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
         problems.append(f"Merge commits came in after the round opened: {merges}.")
     report = scope.report(paths, scope.load_classes())
     problems.extend(report["problems"])
+    strays = [path for path in paths if not tier_check.matches(path, rec["scope"])]
+    if strays:
+        problems.append(f"Paths changed outside the record's scope {rec['scope']}: {strays}.")
     baseline = _load_json(directory / "tests_at_open.json")
     new = suite.new_failures(root, workspace, rec["tests"], baseline)
     if new:
@@ -244,7 +264,7 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     result = {"ok": not problems, "problems": problems, "scope": report, "new_failures": new, "head": head}
     if result["ok"] and not dry_run:
         ledger.append(directory, "implemented", {
-            "head": head, "fingerprint": runner.fingerprint(tree), "scope": report,
+            "head": head, "fingerprint": runner.fingerprint(tree), "classes": report,
         })
     return result
 
@@ -276,7 +296,7 @@ def cmd_reviewed(root: Path, round_id: str, source: Path) -> str:
 
 def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, Any]:
     """Record a validate summary and recompute the last review's contracts from it."""
-    directory, workspace, _, events, _ = round_state(root, round_id)
+    directory, workspace, _, events, rec = round_state(root, round_id)
     _require(events, ("reviewed", "validated"), "validated")
     _require_reviewed_tree(root, workspace, events)
     raw = _read_bytes(summary_path)
@@ -301,7 +321,7 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
     digest = _sha256(raw)
     ledger.append(directory, "validated", {"round": number, "summary": str(Path(summary_path).resolve()),
                                            "summary_sha256": digest})
-    ledger.append(directory, "contracts", {"round": number, **outcome})
+    ledger.append(directory, "contracts", {"round": number, **outcome, "arms": _compared_arms(document, rec, summary)})
     return outcome
 
 
@@ -498,6 +518,9 @@ def _listing(root: Path) -> list[dict[str, Any]]:
     for workspace, n in ledger.all_rounds(main):
         directory = ledger.round_dir(main, workspace, n)
         events = ledger.read(directory)
+        broken = ledger.verify(directory)
+        if broken:
+            raise ProposalError(f"The ledger of {workspace}/{n} is not intact: {broken}")
         rec = record.effective(_load_json(directory / ledger.RECORD), _amendments(events))
         out.append({"id": rec["id"], "mode": rec["mode"], "kind": rec["kind"], "state": ledger.state(events),
                     "change": rec["change"]})
@@ -541,64 +564,112 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _require_main_copy(root: Path) -> None:
+    """
+    Raise unless this code is the main checkout's own copy.
+
+    A round that ran the `proposal`, `permissions.json` or `judge.py` of its own workspace would decide its own path
+    classes and verdict, so only the main checkout's copy runs.
+
+    Raises:
+        ProposalError: When this package is not the one inside the main checkout of the repository of `root`.
+    """
+    main = runner.main_checkout(root)
+    if Path(runner.ROOT).resolve() != Path(main).resolve():
+        raise ProposalError(
+            f"This copy of proposal lives in {runner.ROOT}, and rounds run only the main checkout's copy in {main}."
+        )
+
+
+def _do_note(root: Path, args: argparse.Namespace) -> int:
+    directory, _, _, events, _ = round_state(root, args.id)
+    _require(events, tuple(s for s in ledger.STATES if s != "closed"), "note")
+    ledger.append(directory, "note", {"text": args.text})
+    return 0
+
+
+def _do_scope(root: Path, args: argparse.Namespace) -> int:
+    _, workspace, _, _, rec = round_state(root, args.id)
+    paths = runner.changed_paths(tree_of(root, workspace), rec["head_at_open"])
+    print(json.dumps(scope.report(paths, scope.load_classes()), indent=1))
+    return 0
+
+
+def _do_check(root: Path, args: argparse.Namespace) -> int:
+    result = cmd_check(root, args.id, dry_run=args.dry_run)
+    print(json.dumps(result, indent=1))
+    return 0 if result["ok"] else 1
+
+
+def _do_validated(root: Path, args: argparse.Namespace) -> int:
+    outcome = cmd_validated(root, args.id, args.summary)
+    print(json.dumps(outcome, indent=1))
+    return 0 if outcome["ok"] else 1
+
+
+def _do_status(root: Path, args: argparse.Namespace) -> int:
+    _, _, _, events, _ = round_state(root, args.id)
+    current = ledger.state(events)
+    print(json.dumps({"id": args.id, "state": current, "next": NEXT[current]}, indent=1))
+    return 0
+
+
+def _do_record(root: Path, args: argparse.Namespace) -> int:
+    *_, rec = round_state(root, args.id)
+    print(json.dumps(rec, indent=1, sort_keys=True))
+    return 0
+
+
+def _do_close(root: Path, args: argparse.Namespace) -> int:
+    code, text = cmd_close(root, args.id, args.result, yes=args.yes)
+    print(text, file=sys.stdout if code == 0 else sys.stderr)
+    return code
+
+
+def _do_ls(root: Path, args: argparse.Namespace) -> int:
+    listing = _listing(root)
+    if args.json:
+        print(json.dumps(listing, indent=1))
+    else:
+        for item in listing:
+            print(f"{item['id']}  {item['state']}  {item['mode']}  {item['kind']}  {item['change']}")
+    return 0
+
+
+def _do_simple(action):
+    """Return a handler that runs `action(root, args)` and exits 0."""
+
+    def handler(root: Path, args: argparse.Namespace) -> int:
+        action(root, args)
+        return 0
+
+    return handler
+
+
+HANDLERS = {
+    "open": _do_simple(lambda root, args: print(cmd_open(root, args.record))),
+    "note": _do_note,
+    "amend": _do_simple(lambda root, args: _cmd_amend(root, args.id, args.field, args.value, args.by)),
+    "scope": _do_scope,
+    "check": _do_check,
+    "reviewed": _do_simple(lambda root, args: print(cmd_reviewed(root, args.id, args.source))),
+    "validated": _do_validated,
+    "judge": _do_simple(lambda root, args: print(json.dumps(cmd_judge(root, args.id), indent=1))),
+    "analysed": _do_simple(lambda root, args: _cmd_analysed(root, args.id, args.hypotheses)),
+    "status": _do_status,
+    "record": _do_record,
+    "close": _do_close,
+    "ls": _do_ls,
+}
+"""The handler of every subcommand, each taking the root and the parsed arguments and returning the exit code."""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
     args = _parser().parse_args(argv)
-    root = args.root
     try:
-        if args.command == "open":
-            print(cmd_open(root, args.record))
-            return 0
-        if args.command == "note":
-            directory, _, _, events, _ = round_state(root, args.id)
-            _require(events, tuple(s for s in ledger.STATES if s != "closed"), "note")
-            ledger.append(directory, "note", {"text": args.text})
-            return 0
-        if args.command == "amend":
-            _cmd_amend(root, args.id, args.field, args.value, args.by)
-            return 0
-        if args.command == "scope":
-            _, workspace, _, _, rec = round_state(root, args.id)
-            paths = runner.changed_paths(tree_of(root, workspace), rec["head_at_open"])
-            print(json.dumps(scope.report(paths, scope.load_classes()), indent=1))
-            return 0
-        if args.command == "check":
-            result = cmd_check(root, args.id, dry_run=args.dry_run)
-            print(json.dumps(result, indent=1))
-            return 0 if result["ok"] else 1
-        if args.command == "reviewed":
-            print(cmd_reviewed(root, args.id, args.source))
-            return 0
-        if args.command == "validated":
-            outcome = cmd_validated(root, args.id, args.summary)
-            print(json.dumps(outcome, indent=1))
-            return 0 if outcome["ok"] else 1
-        if args.command == "judge":
-            print(json.dumps(cmd_judge(root, args.id), indent=1))
-            return 0
-        if args.command == "analysed":
-            _cmd_analysed(root, args.id, args.hypotheses)
-            return 0
-        if args.command == "status":
-            _, _, _, events, _ = round_state(root, args.id)
-            current = ledger.state(events)
-            print(json.dumps({"id": args.id, "state": current, "next": NEXT[current]}, indent=1))
-            return 0
-        if args.command == "record":
-            *_, rec = round_state(root, args.id)
-            print(json.dumps(rec, indent=1, sort_keys=True))
-            return 0
-        if args.command == "close":
-            code, text = cmd_close(root, args.id, args.result, yes=args.yes)
-            print(text, file=sys.stdout if code == 0 else sys.stderr)
-            return code
-        listing = _listing(root)
-        if args.json:
-            print(json.dumps(listing, indent=1))
-        else:
-            for item in listing:
-                print(f"{item['id']}  {item['state']}  {item['mode']}  {item['kind']}  {item['change']}")
-        return 0
+        _require_main_copy(args.root)
+        return HANDLERS[args.command](args.root, args)
     except ProposalError as error:
         print(f"proposal: {error}", file=sys.stderr)
         return 2

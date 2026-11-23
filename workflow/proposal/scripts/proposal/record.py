@@ -19,7 +19,9 @@ GIVEN = (
     "prediction", "refutes_if", "points", "mechanism_signature", "risks", "complexity", "prior", "tests",
 )
 """The fields a person writes."""
-OPTIONAL = ("base", "budget")
+DEFAULTED = ("base",)
+"""Fields a person may give and `open` fills in when they are not, so an opened record always holds them."""
+OPTIONAL = ("budget",)
 SET_BY_OPEN = ("id", "head_at_open", "created")
 FROZEN = ("mode", "kind", "workspace", "source", *SET_BY_OPEN)
 """Fields no amendment may change."""
@@ -27,6 +29,9 @@ AGENT_AMENDABLE = ("scope", "risks", "complexity")
 """The only fields a proposal subagent may amend. Every other amendable field is amended by a person."""
 PREDICTION_FIELDS = ("change", "prediction", "refutes_if")
 """Fields whose amendment `judge` marks, so a prediction is never fitted to results after the fact."""
+MIN_RELATIVE_CHANGE = 0.01
+"""The smallest change a prediction may demand, the tolerance of the consumption-set gate in `validate`. A smaller one
+is inside the noise the gates themselves allow."""
 _PREDICTION_KEYS = {
     "metric", "direction", "min_relative_change", "control", "treatment", "points", "unchanged", "unchanged_tolerance",
 }
@@ -75,8 +80,8 @@ def _prediction_problems(prediction: Any, points: Sequence[str]) -> list[str]:
         found.append("prediction.metric is empty.")
     if prediction["direction"] not in DIRECTIONS:
         found.append(f"prediction.direction must be one of {DIRECTIONS}.")
-    if not _number(prediction["min_relative_change"]) or prediction["min_relative_change"] <= 0:
-        found.append("prediction.min_relative_change must be a positive number.")
+    if not _number(prediction["min_relative_change"]) or prediction["min_relative_change"] < MIN_RELATIVE_CHANGE:
+        found.append(f"prediction.min_relative_change must be a number of at least {MIN_RELATIVE_CHANGE}.")
     if not _number(prediction["unchanged_tolerance"]) or prediction["unchanged_tolerance"] < 0:
         found.append("prediction.unchanged_tolerance must be a number of at least 0.")
     if not (_text(prediction["control"]) and _text(prediction["treatment"])):
@@ -109,11 +114,11 @@ def problems(record: Mapping[str, Any], *, opened: bool = False) -> list[str]:
         list[str]: One sentence per problem, empty when there is none.
     """
     found: list[str] = []
-    allowed = {*GIVEN, *OPTIONAL, *SET_BY_OPEN}
+    allowed = {*GIVEN, *DEFAULTED, *OPTIONAL, *SET_BY_OPEN}
     unknown = sorted(set(record) - allowed)
     if unknown:
         found.append(f"Unknown fields {unknown}.")
-    required = [*GIVEN, *SET_BY_OPEN, "base"] if opened else list(GIVEN)
+    required = [*GIVEN, *SET_BY_OPEN, *DEFAULTED] if opened else list(GIVEN)
     missing = [key for key in required if key not in record]
     if missing:
         found.append(f"Missing fields {missing}.")
@@ -213,7 +218,7 @@ def amend_problem(record: Mapping[str, Any], field: str, value: Any, by: str) ->
         return f"An amendment is by a person or an agent, not {by!r}."
     if field in FROZEN:
         return f"{field} is frozen at open and is never amended."
-    if field not in GIVEN and field not in OPTIONAL:
+    if field not in (*GIVEN, *DEFAULTED, *OPTIONAL):
         return f"{field} is not a field of the record."
     if by == "agent" and field not in AGENT_AMENDABLE:
         return f"An agent may amend only {AGENT_AMENDABLE}, not {field}."

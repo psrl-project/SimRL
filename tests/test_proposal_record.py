@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from proposal_fixtures import given_record
 
 from proposal import record
@@ -136,3 +137,21 @@ def test_a_non_finite_number_is_refused():
 
 def test_an_amendment_that_breaks_the_record_is_refused():
     assert record.amend_problem(_opened(), "scope", [], "person") is not None
+
+
+@pytest.mark.parametrize("floor", [0.001, 1e-9, 0.0099])
+def test_a_change_threshold_below_the_gate_tolerance_is_refused(floor):
+    """Pins I13: a threshold under the repository's own gate tolerance holds at no change."""
+    prediction = {**given_record()["prediction"], "min_relative_change": floor}
+    assert any("min_relative_change" in problem for problem in record.problems(given_record(prediction=prediction)))
+    prediction["min_relative_change"] = record.MIN_RELATIVE_CHANGE
+    assert record.problems(given_record(prediction=prediction)) == []
+
+
+def test_base_is_given_or_filled_in_and_always_present_once_opened():
+    assert "base" not in record.OPTIONAL and "base" in record.DEFAULTED
+    assert record.problems(given_record()) == []
+    assert record.problems(given_record(base="root")) == []
+    opened = _opened()
+    del opened["base"]
+    assert any("base" in problem for problem in record.problems(opened, opened=True))

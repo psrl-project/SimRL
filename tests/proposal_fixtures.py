@@ -132,7 +132,8 @@ def summary_file(tmp_path: Path, head_on_p1: float = 150.0, *, fingerprint: str 
 
     def row(point, arm, span):
         code = {"fingerprint": own if arm.startswith("head") else "r" * 40, "root": "/w"}
-        return {"row_id": f"{point}/{arm}", "point": point, "arm": arm, "span": span, "code": code}
+        rerun = {"script": "driver.py", "script_sha256": "d" * 64, "spec": {"arm": arm, "point": point}}
+        return {"row_id": f"{point}/{arm}", "point": point, "arm": arm, "span": span, "code": code, "rerun": rerun}
 
     rows = [row("p1", "base", 200.0), row("p1", "head_off", 200.0), row("p1", "head_on", head_on_p1),
             row("p2", "base", 200.0), row("p2", "head_on", 200.0)]

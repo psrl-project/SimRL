@@ -27,8 +27,10 @@ hypotheses = commands._hypotheses()
 
 
 @pytest.fixture
-def repo(tmp_path):
-    return make_repo(tmp_path)
+def repo(tmp_path, monkeypatch):
+    path = make_repo(tmp_path)
+    monkeypatch.setattr(commands.runner, "ROOT", path)
+    return path
 
 
 def _cli(repo, *args):
@@ -102,7 +104,7 @@ def test_check_passes_a_clean_change_and_records_it(repo, tmp_path):
     assert ledger.state(_events(repo)) == "opened"
     assert _cli(repo, "check", "ws-a/1") == 0
     implemented = ledger.last(_events(repo), "implemented")["data"]
-    assert implemented["scope"]["paths"] == {"srl/policy/router.py": "behavior"}
+    assert implemented["classes"]["paths"] == {"srl/policy/router.py": "behavior"}
 
 
 def test_check_fails_on_no_commit_and_on_a_new_test_failure(repo, tmp_path, capsys):
@@ -184,7 +186,7 @@ def test_amend_by_an_agent_is_limited_and_marked_by_judge(repo, tmp_path):
     new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
     assert _cli(repo, "amend", "ws-a/1", "risks", "--value", '["a new risk"]', "--by", "agent") == 0
-    prediction = json.dumps({**given_record()["prediction"], "min_relative_change": 0.001})
+    prediction = json.dumps({**given_record()["prediction"], "min_relative_change": 0.05})
     assert _cli(repo, "amend", "ws-a/1", "prediction", "--value", prediction, "--by", "agent") == 2
     assert _cli(repo, "amend", "ws-a/1", "prediction", "--value", prediction, "--by", "person") == 0
     assert [e["data"]["field"] for e in _events(repo) if e["kind"] == "amend"] == ["risks", "prediction"]
@@ -294,6 +296,8 @@ def test_judge_after_a_revise_loop_reads_the_second_implemented(repo, tmp_path):
     assert _cli(repo, "check", "ws-a/1") == 0
     assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path, "revise"))) == 0
     commit_file(tree, "srl/simulator/measure.py", "X = 1\n")
+    widened = '["srl/policy/**", "srl/simulator/**"]'
+    assert _cli(repo, "amend", "ws-a/1", "scope", "--value", widened, "--by", "agent") == 0
     assert _cli(repo, "check", "ws-a/1") == 0
     assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
     assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
@@ -482,3 +486,64 @@ def test_dropping_the_last_event_line_cannot_reopen_a_failed_contract_check(repo
     assert ledger.verify(directory), "The removed last line passed verification."
     assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 2
     assert _cli(repo, "judge", "ws-a/1") == 2
+
+
+def test_check_lists_paths_outside_the_records_scope(repo, tmp_path, capsys):
+    """Pins I5: the record's scope globs bind the diff, and the event field says it holds path classes."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    commit_file(tree, "srl/simulator/measure.py", "X = 1\n")
+    capsys.readouterr()
+    assert _cli(repo, "check", "ws-a/1") == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert any("srl/simulator/measure.py" in p and "scope" in p for p in printed["problems"]), printed
+    assert not any("srl/policy/router.py" in p for p in printed["problems"]), printed
+    assert ledger.state(_events(repo)) == "opened"
+
+
+def test_the_implemented_event_names_its_path_classes_classes(repo, tmp_path):
+    """Pins I5: `scope` stays the record's globs, so the report is `classes`."""
+    _reach_reviewed(repo, tmp_path)
+    implemented = ledger.last(_events(repo), "implemented")["data"]
+    assert set(implemented) == {"head", "fingerprint", "classes"}
+
+
+def test_the_verdict_carries_the_rerun_specs_of_the_compared_arms(repo, tmp_path):
+    """Pins I4: the contracts event and verdict.json say how each compared arm was configured."""
+    _reach_reviewed(repo, tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
+    arms = ledger.last(_events(repo), "contracts")["data"]["arms"]
+    assert set(arms) == {"base", "head_off", "head_on"}
+    assert arms["head_on"]["workspace"] == "ws-a" and arms["base"]["workspace"] == "root"
+    assert arms["head_on"]["specs"]["p1/head_on"] == {"arm": "head_on", "point": "p1"}
+    assert set(arms["head_on"]["specs"]) == {"p1/head_on", "p2/head_on"}
+    assert _cli(repo, "judge", "ws-a/1") == 0
+    assert _verdict_of(repo)["arms"] == arms
+
+
+def test_a_round_runs_only_the_main_checkouts_copy(repo, tmp_path, monkeypatch, capsys):
+    """Pins I10: a workspace's own copy of proposal would decide its own path classes and verdict."""
+    new_workspace(repo, "ws-a")
+    monkeypatch.setattr(commands.runner, "ROOT", tmp_path / "elsewhere")
+    capsys.readouterr()
+    assert _cli(repo, "ls") == 2
+    assert "main checkout's copy" in capsys.readouterr().err
+    path = tmp_path / "record.json"
+    path.write_text(json.dumps(given_record()))
+    assert _cli(repo, "open", "--record", str(path)) == 2
+    assert ledger.all_rounds(repo) == []
+
+
+def test_every_subcommand_has_a_handler():
+    """Pins the dispatch: an unhandled subcommand must not fall through to another one."""
+    parser = commands._parser()
+    choices = next(action.choices for action in parser._actions if hasattr(action, "choices") and action.choices)
+    assert set(choices) == set(commands.HANDLERS)
+
+
+def test_ls_refuses_a_round_whose_chain_is_broken(repo, tmp_path):
+    _reach_failed_contracts(repo, tmp_path)
+    path = ledger.round_dir(repo, "ws-a", 1) / "events.jsonl"
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))
+    assert _cli(repo, "ls") == 2
