@@ -471,10 +471,13 @@ def _is_partial_abort(row: dict) -> bool:
     )
 
 
-def _publish_times(detail_rows: list[dict], trains: list[dict]) -> list[float | None]:
-    """Each train's first `instance_detail` stamp at or after its end, on the instance clock."""
-    times = sorted({row["t"] for row in detail_rows})
-    return [next((t for t in times if t >= train["end"]), None) for train in trains]
+_PUBLISH_TOLERANCE = 1e-2
+"""Fraction of a train window an instance clock may lead its publish, from fleet alignment."""
+
+
+def _at_publish(train: dict, t: float, tolerance: float) -> bool:
+    """Whether `t`, on the instance clock, is this train's publish within the alignment skew."""
+    return train["end"] <= t <= train["end"] + tolerance
 
 
 class TestPartialRolloutPublish:
@@ -514,10 +517,10 @@ class TestPartialRolloutPublish:
         assert inst_rows
         assert detail_rows
 
-        publish_times = _publish_times(detail_rows, trains)
+        tolerance = min(train["dt"] for train in trains) * _PUBLISH_TOLERANCE
         for row in detail_rows:
             if _is_partial_abort(row):
-                assert row["t"] in publish_times, (
+                assert any(_at_publish(train, row["t"], tolerance) for train in trains), (
                     "Partial abort should only occur after train+sync."
                 )
 
@@ -535,7 +538,7 @@ class TestPartialRolloutPublish:
                 assert any(r["num_running_reqs"] > 0 for r in during), (
                     "Rollout should keep generating during training and sync."
                 )
-            at_end = [r for r in detail_rows if r["t"] == publish_times[index]]
+            at_end = [r for r in detail_rows if _at_publish(train, r["t"], tolerance)]
             if any(_is_partial_abort(r) for r in at_end):
                 saw_abort = True
         assert saw_abort, "Expected at least one partial abort after train+sync."

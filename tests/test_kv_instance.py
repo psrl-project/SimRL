@@ -578,8 +578,7 @@ class TestAFullPoolStillMakesProgress:
                     1 for r in inst.running if (r.prefilled % inst.block_size) == 0
                 )
                 assert inst.free_blocks() >= boundary, (
-                    f"pool cannot fund {boundary} residents on a block boundary: "
-                    f"{inst.free_blocks()} blocks free after the next decode attempt"
+                    "The pool cannot fund one decode token per resident after the next attempt."
                 )
         assert len(inst.completed) == 188, (
             f"only {len(inst.completed)} of 188 finished. A pool-bound batch must "
