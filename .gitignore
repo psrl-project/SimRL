@@ -282,6 +282,7 @@ deprecated/
 workflow/validate/experiments/**/*.py
 !workflow/validate/experiments/smoke.py
 workflow/analysis/experiments/**/*.py
+workflow/proposal/reviewer/experiments/
 
 # Workspaces and their registry, made by workflow/_shared/scripts/workspace
 workflow/_shared/workspaces/
