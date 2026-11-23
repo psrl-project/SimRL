@@ -256,17 +256,58 @@ def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
     return result
 
 
-def _gone(root: Path, workspace: str) -> str | None:
-    """Return why the dev workspace `workspace` cannot be worked in, or None when it is registered, active, there."""
+def _gone(root: Path, workspace: str) -> tuple[str | None, Path | None]:
+    """
+    Return why the dev workspace `workspace` is gone, or None, and the directory its row names, or None.
+
+    A workspace is gone in exactly three cases: it is not registered, its status is not active, or its directory does
+    not exist. A directory that exists but whose git reads fail is not gone, so the failure surfaces on the normal
+    path.
+
+    Raises:
+        WorkspaceProblem: When `workspace ls` fails, since then nothing is known about the workspace.
+    """
     try:
         row = runner.dev_row(root, workspace)
-    except runner.WorkspaceProblem as error:
-        return str(error)
+    except runner.NotRegistered as error:
+        return str(error), None
+    path = Path(row["path"])
     if row["status"] != "active":
-        return f"The workspace {workspace} is {row['status']}, not active."
-    if row.get("problem") or not Path(row["path"]).is_dir():
-        return f"The directory of the workspace {workspace} is missing."
-    return None
+        return f"The workspace {workspace} is {row['status']}, not active.", path
+    if not path.is_dir():
+        return f"The directory of the workspace {workspace} is missing.", path
+    return None, path
+
+
+def _keep_what_is_left(
+    tree: Path | None, base: str, directory: Path, since: float, spec: str | None, *, best_effort: bool
+) -> dict[str, Any]:
+    """
+    Write the patch and copy the docs of `tree` into the ledger, and return what the closed event records of them.
+
+    Args:
+        tree (Path | None): The workspace directory, None when none is known.
+        base (str): The commit the round opened at.
+        directory (Path): The round's ledger directory.
+        since (float): The time the round opened, as a POSIX timestamp.
+        spec (str | None): The record's spec, relative to `tree`.
+        best_effort (bool): Leave the patch out when `tree` is not a readable worktree, instead of raising.
+
+    Returns:
+        dict[str, Any]: `patch_sha256`, None when no patch was written, and `docs`, what `closing.copy_docs` returned.
+    """
+    patch = None
+    docs: dict[str, list[str]] = {"copied": [], "skipped": []}
+    if tree is not None and tree.is_dir():
+        try:
+            if best_effort and Path(runner.git(tree, "rev-parse", "--show-toplevel")).resolve() != tree.resolve():
+                raise runner.WorkspaceProblem(f"{tree} is not the top of a worktree.")
+            patch = closing.write_patch(tree, base, directory / "change.patch")
+        except runner.WorkspaceProblem:
+            if not best_effort:
+                raise
+        docs = closing.copy_docs(tree, directory / "docs", since=since, extra=[spec] if spec else [])
+    return {"patch_sha256": patch, "docs": docs}
 
 
 def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int, str]:
@@ -295,18 +336,22 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
     current = _require(events, tuple(s for s in ledger.STATES if s != "closed"), "close")
     if result == "merged" and current not in ("judged", "analysed"):
         raise ProposalError("A round merges only after judge has run.")
-    why_gone = _gone(root, workspace)
+    why_gone, tree = _gone(root, workspace)
     if why_gone is not None:
         if result == "merged":
             raise ProposalError(f"Nothing can be merged from {workspace}. {why_gone}")
         if not yes:
             return 0, (
                 f"{why_gone} Close {round_id} as {result} on the record alone: append closed with "
-                '"workspace": "gone", and write no patch, no docs and run no workspace command.'
+                '"workspace": "gone" and run no workspace command. A patch and the docs are kept only if the '
+                "directory is still a readable worktree."
             )
-        ledger.append(directory, "closed", {"result": result, "workspace": "gone"})
+        kept = _keep_what_is_left(
+            tree, rec["head_at_open"], directory, ledger.opened_at(events), rec["source"].get("spec"),
+            best_effort=True,
+        )
+        ledger.append(directory, "closed", {"result": result, "workspace": "gone", **kept})
         return 0, f"Closed {round_id} as {result}, its workspace being gone."
-    tree = tree_of(root, workspace)
     verb = {"merged": "merge", "discarded": "discard"}.get(result)
     lines = [
         f"Write change.patch, the diff of {workspace} against {rec['head_at_open'][:12]}, untracked files left out.",
@@ -322,14 +367,14 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
     if not yes:
         return 0, "\n".join(lines)
     head = runner.git(tree, "rev-parse", "HEAD")
-    patch = closing.write_patch(tree, rec["head_at_open"], directory / "change.patch")
-    spec = rec["source"].get("spec")
-    closing.copy_docs(tree, directory / "docs", since=ledger.opened_at(events), extra=[spec] if spec else [])
+    kept = _keep_what_is_left(
+        tree, rec["head_at_open"], directory, ledger.opened_at(events), rec["source"].get("spec"), best_effort=False
+    )
     if verb is not None:
         done = runner.workspace(root, verb, workspace, "--yes", check=False)
         if done.returncode != 0:
             return 1, (done.stderr or done.stdout).strip()
-    ledger.append(directory, "closed", {"result": result, "head": head, "patch_sha256": patch})
+    ledger.append(directory, "closed", {"result": result, "head": head, **kept})
     return 0, f"Closed {round_id} as {result}."
 
 

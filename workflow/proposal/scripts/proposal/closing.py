@@ -36,13 +36,13 @@ def _inside(path: Path, tree: Path) -> bool:
     return path.resolve().is_relative_to(tree)
 
 
-def copy_docs(tree: Path, target: Path, *, since: float, extra: Sequence[str] = ()) -> list[str]:
+def copy_docs(tree: Path, target: Path, *, since: float, extra: Sequence[str] = ()) -> dict[str, list[str]]:
     """
     Copy the specs and plans of the workspace into the ledger, since `docs/superpowers/` goes with the workspace.
 
     Only files that resolve to a place inside the workspace are copied, so a path that points out of it, by `..`, by
     an absolute path or by a symlink, is skipped. An extra file that sits in neither `specs` nor `plans` is filed under
-    `specs`, unless a file written since `since` has that name already, in which case it is skipped.
+    `specs`, unless a file written since `since` has that name already, in which case it is skipped and listed.
 
     Args:
         tree (Path): The workspace directory.
@@ -51,8 +51,8 @@ def copy_docs(tree: Path, target: Path, *, since: float, extra: Sequence[str] = 
         extra (Sequence[str]): Paths relative to `tree` copied whatever their time, the record's spec among them.
 
     Returns:
-        list[str]: The copied paths, relative to `target`, then `skipped:<path>` for each extra file left out because
-        its name was taken.
+        dict[str, list[str]]: `copied`, the copied paths relative to `target`, and `skipped`, the paths of the extra
+        files left out because their name was taken.
     """
     inside = Path(tree).resolve()
     chosen: dict[str, Path] = {}
@@ -70,10 +70,10 @@ def copy_docs(tree: Path, target: Path, *, since: float, extra: Sequence[str] = 
         if path.parent.name in DOC_DIRS:
             chosen[f"{path.parent.name}/{path.name}"] = path
         elif f"specs/{path.name}" in chosen:
-            skipped.append(f"skipped:specs/{path.name}")
+            skipped.append(f"specs/{path.name}")
         else:
             chosen[f"specs/{path.name}"] = path
     for rel, path in chosen.items():
         (Path(target) / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, Path(target) / rel)
-    return sorted(chosen) + skipped
+    return {"copied": sorted(chosen), "skipped": skipped}

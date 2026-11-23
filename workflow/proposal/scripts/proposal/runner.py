@@ -18,6 +18,10 @@ class WorkspaceProblem(ProposalError):
     """The workspace command or git refused or failed."""
 
 
+class NotRegistered(WorkspaceProblem):
+    """No dev workspace of the asked name is registered."""
+
+
 def workspace(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     """
     Run the workspace command of this checkout against the repository of `root`.
@@ -65,12 +69,13 @@ def dev_row(root: Path, name: str) -> dict:
     Return the `ls --json` row of the dev workspace `name`.
 
     Raises:
-        WorkspaceProblem: When no dev workspace of that name is registered.
+        NotRegistered: When no dev workspace of that name is registered.
+        WorkspaceProblem: When `workspace ls` fails or does not print JSON.
     """
     for row in _rows(root):
         if row["kind"] == "dev" and row["name"] == name:
             return row
-    raise WorkspaceProblem(f"No dev workspace {name!r} is registered.")
+    raise NotRegistered(f"No dev workspace {name!r} is registered.")
 
 
 def git_bytes(path: Path, *args: str) -> bytes:

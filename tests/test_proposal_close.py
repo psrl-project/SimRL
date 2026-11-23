@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from proposal_fixtures import (
@@ -178,7 +179,9 @@ def test_a_workspace_removed_by_hand_still_lets_the_round_close(repo, tmp_path):
     shutil.rmtree(tree)
     assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
     assert _state(repo) == "closed"
-    assert _closed_event(repo)["data"] == {"result": "kept", "workspace": "gone"}
+    assert _closed_event(repo)["data"] == {
+        "result": "kept", "workspace": "gone", "patch_sha256": None, "docs": {"copied": [], "skipped": []}
+    }
     assert not (ledger.round_dir(repo, "ws-a", 1) / "change.patch").exists()
 
 
@@ -242,7 +245,7 @@ def test_copy_docs_skips_a_spec_that_points_out_of_the_workspace(tmp_path):
     copied = closing.copy_docs(
         tree, target, since=0.0, extra=["docs/superpowers/specs/ok-design.md", "../outside.md", str(outside)]
     )
-    assert copied == ["specs/ok-design.md"]
+    assert copied == {"copied": ["specs/ok-design.md"], "skipped": []}
     assert not (target / "specs" / "outside.md").exists()
     assert (target / "specs" / "ok-design.md").read_text() == "fine\n"
 
@@ -253,7 +256,7 @@ def test_copy_docs_skips_a_symlink_that_leaves_the_workspace(tmp_path):
     folder = tree / "docs" / "superpowers" / "plans"
     folder.mkdir(parents=True)
     (folder / "link.md").symlink_to(outside)
-    assert closing.copy_docs(tree, tmp_path / "docs", since=0.0) == []
+    assert closing.copy_docs(tree, tmp_path / "docs", since=0.0) == {"copied": [], "skipped": []}
     assert not (tmp_path / "docs").exists()
 
 
@@ -263,5 +266,84 @@ def test_a_loose_spec_does_not_replace_a_file_written_since_open(tmp_path):
     _doc(tree, "notes/same.md", "a loose spec\n")
     target = tmp_path / "docs"
     copied = closing.copy_docs(tree, target, since=0.0, extra=["notes/same.md"])
-    assert copied == ["specs/same.md", "skipped:specs/same.md"]
+    assert copied == {"copied": ["specs/same.md"], "skipped": ["specs/same.md"]}
     assert (target / "specs" / "same.md").read_text() == "from since open\n"
+
+
+def test_a_workspace_whose_parent_is_gone_is_not_gone_itself(repo, tmp_path):
+    parent = new_workspace(repo, "ws-p")
+    made = workspace_cli(repo, "new", "ws-a", "--from", "ws-p", "--why", "a child")
+    assert made.returncode == 0, made.stderr
+    tree = Path(made.stdout.strip().splitlines()[-1])
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    shutil.rmtree(parent)
+    assert commands.runner.dev_row(repo, "ws-a")["problem"]
+    assert _cli(repo, "close", "ws-a/1", "--as", "discarded", "--yes") == 0
+    assert not tree.exists()
+    data = _closed_event(repo)["data"]
+    assert "workspace" not in data and data["patch_sha256"]
+    assert "skip_full" in (ledger.round_dir(repo, "ws-a", 1) / "change.patch").read_text()
+
+
+def test_a_failing_ls_makes_close_refuse_instead_of_closing_as_gone(repo, tmp_path, monkeypatch, capsys):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    real = commands.runner.workspace
+
+    def broken_ls(root, *args, check=True):
+        if args[:1] == ("ls",) and "--json" in args and getattr(broken_ls, "armed", False):
+            raise commands.runner.WorkspaceProblem("workspace ls exited 1: ls failed for the test")
+        return real(root, *args, check=check)
+
+    monkeypatch.setattr(commands.runner, "workspace", broken_ls)
+    original = commands.round_state
+
+    def arm_after_state(*args, **kwargs):
+        out = original(*args, **kwargs)
+        broken_ls.armed = True
+        return out
+
+    monkeypatch.setattr(commands, "round_state", arm_after_state)
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 2
+    assert "ls failed for the test" in capsys.readouterr().err
+    assert _state(repo) == "opened"
+
+
+def test_a_workspace_not_active_keeps_a_patch_when_its_directory_still_reads(repo, tmp_path, monkeypatch):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    real = commands.runner.dev_row
+
+    def inactive(root, name):
+        return {**real(root, name), "status": "discarded"}
+
+    monkeypatch.setattr(commands.runner, "dev_row", inactive)
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    data = _closed_event(repo)["data"]
+    assert data["workspace"] == "gone" and data["patch_sha256"]
+    assert "skip_full" in (ledger.round_dir(repo, "ws-a", 1) / "change.patch").read_text()
+
+
+def test_a_directory_that_is_no_longer_a_worktree_leaves_no_patch(repo, tmp_path, monkeypatch):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    shutil.rmtree(tree)
+    tree.mkdir()
+    real = commands.runner.dev_row
+    monkeypatch.setattr(commands.runner, "dev_row", lambda root, name: {**real(root, name), "status": "discarded"})
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    assert _closed_event(repo)["data"]["patch_sha256"] is None
+    assert not (ledger.round_dir(repo, "ws-a", 1) / "change.patch").exists()
+
+
+def test_the_closed_event_names_the_docs_it_copied_and_skipped(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _doc(tree, "docs/superpowers/specs/x-design.md", "the spec\n")
+    _open(repo, tmp_path, source={"user": "words", "spec": "docs/superpowers/specs/x-design.md"})
+    _doc(tree, "docs/superpowers/plans/x.md", "the plan\n")
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    docs = _closed_event(repo)["data"]["docs"]
+    assert docs == {"copied": ["plans/x.md", "specs/x-design.md"], "skipped": []}
