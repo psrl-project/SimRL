@@ -290,3 +290,204 @@ def test_a_decision_runs_only_the_allows_subprocess(repo, tmp_path, monkeypatch)
     monkeypatch.setattr("sys.stdin", io.StringIO(_hook(tree / "srl" / "policy" / "new.py")))
     assert commands.main(["--root", str(repo), "guard"]) == 0
     assert asked == ["allows"], asked
+
+
+def _bash(command):
+    return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/elsewhere",
+                       "tool_input": {"command": command}})
+
+
+REFUSED = [
+    "pip install -e .",
+    "python -m pip install ruff",
+    "conda install numpy",
+    "python setup.py develop",
+    "git worktree prune",
+    "git commit -m x",
+    "git -C /other/place commit -m x",
+    "git push origin main",
+    "python workflow/_shared/scripts/workspace new w --from root --why x",
+    "python workflow/_shared/scripts/workspace merge ws-a --yes",
+    "python workflow/_shared/scripts/workspace discard ws-a --yes",
+    "python workflow/proposal/scripts/proposal open --record /tmp/r.json",
+    "python workflow/proposal/scripts/proposal close ws-a/1 --as kept --yes",
+    "python workflow/proposal/scripts/proposal judge ws-a/1",
+    "python workflow/proposal/scripts/proposal amend ws-a/1 prediction --value {} --by person",
+    "echo ok && pip install ruff",
+    "echo ok; git push",
+    "echo ok | git commit -m x",
+]
+
+
+@pytest.mark.parametrize("command", REFUSED)
+def test_the_command_guard_refuses(repo, tmp_path, command):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    code, said = commands.cmd_guard_bash(repo, _bash(command))
+    assert code == 2 and said.strip(), f"{command!r} was allowed"
+
+
+ALLOWED = [
+    "python -m pytest tests/test_x.py -q",
+    "git -C /WS status --porcelain",
+    "git -C /WS diff HEAD",
+    "git -C /WS commit -m 'x' -- srl/policy/router.py",
+    "python workflow/_shared/scripts/workspace run ws-a -- python -m pytest -q",
+    "python workflow/_shared/scripts/workspace ls --json",
+    "python workflow/proposal/scripts/proposal check ws-a/1 --dry-run",
+    "python workflow/proposal/scripts/proposal dev ws-a/1 --point /tmp/p.json "
+    "--script workflow/validate/experiments/d.py",
+    "python workflow/proposal/scripts/proposal note ws-a/1 'tried it'",
+    "python workflow/proposal/scripts/proposal amend ws-a/1 risks --value '[]' --by agent",
+    "ls -la",
+]
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_the_command_guard_allows(repo, tmp_path, command):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    code, said = commands.cmd_guard_bash(repo, _bash(command.replace("/WS", str(tree))))
+    assert code == 0, f"{command!r} was refused: {said}"
+
+
+def test_a_command_that_cannot_be_tokenised_is_refused(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    code, said = commands.cmd_guard_bash(repo, _bash('git -C "unterminated'))
+    assert code == 2 and said.strip(), said
+
+
+def test_a_command_the_lexer_alone_rejects_is_refused(repo, tmp_path):
+    code, said = _decided(repo, tmp_path, "ls \\")
+    assert code == 2 and "cannot be read" in said, said
+
+
+def test_the_command_guard_refuses_without_a_round(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    assert commands.cmd_guard_bash(repo, _bash("ls"))[0] == 2
+
+
+def test_a_git_write_in_another_workspace_is_refused(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    other = new_workspace(repo, "ws-b")
+    _open(repo, tmp_path)
+    code, said = commands.cmd_guard_bash(repo, _bash(f"git -C {other} commit -m x"))
+    assert code == 2, said
+
+
+def _decided(repo, tmp_path, command):
+    """Open a round in `ws-a` and return the guard's verdict on `command`, with `/WS` filled in as its path."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    return commands.cmd_guard_bash(repo, _bash(command.replace("/WS", str(tree))))
+
+
+HIDDEN = [
+    "echo $(git push)",
+    "echo `git push`",
+    'echo "$(git push)"',
+    'echo "`git push`"',
+    "echo $(echo $(git commit -m x))",
+    "echo $(echo `pip install ruff`)",
+    "cat <(git push)",
+    "tee >(git push) < /dev/null",
+    "git -C /WS status $(git push)",
+    "ls\ngit push",
+    "ls\r\ngit push",
+    "echo ok #\ngit push",
+    "echo a#b; git push",
+    "echo $(ls\ngit push)",
+    "$(echo git) push",
+    "G=git; $G push",
+    "GIT_PAGER=cat git push",
+    "env X=1 git push",
+]
+
+
+@pytest.mark.parametrize("command", HIDDEN)
+def test_a_refusal_cannot_be_hidden_in_a_substitution_or_after_a_newline(repo, tmp_path, command):
+    code, said = _decided(repo, tmp_path, command)
+    assert code == 2 and said.strip(), f"{command!r} was allowed"
+
+
+VISIBLE = [
+    "echo '$(git push)'",
+    "echo '`git push`'",
+    'echo "$(git -C /WS status)"',
+    "echo $(ls) `pwd`",
+    "ls\npwd",
+    "git -C /WS commit -m \"$(date)\"",
+]
+
+
+@pytest.mark.parametrize("command", VISIBLE)
+def test_a_harmless_substitution_or_a_quoted_one_is_allowed(repo, tmp_path, command):
+    code, said = _decided(repo, tmp_path, command)
+    assert code == 0, f"{command!r} was refused: {said}"
+
+
+@pytest.mark.parametrize("command", ["echo $(git push", "echo `git push", "echo $(echo ')'", 'echo "$(ls"'])
+def test_a_substitution_that_cannot_be_read_is_refused(repo, tmp_path, command):
+    code, said = _decided(repo, tmp_path, command)
+    assert code == 2 and "cannot be read" in said, said
+
+
+def test_git_c_through_a_symlink_to_the_workspace_is_accepted(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    link = tmp_path / "here"
+    link.symlink_to(tree)
+    code, said = commands.cmd_guard_bash(repo, _bash(f"git -C {link} commit -m x"))
+    assert code == 0, said
+
+
+def test_git_c_through_a_symlink_to_anywhere_else_is_refused(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    other = new_workspace(repo, "ws-b")
+    _open(repo, tmp_path)
+    link = tmp_path / "there"
+    link.symlink_to(other)
+    code, said = commands.cmd_guard_bash(repo, _bash(f"git -C {link} commit -m x"))
+    assert code == 2, said
+    assert commands.cmd_guard_bash(repo, _bash(f"git -C {repo} commit -m x"))[0] == 2
+
+
+def test_a_relative_git_c_is_refused_since_the_hook_has_no_directory(repo, tmp_path, monkeypatch):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    monkeypatch.chdir(tree)
+    code, said = commands.cmd_guard_bash(repo, _bash("git -C . commit -m x"))
+    assert code == 2, said
+
+
+def test_a_git_write_cannot_be_redirected_with_a_git_dir(repo, tmp_path):
+    code, said = _decided(repo, tmp_path, f"git -C /WS --git-dir={repo}/.git commit -m x")
+    assert code == 2, said
+
+
+@pytest.mark.parametrize("command", [
+    "python workflow/proposal/scripts/proposal --root /r open --record /tmp/r.json",
+    "python workflow/_shared/scripts/workspace --root /r merge ws-a --yes",
+    "python workflow/proposal/scripts/proposal amend ws-a/1 risks --value [] --by=person",
+])
+def test_a_main_session_command_is_refused_after_a_root_option_or_with_an_equals(repo, tmp_path, command):
+    code, said = _decided(repo, tmp_path, command)
+    assert code == 2, said
+
+
+def test_the_real_invocation_forms_with_a_root_option_are_allowed(repo, tmp_path):
+    code, said = _decided(
+        repo, tmp_path, "python workflow/proposal/scripts/proposal --root /r check ws-a/1 --dry-run"
+    )
+    assert code == 0, said
+
+
+def test_a_decision_adds_no_subprocess_beyond_the_registry_read(repo, tmp_path, monkeypatch):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    asked = []
+    monkeypatch.setattr(commands.runner, "workspace", lambda *args, **kwargs: asked.append(args))
+    monkeypatch.setattr("sys.stdin", io.StringIO(_bash(f"git -C {tree} status && echo $(ls)")))
+    assert commands.main(["--root", str(repo), "guard-bash"]) == 0
+    assert asked == []

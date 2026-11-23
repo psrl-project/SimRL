@@ -371,6 +371,22 @@ def cmd_guard(root: Path, stdin_text: str) -> tuple[int, str]:
     return (0, "") if not reasons else (2, "\n".join(reasons))
 
 
+def cmd_guard_bash(root: Path, stdin_text: str) -> tuple[int, str]:
+    """
+    Decide one `PreToolUse` call on the Bash tool.
+
+    Returns:
+        tuple[int, str]: 0 and an empty string to allow, 2 and the reason to refuse. Every failure refuses, because a
+            guard that cannot decide must not permit.
+    """
+    try:
+        found = guard.payload(stdin_text)
+        reasons = guard.decide_bash(runner.main_checkout(root), (found.get("tool_input") or {}).get("command"))
+    except Exception as error:
+        return 2, f"proposal guard-bash refuses because it could not decide: {type(error).__name__}: {error}"
+    return (0, "") if not reasons else (2, "\n".join(reasons))
+
+
 def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     """Check what the round changed. On a pass, unless `dry_run`, append `implemented`."""
     directory, workspace, _, events, rec = round_state(root, round_id)
@@ -916,6 +932,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("record").add_argument("id")
     sub.add_parser("ls").add_argument("--json", action="store_true")
     sub.add_parser("guard", help="The PreToolUse hook of the proposal subagent, reading the payload on stdin.")
+    sub.add_parser("guard-bash", help="The PreToolUse hook of the proposal subagent on Bash, reading stdin.")
     return parser
 
 
@@ -938,6 +955,12 @@ def _require_main_copy(root: Path) -> None:
 
 def _do_guard(root: Path, args: argparse.Namespace) -> int:
     code, said = cmd_guard(root, sys.stdin.read())
+    _report(said)
+    return code
+
+
+def _do_guard_bash(root: Path, args: argparse.Namespace) -> int:
+    code, said = cmd_guard_bash(root, sys.stdin.read())
     _report(said)
     return code
 
@@ -1031,6 +1054,7 @@ HANDLERS = {
     "close": _do_close,
     "ls": _do_ls,
     "guard": _do_guard,
+    "guard-bash": _do_guard_bash,
 }
 """The handler of every subcommand, each taking the root and the parsed arguments and returning the exit code."""
 
@@ -1046,8 +1070,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     Run one command and return its exit code.
 
-    `guard` is the only command that catches every exception, because a hook that exits 1 lets the tool call proceed
-    and only an exit of 2 refuses it.
+    `guard` and `guard-bash` are the only commands that catch every exception, because a hook that exits 1 lets the
+    tool call proceed and only an exit of 2 refuses it.
     """
     args = _parser().parse_args(argv)
     try:
@@ -1057,7 +1081,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _report(f"proposal: {error}")
         return 2
     except Exception as error:
-        if args.command != "guard":
+        if args.command not in ("guard", "guard-bash"):
             raise
-        _report(f"proposal guard refuses because it could not decide: {type(error).__name__}: {error}")
+        _report(f"proposal {args.command} refuses because it could not decide: {type(error).__name__}: {error}")
         return 2

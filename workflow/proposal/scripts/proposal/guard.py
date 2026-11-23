@@ -4,6 +4,8 @@ because a subagent's `cd` does not persist between its Bash calls."""
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -156,3 +158,218 @@ def decide_write(root: Path, main: Path, path: str) -> list[str]:
         return []
     said = (done.stderr or done.stdout).strip()
     return [said or f"workspace allows refused {path} with exit {done.returncode}."]
+
+
+_INSTALLERS = (("pip", "install"), ("conda", "install"), ("setup.py", "develop"))
+"""Pairs whose presence in one command means it would repoint the editable install for every session."""
+_GIT_READS = frozenset({
+    "status", "diff", "log", "show", "rev-parse", "rev-list", "merge-base", "cat-file", "ls-files", "describe",
+    "blame", "shortlog", "symbolic-ref", "for-each-ref", "name-rev", "config",
+})
+"""git subcommands that only read. Everything else counts as a write and needs `-C <this workspace>`."""
+_WORKSPACE_REFUSED = frozenset({"new", "merge", "discard"})
+_PROPOSAL_REFUSED = frozenset({"open", "close", "judge", "reseal"})
+_SEPARATORS = frozenset("&|;()<>\n")
+"""The characters that end one command and start another, newline included."""
+_SUBSTITUTED = "$SUBSTITUTED"
+"""What stands in the outer command for a command substitution that was lifted out to be judged on its own."""
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _closing(text: str, start: int) -> int:
+    """
+    Return the index of the `)` that closes a substitution whose body starts at `start`.
+
+    Parentheses are counted outside single quotes only. A `)` inside double quotes can therefore close the body early,
+    which leaves the rest of the body in the outer command, where it is judged too, so an error here refuses more and
+    never less.
+
+    Raises:
+        ProposalError: When the body is never closed.
+    """
+    depth, quoted, i = 1, False, start
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and not quoted:
+            i += 2
+            continue
+        if char == "'":
+            quoted = not quoted
+        elif not quoted and char == "(":
+            depth += 1
+        elif not quoted and char == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ProposalError(f"A command substitution is never closed, so the command cannot be read: {text[start:]!r}")
+
+
+def _lift_substitutions(command: str) -> tuple[str, list[str]]:
+    """
+    Cut every command substitution out of `command`, leaving a placeholder word in its place.
+
+    A substitution runs a command of its own, so `echo $(git push)` runs `git push` however the outer words read. The
+    forms taken are `$(...)`, backticks, and the process substitutions `<(...)` and `>(...)`. Single quotes hide a
+    substitution from the shell and double quotes do not, so only the former are skipped.
+
+    Returns:
+        tuple[str, list[str]]: The outer command with each substitution replaced, and the text of each substitution,
+            each of which may hold substitutions of its own.
+
+    Raises:
+        ProposalError: When a quote, a backtick or a parenthesis is left open.
+    """
+    outer: list[str] = []
+    inner: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        char = command[i]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+            outer.append(char)
+            i += 1
+        elif char == "\\":
+            outer.append(command[i:i + 2])
+            i += 2
+        elif char in "'\"":
+            quote = char if not quote else ("" if quote == char else quote)
+            outer.append(char)
+            i += 1
+        elif char == "`":
+            end = i + 1
+            while end < len(command) and command[end] != "`":
+                end += 2 if command[end] == "\\" else 1
+            if end >= len(command):
+                raise ProposalError(f"A backtick is never closed, so the command cannot be read: {command!r}")
+            inner.append(command[i + 1:end].replace("\\`", "`"))
+            outer.append(_SUBSTITUTED)
+            i = end + 1
+        elif command.startswith("$(", i) or (not quote and char in "<>" and command.startswith("(", i + 1)):
+            end = _closing(command, i + 2)
+            inner.append(command[i + 2:end])
+            outer.append(_SUBSTITUTED)
+            i = end + 1
+        else:
+            outer.append(char)
+            i += 1
+    if quote:
+        raise ProposalError(f"A quote is never closed, so the command cannot be read: {command!r}")
+    return "".join(outer), inner
+
+
+def _segments(command: str) -> list[list[str]]:
+    """
+    Split a shell command into the token lists of its separate commands.
+
+    `punctuation_chars` makes the lexer yield `;`, `&&`, `||` and `|` as tokens of their own, so an operator written
+    against a word, as in `ok; git push`, still separates two commands. A newline separates them too, and no `#`
+    starts a comment, since the shell reads one only at the start of a word and a comment the guard skipped could hold
+    a command it should have judged.
+
+    Raises:
+        ProposalError: When it cannot be tokenised, since a command the guard cannot read is not one it can clear.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError as error:
+        raise ProposalError(f"The command cannot be read as shell tokens: {error}") from error
+    found: list[list[str]] = [[]]
+    for token in tokens:
+        if set(token) <= _SEPARATORS:
+            found.append([])
+        else:
+            found[-1].append(token)
+    return [segment for segment in found if segment]
+
+
+def _tool(segment: list[str]) -> tuple[str, list[str]]:
+    """
+    Return the name of the tool a segment runs and the arguments after it.
+
+    An interpreter, a wrapper such as `sudo`, a leading `NAME=value` assignment and a global `--root <path>` option are
+    skipped, so what is judged is the command that actually runs.
+    """
+    rest = list(segment)
+    while rest and (rest[0] in ("python", "python3", "sudo", "env", "nohup", "time") or rest[0].endswith("/python")
+                    or rest[0].endswith("/python3") or _ASSIGNMENT.match(rest[0])):
+        rest = rest[1:]
+        while rest and rest[0] in ("-m", "-u", "-I"):
+            rest = rest[1:]
+    if not rest:
+        return "", []
+    name, args = Path(rest[0]).name, rest[1:]
+    while args and (args[0] == "--root" or args[0].startswith("--root=")):
+        args = args[2:] if args[0] == "--root" else args[1:]
+    return name, args
+
+
+def _git_verdict(tree: Path, segment: list[str], rest: list[str]) -> list[str]:
+    """Judge one `git` segment, whose arguments after `git` are `rest`."""
+    if "worktree" in rest and "prune" in rest:
+        return [f"git worktree prune deregisters other machines' worktrees: {segment}"]
+    if any(token.startswith(("--git-dir", "--work-tree")) for token in rest):
+        return [f"git is pointed at another repository or tree, so `-C {tree}` does not say where it runs: {segment}"]
+    where = rest[rest.index("-C") + 1] if "-C" in rest and len(rest) > rest.index("-C") + 1 else None
+    subcommand = next((token for token in rest if not token.startswith("-") and token != where), "")
+    if subcommand in _GIT_READS:
+        return []
+    if where is None or not Path(where).is_absolute() or Path(where).resolve() != tree.resolve():
+        return [f"a git write runs as `git -C {tree}`, not {segment}"]
+    return []
+
+
+def _judge(tree: Path, command: str) -> list[str]:
+    """Return the reasons any command inside `command` is refused, looking inside every substitution too."""
+    outer, inner = _lift_substitutions(command)
+    found: list[str] = []
+    for segment in _segments(outer):
+        name, rest = _tool(segment)
+        if name.startswith("$"):
+            found.append(f"a command named by a substitution or a variable cannot be read: {segment}")
+        words = [name, *rest]
+        for first, second in _INSTALLERS:
+            if first in words and second in words:
+                found.append(f"{first} {second} would change the environment every session shares: {segment}")
+        if name == "git":
+            found.extend(_git_verdict(tree, segment, rest))
+        if name == "workspace" and rest and rest[0] in _WORKSPACE_REFUSED:
+            found.append(f"only the main session runs workspace {rest[0]}: {segment}")
+        if name == "proposal":
+            sub = next((token for token in rest if not token.startswith("-")), "")
+            if sub in _PROPOSAL_REFUSED:
+                found.append(f"only the main session runs proposal {sub}: {segment}")
+            if sub == "amend" and ("person" in rest or "--by=person" in rest):
+                found.append(f"an agent amends only as --by agent: {segment}")
+    for text in inner:
+        found.extend(_judge(tree, text))
+    return found
+
+
+def decide_bash(main: Path, command: str) -> list[str]:
+    """
+    Return the reasons the agent may not run `command`, empty when it may.
+
+    Every segment of the command is judged, so a refused command cannot be hidden after a `&&`, a pipe or a newline,
+    and so is the body of every command substitution. A command that cannot be read, including one whose substitution
+    is never closed, raises rather than passes.
+
+    Args:
+        main (Path): The main checkout, where the ledger and the pointer live.
+        command (str): The command line the Bash tool was asked to run.
+
+    Returns:
+        list[str]: Why not.
+
+    Raises:
+        ProposalError: When there is no round being implemented, or the command cannot be tokenised.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return ["The tool named no command to run."]
+    _, tree = implementing(main)
+    return _judge(tree, command)
