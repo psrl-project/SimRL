@@ -2206,6 +2206,17 @@ class Simulator:
             n_dropped_step=len(self.inv.dropped) - step.dropped_before,
             extrapolation_notes=step.estimate.diagnostics.get("extrapolation_notes"),
         )
+        if self.cfg.colocate:
+            self.telemetry.write_offline(
+                t=self.t,
+                start=step.started_at,
+                end=self.t,
+                version=self.train_version,
+                rollout_to_train_time=step.rollout_to_train_time,
+                train_to_rollout_time=step.train_to_rollout_time,
+                n_interrupted=step.n_interrupted,
+                reprefill_tokens=step.interrupted_reprefill_tokens,
+            )
         self.policy.check_invariants(self._state())
         self._check_inventory()
 

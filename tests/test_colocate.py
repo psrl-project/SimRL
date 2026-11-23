@@ -260,3 +260,40 @@ class TestTrainingCycle:
         assert not result.livelocked
         assert any(_strictly_inside(t, windows) for t in returns), "The scenario must return a tool call mid-step."
         assert not any(_strictly_inside(t, windows) for t, _ in placements)
+
+
+from srl.telemetry.offline import OfflineWindow, offline_windows, overlap_s  # noqa: E402
+from srl.telemetry.store import JsonlStore  # noqa: E402
+
+
+class TestOfflineStream:
+    def _run(self, tmp_path, **overrides):
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        _colocate_sim(store=store, **overrides).run()
+        store.close()
+        return JsonlStore(tmp_path / "logs")
+
+    def test_one_offline_row_per_colocated_step(self, tmp_path):
+        store = self._run(tmp_path)
+        train = sorted(store.iter("train"), key=lambda r: r["start"])
+        windows = offline_windows(store)
+        assert [(w.version, w.start, w.end) for w in windows] == [(r["version"], r["start"], r["end"]) for r in train]
+        assert all(w.rollout_to_train_s == 0.7 and w.train_to_rollout_s == 0.4 for w in windows)
+        assert sum(w.n_interrupted for w in windows) > 0
+        assert all((w.n_interrupted == 0) == (w.reprefill_tokens == 0) for w in windows)
+
+    def test_a_disaggregated_run_writes_none(self, tmp_path):
+        store = self._run(tmp_path, colocate=False, rollout_to_train_time=0.0, train_to_rollout_time=0.0)
+        assert offline_windows(store) == []
+
+    def test_no_engine_step_runs_inside_an_offline_window(self, tmp_path):
+        store = self._run(tmp_path)
+        windows = offline_windows(store)
+        for row in store.iter("rollout_step"):
+            assert overlap_s(row["t"] - row["dt"], row["t"], windows) < 1e-9, f"Step {row!r} ran without GPUs."
+
+    def test_overlap_sums_every_window_it_crosses(self):
+        windows = [OfflineWindow(1, 2.0, 4.0, 0.0, 0.0, 0, 0), OfflineWindow(2, 6.0, 9.0, 0.0, 0.0, 0, 0)]
+        assert overlap_s(0.0, 10.0, windows) == pytest.approx(5.0)
+        assert overlap_s(3.0, 7.0, windows) == pytest.approx(2.0)
+        assert overlap_s(4.0, 6.0, windows) == 0.0
