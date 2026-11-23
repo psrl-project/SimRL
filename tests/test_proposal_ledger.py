@@ -224,6 +224,17 @@ def test_a_round_without_a_sidecar_is_a_problem(tmp_path):
     assert ledger.verify(directory)
 
 
+def test_a_round_that_began_with_a_zero_sidecar_survives_a_crash_after_its_first_event(tmp_path):
+    directory = tmp_path
+    ledger.begin(directory)
+    assert ledger.verify(directory) == []
+    ledger.append(directory, "opened", {}, now=NOW)
+    (directory / ledger.SIDECAR).write_text(json.dumps({"count": 0, "sha": ""}))
+    assert ledger.verify(directory) == []
+    (directory / ledger.SIDECAR).unlink()
+    assert ledger.verify(directory), "A one-event round without its sidecar passed verification."
+
+
 def test_a_sidecar_one_event_behind_is_what_a_crash_leaves_and_append_mends_it(tmp_path):
     directory = _round(tmp_path, ("opened", {}), ("note", {"text": "a"}))
     older = json.loads((directory / ledger.EVENTS).read_text().splitlines()[0])

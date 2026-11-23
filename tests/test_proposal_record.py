@@ -61,6 +61,14 @@ def test_a_non_positive_change_threshold_is_refused():
     assert any("min_relative_change" in problem for problem in record.problems(given_record(prediction=prediction)))
 
 
+@pytest.mark.parametrize("metric", ["arm", "row_id", "speedup", "spann", "livelocked_x"])
+def test_the_prediction_metric_must_be_a_measured_field(metric):
+    prediction = {**given_record()["prediction"], "metric": metric}
+    assert any("prediction.metric" in problem for problem in record.problems(given_record(prediction=prediction)))
+    prediction["metric"] = "consumed_tokens"
+    assert record.problems(given_record(prediction=prediction)) == []
+
+
 def test_a_hypothesis_source_needs_a_node():
     found = record.problems(given_record(source={"hypotheses": "outputs/h.json"}))
     assert any("source" in problem for problem in found), found

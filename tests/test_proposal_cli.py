@@ -692,11 +692,11 @@ def test_status_names_check_as_the_way_back_for_a_moved_tree():
 
 
 def test_a_crash_before_the_first_sidecar_write_does_not_brick_the_round(repo, tmp_path):
-    """Pins N3: a missing sidecar on a one-event round is what that crash leaves, and the next append mends it."""
+    """Pins N3: `open` writes a zero-event sidecar first, so a crash after the first event leaves a one-behind one."""
     new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
     directory = ledger.round_dir(repo, "ws-a", 1)
-    (directory / ledger.SIDECAR).unlink()
+    (directory / ledger.SIDECAR).write_text(json.dumps({"count": 0, "sha": ""}))
     assert ledger.verify(directory) == []
     assert _cli(repo, "status", "ws-a/1") == 0
     assert _cli(repo, "note", "ws-a/1", "after the crash") == 0
@@ -738,3 +738,98 @@ def test_a_merge_plan_names_the_commits_the_verdict_never_saw(repo, tmp_path, ca
     assert "WARNING" in plan and judged[:12] in plan and "after the verdict" in plan, plan
     assert _cli(repo, "close", "ws-a/1", "--as", "kept") == 0
     assert "WARNING" not in capsys.readouterr().out
+
+
+def test_check_from_reviewed_needs_a_new_head_but_from_implemented_does_not(repo, tmp_path, capsys):
+    """Pins R1: a passing review cannot be discarded and re-rolled by checking again at the same head."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    capsys.readouterr()
+    assert _cli(repo, "check", "ws-a/1") == 1
+    assert "nothing was changed to justify a new review" in capsys.readouterr().out
+    assert ledger.state(_events(repo)) == "reviewed"
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'  # moved\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert ledger.state(_events(repo)) == "implemented"
+
+
+def test_a_summary_that_cannot_be_compared_keeps_the_review(repo, tmp_path, capsys):
+    """Pins R2: a missing row, a side in the wrong workspace or a failed set gate is refused, not a failed contract."""
+    _reach_reviewed(repo, tmp_path)
+
+    def missing_row(doc):
+        doc["rows"] = [r for r in doc["rows"] if r["row_id"] != "p1/head_off"]
+
+    def wrong_workspace(doc):
+        doc["workspaces"]["head_off"] = {"name": "ws-b", "path": "/w"}
+
+    def set_gate(doc):
+        doc["gates"]["same_code"] = {"ok": False}
+
+    for change in (missing_row, wrong_workspace, set_gate):
+        summary = _summary_with(tmp_path, change)
+        capsys.readouterr()
+        assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2, change.__name__
+        assert "review is kept" in capsys.readouterr().err, change.__name__
+        assert ledger.state(_events(repo)) == "reviewed", change.__name__
+    assert [e["kind"] for e in _events(repo)] == ["opened", "implemented", "reviewed"]
+    moved = _moved_default_path_summary(tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(moved)) == 1
+    assert ledger.state(_events(repo)) == "revising"
+
+
+def test_the_prediction_arms_are_pinned_whatever_the_kind_when_it_names_points(repo, tmp_path, capsys):
+    """Pins R3: a fidelity round's published prediction is computed from the same pinned arms."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path, kind="fidelity")
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    summary = summary_file(tmp_path)
+    doc = json.loads(summary.read_text())
+    doc["workspaces"]["base"] = {"name": "ws-other", "path": "/elsewhere"}
+    summary.write_text(json.dumps(doc))
+    capsys.readouterr()
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    assert "control arm 'base' must run in root" in capsys.readouterr().err
+
+
+def test_a_round_cut_back_to_its_first_event_without_its_sidecar_is_caught(repo, tmp_path):
+    """Pins R4: with a sidecar from `open` on, a missing one is a problem for any round that has events."""
+    _reach_failed_contracts(repo, tmp_path)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    lines = (directory / "events.jsonl").read_text().splitlines(keepends=True)
+    (directory / "events.jsonl").write_text(lines[0])
+    (directory / ledger.SIDECAR).unlink()
+    assert ledger.verify(directory)
+    assert _cli(repo, "status", "ws-a/1") == 2
+    new_workspace(repo, "ws-b")
+    other = tmp_path / "second.json"
+    other.write_text(json.dumps(given_record("ws-b")))
+    assert _cli(repo, "open", "--record", str(other)) == 0
+    assert json.loads((ledger.round_dir(repo, "ws-b", 1) / ledger.SIDECAR).read_text())["count"] == 1
+
+
+def test_open_covers_its_first_event_by_a_sidecar_even_when_it_crashes_after_it(repo, tmp_path, monkeypatch):
+    """Pins R4: `open` begins the sidecar before the first append, so that crash leaves a verifiable round."""
+    new_workspace(repo, "ws-a")
+    real = ledger._write_sidecar
+
+    def crash_after_the_first_event(directory, count, sha):
+        if count > 0:
+            raise RuntimeError("crash")
+        real(directory, count, sha)
+
+    monkeypatch.setattr(ledger, "_write_sidecar", crash_after_the_first_event)
+    path = tmp_path / "record.json"
+    path.write_text(json.dumps(given_record()))
+    with pytest.raises(RuntimeError):
+        _cli(repo, "open", "--record", str(path))
+    monkeypatch.setattr(ledger, "_write_sidecar", real)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    assert len(ledger.read(directory)) == 1 and ledger.verify(directory) == []
+    assert _cli(repo, "status", "ws-a/1") == 0

@@ -22,7 +22,7 @@ MEASURED_FIELDS = (
 """The row fields a contract may compare: `gates.MEASURED_KEYS`, `srl.simulator.measure.GATED_KEYS` and the
 `livelocked` flag `collect.measure` adds. They are written out here because this module imports neither the validate
 scripts nor `srl`, and a test pins the set."""
-_LABELS = ("point", "arm", "row_id", "speedup", "rerun", "code")
+LABELS = ("point", "arm", "row_id", "speedup", "rerun", "code")
 """Row fields that name or derive from a row and are never measured, so comparing them proves nothing."""
 
 
@@ -54,8 +54,8 @@ def _contract_problems(contract: Any, points: set[str]) -> list[str]:
     if not (isinstance(contract["fields"], list) and contract["fields"] and all(map(_text, contract["fields"]))):
         found.append(f"Contract {name} compares no fields.")
     else:
-        labels = [f for f in contract["fields"] if f in _LABELS]
-        unknown = [f for f in contract["fields"] if f not in _LABELS and f not in MEASURED_FIELDS]
+        labels = [f for f in contract["fields"] if f in LABELS]
+        unknown = [f for f in contract["fields"] if f not in LABELS and f not in MEASURED_FIELDS]
         if labels:
             found.append(f"Contract {name} compares {labels}, which name a row and are not measured.")
         if unknown:

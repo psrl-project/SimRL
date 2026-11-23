@@ -30,8 +30,8 @@ NEXT = {
     "opened": "implement the change and commit it, then run check",
     "revising": "fix what the review or the contracts found and commit it, then run check",
     "implemented": "dispatch proposal-reviewer, then run reviewed, or run check again if the workspace moved since",
-    "reviewed": "dispatch validate with the contracts and the record's points, then run validated, or run check again "
-                "if the workspace moved since, which sends the change back to review",
+    "reviewed": "dispatch validate with the contracts and the record's points, then run validated, or, if the "
+                "workspace moved to a new head since, run check again, which sends the change back to review",
     "validated": "run validated again, since the contracts were not recorded",
     "contracts": "run judge",
     "judged": "show the verdict to the person, who stops here or runs analysis and then analysed",
@@ -175,15 +175,16 @@ def _own_arms(summary: Mapping[str, Any], rec: Mapping[str, Any], document: Mapp
     Return the arms whose rows must be measured on this round's tree, and refuse a prediction pinned elsewhere.
 
     The set comes from the record and the contracts first, and from the summary only as an addition, since the summary
-    is the side that is checked. For a performance round the prediction's treatment must be declared in the round's own
-    workspace and its control in the record's `base`, because the judged change is the one between them.
+    is the side that is checked. When the prediction names points, which `judge` then reports, its treatment must be
+    declared in the round's own workspace and its control in the record's `base`, because the judged change is the one
+    between them.
 
     Raises:
-        ProposalError: When a performance round's prediction arms are not declared where the record puts them.
+        ProposalError: When the prediction's arms are not declared where the record puts them.
     """
     workspace = rec["workspace"]
     arms = {side["arm"] for c in document["contracts"] for side in c["sides"] if side["workspace"] == workspace}
-    if rec["kind"] == "performance":
+    if rec["prediction"]["points"]:
         prediction = rec["prediction"]
         where = {"treatment": workspace, "control": rec["base"]}
         for role, wanted in where.items():
@@ -193,6 +194,8 @@ def _own_arms(summary: Mapping[str, Any], rec: Mapping[str, Any], document: Mapp
                     f"The prediction's {role} arm {arm!r} must run in {wanted}, and the summary says "
                     f"{_ran_in(summary, arm)!r}, so the judged change would not be this round's."
                 )
+        # Restates the invariant the `_ran_in` check above enforces, so the treatment is fingerprinted even if the
+        # summary stopped declaring it. It is not dead code: keep it.
         arms.add(prediction["treatment"])
     arms |= {arm for arm in summary["workspaces"] if _ran_in(summary, arm) == workspace}
     return arms
@@ -263,6 +266,7 @@ def cmd_open(root: Path, record_path: Path) -> str:
     (directory / ledger.RECORD).write_text(json.dumps(filled, indent=1, sort_keys=True) + "\n")
     (directory / "expect.txt").write_text(_expect_text(filled["mechanism_signature"]))
     (directory / "tests_at_open.json").write_text(json.dumps(sorted(baseline), indent=1) + "\n")
+    ledger.begin(directory)
     ledger.append(directory, "opened", {"record_sha256": record.sha256(filled), "failing_at_open": len(baseline)})
     return filled["id"]
 
@@ -279,8 +283,9 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     if not runner.is_ancestor(tree, base, "HEAD"):
         problems.append(f"The head no longer descends from {base[:12]}, where the round opened.")
     head = runner.git(tree, "rev-parse", "HEAD")
-    if current == "revising" and head == ledger.last(events, "implemented")["data"]["head"]:
-        problems.append("The head is where the last check passed, so nothing was changed to answer the review.")
+    if current in ("revising", "reviewed") and head == ledger.last(events, "implemented")["data"]["head"]:
+        why = "answer the review" if current == "revising" else "justify a new review"
+        problems.append(f"The head is where the last check passed, so nothing was changed to {why}.")
     paths = runner.changed_paths(tree, base)
     if not paths:
         problems.append("Nothing was committed since the round opened.")
@@ -346,8 +351,14 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
     if missing:
         raise ProposalError(f"{summary_path} is not a summary written by gates.summary_document, it lacks {missing}.")
     number, document = _reviewed_contracts(directory, events)
-    outcome = contracts.check(document, summary)
     own = _own_arms(summary, rec, document)
+    outcome = contracts.check(document, summary)
+    failed = any(verdict == "fails" for result in outcome["results"] for verdict in result["points"].values())
+    if outcome["problems"] and not failed:
+        raise ProposalError(
+            f"The summary cannot be compared with the contracts, and no contract failed on what it holds, so the "
+            f"review is kept and nothing is recorded. Dispatch validate again. {' '.join(outcome['problems'])}"
+        )
     strays = _stray_fingerprints(summary, own, ledger.last(events, "implemented")["data"]["fingerprint"])
     if strays:
         raise ProposalError(

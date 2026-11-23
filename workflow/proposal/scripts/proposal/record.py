@@ -8,6 +8,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from proposal.contracts import LABELS, MEASURED_FIELDS
 from proposal.errors import ProposalError
 
 MODES = ("interactive", "noninteractive")
@@ -78,6 +79,10 @@ def _prediction_problems(prediction: Any, points: Sequence[str]) -> list[str]:
     found = []
     if not _text(prediction["metric"]):
         found.append("prediction.metric is empty.")
+    elif prediction["metric"] in LABELS:
+        found.append(f"prediction.metric {prediction['metric']!r} names a row and is not measured.")
+    elif prediction["metric"] not in MEASURED_FIELDS:
+        found.append(f"prediction.metric {prediction['metric']!r} is not a measured field, one of {MEASURED_FIELDS}.")
     if prediction["direction"] not in DIRECTIONS:
         found.append(f"prediction.direction must be one of {DIRECTIONS}.")
     if not _number(prediction["min_relative_change"]) or prediction["min_relative_change"] < MIN_RELATIVE_CHANGE:

@@ -20,7 +20,10 @@ next.
    and run it again. A pass appends `implemented`, with the head and the code fingerprint. From then on `reviewed` and
    `validated` need the workspace clean and at that head. If the workspace moves after a pass, whether by a commit or
    by a rebuild, run `check` again: it is allowed while the round is `implemented` or `reviewed`, and its pass appends
-   a new `implemented`, so the change is reviewed again on the tree that now stands.
+   a new `implemented`, so the change is reviewed again on the tree that now stands. From `reviewed` it needs a head
+   that differs from the last passing one, so a review cannot be thrown away and retaken on the same code, and an
+   untracked file is dealt with by deleting it, not by checking again. From `implemented`, where no review exists yet,
+   the same head is fine.
 2. **Review.** Empty the scratch directory `<root>/workflow/proposal/reviewer/experiments/<workspace>-<n>/` first, so a
    file of an earlier round cannot reach `reviewed`. Take
    `python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`, and
@@ -63,8 +66,9 @@ next.
    <arm>=<workspace> ... --out <summary.json>`), because `validated` requires its six keys: `rows`, `summary`,
    `gates`, `workspaces`, `ok` and `control_failures`. Every row of an arm that ran in the round's workspace must have
    been measured on the tree `check` passed, since `validated` compares its `code.fingerprint` with the recorded
-   one. On a performance round the prediction's `treatment` arm must run in the round's workspace and its `control`
-   arm in the record's `base`.
+   one. Whenever the prediction names points, its `treatment` arm must run in the round's workspace and its `control`
+   arm in the record's `base`. A summary `validated` cannot compare (a missing row, an arm declared in the wrong
+   workspace) is refused with exit 2 and the review is kept: dispatch again.
    This is a plain validate, not a held-out sweep. For a `refactor`, tell it that arms whose rows are byte-identical
    are the expected outcome, that a failing `treatment_differs` gate (G4) and `ok: false` are the point and not a
    reason to stop, and that it must still return the summary.

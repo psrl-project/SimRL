@@ -7,7 +7,8 @@ left without its newline. It cannot see the removal of trailing lines, since wha
 The sidecar `SIDECAR` beside the events holds the count and the hash of the last event, written by `append` under the
 same lock. `verify` reports a file that no longer ends where the sidecar says, and a round that has no sidecar. A chain
 and a sidecar recomputed together are still not detected, so the ledger guards against accidents and careless edits
-and not against a determined forger. One writer per round is the rule, and `append` holds an exclusive lock on `LOCK`
+and not against a determined forger. The sidecar defends against a file-level edit, not against a change made through
+the API of this module. One writer per round is the rule, and `append` holds an exclusive lock on `LOCK`
 while it checks and writes, so a second writer waits instead of interleaving."""
 
 from __future__ import annotations
@@ -136,12 +137,12 @@ def _sidecar_problems(directory: Path, events: Sequence[Mapping[str, Any]]) -> l
     Return how the event file disagrees with the sidecar.
 
     A sidecar one event behind is what a crash between the two writes leaves, and the next `append` mends it, so it is
-    not reported. That holds for the first event too, where the sidecar is missing or still says zero events, since
-    nothing before it can have been removed. A sidecar ahead of the file means lines were removed.
+    not reported. That holds for the first event too, where `begin` left a sidecar of zero events. A sidecar ahead of
+    the file means lines were removed, and a round with events and no sidecar has lost it.
     """
     sidecar = _read_sidecar(directory)
     if sidecar is None:
-        return ["The round has no sidecar recording where its events end."] if len(events) > 1 else []
+        return ["The round has no sidecar recording where its events end."] if events else []
     if not sidecar:
         return [f"The sidecar {SIDECAR} cannot be read."]
     count, sha = sidecar["count"], sidecar["sha"]
@@ -195,6 +196,11 @@ def verify(directory: Path) -> list[str]:
     """Return every way the event file at `directory` is not an intact chain that ends where its sidecar says."""
     events, text = _load(directory)
     return _problems(events, text) + _sidecar_problems(directory, events)
+
+
+def begin(directory: Path) -> None:
+    """Write the sidecar of a round that has no events yet, so even its first event is covered by it."""
+    _write_sidecar(directory, 0, "")
 
 
 def append(directory: Path, kind: str, data: Mapping[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
