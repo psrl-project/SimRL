@@ -1,0 +1,89 @@
+"""What a round asks of git and of the workspace command. The command runs as a subprocess with `--root`, so a round
+relies only on its documented output and exit codes."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from proposal.errors import ProposalError
+
+ROOT = Path(__file__).resolve().parents[4]
+WORKSPACE_CLI = ROOT / "workflow" / "_shared" / "scripts" / "workspace"
+
+
+class WorkspaceProblem(ProposalError):
+    """The workspace command or git refused or failed."""
+
+
+def workspace(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """
+    Run the workspace command of this checkout against the repository of `root`.
+
+    Args:
+        root (Path): Any checkout of the repository the round belongs to.
+        *args (str): The subcommand and its arguments.
+        check (bool): Raise when the command exits non-zero.
+
+    Raises:
+        WorkspaceProblem: When `check` is set and the command exits non-zero.
+    """
+    done = subprocess.run(
+        [sys.executable, str(WORKSPACE_CLI), "--root", str(root), *args], capture_output=True, text=True, check=False
+    )
+    if check and done.returncode != 0:
+        said = (done.stderr or done.stdout).strip()
+        raise WorkspaceProblem(f"workspace {' '.join(args[:2])} exited {done.returncode}: {said}")
+    return done
+
+
+def _rows(root: Path) -> list[dict]:
+    return json.loads(workspace(root, "ls", "--json").stdout)
+
+
+def main_checkout(root: Path) -> Path:
+    """Return the main checkout of the repository of `root`, where the ledger lives."""
+    return Path(next(row["path"] for row in _rows(root) if row["kind"] == "root"))
+
+
+def dev_row(root: Path, name: str) -> dict:
+    """
+    Return the `ls --json` row of the dev workspace `name`.
+
+    Raises:
+        WorkspaceProblem: When no dev workspace of that name is registered.
+    """
+    for row in _rows(root):
+        if row["kind"] == "dev" and row["name"] == name:
+            return row
+    raise WorkspaceProblem(f"No dev workspace {name!r} is registered.")
+
+
+def git_bytes(path: Path, *args: str) -> bytes:
+    """Run git in `path` and return its raw output. Raises `WorkspaceProblem` on a non-zero exit."""
+    done = subprocess.run(["git", "-C", str(path), *args], capture_output=True, check=False)
+    if done.returncode != 0:
+        raise WorkspaceProblem(f"git {' '.join(args)} in {path} failed: {done.stderr.decode().strip()}")
+    return done.stdout
+
+
+def git(path: Path, *args: str) -> str:
+    """Run git in `path` and return its output, stripped."""
+    return git_bytes(path, *args).decode().strip()
+
+
+def is_ancestor(path: Path, ancestor: str, descendant: str) -> bool:
+    """Return whether `ancestor` is an ancestor of `descendant` in the repository at `path`."""
+    done = subprocess.run(
+        ["git", "-C", str(path), "merge-base", "--is-ancestor", ancestor, descendant], capture_output=True, check=False
+    )
+    if done.returncode not in (0, 1):
+        raise WorkspaceProblem(f"git merge-base in {path} failed: {done.stderr.decode().strip()}")
+    return done.returncode == 0
+
+
+def changed_paths(path: Path, base: str) -> list[str]:
+    """Return the paths the commits after `base` changed in the repository at `path`, sorted."""
+    return sorted(line for line in git(path, "diff", "--name-only", base, "HEAD").splitlines() if line)

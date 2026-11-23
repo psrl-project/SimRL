@@ -42,3 +42,46 @@ def given_record(workspace: str = "ws-a", **changes) -> dict:
     }
     record.update(changes)
     return record
+
+
+import subprocess  # noqa: E402
+
+from git_fixtures import init_repo, run_git, write  # noqa: E402
+
+WORKSPACE_CLI = ROOT / "workflow" / "_shared" / "scripts" / "workspace"
+
+
+def make_repo(tmp_path: Path) -> Path:
+    """Return a throwaway repository with one passing test, committed, ready for workspaces."""
+    from workspace_fixtures import GITIGNORE
+
+    root = init_repo(tmp_path / "repo")
+    write(root, ".gitignore", GITIGNORE + "docs/superpowers/\n")
+    write(root, "srl/__init__.py", 'WHO = "head"\n')
+    write(root, "srl/policy/router.py", "STRATEGY = 'base'\n")
+    write(root, "tests/test_ok.py", "def test_ok():\n    assert True\n")
+    write(root, "workflow/validate/experiments/smoke.py", "x = 1\n")
+    write(root, "third_party/pins.json", "{}\n")
+    run_git(root, "add", "-A")
+    run_git(root, "commit", "-q", "-m", "init")
+    return root
+
+
+def workspace_cli(root: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run this checkout's workspace command against the throwaway repository `root`."""
+    return subprocess.run([sys.executable, str(WORKSPACE_CLI), "--root", str(root), *args],
+                          capture_output=True, text=True)
+
+
+def new_workspace(root: Path, name: str) -> Path:
+    """Make the dev workspace `name` from root in `root` and return its directory."""
+    done = workspace_cli(root, "new", name, "--from", "root", "--why", f"why {name}")
+    assert done.returncode == 0, done.stderr
+    return Path(done.stdout.strip().splitlines()[-1])
+
+
+def commit_file(tree: Path, rel: str, text: str, message: str = "change") -> None:
+    """Write `rel` in the worktree `tree` and commit only it."""
+    write(tree, rel, text)
+    run_git(tree, "add", "--", rel)
+    run_git(tree, "commit", "-q", "-m", message, "--", rel)
