@@ -249,12 +249,20 @@ class Router:
         """Eligible instances for `req`, as `(instance_id, view)` pairs.
 
         Both pins narrow the set but never empty it: SMG treats a pin as
-        soft, falling through when the pinned instance cannot help, and a
-        hard pin here would dwell a request behind one busy instance while
-        others idle. Trajectory-sticky is checked first -- it is the more
-        specific of the two (this exact request's own last placement, not
-        just its group's), and for a request's very first placement
-        `req.instance_id` is still None so it defers to the group pin.
+        soft, falling through when the pinned instance is not a candidate at
+        all (a gate rejected it, or it went to sleep), and a hard pin would
+        dwell a request behind one busy instance while others idle.
+
+        Trajectory-sticky is the more specific of the two -- this exact
+        request's own last placement, not just its group's -- and it now
+        decides *before* the strategy: a strategy that already committed to a
+        different instance (an explicit per-request plan, a lane target, a
+        session pin) would otherwise silently override the flag, making every
+        arm measure one placement policy whatever the config said. The
+        strategy is still consulted, because several of them have side effects
+        on the attempt (consuming a `session_pinned` pin); only its answer is
+        discarded when the flag applies. For a request's very first placement
+        `req.instance_id` is still None, so the sticky check defers.
         """
         all_views = [(inst.instance_id, self._view(inst)) for inst in self._active_instances()]
         is_preempt_loopback = req.rid in self._preempt_loopbacks
@@ -273,11 +281,11 @@ class Router:
             [view for _, view in views],
             context,
         )
-        views = [views[index] for index in allowed]
         if self.enable_trajectory_sticky and req.instance_id is not None:
             narrowed = [pair for pair in views if pair[0] == req.instance_id]
             if narrowed:
                 return narrowed
+        views = [views[index] for index in allowed]
         if self.enable_group_sticky:
             pinned = self._group_pin.get(req.group_id)
             if pinned is not None:
