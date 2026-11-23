@@ -491,3 +491,56 @@ def test_a_decision_adds_no_subprocess_beyond_the_registry_read(repo, tmp_path, 
     monkeypatch.setattr("sys.stdin", io.StringIO(_bash(f"git -C {tree} status && echo $(ls)")))
     assert commands.main(["--root", str(repo), "guard-bash"]) == 0
     assert asked == []
+
+
+UNREADABLE = [
+    'bash -c "git push"',
+    "sh -c 'git push'",
+    "zsh -c 'git push'",
+    "dash -c 'git push'",
+    "/bin/bash -lc 'git push'",
+    "echo git push | xargs sh -c",
+    "echo git push | xargs",
+    "eval 'git push'",
+    "eval git push",
+    "sudo git push",
+    "sudo -u root git push",
+    "su -c 'git push'",
+    "source ./x.sh",
+    ". ./x.sh",
+    "ls && . ./x.sh",
+    "nohup eval ls",
+    "env -i git push",
+    "cat <<EOF\ngit push\nEOF",
+    "cat <<-EOF\ngit push\nEOF",
+    "bash <<< 'git push'",
+    "bash <<'EOF'\ngit push\nEOF",
+    "echo $(cat <<EOF\nhi\nEOF\n)",
+]
+
+
+@pytest.mark.parametrize("command", UNREADABLE)
+def test_a_command_that_hides_what_it_runs_is_refused(repo, tmp_path, command):
+    code, said = _decided(repo, tmp_path, command)
+    assert code == 2 and "cannot read" in said and "run it directly" in said, f"{command!r}: {said}"
+
+
+@pytest.mark.parametrize("command", [
+    "bash script.sh",
+    "echo eval xargs sudo",
+    "git -C /WS commit -m 'fix the eval path'",
+    "python -m pytest -q -k source",
+    "ls .",
+    "echo 'a << b'",
+])
+def test_a_shell_without_dash_c_and_a_word_that_merely_appears_are_allowed(repo, tmp_path, command):
+    code, said = _decided(repo, tmp_path, command)
+    assert code == 0, f"{command!r} was refused: {said}"
+
+
+def test_git_config_is_a_write_and_needs_dash_c(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    assert commands.cmd_guard_bash(repo, _bash("git config user.email x"))[0] == 2
+    code, said = commands.cmd_guard_bash(repo, _bash(f"git -C {tree} config user.email x"))
+    assert code == 0, said

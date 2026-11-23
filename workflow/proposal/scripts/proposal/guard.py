@@ -164,15 +164,21 @@ _INSTALLERS = (("pip", "install"), ("conda", "install"), ("setup.py", "develop")
 """Pairs whose presence in one command means it would repoint the editable install for every session."""
 _GIT_READS = frozenset({
     "status", "diff", "log", "show", "rev-parse", "rev-list", "merge-base", "cat-file", "ls-files", "describe",
-    "blame", "shortlog", "symbolic-ref", "for-each-ref", "name-rev", "config",
+    "blame", "shortlog", "symbolic-ref", "for-each-ref", "name-rev",
 })
 """git subcommands that only read. Everything else counts as a write and needs `-C <this workspace>`."""
 _WORKSPACE_REFUSED = frozenset({"new", "merge", "discard"})
 _PROPOSAL_REFUSED = frozenset({"open", "close", "judge", "reseal"})
+_UNREADABLE = frozenset({"eval", "xargs", "sudo", "su", "source", "."})
+"""Command words that run text or a command the guard cannot see."""
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
+"""Shells, refused only when given `-c`, since that is what hands them text to run."""
+_SHELL_COMMAND = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 _SEPARATORS = frozenset("&|;()<>\n")
 """The characters that end one command and start another, newline included."""
 _SUBSTITUTED = "$SUBSTITUTED"
 """What stands in the outer command for a command substitution that was lifted out to be judged on its own."""
+_UNREADABLE_WHY = "The guard cannot read what this command would run, so run it directly."
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -279,6 +285,8 @@ def _segments(command: str) -> list[list[str]]:
         tokens = list(lexer)
     except ValueError as error:
         raise ProposalError(f"The command cannot be read as shell tokens: {error}") from error
+    if any(token.startswith("<<") for token in tokens):
+        raise ProposalError(f"{_UNREADABLE_WHY} A here-document or here-string hides text from it: {command!r}")
     found: list[list[str]] = [[]]
     for token in tokens:
         if set(token) <= _SEPARATORS:
@@ -292,21 +300,28 @@ def _tool(segment: list[str]) -> tuple[str, list[str]]:
     """
     Return the name of the tool a segment runs and the arguments after it.
 
-    An interpreter, a wrapper such as `sudo`, a leading `NAME=value` assignment and a global `--root <path>` option are
+    An interpreter, a wrapper such as `env`, a leading `NAME=value` assignment and a global `--root <path>` option are
     skipped, so what is judged is the command that actually runs.
     """
     rest = list(segment)
-    while rest and (rest[0] in ("python", "python3", "sudo", "env", "nohup", "time") or rest[0].endswith("/python")
+    while rest and (rest[0] in ("python", "python3", "env", "nohup", "time") or rest[0].endswith("/python")
                     or rest[0].endswith("/python3") or _ASSIGNMENT.match(rest[0])):
         rest = rest[1:]
         while rest and rest[0] in ("-m", "-u", "-I"):
             rest = rest[1:]
     if not rest:
         return "", []
-    name, args = Path(rest[0]).name, rest[1:]
+    name, args = Path(rest[0]).name or rest[0], rest[1:]
     while args and (args[0] == "--root" or args[0].startswith("--root=")):
         args = args[2:] if args[0] == "--root" else args[1:]
     return name, args
+
+
+def _runs_text(name: str, rest: list[str]) -> bool:
+    """Whether the command word runs text the guard cannot read: a shell given `-c`, or a word in `_UNREADABLE`."""
+    if name in _SHELLS:
+        return any(_SHELL_COMMAND.fullmatch(token) for token in rest)
+    return name in _UNREADABLE or name.startswith("-")
 
 
 def _git_verdict(tree: Path, segment: list[str], rest: list[str]) -> list[str]:
@@ -330,6 +345,8 @@ def _judge(tree: Path, command: str) -> list[str]:
     found: list[str] = []
     for segment in _segments(outer):
         name, rest = _tool(segment)
+        if _runs_text(name, rest):
+            found.append(f"{_UNREADABLE_WHY} {segment}")
         if name.startswith("$"):
             found.append(f"a command named by a substitution or a variable cannot be read: {segment}")
         words = [name, *rest]
