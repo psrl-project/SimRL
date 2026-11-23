@@ -68,8 +68,9 @@ A change under the `measuring_stick` path class makes every verdict `needs_human
 ## Amendments
 
 `proposal amend <id> <field> --value <json> --by person|agent`, in any state but closed. `mode`, `kind`, `workspace`,
-`source` and the fields `open` sets are frozen. An agent may amend only `scope`, `risks` and `complexity`. The amended
-record must still be a valid opened record. `judge` names any amended `change`, `prediction` or `refutes_if`.
+`source`, `id`, `head_at_open` and `created` are frozen. Every other field, `base` and `budget` included, a person may
+amend. An agent may amend only `scope`, `risks` and `complexity`. The amended record must still be a valid opened
+record. `judge` names any amended `change`, `prediction` or `refutes_if`.
 
 ## The ledger
 
@@ -96,7 +97,7 @@ The global option `--root` names any checkout of the repository and goes before 
 | Command | In state | Does |
 |---|---|---|
 | `open --record F` | | Checks, takes the test baseline, freezes. Prints the id. |
-| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, no merge, something committed, path classes, engine coupling, no new test failure. Appends `implemented`, unless `--dry-run`. |
+| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, no merge, something committed, engine sources and the compiled engine changed together, no new test failure. Appends `implemented`, unless `--dry-run`. |
 | `reviewed ID --from DIR` | implemented | Takes the reviewer's two files from `DIR` and prints the review's verdict. |
 | `validated ID --summary F` | reviewed, validated | Records the summary and recomputes the contracts. |
 | `judge ID` | contracts, judged, analysed | Verifies the record and the chain, writes `verdict.json`. |
@@ -125,8 +126,9 @@ docs first, then runs the workspace command, and appends `closed` last, so a fai
   is filed under `specs`, and is skipped when a file of that name is there already.
 - `merged` merges the workspace, `discarded` removes it, `kept` leaves it live.
 - A round whose workspace is gone, which means not registered, not active, or its directory absent, closes as
-  `discarded` or `kept` on the record alone, and no workspace command runs. `merged` is refused for it. The patch
-  and the docs are kept only when the directory is still a readable worktree.
+  `discarded` or `kept` on the record alone, and no workspace command runs. `merged` is refused for it. The docs are
+  copied whenever the workspace's directory exists, and the patch is written only when that directory is still the top
+  of a readable worktree.
 
 The `closed` event records:
 

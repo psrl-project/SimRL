@@ -97,6 +97,22 @@ def test_an_unwired_change_fails_its_differs_contract():
     assert not outcome["ok"] and [r["holds"] for r in outcome["results"]] == [True, False], outcome
 
 
+def test_an_identical_contract_on_a_field_no_row_has_does_not_hold_vacuously():
+    misspelled = _default()
+    misspelled["fields"] = ["spann"]
+    outcome = contracts.check(_document(misspelled, _contract()), _summary(ROWS))
+    assert not outcome["ok"] and outcome["results"][0]["holds"] is False
+    assert any("c0" in p and "p1" in p and "spann" in p for p in outcome["problems"]), outcome
+
+
+def test_a_differs_contract_on_a_field_only_one_side_has_does_not_hold():
+    rows = [_row("p1", "base", 200.0), _row("p1", "head_off", 200.0),
+            {**_row("p1", "head_on", 150.0), "preemptions": 3}]
+    outcome = contracts.check(_document(_default(), _contract(fields=["preemptions"])), _summary(rows))
+    assert not outcome["ok"] and outcome["results"][1]["holds"] is False
+    assert any("c1" in p and "preemptions" in p and "p1/head_off" in p for p in outcome["problems"]), outcome
+
+
 def test_a_touched_default_path_fails_its_identical_contract():
     rows = [_row("p1", "base", 200.0), _row("p1", "head_off", 201.0), _row("p1", "head_on", 150.0)]
     assert not contracts.check(_document(), _summary(rows))["ok"]

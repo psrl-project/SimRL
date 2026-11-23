@@ -351,8 +351,8 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
         if not yes:
             return 0, (
                 f"{why_gone} Close {round_id} as {result} on the record alone: append closed with "
-                '"workspace": "gone" and run no workspace command. A patch and the docs are kept only if the '
-                "directory is still a readable worktree."
+                '"workspace": "gone" and run no workspace command. The docs are kept whenever the '
+                "directory exists, and a patch only if it is still a readable worktree."
             )
         kept = _keep_what_is_left(
             tree, rec["head_at_open"], directory, ledger.opened_at(events), rec["source"].get("spec"),

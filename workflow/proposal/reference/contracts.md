@@ -26,7 +26,7 @@ when its rule is `within`.
 | `surface`, `reason` | What is compared and why, in words. Neither is empty. |
 | `rule` | `identical`, `differs` or `within`. |
 | `tolerance` | A number of at least 0, only with `within`. |
-| `fields` | The row fields compared, at least one. |
+| `fields` | The row fields compared, at least one, each one of the row fields below. |
 | `points` | The points compared, at least one, each among the record's `points`. |
 | `sides` | Two entries `{arm, workspace}`, with two different arms. `workspace` is `root` for the main checkout. |
 
@@ -38,6 +38,24 @@ when its rule is `within`.
 
 A contract holds when its rule holds at every one of its points. A `within` comparison of a field that is not a number
 does not hold.
+
+## The row fields
+
+A field a contract compares is a field of a `validate` row, which `collect.measure` and `gated_values` write.
+
+| Field | Meaning |
+|---|---|
+| `span` | Simulated time of the run. |
+| `consumed_tokens`, `consumed_groups`, `tokens_per_group` | What the trainer consumed, in tokens and groups. |
+| `mean_concurrency`, `peak_concurrency` | Running requests per instance, averaged and at the peak. |
+| `preemptions` | Preemptions of the consumed requests. |
+| `versions_done` | Weight versions the run finished. |
+| `dropped` | Requests dropped. |
+| `livelocked` | Whether the run livelocked. |
+
+A field outside that set is refused: when either row of a point lacks it, the check names the contract, the point and
+the field, and the contract does not hold, whatever its rule. A misspelled field therefore cannot make an `identical`
+contract hold.
 
 ## Mandatory contracts
 

@@ -135,7 +135,9 @@ def check(document: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, 
 
     A contract holds when its rule holds at every one of its points: `identical` when every field is equal,
     `differs` when at least one field differs, `within` when every field differs by at most `tolerance` relative to
-    the larger value. A `within` comparison of a field that is not a number does not hold.
+    the larger value. A `within` comparison of a field that is not a number does not hold. A field that either row of
+    a point lacks is a problem and the contract does not hold there, whatever its rule, so a misspelled field cannot
+    make an `identical` contract hold vacuously.
 
     Args:
         document (Mapping[str, Any]): Contracts that passed `problems`.
@@ -171,6 +173,16 @@ def check(document: Mapping[str, Any], summary: Mapping[str, Any]) -> dict[str, 
                 verdicts[point] = "missing"
                 continue
             left, right = rows[ids[0]], rows[ids[1]]
+            absent = [
+                f"{f} is missing from {', '.join(row_id for row_id, row in zip(ids, (left, right)) if f not in row)}"
+                for f in contract["fields"]
+                if f not in left or f not in right
+            ]
+            if absent:
+                lacks = "; ".join(absent)
+                found.append(f"Contract {contract['id']} at {point} compares a field a row lacks: {lacks}.")
+                verdicts[point] = "fails"
+                continue
             per_field = [
                 _holds(contract["rule"], contract.get("tolerance", 0.0), left.get(f), right.get(f))
                 for f in contract["fields"]
