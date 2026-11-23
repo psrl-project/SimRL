@@ -4,6 +4,7 @@ because a subagent's `cd` does not persist between its Bash calls."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -54,13 +55,46 @@ def target(found: dict[str, Any]) -> Any:
     return named[0] if named else None
 
 
+def _links_inside(main: Path, info: os.stat_result) -> int:
+    """
+    Return how many plain files under `main` share the device and inode of `info`, not looking inside `.git`.
+
+    `st_nlink` only says that other hard links exist somewhere, so the links are counted by walking the checkout, never
+    following a symbolic link. This mirrors `_links_inside` in `workflow/_shared/scripts/workspace/guard.py`, which
+    applies the same rule to every other path, and the two must stay in step.
+    """
+    found = 0
+    for dirpath, dirnames, filenames in os.walk(main, followlinks=False):
+        dirnames[:] = [name for name in dirnames if name != ".git"]
+        for name in filenames:
+            try:
+                entry = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if entry.st_dev == info.st_dev and entry.st_ino == info.st_ino:
+                found += 1
+    return found
+
+
 def _is_plain_append_target(main: Path, candidate: Path) -> bool:
-    """Return whether `candidate` is one of `ALLOWED_APPENDS` in `main`, itself and not a link, a file or absent."""
+    """
+    Return whether `candidate` is one of `ALLOWED_APPENDS` in `main` and writing it changes nothing else.
+
+    It must be that path itself, not reached through a symbolic link, and either absent or a regular file. A regular
+    file with several hard links is allowed only when every link lies inside `main`, since a write through the others
+    would reach a file outside the checkout.
+    """
     for rel in ALLOWED_APPENDS:
         if candidate != main / rel:
             continue
-        in_place = candidate.resolve() == main.resolve() / rel and not candidate.is_symlink()
-        return in_place and (candidate.is_file() or not candidate.exists())
+        if candidate.resolve() != main.resolve() / rel or candidate.is_symlink():
+            return False
+        if not candidate.exists():
+            return True
+        if not candidate.is_file():
+            return False
+        info = candidate.stat()
+        return info.st_nlink == 1 or _links_inside(main.resolve(), info) >= info.st_nlink
     return False
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from git_fixtures import write
@@ -225,3 +226,42 @@ def test_a_link_planted_at_an_allowed_append_is_refused(repo, tmp_path):
     planted.symlink_to(elsewhere)
     code, said = commands.cmd_guard(repo, _hook(planted))
     assert code == 2, said
+
+
+def _append_target(repo, tmp_path):
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    target = repo / guard.ALLOWED_APPENDS[1]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def test_a_hard_link_to_a_file_outside_the_checkout_is_refused(repo, tmp_path):
+    target = _append_target(repo, tmp_path)
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("# Lessons\n")
+    os.link(elsewhere, target)
+    code, said = commands.cmd_guard(repo, _hook(target))
+    assert code == 2, said
+
+
+def test_a_hard_link_whose_other_link_is_inside_the_checkout_is_allowed(repo, tmp_path):
+    target = _append_target(repo, tmp_path)
+    target.write_text("# Lessons\n")
+    os.link(target, repo / "workflow" / "twin.md")
+    code, said = commands.cmd_guard(repo, _hook(target))
+    assert code == 0, said
+
+
+def test_a_plain_regular_file_at_an_allowed_append_is_allowed(repo, tmp_path):
+    target = _append_target(repo, tmp_path)
+    target.write_text("# Lessons\n")
+    code, said = commands.cmd_guard(repo, _hook(target))
+    assert code == 0, said
+
+
+def test_an_absent_allowed_append_is_allowed_for_its_first_append(repo, tmp_path):
+    target = _append_target(repo, tmp_path)
+    assert not target.exists()
+    code, said = commands.cmd_guard(repo, _hook(target))
+    assert code == 0, said
