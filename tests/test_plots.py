@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from srl.cost.rollout import UnifiedRoofline
 from srl.policy.psrl import PSRLPolicy
 from srl.simulator import SimConfig, Simulator
@@ -378,3 +380,48 @@ class TestAgentProxyRow:
         assert load_layout(bool(plotter._gateway_rows()), bool(plotter._agent_rows()), 1) == [0.35, 1]
         path = plotter.plot_instance_load()
         assert path.is_file() and path.stat().st_size > 0
+
+
+class TestColocatedLoad:
+    """A colocated step opens and closes with a GPU handover and covers every instance row."""
+
+    def _store(self, tmp_path, colocated: bool):
+        store = JsonlStore(tmp_path / "logs", overwrite=True)
+        store.write(
+            "train", t=10.0, start=0.0, end=10.0, dt=10.0, version=1,
+            recompute_time=2.0, train_time=5.0, sync_time=1.0,
+        )
+        if colocated:
+            store.write(
+                "offline", t=10.0, start=0.0, end=10.0, version=1, rollout_to_train_time=1.5,
+                train_to_rollout_time=0.5, n_interrupted=3, reprefill_tokens=900,
+            )
+        for iid in (0, 1):
+            store.write(
+                f"instance/{iid}", t=0.0, instance_id=iid, num_running_reqs=2, num_waiting_reqs=0,
+                kv_cache_usage=0.4,
+            )
+        store.close()
+        return JsonlStore(tmp_path / "logs")
+
+    def test_the_handovers_bracket_the_band(self, tmp_path):
+        spans = SimPlotter(self._store(tmp_path, True), tmp_path / "plots")._train_phase_spans()
+        assert [(label, start, end) for start, end, label, _ in spans[0]] == [
+            ("switch", 0.0, 1.5),
+            ("recompute", 1.5, 3.5),
+            ("train", 3.5, 8.5),
+            ("sync", 8.5, 9.5),
+            ("switch", 9.5, 10.0),
+        ]
+
+    def test_instance_rows_are_covered_only_when_colocated(self, tmp_path):
+        colocated = SimPlotter(self._store(tmp_path / "a", True), tmp_path / "a" / "plots")
+        covers = colocated._offline_cover_spans(colocated._train_phase_spans())
+        assert covers[0][0] == 0.0 and covers[-1][1] == 10.0
+        assert sum(end - start for start, end, _ in covers) == pytest.approx(10.0)
+        disaggregated = SimPlotter(self._store(tmp_path / "b", False), tmp_path / "b" / "plots")
+        assert disaggregated._offline_cover_spans(disaggregated._train_phase_spans()) == []
+
+    def test_the_figure_renders(self, tmp_path):
+        path = SimPlotter(self._store(tmp_path, True), tmp_path / "plots").plot_instance_load()
+        assert path.exists() and path.stat().st_size > 0

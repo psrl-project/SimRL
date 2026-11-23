@@ -23,6 +23,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
+from ..telemetry.offline import offline_windows  # noqa: E402
 from ..telemetry.store import JsonlStore  # noqa: E402
 
 _INSTANCE_PREFIX = "instance/"
@@ -37,6 +38,7 @@ _INSTANCE_PREFIX = "instance/"
 _BLUE = "#2a78d6"
 _BLUE_LIGHT = "#6da7ec"
 _BLUE_DARK = "#104281"
+_SWITCH = "#8c8c8c"
 _ORANGE = "#eb6834"
 _AQUA = "#1baf7a"
 # A neutral background highlight, not a data color, so it stays outside the
@@ -72,13 +74,15 @@ plt.rcParams.update(
 )
 
 # The training block, in the order the phases actually run. `Simulator._start_training`
-# only sums the three durations and never orders them, so the order here is the
-# one a real PSRL run exhibits: log-prob recomputation, then the optimizer step,
-# then the weight push. Lightest to darkest, so the block reads left to right.
+# only sums the durations and never orders them, so the order here is the one a real
+# PSRL run exhibits: log-prob recomputation, then the optimizer step, then the weight push.
+# A colocated step also hands the GPUs over on both ends, which only its `offline` row records.
 _TRAIN_PHASES = (
+    ("rollout_to_train_time", "switch", _SWITCH),
     ("recompute_time", "recompute", _BLUE_LIGHT),
     ("train_time", "train", _BLUE),
     ("sync_time", "sync", _BLUE_DARK),
+    ("train_to_rollout_time", "switch", _SWITCH),
 )
 
 # Applied only when a fleet is heterogeneous. Darker with higher degree, so the
@@ -143,16 +147,21 @@ class SimPlotter:
 
         A phase with zero duration yields no span, which is what keeps an
         unmodelled cost visible as an absence rather than silently widening its
-        neighbours. Any time in the block not accounted for by the three named
+        neighbours. Any time in the block not accounted for by the named
         phases is attributed to `train`, so the drawn band always covers the
         whole block.
         """
         rows = list(self.store.iter("train"))
         rows.sort(key=lambda r: r["start"])
 
+        switches = {w.version: w for w in offline_windows(self.store)}
         blocks = []
         for row in rows:
             durations = {key: float(row.get(key, 0.0) or 0.0) for key, _, _ in _TRAIN_PHASES}
+            window = switches.get(row.get("version"))
+            if window is not None:
+                durations["rollout_to_train_time"] = window.rollout_to_train_s
+                durations["train_to_rollout_time"] = window.train_to_rollout_s
             unattributed = (row["end"] - row["start"]) - sum(durations.values())
             durations["train_time"] += unattributed
 
@@ -165,6 +174,19 @@ class SimPlotter:
                 cursor += width
             blocks.append(spans)
         return blocks
+
+    def _offline_cover_spans(
+        self,
+        phase_blocks: list[list[tuple[float, float, str, str]]],
+    ) -> list[tuple[float, float, str]]:
+        """`(start, end, colour)` to paint over every instance row, or `[]` when the run was not colocated.
+
+        A colocated fleet has no GPUs during a step, so its row is covered with the step's own
+        phases rather than left reading as an idle instance.
+        """
+        if not offline_windows(self.store):
+            return []
+        return [(start, end, colour) for spans in phase_blocks for start, end, _, colour in spans]
 
     def _gateway_rows(self) -> list[dict]:
         return list(self.store.iter("gateway"))
@@ -210,6 +232,7 @@ class SimPlotter:
         gateway_rows = self._gateway_rows()
         agent_rows = self._agent_rows()
         reshape_times = self._reshape_times()
+        offline_covers = self._offline_cover_spans(phase_blocks)
 
         n = len(instance_ids)
         heights = load_layout(bool(gateway_rows), bool(agent_rows), n)
@@ -271,7 +294,7 @@ class SimPlotter:
 
         # The phase key goes on the figure rather than inside the band, whose
         # full width is occupied by the blocks it would otherwise cover.
-        fig.suptitle("Instance Load")
+        fig.suptitle("Instance Load, colocated" if offline_covers else "Instance Load")
         if drawn_phases:
             fig.legend(
                 handles=[Patch(facecolor=c, label=name) for name, c in drawn_phases.items()],
@@ -316,6 +339,9 @@ class SimPlotter:
                 kv_ax.spines["right"].set_visible(True)
                 kv_ax.spines["right"].set_color(_BLUE)
                 kv_ax.tick_params(axis="y", colors=_BLUE)
+                # On the twin axis, which draws above both the request lines and the KV fill.
+                for start, end, colour in offline_covers:
+                    kv_ax.axvspan(start, end, color=colour, alpha=1.0, zorder=5)
             tp = tp_by_instance.get(iid)
             if tp is None:
                 ax.set_title(f"instance {iid}")
