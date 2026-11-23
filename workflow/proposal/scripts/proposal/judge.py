@@ -6,6 +6,8 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from proposal.errors import ProposalError
+
 VERDICTS = ("supported", "not_supported", "needs_human")
 _SLACK = 1e-6
 """Relative slack that keeps a change exactly at its threshold from failing on floating point noise. It scales with
@@ -99,6 +101,11 @@ def verdict(
         dict: `verdict` is one of `VERDICTS`, `reasons` say why, and the inputs the person should see are repeated.
     """
     kind = record["kind"]
+    for event, data, key in (("implemented", implemented, "classes"), ("contracts", contracts_outcome, "arms")):
+        if key not in data:
+            raise ProposalError(
+                f"The {event} event of this round has no {key!r}, so the ledger was written by an earlier version."
+            )
     contracts_ok, gates_ok = bool(contracts_outcome["ok"]), bool(summary["ok"])
     prediction = prediction_outcome(record, summary) if record["prediction"]["points"] else None
     reasons = []

@@ -17,10 +17,11 @@ _BEHAVIOUR_KINDS = ("performance", "fidelity")
 _GATES = ("same_code", "same_driver")
 MEASURED_FIELDS = (
     "span", "versions_done", "consumed_groups", "tokens_per_group", "consumed_tokens", "mean_concurrency",
-    "peak_concurrency", "preemptions", "dropped",
+    "peak_concurrency", "preemptions", "dropped", "livelocked",
 )
-"""The row fields a contract may compare: `gates.MEASURED_KEYS` and `srl.simulator.measure.GATED_KEYS` together. They
-are written out here because this module imports neither the validate scripts nor `srl`, and a test pins the set."""
+"""The row fields a contract may compare: `gates.MEASURED_KEYS`, `srl.simulator.measure.GATED_KEYS` and the
+`livelocked` flag `collect.measure` adds. They are written out here because this module imports neither the validate
+scripts nor `srl`, and a test pins the set."""
 _LABELS = ("point", "arm", "row_id", "speedup", "rerun", "code")
 """Row fields that name or derive from a row and are never measured, so comparing them proves nothing."""
 

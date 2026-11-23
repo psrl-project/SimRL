@@ -566,8 +566,175 @@ def test_every_subcommand_has_a_handler():
     assert set(choices) == set(commands.HANDLERS)
 
 
-def test_ls_refuses_a_round_whose_chain_is_broken(repo, tmp_path):
+def test_ls_verifies_each_chain_and_reports_a_broken_one_as_broken(repo, tmp_path, capsys):
     _reach_failed_contracts(repo, tmp_path)
     path = ledger.round_dir(repo, "ws-a", 1) / "events.jsonl"
     path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))
-    assert _cli(repo, "ls") == 2
+    capsys.readouterr()
+    assert _cli(repo, "ls", "--json") == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["state"] == "broken" and "not intact" in row["problems"]
+
+
+def _contracts_without_the_treatment(tmp_path):
+    """Return reviewer files whose contracts never name the prediction's treatment arm `head_on`."""
+    scratch = review_files(tmp_path)
+    side = [{"arm": "base", "workspace": "root"}, {"arm": "head_off", "workspace": "ws-a"}]
+    default, wired = (json.loads((scratch / "contracts.json").read_text())["contracts"])
+    wired = {**wired, "fields": ["consumed_groups"], "sides": side}
+    (scratch / "contracts.json").write_text(json.dumps({"contracts": [default, wired]}))
+    return scratch
+
+
+def _summary_with(tmp_path, change):
+    """Return the path of the summary file, its `consumed_groups` set so the wired contract holds, `change` applied."""
+    path = summary_file(tmp_path)
+    doc = json.loads(path.read_text())
+    for row in doc["rows"]:
+        row["consumed_groups"] = 11 if row["arm"] == "head_off" else 10
+    change(doc)
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def _reach_reviewed_without_the_treatment(repo, tmp_path):
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(_contracts_without_the_treatment(tmp_path))) == 0
+
+
+def _foreign_treatment(doc):
+    doc["workspaces"]["head_on"] = {"name": "ws-other", "path": "/elsewhere"}
+    for row in doc["rows"]:
+        if row["arm"] == "head_on":
+            row["code"] = {"fingerprint": "dead" * 10, "root": "/elsewhere"}
+
+
+def _foreign_control(doc):
+    doc["workspaces"]["base"] = {"name": "ws-other", "path": "/elsewhere"}
+
+
+def _undeclared_treatment(doc):
+    del doc["workspaces"]["head_on"]
+
+
+def _treatment_rows_on_other_code(doc):
+    for row in doc["rows"]:
+        if row["arm"] == "head_on":
+            row["code"] = {"fingerprint": "dead" * 10, "root": "/w"}
+
+
+def test_validated_accepts_a_summary_whose_prediction_arms_are_pinned_where_the_record_says(repo, tmp_path):
+    """The positive control of the N1 tests: with nothing changed the same setup is accepted and judged."""
+    _reach_reviewed_without_the_treatment(repo, tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(_summary_with(tmp_path, lambda doc: None))) == 0
+    assert _cli(repo, "judge", "ws-a/1") == 0
+    assert _verdict_of(repo)["verdict"] == "supported"
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (_foreign_treatment, "treatment arm 'head_on' must run in ws-a"),
+        (_foreign_control, "control arm 'base' must run in root"),
+        (_undeclared_treatment, "treatment arm 'head_on' must run in ws-a"),
+        (_treatment_rows_on_other_code, "p1/head_on"),
+    ],
+)
+def test_validated_refuses_a_prediction_arm_measured_elsewhere(repo, tmp_path, capsys, change, said):
+    """Pins N1: the treatment and control are pinned from the record, not from what the summary declares."""
+    _reach_reviewed_without_the_treatment(repo, tmp_path)
+    summary = _summary_with(tmp_path, change)
+    capsys.readouterr()
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    assert said in capsys.readouterr().err
+    assert ledger.state(_events(repo)) == "reviewed"
+
+
+def test_a_tree_that_moves_after_a_passing_check_goes_back_through_check_and_review(repo, tmp_path, capsys):
+    """Pins N2: check is allowed from implemented and from reviewed, and each pass sends the round to a new review."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'  # a typo fix\n")
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 2
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert ledger.state(_events(repo)) == "implemented"
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'  # another\n")
+    summary = summary_file(tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert ledger.state(_events(repo)) == "implemented"
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary)) == 2
+    assert _cli(repo, "reviewed", "ws-a/1", "--from", str(review_files(tmp_path))) == 0
+    assert ledger.last(_events(repo), "reviewed")["data"]["round"] == 2
+    assert [e["kind"] for e in _events(repo)].count("implemented") == 3
+
+
+def test_check_at_an_unchanged_head_is_allowed_once_an_untracked_file_is_gone(repo, tmp_path):
+    """Pins N2: only revising needs a new head, so cleaning the workspace and re-checking works."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    (tree / "note_to_self.txt").write_text("remember\n")
+    assert _cli(repo, "check", "ws-a/1") == 1
+    (tree / "note_to_self.txt").unlink()
+    assert _cli(repo, "check", "ws-a/1") == 0
+
+
+def test_status_names_check_as_the_way_back_for_a_moved_tree():
+    assert "check again" in commands.NEXT["implemented"] and "check again" in commands.NEXT["reviewed"]
+
+
+def test_a_crash_before_the_first_sidecar_write_does_not_brick_the_round(repo, tmp_path):
+    """Pins N3: a missing sidecar on a one-event round is what that crash leaves, and the next append mends it."""
+    new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    directory = ledger.round_dir(repo, "ws-a", 1)
+    (directory / ledger.SIDECAR).unlink()
+    assert ledger.verify(directory) == []
+    assert _cli(repo, "status", "ws-a/1") == 0
+    assert _cli(repo, "note", "ws-a/1", "after the crash") == 0
+    assert (directory / ledger.SIDECAR).is_file() and ledger.verify(directory) == []
+
+
+def test_ls_shows_a_broken_round_and_still_lists_the_others(repo, tmp_path, capsys):
+    """Pins N4: one unreadable round must not take down the command that finds the others."""
+    tree = new_workspace(repo, "ws-a")
+    _open(repo, tmp_path)
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'skip_full'\n")
+    assert _cli(repo, "check", "ws-a/1") == 0
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept", "--yes") == 0
+    new_workspace(repo, "ws-b")
+    other = tmp_path / "second.json"
+    other.write_text(json.dumps(given_record("ws-b")))
+    assert _cli(repo, "open", "--record", str(other)) == 0
+    (ledger.round_dir(repo, "ws-a", 1) / ledger.SIDECAR).unlink()
+    capsys.readouterr()
+    assert _cli(repo, "ls", "--json") == 0
+    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["ws-a/1"]["state"] == "broken" and "sidecar" in rows["ws-a/1"]["problems"]
+    assert rows["ws-b/1"]["state"] == "opened"
+    assert _cli(repo, "status", "ws-a/1") == 2
+
+
+def test_a_merge_plan_names_the_commits_the_verdict_never_saw(repo, tmp_path, capsys):
+    """Pins N5: what lands beyond the judged head is named, not refused."""
+    tree = _reach_reviewed(repo, tmp_path)
+    assert _cli(repo, "validated", "ws-a/1", "--summary", str(summary_file(tmp_path))) == 0
+    assert _cli(repo, "judge", "ws-a/1") == 0
+    judged = ledger.last(_events(repo), "implemented")["data"]["head"]
+    capsys.readouterr()
+    assert _cli(repo, "close", "ws-a/1", "--as", "merged") == 0
+    assert "WARNING" not in capsys.readouterr().out
+    commit_file(tree, "srl/policy/router.py", "STRATEGY = 'anything_at_all'\n", "after the verdict")
+    assert _cli(repo, "close", "ws-a/1", "--as", "merged") == 0
+    plan = capsys.readouterr().out
+    assert "WARNING" in plan and judged[:12] in plan and "after the verdict" in plan, plan
+    assert _cli(repo, "close", "ws-a/1", "--as", "kept") == 0
+    assert "WARNING" not in capsys.readouterr().out

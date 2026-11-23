@@ -38,7 +38,7 @@ when it is absent, and freezes it. Later changes are `proposal amend` events.
 | `base` | What "before" means by default in a contract: the name of a workspace, `root` for the main checkout. Default: the parent of `workspace`. |
 | `source` | `{"user": <words>}` or `{"hypotheses": <file>, "node": <id>}`, the node confirmed at confidence 0.8 or more. `open` adds `observation`. An optional `spec` is the path of the approved spec relative to the workspace. |
 | `motivation`, `mechanism`, `change` | Why, which constraint the change relaxes, and one sentence naming the single change. |
-| `scope` | Path globs naming the code the change is expected to touch. `check` lists every changed path no glob matches as a problem, except paths of the `tests` and `docs` classes, which are always allowed. |
+| `scope` | Path globs naming the code the change is expected to touch, for example `["srl/policy/**"]`. They are full-match globs of `tier_check.matches`, so `srl/policy/` matches nothing and `srl/policy/**` is needed. `check` lists every changed path no glob matches as a problem, except paths of the `tests` and `docs` classes, which are always allowed. A round that rebuilds the engine must also list the binary glob `srl/_engine_cpp*.so`. |
 | `flag` | `{key, off, on}`, a Hydra override key with two different values, or null. |
 | `default_path` | The author's claim about flag off against base, `identical` or `differs`, with a reason. The reviewer decides. |
 | `prediction` | The metric of a summary row, its direction, the least relative change at `points` (at least 0.01, the tolerance of the consumption-set gate), the most at `unchanged`, and the `control` and `treatment` arm names `validate` must use. |
@@ -91,25 +91,26 @@ amended record must still be a valid opened record. `judge` names any amended `c
 `opened -> implemented -> reviewed -> validated -> contracts -> judged -> [analysed] -> closed`. A review whose verdict
 is `revise`, or contracts that do not hold, give `revising`, which leaves through the next passing `check`. The state
 `validated` lasts only between the two events `validated` appends, so a round found in it is one whose recording
-crashed, and it leaves through running `validated` again.
+crashed, and it leaves through running `validated` again. A passing `check` is also allowed from `implemented` and
+`reviewed`, for a workspace that moved after the check, and it returns the round to `implemented`.
 
 The global option `--root` names any checkout of the repository and goes before the command.
 
 | Command | In state | Does |
 |---|---|---|
 | `open --record F` | | Checks, takes the test baseline, freezes. Prints the id. |
-| `check ID [--dry-run]` | opened, revising | Clean workspace, head descends from `head_at_open`, a new head when revising, no merge, something committed, every changed path inside `scope` (tests and docs always allowed), engine sources and the compiled engine changed together, no new test failure. Appends `implemented` with `head`, `fingerprint` and the path `classes`, unless `--dry-run`. |
+| `check ID [--dry-run]` | opened, revising, implemented, reviewed | Clean workspace, head descends from `head_at_open`, a new head when revising, no merge, something committed, every changed path inside `scope` (tests and docs always allowed), engine sources and the compiled engine changed together, no new test failure. Run again from `implemented` or `reviewed` after the workspace moved, it appends a new `implemented` and so sends the change back to review. Appends `implemented` with `head`, `fingerprint` and the path `classes`, unless `--dry-run`. |
 | `reviewed ID --from DIR` | implemented | Needs the workspace clean and at the `implemented` head. Takes the reviewer's two files from `DIR`, records their sha256 and prints the review's verdict. |
-| `validated ID --summary F` | reviewed, validated | Needs the same tree, and every row of the round's own workspace on the recorded fingerprint. Checks the contracts file against its sha, records the summary and recomputes the contracts. |
+| `validated ID --summary F` | reviewed, validated | Needs the same tree. On a performance round the prediction's treatment must be declared in the round's workspace and its control in `base`, and every row of the round's own workspace, the treatment included, must carry the recorded fingerprint. Checks the contracts file against its sha, records the summary and recomputes the contracts. |
 | `judge ID` | contracts, judged, analysed | Verifies the record, the chain, and the stored summary and contracts against their recorded sha256, writes `verdict.json`. |
 | `analysed ID --hypotheses F` | judged, analysed | Records an analysis the person chose to run. It needs a conclusion. |
-| `close ID --as merged\|discarded\|kept [--yes]` | any but closed, `merged` only in judged or analysed | Prints the plan, or with `--yes` writes the patch and docs, then merges, discards or keeps. |
+| `close ID --as merged\|discarded\|kept [--yes]` | any but closed, `merged` only in judged or analysed | Prints the plan, or with `--yes` writes the patch and docs, then merges, discards or keeps. A merge plan names the commits past the head the verdict saw. |
 | `note ID TEXT` | any but closed | Annotates. |
 | `amend ID FIELD --value J --by W` | any but closed | Amends. |
 | `scope ID` | | Classifies the diff since `head_at_open` by path class. |
 | `record ID` | any | Prints the effective record, the frozen one with every amendment applied. |
 | `status ID` | | Prints the state and the next step. |
-| `ls [--json]` | | Lists every round. |
+| `ls [--json]` | | Lists every round. A round whose ledger cannot be read is a row with state `broken` and its problems. |
 
 Exit 0 is success, 1 a check that did not pass or a refusal of the workspace command, 2 an input or state error.
 `check` and `validated` exit 1 when they ran and the round did not pass. `close` exits 1 when the workspace command

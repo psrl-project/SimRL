@@ -255,17 +255,21 @@ def test_a_contract_may_only_compare_measured_fields():
 
 
 def test_the_measured_fields_are_the_ones_validate_and_the_simulator_measure():
-    """Pins I11: the constant in `contracts` is the union the gates and the simulator define."""
+    """Pins I11: the constant in `contracts` is the union the gates, the simulator and `collect.measure` define."""
+    import inspect
     import sys
 
     sys.path.insert(0, str(ROOT / "workflow" / "validate" / "scripts"))
     try:
+        import collect
         import gates
     finally:
         sys.path.pop(0)
     from srl.simulator import measure
 
-    assert set(contracts.MEASURED_FIELDS) == set(gates.MEASURED_KEYS) | set(measure.GATED_KEYS)
+    assert set(contracts.MEASURED_FIELDS) == set(gates.MEASURED_KEYS) | set(measure.GATED_KEYS) | {"livelocked"}
+    assert '"livelocked"' in inspect.getsource(collect.measure)
+
 
 
 @pytest.mark.parametrize("rule", ["identical", "differs"])
@@ -277,3 +281,12 @@ def test_a_field_that_is_not_finite_is_a_problem_whatever_the_rule(rule, bad):
     outcome = contracts.check(_document(_default(), wired), _summary(rows))
     assert not outcome["ok"] and outcome["results"][1]["holds"] is False, outcome
     assert any("c1" in p and "span" in p and "p1/head_on" in p for p in outcome["problems"]), outcome
+
+
+def test_livelocked_is_a_measured_field_a_contract_may_compare():
+    wired = _contract(id="c2", kind="other", rule="identical", fields=["livelocked"],
+                      sides=[{"arm": "base", "workspace": "root"}, {"arm": "head_off", "workspace": "ws-a"}])
+    assert contracts.problems(_document(_default(), _contract(), wired), given_record()) == []
+    rows = [dict(_row("p1", "base", 200.0), livelocked=False), dict(_row("p1", "head_off", 200.0), livelocked=True),
+            _row("p1", "head_on", 150.0)]
+    assert not contracts.check(_document(wired), _summary(rows))["ok"]

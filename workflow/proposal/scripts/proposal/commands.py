@@ -29,8 +29,9 @@ SUMMARY_KEYS = ("rows", "summary", "gates", "workspaces", "ok", "control_failure
 NEXT = {
     "opened": "implement the change and commit it, then run check",
     "revising": "fix what the review or the contracts found and commit it, then run check",
-    "implemented": "dispatch proposal-reviewer, then run reviewed",
-    "reviewed": "dispatch validate with the contracts and the record's points, then run validated",
+    "implemented": "dispatch proposal-reviewer, then run reviewed, or run check again if the workspace moved since",
+    "reviewed": "dispatch validate with the contracts and the record's points, then run validated, or run check again "
+                "if the workspace moved since, which sends the change back to review",
     "validated": "run validated again, since the contracts were not recorded",
     "contracts": "run judge",
     "judged": "show the verdict to the person, who stops here or runs analysis and then analysed",
@@ -163,13 +164,45 @@ def _compared_arms(document: Mapping[str, Any], rec: Mapping[str, Any], summary:
     return arms
 
 
-def _stray_fingerprints(summary: dict, workspace: str, fingerprint: str) -> list[str]:
-    """Return the ids of the rows of this round's own workspace that were not measured on `fingerprint`."""
-    sides = summary["workspaces"].items()
-    own = {arm for arm, side in sides if isinstance(side, Mapping) and side.get("name") == workspace}
+def _ran_in(summary: Mapping[str, Any], arm: str) -> str | None:
+    """Return the workspace the summary says `arm` ran in, or None when it declares none."""
+    side = summary["workspaces"].get(arm)
+    return side.get("name") if isinstance(side, Mapping) else None
+
+
+def _own_arms(summary: Mapping[str, Any], rec: Mapping[str, Any], document: Mapping[str, Any]) -> set[str]:
+    """
+    Return the arms whose rows must be measured on this round's tree, and refuse a prediction pinned elsewhere.
+
+    The set comes from the record and the contracts first, and from the summary only as an addition, since the summary
+    is the side that is checked. For a performance round the prediction's treatment must be declared in the round's own
+    workspace and its control in the record's `base`, because the judged change is the one between them.
+
+    Raises:
+        ProposalError: When a performance round's prediction arms are not declared where the record puts them.
+    """
+    workspace = rec["workspace"]
+    arms = {side["arm"] for c in document["contracts"] for side in c["sides"] if side["workspace"] == workspace}
+    if rec["kind"] == "performance":
+        prediction = rec["prediction"]
+        where = {"treatment": workspace, "control": rec["base"]}
+        for role, wanted in where.items():
+            arm = prediction[role]
+            if _ran_in(summary, arm) != wanted:
+                raise ProposalError(
+                    f"The prediction's {role} arm {arm!r} must run in {wanted}, and the summary says "
+                    f"{_ran_in(summary, arm)!r}, so the judged change would not be this round's."
+                )
+        arms.add(prediction["treatment"])
+    arms |= {arm for arm in summary["workspaces"] if _ran_in(summary, arm) == workspace}
+    return arms
+
+
+def _stray_fingerprints(summary: Mapping[str, Any], arms: set[str], fingerprint: str) -> list[str]:
+    """Return the ids of the rows of `arms` that were not measured on `fingerprint`."""
     return sorted(
         str(row["row_id"]) for row in summary["rows"]
-        if row.get("arm") in own and (row.get("code") or {}).get("fingerprint") != fingerprint
+        if row.get("arm") in arms and (row.get("code") or {}).get("fingerprint") != fingerprint
     )
 
 
@@ -237,7 +270,7 @@ def cmd_open(root: Path, record_path: Path) -> str:
 def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     """Check what the round changed. On a pass, unless `dry_run`, append `implemented`."""
     directory, workspace, _, events, rec = round_state(root, round_id)
-    current = _require(events, ("opened", "revising"), "check")
+    current = _require(events, ("opened", "revising", "implemented", "reviewed"), "check")
     tree = tree_of(root, workspace)
     base = rec["head_at_open"]
     problems = []
@@ -314,7 +347,8 @@ def cmd_validated(root: Path, round_id: str, summary_path: Path) -> dict[str, An
         raise ProposalError(f"{summary_path} is not a summary written by gates.summary_document, it lacks {missing}.")
     number, document = _reviewed_contracts(directory, events)
     outcome = contracts.check(document, summary)
-    strays = _stray_fingerprints(summary, workspace, ledger.last(events, "implemented")["data"]["fingerprint"])
+    own = _own_arms(summary, rec, document)
+    strays = _stray_fingerprints(summary, own, ledger.last(events, "implemented")["data"]["fingerprint"])
     if strays:
         raise ProposalError(
             f"The rows {strays} of {workspace} were not measured on the code the last check passed, so they do not "
@@ -354,6 +388,23 @@ def cmd_judge(root: Path, round_id: str) -> dict[str, Any]:
     (directory / "verdict.json").write_text(json.dumps(result, indent=1) + "\n")
     ledger.append(directory, "judged", {"verdict": result["verdict"]})
     return result
+
+
+def _unjudged_commits(tree: Path, events: Sequence[dict]) -> str | None:
+    """Return a sentence naming the commits of `tree` past the head the last check passed, or None."""
+    judged = ledger.last(events, "implemented")
+    if judged is None:
+        return None
+    head = judged["data"]["head"]
+    if runner.git(tree, "rev-parse", "HEAD") == head:
+        return None
+    if not runner.is_ancestor(tree, head, "HEAD"):
+        return f"The head of {tree.name} is not a descendant of {head[:12]}, the tree the verdict saw."
+    commits = runner.git(tree, "log", "--oneline", f"{head}..HEAD").splitlines()
+    return (
+        f"WARNING: {len(commits)} commits come after {head[:12]}, the tree the verdict saw, so the merge lands code "
+        f"nothing measured: {'; '.join(commits)}."
+    )
 
 
 def _gone(root: Path, workspace: str) -> tuple[str | None, Path | None]:
@@ -470,6 +521,9 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
         f"Write change.patch, the diff of {workspace} against {rec['head_at_open'][:12]}, untracked files left out.",
         "Copy the record's spec and the specs and plans under docs/superpowers written since the round opened.",
     ]
+    beyond = _unjudged_commits(tree, events) if result == "merged" else None
+    if beyond:
+        lines.append(beyond)
     if verb is None:
         lines.append(f"Leave {workspace} live, for a later round in it or a workspace forked from it.")
     else:
@@ -488,7 +542,7 @@ def cmd_close(root: Path, round_id: str, result: str, *, yes: bool) -> tuple[int
         if done.returncode != 0:
             return 1, (done.stderr or done.stdout).strip()
     ledger.append(directory, "closed", {"result": result, "head": head, **kept})
-    return 0, f"Closed {round_id} as {result}."
+    return 0, f"Closed {round_id} as {result}." + (f" {beyond}" if beyond else "")
 
 
 def _cmd_analysed(root: Path, round_id: str, hypotheses_path: Path) -> None:
@@ -517,19 +571,26 @@ def _cmd_amend(root: Path, round_id: str, field: str, raw: str, by: str) -> None
     ledger.append(directory, "amend", {"field": field, "value": value, "by": by, "dev_runs": runs})
 
 
+def _listed(directory: Path, round_id: str) -> dict[str, Any]:
+    """Return the row `ls` shows for the round at `directory`, a `broken` row when the round cannot be read."""
+    try:
+        broken = ledger.verify(directory)
+        events = ledger.read(directory)
+        if broken:
+            raise ProposalError(f"The ledger is not intact: {broken}")
+        rec = record.effective(_load_json(directory / ledger.RECORD), _amendments(events))
+    except ProposalError as error:
+        return {"id": round_id, "mode": None, "kind": None, "state": "broken", "change": None,
+                "problems": str(error)}
+    return {"id": rec["id"], "mode": rec["mode"], "kind": rec["kind"], "state": ledger.state(events),
+            "change": rec["change"]}
+
+
 def _listing(root: Path) -> list[dict[str, Any]]:
     main = runner.main_checkout(root)
-    out = []
-    for workspace, n in ledger.all_rounds(main):
-        directory = ledger.round_dir(main, workspace, n)
-        events = ledger.read(directory)
-        broken = ledger.verify(directory)
-        if broken:
-            raise ProposalError(f"The ledger of {workspace}/{n} is not intact: {broken}")
-        rec = record.effective(_load_json(directory / ledger.RECORD), _amendments(events))
-        out.append({"id": rec["id"], "mode": rec["mode"], "kind": rec["kind"], "state": ledger.state(events),
-                    "change": rec["change"]})
-    return out
+    return [
+        _listed(ledger.round_dir(main, workspace, n), f"{workspace}/{n}") for workspace, n in ledger.all_rounds(main)
+    ]
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -637,7 +698,8 @@ def _do_ls(root: Path, args: argparse.Namespace) -> int:
         print(json.dumps(listing, indent=1))
     else:
         for item in listing:
-            print(f"{item['id']}  {item['state']}  {item['mode']}  {item['kind']}  {item['change']}")
+            print(f"{item['id']}  {item['state']}  {item['mode']}  {item['kind']}  {item['change']}"
+                  + (f"  {item['problems']}" if "problems" in item else ""))
     return 0
 
 

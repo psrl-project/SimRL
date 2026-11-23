@@ -6,6 +6,7 @@ import pytest
 from proposal_fixtures import given_record
 
 from proposal import judge, record
+from proposal.errors import ProposalError
 
 CLASSES = {"paths": {}, "classes": ["behavior"], "measuring_stick": False, "problems": []}
 
@@ -182,3 +183,16 @@ def test_a_refactor_that_is_supported_with_failed_gates_says_why():
     verdict = _verdict(record, rules=("identical",), summary=_summary(ok=False))
     assert verdict["verdict"] == "supported" and any("gates" in r for r in verdict["reasons"]), verdict
     assert not _verdict(record, rules=("identical",))["reasons"]
+
+
+@pytest.mark.parametrize("stale", ["implemented", "contracts"])
+def test_a_ledger_from_an_earlier_version_is_a_message_not_a_traceback(stale):
+    """Pins N6: a missing `classes` or `arms` names the stale event."""
+    record_ = {**given_record(), "id": "ws-a/1"}
+    implemented = {"head": "h"} if stale == "implemented" else {"head": "h", "classes": CLASSES}
+    outcome = {"ok": True, "problems": [], "results": []}
+    if stale == "implemented":
+        outcome["arms"] = ARMS
+    with pytest.raises(ProposalError, match=stale):
+        judge.verdict(record_, implemented=implemented, contracts_doc={"contracts": []}, contracts_outcome=outcome,
+                      summary=_summary(), amended=[], analysis=None)

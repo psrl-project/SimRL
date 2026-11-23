@@ -18,7 +18,9 @@ next.
    test failing that passed at `open`. After a `revise` or a failed contract it also needs a head other than the one
    the last check passed. Exit 1 lists what to fix: fix it, commit,
    and run it again. A pass appends `implemented`, with the head and the code fingerprint. From then on `reviewed` and
-   `validated` need the workspace clean and at that head, so commit nothing and run `check` again after any change.
+   `validated` need the workspace clean and at that head. If the workspace moves after a pass, whether by a commit or
+   by a rebuild, run `check` again: it is allowed while the round is `implemented` or `reviewed`, and its pass appends
+   a new `implemented`, so the change is reviewed again on the tree that now stands.
 2. **Review.** Empty the scratch directory `<root>/workflow/proposal/reviewer/experiments/<workspace>-<n>/` first, so a
    file of an earlier round cannot reach `reviewed`. Take
    `python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`, and
@@ -60,7 +62,9 @@ next.
    `python <root>/workflow/validate/scripts/gates.py combine <rows.json> <rows.json> --control <arm> --workspace
    <arm>=<workspace> ... --out <summary.json>`), because `validated` requires its six keys: `rows`, `summary`,
    `gates`, `workspaces`, `ok` and `control_failures`. Every row of an arm that ran in the round's workspace must have
-   been measured on the tree `check` passed, since `validated` compares its `code.fingerprint` with the recorded one.
+   been measured on the tree `check` passed, since `validated` compares its `code.fingerprint` with the recorded
+   one. On a performance round the prediction's `treatment` arm must run in the round's workspace and its `control`
+   arm in the record's `base`.
    This is a plain validate, not a held-out sweep. For a `refactor`, tell it that arms whose rows are byte-identical
    are the expected outcome, that a failing `treatment_differs` gate (G4) and `ok: false` are the point and not a
    reason to stop, and that it must still return the summary.
@@ -112,6 +116,8 @@ next.
      alone and never as `merged`.
 
 ## Going back
+
+A workspace that moved after a passing `check` is not stuck: run `check` again, then step 2.
 
 A `revise` review, a failed contract or a failed `check` after a fix leaves the round `revising` or `opened`, and the
 way out is always step 1 (`check`), then step 2 and everything after it, so a new review writes new contracts. To fix:

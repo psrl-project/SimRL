@@ -136,18 +136,19 @@ def _sidecar_problems(directory: Path, events: Sequence[Mapping[str, Any]]) -> l
     Return how the event file disagrees with the sidecar.
 
     A sidecar one event behind is what a crash between the two writes leaves, and the next `append` mends it, so it is
-    not reported. A sidecar ahead of the file means lines were removed.
+    not reported. That holds for the first event too, where the sidecar is missing or still says zero events, since
+    nothing before it can have been removed. A sidecar ahead of the file means lines were removed.
     """
     sidecar = _read_sidecar(directory)
     if sidecar is None:
-        return ["The round has no sidecar recording where its events end."] if events else []
+        return ["The round has no sidecar recording where its events end."] if len(events) > 1 else []
     if not sidecar:
         return [f"The sidecar {SIDECAR} cannot be read."]
     count, sha = sidecar["count"], sidecar["sha"]
     tail = [event.get("sha") for event in events]
     if count == len(events) and (not events or tail[-1] == sha):
         return []
-    if 0 < count == len(events) - 1 and tail[count - 1] == sha:
+    if count == len(events) - 1 and (tail[count - 1] == sha if count else not sha):
         return []
     return [f"The sidecar records {count} events ending {sha[:12]!r}, and the file holds {len(events)}."]
 
