@@ -304,3 +304,23 @@ def test_self_test_names_a_proposal_scope_path_that_does_not_exist(tmp_path):
     path = tmp_path / "permissions.json"
     path.write_text(json.dumps(permissions))
     assert any("gone.py" in problem for problem in tc.self_test(permissions_path=path))
+
+
+def test_the_proposal_unit_may_only_append_to_the_two_lessons_files():
+    unit = tc.load_permissions()["units"]["proposal"]
+    assert unit["create"] == [] and unit["insert_only"] == [], unit
+    assert sorted(unit["append_only"]) == ["workflow/_shared/lessons.md", "workflow/proposal/memory/lessons.md"]
+
+
+def test_a_file_the_proposal_unit_creates_in_the_main_tree_is_refused(repo, tmp_path):
+    report = _run(repo, tmp_path, "proposal", lambda r: _write(r, "workflow/proposal/notes.md", "x\n"))
+    assert report["blocking"], report
+    assert _paths(report, 2) == ["workflow/proposal/notes.md"], report
+
+
+def test_the_proposal_unit_may_append_to_a_lessons_file(repo, tmp_path):
+    def append(root: Path) -> None:
+        _write(root, "workflow/_shared/lessons.md", "# Shared\n- a new lesson\n")
+
+    report = _run(repo, tmp_path, "proposal", append)
+    assert report["blocking"] == [], report

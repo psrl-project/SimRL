@@ -52,6 +52,14 @@
         "workflow/_shared/lessons.md"
       ],
       "insert_only": []
+    },
+    "proposal": {
+      "create": [],
+      "append_only": [
+        "workflow/proposal/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": []
     }
   },
   "insert_rule": {
