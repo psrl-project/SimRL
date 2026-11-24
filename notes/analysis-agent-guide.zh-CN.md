@@ -248,6 +248,19 @@ probe 只能订阅这 12 个事件：`run_engine`、`publish_weights`、`finish_
 
 分析脚本在运行时会自动加载 `experiments/readers/`、`probes/`、`figures/` 里的所有文件（`rerun.py` 加载 probe，`diagnose.py` 加载 reader 和 figure），所以 agent 写好一个文件就能用，不用登记，也不用改别的文件。
 
+### 报告怎么写
+
+诊断报告是按 `workflow/analysis/reference/report.md` 的骨架写的，那份骨架是给人看的，不是给机器看的。几个硬规则：
+
+- **开头一段就是答案**：不出现符号、路径、日志字段名，最多一个数字，而且要说成占比（"约三分之一"）。读不出声来给没跑过这个 run 的人听，就是没写完。
+- **第 2 节是因果链**，不是发现清单。每一环都要有主语（trainer、rollout fleet、buffer、router）和支撑它的那一个事实。没有主语的"环"不是环。
+- **第 3 节写"还考虑过什么、被什么否掉了"**，包括一开始最像的那个候选。看不到明显解释为什么错，读者不会相信对的那个。
+- **符号统一在第 5 节按首次出现顺序定义**，正文能说大白话就用大白话。
+- **一句最多两个数字**，三个以上进表格。`hypotheses.py render`、`observations.json` 这类原始视图只放附录第 13 节。
+- 每条机制陈述都要标 measured / inferred / not tested；推断要写明它是从哪几条实测事实推出来的。
+
+agent 交回来的东西就是开头一段加第 2 到第 4 节，其余在报告文件里。
+
 ### 什么时候沉淀进 `srl/diagnosis/`
 
 这是一个**人的判断**，不是 agent 自己做的一步。agent 只负责在报告里写一句"这个 reader 在这几行上帮了忙"。满足下面几条再搬：

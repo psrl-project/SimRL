@@ -290,10 +290,13 @@ When `decide` says `converged`, or says `cap`:
 1. Run `synthesize`, with one `--answer "<root question id>::<answer>"` per root question, every
    hypothesis named once in `--rests-on` or `--unresolved` (every inconclusive one, or one below 0.8,
    in `--unresolved`), and one `--verdict` per observation.
-2. In this round's file (step 6 of Every round), write an "Answers" section. For each root question: the answer, then a
-   table of the measured effect, the share each confirmed mechanism accounts for with its evidence
-   pointer, and the residual. Then what this analysis did not establish. On a `cap`, say what it left
-   open.
+2. In this round's file (step 6 of Every round), write an "Answers" section. For each root question:
+   first the answer in plain words, as a reader who has not seen the evidence would need it - no
+   symbols, and any term it needs defined where it is used, ending with the size of the effect in
+   words ("the whole of it", "about a fifth of the gap"). Then a table of the measured effect, the
+   share each confirmed mechanism accounts for with its evidence pointer, and the residual. The
+   prose answer is what the report's opening paragraph is built from; the table is the accounting.
+   Then what this analysis did not establish. On a `cap`, say what it left open.
 
 ## What you may not do
 

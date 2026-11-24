@@ -64,11 +64,20 @@ the output again.
 
 ## Output
 
-Per row: the fidelity result, the bounds with their assumptions, the idle breakdown by the binding
-request's phases, the reserve-at-limit evidence, and the instance imbalance. Per point that has
-both arms: the paired diff of those components between treatment and control.
+The report is the deliverable, and its reader is a person deciding what to do next, not a machine
+that already holds the run. Write it to `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md`
+following `reference/report.md`, and return its opening paragraph and sections 2 to 4. A reader who
+stops after those four sections must know what happened, why, and what it changes; anything they
+need in order to follow them belongs there, not in the appendix.
 
-Fill `reference/report.md` from the hypothesis agent's round files. Do not return raw run logs or raw
+That means the handback is prose about causes, in the order they happen, with each symbol defined
+before it is used. A list of findings is not a report: it leaves the reasoning in your context and
+gives the reader numbers with nothing to attach them to. The round files, the observations and the
+rendered tree are inputs; they go in the appendix, translated.
+
+The evidence sections still carry, per row, the fidelity result, the bounds with their assumptions,
+the idle breakdown by the binding request's phases, the reserve-at-limit evidence and the instance
+imbalance, and per point with both arms the paired diff. Do not return raw run logs or raw
 `diagnosis.json` contents.
 
 ## Stop conditions

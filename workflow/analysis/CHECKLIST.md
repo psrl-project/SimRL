@@ -53,6 +53,19 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 
 ## Reporting
 
+- [ ] The report is at `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md`, and the handback is its
+      opening paragraph plus sections 2 to 4
+- [ ] The opening paragraph has no symbol, path or log field name, and at most one number, said as a
+      share
+- [ ] Every symbol or coined term in sections 2 to 4 has a row in the glossary, and first appears
+      after that row
+- [ ] Section 2 is a chain in causal order, each step naming its actor and the fact that shows it
+- [ ] Every candidate the analysis considered is in section 3 with what killed it, including the one
+      that looked most likely at the start
+- [ ] No sentence carries three or more numbers; three or more are in a table with units
+- [ ] Every mechanism statement is tagged measured, inferred or not tested, and every inference names
+      the measured facts it follows from
+- [ ] No raw `hypotheses.py render`, observations list or round file appears outside the appendix
 - [ ] Every bound carries its assumptions
 - [ ] Idle breakdown shares sum to within 1% of 1.0, or the residual is named
 - [ ] Answers ranked by the share of the measured effect they account for

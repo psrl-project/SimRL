@@ -189,3 +189,19 @@ bullet when it stops being true.
   "reprefill", because its `prefill_done`/`in_reprefill` bookkeeping is keyed per `(rid, turn)` and this is that
   turn's first computation. A genuine semantic gap between a global counter and a per-turn classification, not a
   simulator defect, and not specific to `request_num_balance`.
+- 2026-11-24: To see what `PSRLPolicy.admit_quota` returns between publishes, a wrapper that logs it on change shows
+  nothing in the recorded run: the simulator only asks the policy when a staged group is waiting at the router, and
+  staging is credit-driven (one batch per publish), so the policy is never queried between publishes. Re-run with
+  `ingress_window_groups` large (the router then always holds staged groups) or query `admit_quota` from a wrapper on
+  `Simulator._start_training`. Both are read-only on the policy and reproduced the row bit-for-bit. A driver can patch
+  a module-level helper (here `_ingress_window_groups` in the experiment script) instead of copying `build`.
+- 2026-11-24: `colocate_vs_disaggregate_9b.py::_ingress_window_groups` reads the module constant `STALENESS`, not the
+  row's `staleness`, so a spec with `staleness=2` under-admits at t=0 unless the driver also overrides it. Check this
+  before reading any staleness sweep on that script.
+- 2026-11-24: Importing an experiment script by path with `importlib.util.spec_from_file_location` needs
+  `sys.modules[name] = module` before `exec_module`, or its `@dataclass` classes raise `AttributeError: 'NoneType' object
+  has no attribute '__dict__'`.
+- 2026-11-24: `rollout_step.jsonl`'s `n_running_after` is not the `num_running_reqs` of the `instance/*` streams (it never
+  reaches zero in a run whose instance streams show long idle stretches). Fleet-idle accounting reads the instance
+  streams, and splits a zero into "nothing admitted is unfinished" (starved) and "unfinished groups all parked in tool
+  calls" using the `request` stream's admit and last-complete times per group.

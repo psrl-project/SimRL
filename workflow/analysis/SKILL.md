@@ -68,7 +68,9 @@ the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permis
 4. `scripts/diagnose.py`'s `write` into `outputs/analysis/<experiment>/<row>/`.
 5. When a point has both a control and a treatment row, diff their diagnoses: which components of
    idle time moved, and by how much. That diff is what explains a win or a loss.
-6. Fill `reference/report.md`. Append mechanism lessons to `memory/lessons.md` under its own rules.
+6. Write the report to `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md` following
+   `reference/report.md`, and return its opening paragraph plus sections 2 to 4. Append mechanism
+   lessons to `memory/lessons.md` under its own rules.
 
 ## Observing
 
@@ -202,7 +204,8 @@ hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/
    has evidence, asks narrower questions, adds tests, and returns the next tests to run.
 4. Repeat 2 and 3 until a round returns `converged`, `cap` or `invalid`. The final round writes the
    conclusion with `synthesize` and an Answers section with its magnitude accounting.
-5. Fill `reference/report.md` from the round files.
+5. Write the report to `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md` from the round files,
+   following `reference/report.md`.
 
 The tree holds at most 10 root questions, 10 question levels deep, and 6 hypotheses per question.
 Tests, zooms, probes and readers are not limited. A concluded hypothesis is never rewritten, only
@@ -256,7 +259,7 @@ which is `validate`'s job, and you never claim a speedup.
 | File | Holds |
 |---|---|
 | `reference/metrics.md` | Exact definition of every quantity reported |
-| `reference/report.md` | The report template to fill |
+| `reference/report.md` | The report's shape, and the rules that keep it readable by a person |
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
