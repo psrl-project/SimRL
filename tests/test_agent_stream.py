@@ -11,6 +11,8 @@ from srl.simulator.breakpoint import Pause
 from srl.telemetry.store import JsonlStore
 from srl.telemetry.writer import SimTelemetry
 
+pytestmark = pytest.mark.core
+
 _SHAPE = {"n_instances": 2, "kv_blocks": 120}
 
 

@@ -57,6 +57,8 @@ ruff check .
 make -C docs strict
 ```
 
+The bare `pytest` runs the invariant core set. Use `pytest -m ""` for the full suite.
+
 {doc}`/development/docs` covers this site: how to build it, where each fact lives, and the conventions the
 strict build enforces.
 

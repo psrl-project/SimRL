@@ -148,6 +148,8 @@ ruff check .
 make -C docs strict        # warnings promoted to errors
 ```
 
+The bare `pytest` runs the invariant core set. Use `pytest -m ""` for the full suite.
+
 ## 📄 License
 
 SimRL is released under the [Apache License 2.0](LICENSE).
