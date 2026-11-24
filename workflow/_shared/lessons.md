@@ -188,3 +188,7 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   compared"), accepting the whole-tree-fingerprint false positives the entry above describes, not a
   dev workspace -- a dev workspace there would silently test the *last committed* tree, not the
   change actually under test.
+- 2026-11-24: A router strategy with `python_engine_only = True` (`colocate_observer`, `slack_lane`, `inventory_deadline`) makes
+  `backend=auto` resolve to the native Python engine, while `request_num_balance` resolves to the C++ engine
+  (`srl/component/rollout/backend.py:build_rollout_fleet`). An on/off comparison of such a strategy against the default
+  therefore compares two engines unless both arms pin `backend=native`.

@@ -67,7 +67,9 @@ check, and a point whose deliverable is a figure or a reader-backed diagnosis. I
 wall-clock cost -- on an agentic run it dominates the per-point time -- so a 12-point grid that only
 needs spans must not pay it. Never put a full-telemetry arm and an off arm in one comparison table:
 the logging level changes the simulated trajectory itself (`workflow/_shared/lessons.md`), so their
-spans are not comparable.
+spans are not comparable. When a figure-producing sweep wants to shed the per-step stream instead,
+`reference/telemetry-exclude.md` says which streams each deliverable reads and how to pass
+`exclude`; `rollout_step` is the largest stream and is safe to drop for an instance-load figure.
 
 **Model split, to control cost.** Writing the experiment script (step 2) and reading the gated
 result to write the report (step 7) are the steps that need judgment: which arms, which workload
@@ -162,4 +164,5 @@ and still had to be caught on four things. Each is a rule above for this reason.
 | `workflow/_shared/scripts/workspace/identity.py` | Fingerprint a working tree and record which `srl` a process imported |
 | `workflow/_shared/scripts/workspace` | Run a command in a workspace or the main checkout and check that its code held still, and make, list and check dev workspaces |
 | `reference/reading-results.md` | Result fields, telemetry layout, reusable analysis entry points |
+| `reference/telemetry-exclude.md` | Which streams each deliverable reads, and when a sweep may drop `rollout_step` |
 | `experiments/smoke.py` | Smallest experiment that exercises both arms and every gate |

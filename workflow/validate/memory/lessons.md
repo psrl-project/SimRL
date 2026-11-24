@@ -219,3 +219,34 @@ Never record result numbers. Remove a bullet when it stops being true.
   would suggest, and only visible by reading `hold`/`resume` pairs directly, not from the summary row alone.
   Preemptions did fall (425 vs 443), so the trade-off runs partly as predicted, but not enough to net positive
   here.
+- 2026-11-24: `gates.judge` matches the treatment to the control **by point name**, so a driver that names its
+  point after its arm (`colocate_b16` against `disaggregate_b16`) gates with "No control row at [...]" after
+  every run has already finished. Name the point after the workload (`b16`) and keep the arm in `row["arm"]`;
+  give each arm its own output directory in a separate field. Relabelling a finished summary is safe because
+  `rerun.spec` does not contain the point name, but it has to be done by a reader script, and every later
+  gate/table reads the relabelled rows.
+- 2026-11-24: cProfile is unusable on this workload: one 2-version batch-64 segment did not finish a version in
+  20 minutes per arm, because most work is inside the C++ engine and the profiler charges the Python
+  bookkeeping around it. Wrap a fixed set of methods with `perf_counter` accumulators instead (inclusive time,
+  calls, tokens). On the 9B colocate arm that attributed 99% of wall to `_run_engine` and showed the extra
+  colocate cost is the fleet-wide per-event machinery (`_seed_events`,
+  `_rollback_rollout_fleet_and_align`), whose per-call cost grows with instance count, not the colocate
+  interrupt (`_take_fleet_offline` is 0.2% of wall).
+- 2026-11-24: Before proposing to narrow the simulator's broadcast undo/align/reseed, read
+  `notes/design/incremental-undo.md`. The naive version (roll back only the instances dispatch
+  changed) is unsound in both orders: dispatch asserts no open speculation and reads
+  applied-but-undoable state, and the event queue cannot skip an instance's next event after its
+  prediction is discarded. The probe (`incremental_undo_probe.py`) measures a 27% lower bound on
+  skippable instances on both the 8-instance colocate and 4-instance disaggregate fleets; the sound
+  fix is a backend predict/apply split, worth about 10-15% of off-mode wall and 5-8% of standard
+  wall, so it is not the first lever for a slow sweep.
+- 2026-11-24: A policy's staleness parameter is not always the true staleness bound. `VerlV1Policy`'s
+  `max_off_policy_threshold` is an *inclusive admission span*, `span = v_train - admit_version + 1`
+  (`srl/policy/rules/sampling.py`), and it evicts when `span > threshold`. A threshold of 2 therefore
+  admits consumption one version after admission, which is true staleness 1; a threshold of 1 admits
+  only staleness 0. A whole verl grid was run and reported as "staleness 1" at threshold 1 before this
+  was caught, so it was really a staleness-0 experiment and had to be discarded. Before trusting a
+  staleness label, read the policy's own definition and check `SimResult.max_staleness_true` (and the
+  per-row `max_staleness`) on a finished run; record the parameter, the effective staleness, and the
+  `SimConfig.staleness_horizon` separately (`policy_threshold`, `staleness`, `sim_staleness_horizon`
+  in the colocate driver). PSRL's preset `staleness` is a true staleness and needs no +1.

@@ -205,3 +205,29 @@ bullet when it stops being true.
   reaches zero in a run whose instance streams show long idle stretches). Fleet-idle accounting reads the instance
   streams, and splits a zero into "nothing admitted is unfinished" (starved) and "unfinished groups all parked in tool
   calls" using the `request` stream's admit and last-complete times per group.
+- 2026-11-24: Running no subagent (none was available) and acting as both observer and hypothesis agent in one
+  process still has to obey the model-split rule's *intent*: write `observations.json` with no causal language before
+  any hypothesis, and freeze every prediction in the same `add-hypothesis` call that states the claim, never editing
+  it after seeing the test's result. A standalone `--row` re-run's own logs can answer a *different* row's prediction
+  check for free: `outputs/simulate/<experiment>/<other_row>/logs` from the original sweep is standard telemetry
+  already on disk, readable by any read-only reader without `rerun.run`, `fidelity`, or touching the row the task
+  said not to re-run.
+- 2026-11-24: `brief.json`'s rollout `saturated_share` is the cost model's compute-saturation regime per committed
+  engine step (`srl/telemetry/brief/sections/rollout.py:231`, backed by `engine_cpp/bindings.cc`'s `StepStat.saturated`),
+  not a measure of spare concurrency/admission slack. A hypothesis test that wants "was there idle capacity" needs
+  `mean_running`/`peak_running` against the known request count, not this field -- confirmed by reading the C++
+  binding, not assumed from the name.
+- 2026-11-24: `hypotheses.py`'s `conclude --tool` only accepts `reader:<name>`, `probe:<name>` or `figure:<name>` --
+  passing `new experiment:<name>` (the same string `add-test`'s free-text `tool: new experiment <name>` line uses)
+  raises `ValueError`. Omit `--tool` for a standalone-experiment-backed conclusion; the evidence file's own command
+  line already names the script.
+- 2026-11-24: `close-question` requires `question_status(...) == "unanswered"`, which needs at least one hypothesis
+  directly under that question id; a question whose real answer lives entirely in child questions attached to one of
+  its *hypotheses* (D6's "go to the bottom" shape) stays `open` forever and cannot be closed. Add a thin pair of
+  summary hypotheses directly under the parent question (citing the child questions' own confirmed/refuted
+  hypotheses as evidence) instead of trying to `close-question` it.
+- 2026-11-24: A `diagnose_row.py`-style script that re-runs a row in-process and then calls `diagnose.write` can
+  finish the re-run (full telemetry streams land on disk) and still be killed by an outer `timeout N` before
+  `diagnose.write`'s own reconstruction finishes, with the kill masked as exit 0 by a trailing `| tail` in the
+  command. Check for the actual output file (`diagnosis.json`), not the shell's reported exit code, before trusting
+  a "succeeded" background-task notification on a piped command.
