@@ -11,8 +11,10 @@ copy of `workflow/` holds.
 ## 1. Choose the workspace with the person
 
 List the workspaces with `python <root>/workflow/_shared/scripts/workspace ls --json` and show the person what each
-one is for, from its `why` and its `notes`, not just its name. They choose one, or ask for a new one. Creating one is
-the same gated step as in `interactive.md`: propose a name, a `--from` source and a one-line `--why`, and run
+one is for, from its `why` and its `notes`, not just its name. They choose one, or ask for a new one. It must be a
+leaf that no live child has frozen, because the write guard refuses every write in a workspace that is frozen or has a
+command running in it. `open` refuses one that is not active or not clean. Creating one is the same gated step as in
+`interactive.md`: propose a name, a `--from` source and a one-line `--why`, and run
 `python <root>/workflow/_shared/scripts/workspace new <name> --from <source> --why "<why>"` only after they approve.
 
 ## 2. Agree the record, budget included
@@ -34,8 +36,9 @@ writes the pointer that the subagent's write guard reads, and only one non-inter
 
 ## 4. Dispatch the subagent
 
-Take a snapshot first, so a write the hooks cannot see is still caught:
-`python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>`.
+Take a snapshot first, so a write the hooks cannot see is still caught. This directory is the dispatch's own, apart
+from the reviewer's in `review-half.md`, so the two baselines never mix, and it is retaken for every dispatch:
+`python <root>/workflow/_shared/scripts/tier_check.py snapshot --state-dir /tmp/simrl_tier/<workspace>-<n>-dev`.
 
 Dispatch the `proposal` agent with `model: "sonnet"`, and give it in the prompt: the round id, `<root>`, the
 workspace's name and its absolute path, and the path of the record file. On a second dispatch after a `revise`, also
@@ -58,8 +61,11 @@ Its return says `DONE`, `ABANDONED <reason>` or `BLOCKED <reason>`.
 ## 5. Run the review half
 
 `python <root>/workflow/proposal/scripts/proposal --root <root> check <id>` yourself, then follow
-`review-half.md` from its step 2. A `revise` verdict, or a failing contract check, sends the round back to step 4 of
-this file with the reviewer's `review.json` added to the prompt.
+`review-half.md` from its step 2. A `revise` verdict, a failing contract check, or a `check` that fails right after
+`DONE` sends the round back to step 4 of this file, with the reviewer's `review.json` added to the prompt when there
+is one. Before you re-dispatch, read `python <root>/workflow/proposal/scripts/proposal --root <root> status <id>` and
+the record's remaining `budget`: a revise round is measured from the verdict that sent it back, but the runs already
+taken still count, and `budget` is the person's to amend.
 
 ## What this mode fixes on top of the subagent's own instructions
 

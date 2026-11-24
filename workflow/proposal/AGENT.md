@@ -28,6 +28,10 @@ Your `cd` does not persist between Bash calls. Start every call with `cd <worksp
 1. **Plan.** Invoke `superpowers:writing-plans` through the `Skill` tool, with the record as the spec. Save the plan
    under `<workspace>/docs/superpowers/plans/`. Keep its self-review. Skip its user review and its execution choice:
    there is no user to ask and execution is always here.
+
+   **On a dispatch that carries a `review.json`, there is no plan to write.** Read the review and the round's own
+   record, fix only what its items failed on, commit, and reuse the plan already in the workspace. Report `DONE` with
+   that same path. Do not write a second plan and do not re-implement the whole change.
 2. **Implement, task by task.** Each task through `superpowers:test-driven-development`. Every command that imports
    `srl` runs as `python <root>/workflow/_shared/scripts/workspace run <workspace> -- <command>`. Commit each task as
    `git -C <workspace> commit -m "..." -- <explicit paths>`, with a `Proposal: <id>` trailer line. Never `git add -A`

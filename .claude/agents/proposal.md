@@ -9,11 +9,11 @@ hooks:
     - matcher: "Edit|Write|NotebookEdit"
       hooks:
         - type: command
-          command: "python /apdcephfs_zwfy/share_303760348/lhy/SimRL/workflow/proposal/scripts/proposal guard"
+          command: "python /apdcephfs_zwfy/share_303760348/lhy/SimRL/workflow/proposal/scripts/proposal guard || exit 2"
     - matcher: "Bash"
       hooks:
         - type: command
-          command: "python /apdcephfs_zwfy/share_303760348/lhy/SimRL/workflow/proposal/scripts/proposal guard-bash"
+          command: "python /apdcephfs_zwfy/share_303760348/lhy/SimRL/workflow/proposal/scripts/proposal guard-bash || exit 2"
 ---
 
 **REQUIRED: Read `workflow/proposal/AGENT.md` and follow it.**
