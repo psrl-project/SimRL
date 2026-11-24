@@ -63,6 +63,15 @@ def test_the_agent_stream_integrates_to_the_turn_rows(tmp_path, scheduler):
         assert held > 0, "the fixture must make the scheduler hold a session, or n_held is untested"
 
 
+@pytest.mark.parametrize("scheduler", ["passthrough", "thunder_agent"])
+def test_the_agent_stream_is_non_decreasing_in_time(tmp_path, scheduler):
+    _, store = _run(tmp_path, scheduler, "full")
+    times = [row["t"] for row in store.iter("agent")]
+    assert times, "The fixture must write agent rows."
+    for i, (a, b) in enumerate(zip(times, times[1:])):
+        assert a <= b, f"The agent stream steps back at row {i}: {a!r} then {b!r}."
+
+
 def test_standard_writes_the_agent_stream_without_turn_rows(tmp_path):
     _, store = _run(tmp_path, "thunder_agent", "standard")
     assert list(store.iter("agent"))

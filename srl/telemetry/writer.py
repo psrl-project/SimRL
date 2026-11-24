@@ -42,6 +42,9 @@ class SimTelemetry:
         self._last_gateway_key: tuple | None = None
         self._last_inventory_key: tuple | None = None
         self._last_agent_key: tuple | None = None
+        self._agent_rows: list[tuple[float, tuple[int, ...]]] = []
+        self._agent_state: tuple[int, ...] = (0, 0, 0, 0, 0, 0)
+        self._agent_base: tuple[int, ...] = (0, 0, 0, 0, 0, 0)
 
     @property
     def enabled(self) -> bool:
@@ -268,6 +271,7 @@ class SimTelemetry:
             instances: The fleet, whose step row counts set the write position.
         """
         changed = level != self.level
+        self.flush_agent()
         self.level = check_level(level)
         self.store = store if level != "off" else None
         for inst in instances:
@@ -557,7 +561,16 @@ class SimTelemetry:
 
     def emit_agent(self, t: float, proxy, returns: int, continues: int, hangs: int) -> None:
         """
-        Log the agent proxy's state after a change, skipping exact duplicates.
+        Buffer the agent proxy's state change for a time-ordered flush.
+
+        Rows are stamped with the physical instant of the change, which the caller can
+        produce out of processing order: a park's instance clock can overshoot the instant
+        its completion was collected at, and a tool return fires at its own scheduled time
+        even when alignment already ran an instance past it. A snapshot taken now would
+        describe processing order rather than the instant it is stamped with, so the buffer
+        holds the change since the previous emission. `flush_agent` sorts those changes and
+        rebuilds the cumulative state, which leaves every row reporting the state at its own
+        `t` and the stream non-decreasing in file order.
 
         Args:
             t (float): The physical instant of the change. A turn's end for a park, the tool's
@@ -571,20 +584,36 @@ class SimTelemetry:
         if self._suppressed("agent"):
             return
         state = (len(proxy.pending), len(proxy.hung), len(proxy.sessions), returns, continues, hangs)
-        if self._last_agent_key == (t, *state):
+        self._agent_rows.append((t, tuple(s - p for s, p in zip(state, self._agent_state))))
+        self._agent_state = state
+
+    def flush_agent(self) -> None:
+        """Write the buffered agent state changes in non-decreasing `t`, skipping exact duplicates."""
+        if not self._agent_rows or self.store is None:
             return
-        self._last_agent_key = (t, *state)
-        self.store.write(
-            "agent",
-            t=t,
-            n_in_tool=state[0],
-            n_held=state[1],
-            n_sessions=state[2],
-            returns=returns,
-            continues=continues,
-            hangs=hangs,
-        )
+        state = self._agent_base
+        last_key = self._last_agent_key
+        for t, delta in sorted(self._agent_rows, key=lambda item: item[0]):
+            state = tuple(s + d for s, d in zip(state, delta))
+            key = (t, *state)
+            if last_key == key:
+                continue
+            last_key = key
+            self.store.write(
+                "agent",
+                t=t,
+                n_in_tool=state[0],
+                n_held=state[1],
+                n_sessions=state[2],
+                returns=state[3],
+                continues=state[4],
+                hangs=state[5],
+            )
+        self._last_agent_key = last_key
+        self._agent_base = self._agent_state
+        self._agent_rows.clear()
 
     def close(self) -> None:
+        self.flush_agent()
         if self.store is not None:
             self.store.close()

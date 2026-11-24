@@ -1015,6 +1015,15 @@ class Simulator:
         self._emit_inventory()
 
     def _emit_agent(self, t: float) -> None:
+        """Log the agent proxy's state at the physical instant `t` of the change.
+
+        `t` can be out of processing order: a park's `complete_time` is the instance's
+        own clock, which can overshoot the instant its completion was collected at, and a
+        tool return fires at its own scheduled time even when alignment has already run an
+        instance past it. `SimTelemetry.emit_agent` buffers rows and writes them in
+        non-decreasing `t`, so the physical instant is kept here rather than replaced by
+        the committed clock.
+        """
         self.telemetry.emit_agent(
             t, self.agent_proxy, self._tool_returns, self._session_continues, self._session_hangs
         )
@@ -2262,6 +2271,8 @@ class Simulator:
         self.inv.check(parked=set(self.agent_proxy.pending) | set(self.agent_proxy.hung))
 
     def _result(self, livelocked: bool = False) -> SimResult:
+        # The run is over, so no agent row can still arrive with an earlier instant.
+        self.telemetry.flush_agent()
         engine = self._engine_time_split()
         route_decisions = (
             RouteDecisionStats(**self._route_decision_totals)
