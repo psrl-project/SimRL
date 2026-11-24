@@ -128,7 +128,9 @@ A workspace that moved after a passing `check` is not stuck: run `check` again, 
 A `revise` review, a failed contract or a failed `check` after a fix leaves the round `revising` or `opened`, and the
 way out is always step 1 (`check`), then step 2 and everything after it, so a new review writes new contracts. To fix:
 
-- When a plan task covers the finding, run it through the implementation phase of the mode.
+- When a plan task covers the finding, run it through the implementation phase of the mode: the
+  `subagent-driven-development` phase of `interactive.md`, or a fresh dispatch of the `proposal` subagent as step 4 of
+  `noninteractive.md` describes.
 - When there is no new plan to run `subagent-driven-development` on, fix it directly in the workspace and commit.
 - When the finding changes what was agreed, the change, scope or prediction, amend the record with the person
   (`python <root>/workflow/proposal/scripts/proposal --root <root> amend <id> <field> --value <json> --by person`)

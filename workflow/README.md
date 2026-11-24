@@ -7,7 +7,7 @@ asks for the mode first, runs its interactive design with them, then dispatches 
 
 | Folder | What it does |
 |---|---|
-| `proposal/` | Turn an idea for a change to `srl/` into a tested change in a dev workspace, reviewed by an independent agent whose contracts are recomputed from `validate`'s rows, judged, and closed as merged, discarded or kept. Read by the session that talks with the person. |
+| `proposal/` | Turn an idea for a change to `srl/` into a tested change in a dev workspace, reviewed by an independent agent whose contracts are recomputed from `validate`'s rows, judged, and closed as merged, discarded or kept. Interactive, or non-interactive with a budget and a write guard. Read by the session that talks with the person. |
 | `validate/` | Decide whether a scheduling or system change improves end-to-end performance, using real simulator runs. |
 | `analysis/` | Diagnose where span goes in one run. Re-runs a selected `validate` row with full telemetry and attributes its idle time. |
 | `_shared/` | Not a unit. The lessons every unit reads, and the permissions that say what each unit may change. |

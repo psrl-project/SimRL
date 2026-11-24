@@ -16,8 +16,8 @@ The answer is the record's `mode`, `interactive` or `noninteractive`, and never 
 close the round as `kept` and open the next one in the other mode.
 
 - Interactive: read `interactive.md` in this folder and follow it.
-- Non-interactive: not built yet. Say so and offer the interactive mode. Never improvise an unattended round from
-  these files.
+- Non-interactive: read `noninteractive.md` in this folder and follow it. The person agrees the record and a subagent
+  implements it unattended, with a budget and a write guard.
 
 Both modes end in `review-half.md`. The record, the ledger and the commands are in `reference/record.md`, the
 reviewer's contracts in `reference/contracts.md`.

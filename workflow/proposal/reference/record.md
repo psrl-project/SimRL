@@ -48,7 +48,7 @@ when it is absent, and freezes it. Later changes are `proposal amend` events.
 | `risks`, `complexity` | Risks, and the added work per event. |
 | `prior` | The nearest ledger entry, `{id, differs}`, or null. Read `proposal ls` before writing it. |
 | `tests` | The pytest arguments `open` runs for the baseline and `check` runs again. |
-| `budget` | Non interactive only: `{dev_runs, wall_hours}`. An interactive record has none. |
+| `budget` | Non interactive only: `{dev_runs, wall_hours}`. An interactive record has none. A non-interactive round takes dev runs only through `dev`, and the wall clock is measured from its `opened` event and checked before a run starts, so a run already under way is never stopped. |
 
 Arm names are per side. One configuration compared across two workspaces needs two names, for example `base` in the
 parent and `head_off` in the round's workspace, because a row is `<point>/<arm>`.
@@ -86,6 +86,10 @@ amended record must still be a valid opened record. `judge` names any amended `c
 | `verdict.json` | The last verdict. |
 | `change.patch`, `docs/` | Written at close. |
 
+`outputs/proposal/.implementing` names the one non-interactive round being implemented, `{id, workspace, path}`. It is
+only an index: the write guard reads it to learn which round to look at, and the round's own events decide whether it
+is still being implemented. `open` writes it for a non-interactive record and `close` clears it.
+
 ## States and commands
 
 `opened -> implemented -> reviewed -> validated -> contracts -> judged -> [analysed] -> closed`. A review whose verdict
@@ -103,6 +107,8 @@ The global option `--root` names any checkout of the repository and goes before 
 | `reviewed ID --from DIR` | implemented | Needs the workspace clean and at the `implemented` head. Takes the reviewer's two files from `DIR`, records their sha256 and prints the review's verdict. |
 | `validated ID --summary F` | reviewed, validated | Needs the same tree. When the prediction names points, its treatment must be declared in the round's workspace and its control in `base`, and every row of the round's own workspace, the treatment included, must carry the recorded fingerprint. Checks the contracts file against its sha, records the summary and recomputes the contracts. A summary that cannot be compared (a missing row, a side declared in another workspace, a failed set gate) while no contract fails on the rows it holds is refused with exit 2 and records nothing, so the review is kept. |
 | `judge ID` | contracts, judged, analysed | Verifies the record, the chain, and the stored summary and contracts against their recorded sha256, writes `verdict.json`. |
+| `dev ID --point F --script S` | opened, revising | Runs one point of the round through the workspace runner, in the workspace, and records its spec and what it measured under `dev/`. Counts against `budget` whatever the run returns, so a failed run is spent too; refuses past the budget or when another dev run is in flight. `S` is a path inside the workspace to its own copy of the driver. |
+| `reseal ID` | | Rewrites a lost `.events.head` from the chain and appends a note saying so. A present sidecar is never rewritten, because one that disagrees is the report of a removed trailing event and belongs to a person. |
 | `analysed ID --hypotheses F` | judged, analysed | Records an analysis the person chose to run. It needs a conclusion. |
 | `close ID --as merged\|discarded\|kept [--yes]` | any but closed, `merged` only in judged or analysed | Prints the plan, or with `--yes` writes the patch and docs, then merges, discards or keeps. A merge plan names the commits past the head the verdict saw. |
 | `note ID TEXT` | any but closed | Annotates. |

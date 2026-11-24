@@ -148,6 +148,23 @@ workspace. It creates nothing on the tracked tree.
 | Append to | `workflow/proposal/memory/lessons.md`, `workflow/_shared/lessons.md` |
 | Must not touch | everything else |
 
+### proposal
+
+Implements one non-interactive proposal round. It writes inside its dev workspace, which is gitignored, so the
+checker does not see any of it. On the main tree it may only append to the two lessons files.
+
+| May | Paths |
+|---|---|
+| Write inside | the round's dev workspace, `workflow/_shared/workspaces/<name>/` |
+| Append to | `workflow/proposal/memory/lessons.md`, `workflow/_shared/lessons.md` |
+| Must not touch | everything else on the main tree |
+
+Its two `PreToolUse` hooks refuse the rest at the tool itself: the write guard allows an edit inside the workspace and
+an append to those two files, and the command guard refuses the irreversible accidents and the main session's
+commands. Neither hook is a sandbox, since Bash can redirect anywhere and any script the agent writes can run, so the
+main session takes a `tier_check snapshot` before the dispatch and runs `check --unit proposal` after it. That pair,
+not the hooks, is what catches a write to the main tree.
+
 ## Path classes of a proposal round
 
 `proposal_scope` in `permissions.json` classifies what a round's diff touched, first match winning:
