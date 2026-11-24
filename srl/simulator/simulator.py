@@ -215,15 +215,18 @@ class Simulator:
         self._agent_floor: float | None = None
         """The earliest instant a future agent row can carry, set by a pause return.
 
-        `run_until` flushes agent telemetry up to this instant, so every row a process
-        exiting after a pause has produced at a safe order is already on disk.
+        At a pause this is the engine's queue top, and `run_until` flushes agent rows at
+        or before it. Rows stamped between that floor and the reported `Pause.t` stay
+        buffered, so a caller that needs coverage up to the pause time must either not
+        close the store there or rely on the exit flush.
         """
         self._resume: _Resume | None = None
         """Set while `run_until` has paused inside the engine loop, until the next call resumes there."""
         self._paused_at: float = 0.0
-        """The target the run is paused at inside the engine loop, and zero otherwise.
+        """The time a pause inside the engine loop reported, and zero otherwise.
 
-        `self.t` is not moved to it, so `run_until` reads the later of the two as the current time.
+        It is `max(self.t, self._pause_target)`, the reported pause time. `self.t` is not
+        moved to it, so `run_until` reads `max(self.t, self._paused_at)` as the current time.
         A resume clears it, which keeps a continued run's state equal to an uninterrupted one's.
         """
         self._settled: bool = True

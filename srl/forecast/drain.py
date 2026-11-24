@@ -222,7 +222,7 @@ class _Drain:
         return min(candidates) if candidates else None
 
     def _apply_interrupt(self) -> None:
-        """Abort every resident for the publish at `self.t`, then idle until it resumes."""
+        """Abort every resident for the publish at the interrupt's own time, then idle until it resumes."""
         ix = self.interrupts[self.n_interrupt]
         self.n_interrupt += 1
         running = [
@@ -317,7 +317,7 @@ class _Drain:
         self.prompt_len = self.prompt_len[m:]
 
     def _decode_phase(self, cut: float) -> None:
-        """Run closed-form decode segments until the batch drains or `cut` is reached."""
+        """Run closed-form decode segments until the batch drains or a segment passes `cut`."""
         assert self.t < cut, (
             "The decode phase must start behind its cut, because every event at or "
             "before the clock is consumed before the next phase."
@@ -471,7 +471,7 @@ class _Drain:
         return hit
 
     def _blocked_stretch(self, cut: float) -> bool:
-        """Advance iterations in which the queue gets nothing, up to the next completion or `cut`."""
+        """Advance iterations in which the queue gets nothing, through the one past the next completion or `cut`."""
         n_d = len(self.keys)
         if not n_d:
             return False

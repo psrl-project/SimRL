@@ -163,13 +163,15 @@ def test_the_agent_stream_stays_monotonic_across_a_pause(tmp_path):
     pauses = 0
     for target in (5.0, 17.0, 25.0, 33.0):
         if isinstance(sim.run_until(target), Pause):
-            sim.attach_telemetry(store, "full")
             pauses += 1
+            # Read through the store the pause wrote to, with no later flush in between.
+            times = [row["t"] for row in store.iter("agent")]
+            assert times == sorted(times), "The agent stream inverted at a pause."
     sim.run_until(math.inf)
     store.close()
-    times = [row["t"] for row in JsonlStore(tmp_path / "s").iter("agent")]
+    times = [row["t"] for row in store.iter("agent")]
     assert pauses >= 3, "The run paused too rarely to test a flush boundary."
-    assert times == sorted(times), "The agent stream inverted across a pause."
+    assert times == sorted(times), "The agent stream inverted across a pause and the resumed run."
 
 
 def test_standard_writes_the_agent_stream_without_turn_rows(tmp_path):

@@ -57,11 +57,32 @@ def _has_the_pinned_sweep() -> bool:
     if not _RECORDS.is_file():
         return False
     try:
-        records = [json.loads(line) for line in _RECORDS.read_text().splitlines() if line.strip()]
-        nmb = {record["payload"]["num_microbatches"] for record in records}
-    except (OSError, ValueError, KeyError, TypeError):
+        lines = _RECORDS.read_text().splitlines()
+    except OSError:
         return False
-    return len(records) == _RECORD_COUNT and nmb == _PINNED_NMB
+    count = 0
+    nmb: set[int] = set()
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("record_type") != "training":
+            continue
+        run = record.get("run")
+        if not isinstance(run, dict) or run.get("status", "success") != "success":
+            continue
+        payload = record.get("payload")
+        if not isinstance(payload, dict) or "num_microbatches" not in payload:
+            continue
+        try:
+            nmb.add(int(payload["num_microbatches"]))
+        except (TypeError, ValueError):
+            continue
+        count += 1
+    return count == _RECORD_COUNT and nmb == _PINNED_NMB
 
 
 _PINNED_SWEEP_MISSING = (
