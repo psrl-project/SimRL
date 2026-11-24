@@ -25,6 +25,7 @@ pinned property is therefore the bound and the mostly-under-prediction sign, not
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 _RECORD_COUNT = 22
+_PINNED_NMB = frozenset({1, 4, 64})
+
+
+def _has_the_pinned_sweep() -> bool:
+    """The pins below describe one recorded sweep, not whatever file now sits at this path."""
+    if not _RECORDS.is_file():
+        return False
+    try:
+        records = [json.loads(line) for line in _RECORDS.read_text().splitlines() if line.strip()]
+        nmb = {record["payload"]["num_microbatches"] for record in records}
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return len(records) == _RECORD_COUNT and nmb == _PINNED_NMB
+
+
+_PINNED_SWEEP_MISSING = (
+    "Needs the 22-record Qwen3-8B tp=2 pp=3 THD sweep over num_microbatches {1, 4, 64} at "
+    "outputs/profile/qwen3_8b/megatron_tp2_pp3_thd/profiles/megatron_bridge.jsonl."
+)
+_requires_pinned_sweep = pytest.mark.skipif(
+    not _has_the_pinned_sweep(), reason=_PINNED_SWEEP_MISSING
+)
 
 # MRE and signed mean, percent. Measured 2026-10-05. The progression, because which terms
 # mattered is not what was expected going in:
@@ -140,6 +163,7 @@ def _scored():
     return score_composed_training(model, records)
 
 
+@_requires_pinned_sweep
 def test_every_thd_record_resolves_against_the_measured_tables():
     """A coverage gap must not be reported as a small MRE over an unstated subset.
 
@@ -150,11 +174,13 @@ def test_every_thd_record_resolves_against_the_measured_tables():
     assert result.record_count == _RECORD_COUNT
 
 
+@_requires_pinned_sweep
 def test_composed_training_accuracy_on_the_thd_records_is_unchanged():
     result = _scored()
     assert result.mre_percent == pytest.approx(_MRE_PERCENT, abs=_TOLERANCE_PP)
 
 
+@_requires_pinned_sweep
 def test_the_error_is_a_uniform_under_prediction_which_names_a_missing_term():
     """The sign is the diagnosis, and here it says one additive term is still missing.
 
@@ -175,6 +201,7 @@ def test_the_error_is_a_uniform_under_prediction_which_names_a_missing_term():
     )
 
 
+@_requires_pinned_sweep
 def test_the_packing_spread_is_tracked():
     """The property a pooled MRE cannot see, and the reason 12.63% beats 7.62%.
 
@@ -206,6 +233,7 @@ def test_the_packing_spread_is_tracked():
     assert 0.7 < predicted_spread / measured_spread < 1.5
 
 
+@_requires_pinned_sweep
 def test_the_residual_is_bounded_and_mostly_under_prediction():
     """Pins what is left now that the measured terms have been corrected.
 
@@ -232,6 +260,7 @@ def test_the_residual_is_bounded_and_mostly_under_prediction():
     assert 0.02 < mean < 0.08, f"the residual mean moved: {mean:.3f}"
 
 
+@_requires_pinned_sweep
 def test_each_term_holds_its_share_of_the_prediction():
     """A pooled MRE cannot tell an improvement from one term absorbing another's omission."""
     result = _scored()
@@ -252,6 +281,7 @@ def test_the_elementwise_term_is_actually_contributing():
     assert result.term_shares["elementwise"] > 0.005
 
 
+@_requires_pinned_sweep
 def test_the_optimizer_term_resolves_against_the_measured_table():
     """`_optimizer_latency` swallows `KernelCoverageError`, so a zero here is ambiguous.
 
@@ -283,6 +313,7 @@ def test_the_gemm_and_attention_terms_match_a_traced_step():
     )
 
 
+@_requires_pinned_sweep
 def test_the_traced_record_itself_predicts_almost_exactly():
     """The strongest single check available: the record whose kernels were counted.
 

@@ -17,7 +17,8 @@ from srl.cost.rollout import DistServe, PSRLFitted, UnifiedRoofline
 from srl.cost.rollout.base import RolloutWorkload
 
 _REPO = Path(__file__).resolve().parents[1]
-_PSRL_ARTIFACT = _REPO / "outputs/cost/qwen3_8b/rollout_psrl.json"
+# The tp=1 fit, which is the parallelism the config below asks for.
+_PSRL_ARTIFACT = _REPO / "outputs/cost/qwen3_8b/rollout_psrl_tp1.json"
 
 
 def _models():
