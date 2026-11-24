@@ -189,8 +189,9 @@ _GIT_FLAGS = frozenset({
 _GIT_SENSITIVE_CONFIG = frozenset({"--global", "--system", "--file", "-f", "--blob", "--local", "--worktree"})
 _WORKSPACE_REFUSED = frozenset({"new", "merge", "discard"})
 _PROPOSAL_REFUSED = frozenset({"open", "close", "judge", "reseal"})
-_UNREADABLE = frozenset({"eval", "xargs", "sudo", "su", "doas", "pkexec", "source", "."})
-"""Command words that run text or a command the guard cannot see."""
+_UNREADABLE = frozenset({"eval", "xargs", "sudo", "su", "doas", "pkexec", "source"})
+"""Words that reach a shell or run text the guard cannot see, wherever they sit in a command. A bare `.` is the same
+as `source` only as the command word, so `_command_reasons` judges it there and nowhere else."""
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 _SHELL_COMMAND = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 _LAUNCHERS = frozenset({
@@ -584,8 +585,9 @@ def _command_reasons(words: list[str], start: int) -> list[str]:
     """
     Judge the command word of one command, which is `words[start]`, and a launcher's own flags.
 
-    A word in `_UNREADABLE` is judged in `_scan` instead, since it runs text the guard cannot see wherever it sits in
-    the command, not only in this position.
+    A word in `_UNREADABLE` is judged in `_scan` instead, since it reaches a shell wherever it sits in the command.
+    A bare `.` is judged here only, since it is the `source` builtin only as the command word and is otherwise a path
+    or a filter.
     """
     found: list[str] = []
     command = words[start]
@@ -602,6 +604,8 @@ def _command_reasons(words: list[str], start: int) -> list[str]:
             i += 1
     if i < len(words):
         name = Path(words[i]).name or words[i]
+        if words[i] == ".":
+            found.append(f"{_UNREADABLE_WHY} It runs the `.` builtin.")
         if name in _SHELLS:
             positional = [token for token in words[i + 1:] if not token.startswith(("-", "+"))]
             if not positional or positional[0].startswith("/dev/"):

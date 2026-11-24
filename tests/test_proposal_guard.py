@@ -719,7 +719,8 @@ LEGIT = [
     "env FOO=1 python -m pytest", "env -i PATH=$PATH python x.py", "time python x.py", "conda activate x",
     "echo \"<<\"", "echo '<<'", "grep '<<' f", "echo 'a << b'", "echo $'<<'", "bash script.sh", "sh script.sh -x",
     "git -C /WS commit -m 'fix pip install'", "git -C /WS commit -m \"$(date)\"", "echo 'git push'",
-    "git -C /WS add -p", "git -C /WS diff --stat | tail", "git diff HEAD~1 -- srl/",
+    "git -C /WS add -p", "git -C /WS diff --stat | tail", "git diff HEAD~1 -- srl/", "git -C . status",
+    "ruff check .", "jq . f.json", "ls .",
     "python workflow/proposal/scripts/proposal --root /r note ws-a/1 x", "proposal amend x y --by agent",
 ]
 
@@ -772,22 +773,37 @@ def test_an_unreadable_word_is_refused_at_any_position_not_only_after_a_launcher
     assert reasons and "cannot read" in reasons[0] and "run it directly" in reasons[0], reasons
 
 
+DOT_AS_A_PATH = ["ruff check .", "git -C . status", "jq . f.json", "ls .", "find . -name x", "cp a ."]
+DOT_AS_COMMAND = [
+    ". x.sh", "source x.sh", "ls && . x.sh", "env . x.sh", "FOO=1 . x.sh", "nohup . x.sh", "echo $(. x.sh)",
+]
+
+
+@pytest.mark.parametrize("command", DOT_AS_A_PATH)
+def test_a_bare_dot_that_is_a_path_or_a_filter_is_allowed(tree, command):
+    assert _reasons(tree, command) == [], f"{command!r} was refused: {_reasons(tree, command)}"
+
+
+@pytest.mark.parametrize("command", DOT_AS_COMMAND)
+def test_a_bare_dot_as_the_command_word_is_refused_like_source(tree, command):
+    reasons = _reasons(tree, command)
+    assert reasons and "cannot read" in reasons[0], reasons
+
+
 def test_sudo_after_env_is_still_refused(tree):
     reasons = _reasons(tree, "env sudo git push")
     assert reasons and "cannot read" in reasons[0], reasons
 
 
-DOT_AND_SOURCE_AS_MERE_WORDS = ["ls .", "git -C . status", "python -m pytest -k source", "echo eval xargs sudo"]
+UNREADABLE_AS_MERE_WORDS = ["python -m pytest -k source", "echo eval xargs sudo"]
 
 
-@pytest.mark.parametrize("command", DOT_AND_SOURCE_AS_MERE_WORDS)
+@pytest.mark.parametrize("command", UNREADABLE_AS_MERE_WORDS)
 def test_a_mere_word_matching_an_unreadable_name_is_also_a_deliberate_false_refusal(tree, command):
-    """Folding `_UNREADABLE` into the per-word scan refuses `.` and `source` wherever they sit.
+    """Those names are refused at any position, so a mere argument that equals one is refused too.
 
-    `.` is also the ordinary path for the current directory and `source`, `eval`, `xargs` and `sudo` are ordinary
-    English words, so a mere argument that happens to equal one is refused too, not only an actual invocation. This
-    is accepted rather than fixed, since telling the two apart would need position again, which is what this fold
-    was asked to remove.
+    They reach a shell wherever they appear, and telling an argument from an invocation would need the position
+    that the per-word scan exists to avoid. The bare `.` is the exception, see the next test.
     """
     reasons = _reasons(tree, command)
     assert reasons, f"{command!r} was allowed"
