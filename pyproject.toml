@@ -56,3 +56,5 @@ known-first-party = ["srl"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["core: the invariant set the default pytest run executes"]
+addopts = "-m core --strict-markers"

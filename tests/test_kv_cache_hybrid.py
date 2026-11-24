@@ -24,6 +24,8 @@ from srl.cost.rollout.kv_probe import (
     probe_kv_capacity,
 )
 
+pytestmark = pytest.mark.core
+
 H20_MIB = 97_871
 
 

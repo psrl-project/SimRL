@@ -13,6 +13,8 @@ from srl.visualizer.plots import _BLUE, SimPlotter, load_layout
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
+pytestmark = pytest.mark.core
+
 
 def _simulate_into_store(tmp_path, n_instances=2):
     store = JsonlStore(tmp_path / "logs")

@@ -11,6 +11,8 @@ import json
 
 import pytest
 
+pytestmark = pytest.mark.core
+
 pytest.importorskip("srl._engine_cpp")
 
 from srl.cost.rollout import UnifiedRoofline  # noqa: E402

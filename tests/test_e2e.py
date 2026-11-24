@@ -24,6 +24,8 @@ from srl.workload.distributions import bimodal, uniform
 from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
 
+pytestmark = pytest.mark.core
+
 
 def _run_sim(policy, lengths, cfg):
     """

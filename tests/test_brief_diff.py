@@ -1,9 +1,12 @@
 """brief_diff compares two briefs window by window, never assuming their boundaries agree."""
 
+import pytest
 from diagnosis_fixtures import run_mixed
 
 from srl.telemetry.brief.brief import build_brief
 from srl.telemetry.brief.diff import brief_diff
+
+pytestmark = pytest.mark.core
 
 
 def _sub_sections(section: dict):

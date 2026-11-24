@@ -14,6 +14,8 @@ from srl.simulator.breakpoint import Pause, state_digest
 from srl.simulator.config import SimResult
 from srl.telemetry import JsonlStore
 
+pytestmark = pytest.mark.core
+
 BACKENDS = ["native", "cpp"]
 SHAPE = {"n_instances": 2, "kv_blocks": 120}
 BACKLOG_SHAPE = {

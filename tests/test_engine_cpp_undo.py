@@ -14,7 +14,7 @@ try:
 except ImportError:
     HAS_CPP = False
 
-pytestmark = pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled")
+pytestmark = [pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled"), pytest.mark.core]
 
 
 def test_module_still_loads_after_undo_sources():

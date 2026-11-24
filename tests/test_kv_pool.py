@@ -14,6 +14,8 @@ from srl.component.rollout.engine.kv import (
 )
 from srl.component.rollout.engine.undo import NULL_RECORDER, UndoLog
 
+pytestmark = pytest.mark.core
+
 
 def _req(rid: int, prompt_len: int, source_group_id: int, generated: int = 0) -> Request:
     req = Request(

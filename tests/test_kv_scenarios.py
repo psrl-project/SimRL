@@ -16,6 +16,8 @@ import pytest
 from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 
+pytestmark = pytest.mark.core
+
 _BLOCK = 16
 _PROMPT = 2048
 _GROUP = 8

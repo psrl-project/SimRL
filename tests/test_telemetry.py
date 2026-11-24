@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from srl.component.rollout.engine import Request
 from srl.cost.rollout import UnifiedRoofline
 from srl.policy.base import Cancel, CancelAction, CompleteAction, SimState, StalenessPolicy
@@ -11,6 +13,8 @@ from srl.simulator import SimConfig, Simulator
 from srl.telemetry.store import JsonlStore
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
+
+pytestmark = pytest.mark.core
 
 
 def _run_with_store(tmp_path, n_instances=2, n_versions=6, telemetry_level="standard"):

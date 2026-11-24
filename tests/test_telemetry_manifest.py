@@ -16,6 +16,8 @@ from srl.telemetry.manifest import (
 )
 from srl.telemetry.store import JsonlStore
 
+pytestmark = pytest.mark.core
+
 
 def _bundle(tmp_path):
     store = JsonlStore(tmp_path / "logs", overwrite=True)

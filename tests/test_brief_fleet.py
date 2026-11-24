@@ -3,10 +3,13 @@
 Read from the `instance`/`rollout_step` streams alone, no reconstruction.
 """
 
+import pytest
 from diagnosis_fixtures import run_mixed
 
 from srl.telemetry.brief.fleet import fleet_summary
 from srl.telemetry.store import JsonlStore
+
+pytestmark = pytest.mark.core
 
 
 def _two_instance_store(tmp_path, second_last_active):

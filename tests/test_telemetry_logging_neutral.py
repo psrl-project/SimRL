@@ -16,6 +16,8 @@ from srl.telemetry import JsonlStore
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn
 from srl.workload.grouped import GroupedWorkload
 
+pytestmark = pytest.mark.core
+
 _N_GROUPS = 12
 _PER_GROUP = 4
 

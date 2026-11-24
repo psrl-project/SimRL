@@ -22,7 +22,7 @@ try:
 except ImportError:
     HAS_CPP = False
 
-pytestmark = pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled")
+pytestmark = [pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled"), pytest.mark.core]
 
 
 def _make(kv_blocks: int, caching: bool, token_budget: int, max_concurrency: int):

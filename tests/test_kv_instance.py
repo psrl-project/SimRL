@@ -9,6 +9,8 @@ import pytest
 from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 
+pytestmark = pytest.mark.core
+
 
 def _inst(**kwargs) -> PythonRolloutInstance:
     defaults = dict(

@@ -19,6 +19,8 @@ from srl.component.rollout.router import (
 from srl.component.rollout.router.strategy import pop_decision_trace
 from srl.component.rollout.router.strategies.cache_aware_v1 import CacheAwareV1
 
+pytestmark = pytest.mark.core
+
 
 def _view(
     instance_id: int,

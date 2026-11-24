@@ -13,6 +13,9 @@ from srl.simulator.dynamic_parallel import DynamicParallelConfig
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
+# The default pytest run is the invariant set, so mark the module core.
+pytestmark = pytest.mark.core
+
 COST = UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7)
 
 

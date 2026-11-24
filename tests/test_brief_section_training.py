@@ -6,6 +6,8 @@ from srl.telemetry.brief.sections.training import Training
 from srl.telemetry.brief.windows import training_windows
 from srl.telemetry.store import JsonlStore
 
+pytestmark = pytest.mark.core
+
 
 def _store(tmp_path):
     store = JsonlStore(tmp_path / "logs", overwrite=True)

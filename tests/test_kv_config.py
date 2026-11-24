@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from srl.component.rollout.engine import StepStat
 from srl.config.schema import RolloutConfig
 from srl.cost.rollout import UnifiedRoofline
@@ -10,6 +12,8 @@ from srl.simulator.config import SimConfig
 from srl.simulator.simulator import Simulator
 from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
+
+pytestmark = pytest.mark.core
 
 
 def _workload(group_size: int = 8) -> GroupedWorkload:

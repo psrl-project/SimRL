@@ -26,7 +26,7 @@ from srl.telemetry.store import JsonlStore
 from srl.workload.distributions import bimodal, uniform
 from srl.workload.grouped import GroupedWorkload
 
-pytestmark = pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled")
+pytestmark = [pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled"), pytest.mark.core]
 
 
 def _make_sim(policy, cfg, backend, store=None):

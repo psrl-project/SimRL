@@ -21,6 +21,8 @@ from test_telemetry_logging_neutral import _sim
 from srl.cost.rollout import UnifiedRoofline
 from srl.simulator.breakpoint import Pause, state_digest
 
+pytestmark = pytest.mark.core
+
 cpp = pytest.importorskip("srl._engine_cpp")
 
 # A value for every writable property, different from its default, so a field the pickle

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from srl.telemetry import JsonlStore
 from srl.telemetry.brief.brief import build_brief
 from srl.telemetry.brief.windows import training_windows
 from srl.telemetry.manifest import read_manifest, write_manifest
+
+pytestmark = pytest.mark.core
 
 
 def _store(tmp_path, rows):

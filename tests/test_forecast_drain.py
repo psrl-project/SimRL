@@ -21,6 +21,8 @@ from srl.forecast import (
     Resident,
 )
 
+pytestmark = pytest.mark.core
+
 try:
     from srl._engine_cpp import CppRolloutInstance, CppRequest, PyWrappedCostModel
 

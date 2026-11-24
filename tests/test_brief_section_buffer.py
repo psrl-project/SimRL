@@ -1,8 +1,12 @@
 """The buffer brief section pairs the buffer stream's reservations with the request stream's v_traj."""
 
+import pytest
+
 from srl.telemetry.brief.sections.buffer import Buffer
 from srl.telemetry.brief.windows import training_windows
 from srl.telemetry.store import JsonlStore
+
+pytestmark = pytest.mark.core
 
 
 def _store(tmp_path):

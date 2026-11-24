@@ -1,11 +1,14 @@
 """The agent-proxy brief section null-propagates exactly what the agent stream itself does not know."""
 
+import pytest
 from test_agentic_session_scheduler import _agentic_sim
 from test_diagnosis_agentic import _plan
 
 from srl.telemetry.brief.sections.agent import Agent
 from srl.telemetry.brief.windows import training_windows
 from srl.telemetry.store import JsonlStore
+
+pytestmark = pytest.mark.core
 
 
 def _run(tmp_path, scheduler, level):

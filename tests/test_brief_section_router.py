@@ -1,11 +1,14 @@
 """The router brief section, read from the gateway stream alone."""
 
+import pytest
 from test_agentic_session_scheduler import _agentic_sim
 from test_diagnosis_agentic import _plan
 
 from srl.telemetry.brief.sections.router import Router
 from srl.telemetry.brief.windows import training_windows
 from srl.telemetry.store import JsonlStore
+
+pytestmark = pytest.mark.core
 
 
 def _run(tmp_path):

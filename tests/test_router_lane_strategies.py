@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from srl.component.rollout.engine import InstanceView, ReqStatus
 from srl.component.rollout.router.strategy import RoutingContext, build_strategy, narrow_candidates
+
+pytestmark = pytest.mark.core
 
 
 class FakeRequest:

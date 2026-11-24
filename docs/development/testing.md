@@ -24,21 +24,29 @@ test does not need the simulator, and a policy test does not need a GPU.
 
 ## Commands
 
+`pyproject.toml` marks the invariant set `core` and runs it by default.
+
 ```bash
-# Everything. Needs no GPU and no checkpoint for the majority of the suite.
+# The invariant set. About 20 minutes.
 pytest
 
-# The same, in parallel, using the dev extra's pytest-xdist.
-pytest -n auto
+# The full suite. About 2 hours, run it before a merge.
+pytest -m ""
 
-# One group.
-pytest tests -k kernel
+# The full suite in parallel, using the dev extra's pytest-xdist.
+pytest -m "" -n auto
+
+# One unmarked group or file, with the default selection lifted.
+pytest -m "" tests -k kernel
+pytest -m "" tests/test_workspace_registry.py -q
+
+# A marked file's tests, selected by the default run.
 pytest tests/test_engine_cpp_undo.py -q
 
 # Style and import hygiene.
 ruff check .
 
-# A file's tests without collecting the rest of the suite.
+# A marked file's tests without collecting the rest of the suite.
 pytest tests/test_forecast_plan.py -q
 ```
 

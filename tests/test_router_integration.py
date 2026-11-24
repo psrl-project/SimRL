@@ -7,6 +7,8 @@ queue, and that capacity is released only at the events the router watches.
 
 from __future__ import annotations
 
+import pytest
+
 from srl.component.rollout.engine import EngineEvent, EventKind, Request
 from srl.cost.rollout import UnifiedRoofline
 from srl.cost.training import (
@@ -21,6 +23,8 @@ from srl.simulator.simulator import Simulator
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
+
+pytestmark = pytest.mark.core
 
 
 class _InPlacePolicy(PSRLPolicy):
