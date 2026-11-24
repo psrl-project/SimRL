@@ -597,6 +597,24 @@ class SimTelemetry:
         self._agent_rows.append((t, delta))
         self._agent_state = state
 
+    def register_agent_sessions(self, count: int, t: float) -> None:
+        """Record `count` sessions registered at the staging instant `t`.
+
+        Registration emits no other row, so without this its growth would be carried by
+        the next emission. That next emission can be a park stamped later than a
+        retirement processed after it, and the replay would then apply the decrease
+        before the growth. Stamping registration at staging keeps it first.
+
+        Args:
+            count (int): How many sessions this staging pass registered.
+            t (float): The committed clock when they were registered.
+        """
+        if count <= 0 or self._suppressed("agent"):
+            return
+        self._agent_rows.append((t, (0, 0, count, 0, 0, 0)))
+        state = self._agent_state
+        self._agent_state = (*state[:2], state[2] + count, *state[3:])
+
     def flush_agent(self, upto: float | None = None) -> None:
         """Write buffered agent changes at or before `upto` in non-decreasing `t`.
 

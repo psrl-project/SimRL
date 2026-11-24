@@ -729,6 +729,7 @@ class Simulator:
         """
         group: list[Request] = []
         group_id = self.next_group_id
+        registered = 0
         for index in range(self.cfg.group_size):
             source_group_id, prompt_len, target_len, turns = next_shape()
             req = self._Request(
@@ -746,6 +747,7 @@ class Simulator:
                 # scheduler can mark it for hang while it is still resident on
                 # an instance (`AgentProxy.register_session`).
                 self.agent_proxy.register_session(req.rid)
+                registered += 1
             elif getattr(self.agent_proxy.scheduler, "requires_agentic_workload", False):
                 # Such a scheduler decides first placement through sessions, and
                 # an unregistered request would be invisible to it and then
@@ -763,6 +765,7 @@ class Simulator:
         self.router.enqueue(group, self.t)
         for req in group:
             self.telemetry.write_request("enqueue", self.t, req)
+        self.telemetry.register_agent_sessions(registered, self.t)
         return group
 
     def run(self) -> SimResult:

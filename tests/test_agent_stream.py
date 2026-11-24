@@ -79,6 +79,36 @@ def test_the_agent_stream_is_non_decreasing_in_time(tmp_path, scheduler):
         assert a <= b, f"The agent stream steps back at row {i}: {a!r} then {b!r}."
 
 
+def test_a_registration_retired_in_the_same_round_keeps_the_session_gauge_valid(tmp_path):
+    store = JsonlStore(tmp_path / "s", overwrite=True)
+    telemetry = SimTelemetry(store, "full")
+
+    class _Proxy:
+        def __init__(self, pending, sessions):
+            self.pending = dict.fromkeys(range(pending))
+            self.hung = {}
+            self.sessions = dict.fromkeys(range(sessions))
+
+    # A session registers at 1.0 and retires at 1.5, but the round's first emission
+    # is a park at 2.0. Without a registration row the growth would be bundled into
+    # that park and replayed after the retirement.
+    telemetry.register_agent_sessions(1, 1.0)
+    telemetry.emit_agent(2.0, _Proxy(1, 1), returns=0, continues=0, hangs=0)
+    telemetry.emit_agent(1.5, _Proxy(1, 0), returns=0, continues=0, hangs=0)
+    telemetry.emit_agent(3.0, _Proxy(0, 0), returns=1, continues=0, hangs=0)
+    telemetry.flush_agent()
+    telemetry.close()
+
+    rows = list(JsonlStore(tmp_path / "s").iter("agent"))
+    assert rows, "The fixture wrote no agent rows."
+    times = [row["t"] for row in rows]
+    assert times == sorted(times), "The rows are not in non-decreasing order."
+    assert all(row["n_sessions"] >= 0 for row in rows), "A valid ordering produced a negative session count."
+    # In tool from the park at 2.0 to the return at 3.0.
+    integral = sum(a["n_in_tool"] * (b["t"] - a["t"]) for a, b in zip(rows, rows[1:]))
+    assert integral == pytest.approx(1.0)
+
+
 def test_a_pause_writes_the_agent_rows_it_has_produced(tmp_path):
     _sim(JsonlStore(tmp_path / "full", overwrite=True), level="full", **_SHAPE).run()
     full = list(JsonlStore(tmp_path / "full").iter("agent"))
