@@ -61,14 +61,15 @@ def test_a_write_through_the_outputs_link_is_refused(repo, tmp_path):
     assert code == 2
 
 
-def test_the_two_lessons_files_are_allowed_in_the_main_checkout(repo, tmp_path):
+def test_an_edit_tool_does_not_write_an_append_only_lessons_file(repo, tmp_path):
+    """`Write` truncates and `Edit` replaces interior text, so neither appends. The append goes through Bash `>>`."""
     new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
     for rel in guard.ALLOWED_APPENDS:
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text("# Lessons\n")
         code, said = commands.cmd_guard(repo, _hook(repo / rel))
-        assert code == 0, f"{rel}: {said}"
+        assert code == 2 and ">>" in said, f"{rel}: {said}"
 
 
 def test_no_pointer_refuses(repo, tmp_path):
@@ -244,7 +245,7 @@ def test_a_hard_link_to_a_file_outside_the_checkout_is_refused(repo, tmp_path):
     elsewhere.write_text("# Lessons\n")
     os.link(elsewhere, target)
     code, said = commands.cmd_guard(repo, _hook(target))
-    assert code == 2 and "2 hard links" in said, said
+    assert code == 2, said
 
 
 def test_a_hard_link_inside_the_checkout_is_refused_too(repo, tmp_path):
@@ -252,21 +253,21 @@ def test_a_hard_link_inside_the_checkout_is_refused_too(repo, tmp_path):
     target.write_text("# Lessons\n")
     os.link(target, repo / "workflow" / "twin.md")
     code, said = commands.cmd_guard(repo, _hook(target))
-    assert code == 2 and "2 hard links" in said, said
+    assert code == 2, said
 
 
-def test_a_plain_regular_file_at_an_allowed_append_is_allowed(repo, tmp_path):
+def test_a_plain_regular_file_at_an_allowed_append_is_refused_like_any_other(repo, tmp_path):
     target = _append_target(repo, tmp_path)
     target.write_text("# Lessons\n")
     code, said = commands.cmd_guard(repo, _hook(target))
-    assert code == 0, said
+    assert code == 2 and ">>" in said, said
 
 
-def test_an_absent_allowed_append_is_allowed_for_its_first_append(repo, tmp_path):
+def test_an_absent_allowed_append_is_refused_too(repo, tmp_path):
     target = _append_target(repo, tmp_path)
     assert not target.exists()
     code, said = commands.cmd_guard(repo, _hook(target))
-    assert code == 0, said
+    assert code == 2 and ">>" in said, said
 
 
 def test_a_workspace_that_is_no_longer_active_refuses(repo, tmp_path):

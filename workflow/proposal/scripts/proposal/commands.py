@@ -349,9 +349,9 @@ def cmd_open(root: Path, record_path: Path) -> str:
     (directory / "expect.txt").write_text(_expect_text(filled["mechanism_signature"]))
     (directory / "tests_at_open.json").write_text(json.dumps(sorted(baseline), indent=1) + "\n")
     ledger.begin(directory)
-    ledger.append(directory, "opened", {"record_sha256": record.sha256(filled), "failing_at_open": len(baseline)})
     if filled["mode"] == "noninteractive":
         ledger.write_pointer(main, filled["id"], workspace, tree)
+    ledger.append(directory, "opened", {"record_sha256": record.sha256(filled), "failing_at_open": len(baseline)})
     return filled["id"]
 
 
@@ -432,6 +432,21 @@ def cmd_check(root: Path, round_id: str, *, dry_run: bool) -> dict[str, Any]:
     return result
 
 
+def _period_start(events: Sequence[Mapping[str, Any]]) -> float:
+    """
+    Return when the round entered the implementing state it is in now, as a POSIX timestamp.
+
+    The wall budget pays for the agent's working time, not for the person's, so a `revising` round is measured from
+    the verdict or the contract check that sent it back rather than from `open`.
+    """
+    if ledger.state(events) != "revising":
+        return ledger.opened_at(events)
+    back = [event for event in events if event["kind"] in ("reviewed", "contracts")]
+    if not back:
+        return ledger.opened_at(events)
+    return datetime.fromisoformat(back[-1]["at"]).timestamp()
+
+
 def _budget_problem(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> str | None:
     """Return why the budget forbids another dev run, or None. A run already under way is never stopped."""
     budget = rec.get("budget")
@@ -440,7 +455,7 @@ def _budget_problem(rec: Mapping[str, Any], events: Sequence[Mapping[str, Any]])
     done = sum(1 for event in events if event["kind"] == "dev_run")
     if done >= budget["dev_runs"]:
         return f"The budget allows {budget['dev_runs']} dev runs and {done} were taken."
-    spent = (time.time() - ledger.opened_at(events)) / 3600.0
+    spent = (time.time() - _period_start(events)) / 3600.0
     if spent > budget["wall_hours"]:
         return f"The budget allows {budget['wall_hours']} wall hours and {spent:.2f} have passed."
     return None
@@ -844,6 +859,33 @@ def cmd_reseal(root: Path, round_id: str) -> str:
     return ledger.reseal(directory)
 
 
+def cmd_repoint(root: Path, round_id: str) -> str:
+    """
+    Rebuild the pointer for `round_id` from the one-slot scan and the registry, and return what it names.
+
+    The pointer is derived state, so losing it must not end a round. This refuses unless `round_id` is the one
+    non-interactive round holding the slot, which keeps it from aiming the write guard at any other round.
+
+    Raises:
+        ProposalError: When the round does not hold the slot, or is not a non-interactive round.
+    """
+    main = runner.main_checkout(root)
+    workspace, n = ledger.parse_id(round_id)
+    directory = ledger.round_dir(main, workspace, n)
+    if not (directory / ledger.EVENTS).is_file():
+        raise ProposalError(f"There is no round {round_id} to point at.")
+    busy = _unclosed_noninteractive(main)
+    open_ones = [found for found, kind, _ in busy if kind == "open"]
+    if open_ones != [round_id]:
+        raise ProposalError(
+            f"repoint aims at the one non-interactive round being implemented, which is "
+            f"{open_ones or 'none'}, not {round_id}."
+        )
+    tree = tree_of(root, workspace)
+    ledger.write_pointer(main, round_id, workspace, tree)
+    return str(tree)
+
+
 def _cmd_analysed(root: Path, round_id: str, hypotheses_path: Path) -> None:
     directory, _, _, events, _ = round_state(root, round_id)
     _require(events, ("judged", "analysed"), "analysed")
@@ -929,6 +971,7 @@ def _parser() -> argparse.ArgumentParser:
     closer.add_argument("--yes", action="store_true", help="Also do it, after the person agreed to the plan.")
     sub.add_parser("status").add_argument("id")
     sub.add_parser("reseal").add_argument("id")
+    sub.add_parser("repoint").add_argument("id")
     sub.add_parser("record").add_argument("id")
     sub.add_parser("ls").add_argument("--json", action="store_true")
     sub.add_parser("guard", help="The PreToolUse hook of the proposal subagent, reading the payload on stdin.")
@@ -1050,6 +1093,7 @@ HANDLERS = {
     "analysed": _do_simple(lambda root, args: _cmd_analysed(root, args.id, args.hypotheses)),
     "status": _do_status,
     "reseal": _do_simple(lambda root, args: print(cmd_reseal(root, args.id))),
+    "repoint": _do_simple(lambda root, args: print(cmd_repoint(root, args.id))),
     "record": _do_record,
     "close": _do_close,
     "ls": _do_ls,

@@ -407,9 +407,17 @@ def last(events: Sequence[Mapping[str, Any]], kind: str) -> dict[str, Any] | Non
 
 
 def open_round(main: Path, workspace: str) -> int | None:
-    """Return the number of the round of `workspace` that is not closed, or None."""
+    """
+    Return the number of the round of `workspace` that is not closed, or None.
+
+    A round whose events cannot be read as events counts as open, since a caller deciding whether a name is free must
+    not free it because the thing in the way is damaged.
+    """
     for n in rounds(main, workspace):
-        if state(read(round_dir(main, workspace, n))) != "closed":
+        try:
+            if state(read(round_dir(main, workspace, n))) != "closed":
+                return n
+        except (KeyError, TypeError):
             return n
     return None
 

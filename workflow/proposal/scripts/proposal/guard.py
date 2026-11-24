@@ -70,26 +70,20 @@ def _append_verdict(main: Path, candidate: Path) -> list[str] | None:
     """
     Judge a write to one of `ALLOWED_APPENDS` in `main`.
 
-    The file must be that path itself, not reached through a symbolic link, and either absent or a regular file with a
-    single hard link. These are single-purpose append-only files, so a second hard link is refused outright, since a
-    write through it would also reach whatever else shares the file.
+    These two files are append-only, and an edit tool cannot append: `Write` truncates and `Edit` replaces interior
+    text, so either would rewrite a file that exists to grow by one line at a time. An append goes through a Bash
+    `>>`, which `tier_check` holds to the append rule. A write through a link at the path is refused for the same
+    reason it is refused everywhere else.
 
     Returns:
-        list[str] | None: None when `candidate` is not one of them, empty when the write is allowed, otherwise why not.
+        list[str] | None: None when `candidate` is not one of them, otherwise why not.
     """
     for rel in ALLOWED_APPENDS:
         if candidate != main / rel:
             continue
         if candidate.resolve() != main.resolve() / rel or candidate.is_symlink():
             return [f"{candidate} is reached through a symbolic link, so it is not written."]
-        if not candidate.exists():
-            return []
-        if not candidate.is_file():
-            return [f"{candidate} is not a regular file, so it is not written."]
-        links = candidate.stat().st_nlink
-        if links > 1:
-            return [f"{candidate} has {links} hard links and an append file has one, so it is not written."]
-        return []
+        return [f"{candidate} is append-only, so an edit tool does not write it: append with `>>` in a Bash call."]
     return None
 
 
@@ -179,7 +173,10 @@ _GIT_READS = frozenset({
     "blame", "shortlog", "for-each-ref", "name-rev",
 })
 """git subcommands that only read. Everything else counts as a write and needs `-C <this workspace>`."""
-_GIT_NEVER = frozenset({"gc", "prune", "update-ref", "push", "tag", "notes", "replace"})
+_GIT_NEVER = frozenset({
+    "gc", "prune", "update-ref", "push", "tag", "notes", "replace", "maintenance", "repack", "reflog", "remote",
+    "submodule", "fetch",
+})
 """git subcommands that reach beyond one workspace or cannot be undone, refused even with `-C <this workspace>`."""
 _GIT_FLAGS = frozenset({
     "--no-pager", "-P", "--paginate", "-p", "--no-optional-locks", "--literal-pathspecs", "--glob-pathspecs",
@@ -188,7 +185,7 @@ _GIT_FLAGS = frozenset({
 """The options git reads before its subcommand that change nothing about where or how it runs."""
 _GIT_SENSITIVE_CONFIG = frozenset({"--global", "--system", "--file", "-f", "--blob", "--local", "--worktree"})
 _WORKSPACE_REFUSED = frozenset({"new", "merge", "discard"})
-_PROPOSAL_REFUSED = frozenset({"open", "close", "judge", "reseal"})
+_PROPOSAL_REFUSED = frozenset({"open", "close", "judge", "reseal", "repoint", "reviewed", "validated", "analysed"})
 _UNREADABLE = frozenset({"eval", "xargs", "sudo", "su", "doas", "pkexec", "source"})
 """Words that reach a shell or run text the guard cannot see, wherever they sit in a command. A bare `.` is the same
 as `source` only as the command word, so `_command_reasons` judges it there and nowhere else."""
