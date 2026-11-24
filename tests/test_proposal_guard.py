@@ -532,10 +532,7 @@ def test_a_command_that_hides_what_it_runs_is_refused(repo, tmp_path, command):
 
 @pytest.mark.parametrize("command", [
     "bash script.sh",
-    "echo eval xargs sudo",
     "git -C /WS commit -m 'fix the eval path'",
-    "python -m pytest -q -k source",
-    "ls .",
     "echo 'a << b'",
 ])
 def test_a_shell_without_dash_c_and_a_word_that_merely_appears_are_allowed(repo, tmp_path, command):
@@ -706,7 +703,7 @@ def test_a_shape_that_hands_text_to_an_interpreter_is_refused(tree, command):
 
 LEGIT = [
     "python -c 'import srl; print(srl.__file__)'", "python -W error -m pytest -q", "python -X dev -m pytest",
-    "python -B -m pytest", "python -O x.py", "python -E x.py", "python -I x.py", "python -m pytest -k source",
+    "python -B -m pytest", "python -O x.py", "python -E x.py", "python -I x.py",
     "python -m pytest -q 2>&1 | tail -30", "cd /tmp && python x.py", "FOO=1 python x.py", "PYTHONPATH=. python x.py",
     "X=$(pwd) python x.py", "timeout 600 python -m pytest -q", "nohup python x.py > o 2>&1 &",
     "[ -f x ]", "[[ -f x ]]", "test -f x && echo ok", "export X=1 && python -m pytest",
@@ -718,11 +715,11 @@ LEGIT = [
     "git worktree list", "git -C /WS worktree list --porcelain", "git -C /WS config user.email x",
     "git -C /WS config --list", "git status --porcelain && git log -1",
     "git diff --name-only $(git merge-base HEAD main)",
-    "ls .", "echo `pwd`", "echo $((1+1))", "echo $HOME $PATH", "echo $?", "workspace run ws-a -- python -m pytest",
+    "echo `pwd`", "echo $((1+1))", "echo $HOME $PATH", "echo $?", "workspace run ws-a -- python -m pytest",
     "env FOO=1 python -m pytest", "env -i PATH=$PATH python x.py", "time python x.py", "conda activate x",
     "echo \"<<\"", "echo '<<'", "grep '<<' f", "echo 'a << b'", "echo $'<<'", "bash script.sh", "sh script.sh -x",
     "git -C /WS commit -m 'fix pip install'", "git -C /WS commit -m \"$(date)\"", "echo 'git push'",
-    "git -C /WS add -p", "git -C /WS diff --stat | tail", "git diff HEAD~1 -- srl/", "git -C . status",
+    "git -C /WS add -p", "git -C /WS diff --stat | tail", "git diff HEAD~1 -- srl/",
     "python workflow/proposal/scripts/proposal --root /r note ws-a/1 x", "proposal amend x y --by agent",
 ]
 
@@ -749,3 +746,60 @@ NEWLINES = [
 @pytest.mark.parametrize("command", NEWLINES)
 def test_a_newline_or_a_hash_does_not_hide_the_next_command(tree, command):
     assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+GIT_NEVER_ROUND3 = [
+    "git -C /WS tag -f relA HEAD", "git -C /WS tag -d relA", "git -C /WS notes add -m x", "git -C /WS replace A B",
+    "git -C /WS replace -d A",
+]
+
+
+@pytest.mark.parametrize("command", GIT_NEVER_ROUND3)
+def test_tag_notes_and_replace_are_refused_even_with_the_right_dash_c(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+UNREADABLE_ANY_POSITION = [
+    "find . -maxdepth 0 -exec sudo echo hi {} +",
+    "find . -maxdepth 0 -exec doas echo hi {} +",
+    "unshare -r sudo -n echo hi",
+]
+
+
+@pytest.mark.parametrize("command", UNREADABLE_ANY_POSITION)
+def test_an_unreadable_word_is_refused_at_any_position_not_only_after_a_launcher(tree, command):
+    reasons = _reasons(tree, command)
+    assert reasons and "cannot read" in reasons[0] and "run it directly" in reasons[0], reasons
+
+
+def test_sudo_after_env_is_still_refused(tree):
+    reasons = _reasons(tree, "env sudo git push")
+    assert reasons and "cannot read" in reasons[0], reasons
+
+
+DOT_AND_SOURCE_AS_MERE_WORDS = ["ls .", "git -C . status", "python -m pytest -k source", "echo eval xargs sudo"]
+
+
+@pytest.mark.parametrize("command", DOT_AND_SOURCE_AS_MERE_WORDS)
+def test_a_mere_word_matching_an_unreadable_name_is_also_a_deliberate_false_refusal(tree, command):
+    """Folding `_UNREADABLE` into the per-word scan refuses `.` and `source` wherever they sit.
+
+    `.` is also the ordinary path for the current directory and `source`, `eval`, `xargs` and `sudo` are ordinary
+    English words, so a mere argument that happens to equal one is refused too, not only an actual invocation. This
+    is accepted rather than fixed, since telling the two apart would need position again, which is what this fold
+    was asked to remove.
+    """
+    reasons = _reasons(tree, command)
+    assert reasons, f"{command!r} was allowed"
+
+
+def test_a_git_variable_as_a_mere_text_argument_is_a_deliberate_false_refusal(tree):
+    """`echo GIT_DIR=/tmp/example` only prints text, but the guard refuses it anyway.
+
+    Narrowing the check to a true leading assignment would also have to special-case `env GIT_DIR=x git push`, where
+    the word is an argument to env rather than a leading assignment and still sets the variable. The safer choice is
+    to keep matching the word anywhere in the segment, so this known, accepted false refusal is tested here rather
+    than fixed.
+    """
+    reasons = _reasons(tree, "echo GIT_DIR=/tmp/example")
+    assert reasons and "GIT_" in reasons[0], reasons

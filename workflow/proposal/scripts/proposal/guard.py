@@ -6,9 +6,10 @@ the irreversible accidents and the main session's own commands, in the spellings
 writes, because Bash can redirect anywhere and any script the agent writes can run. What catches a write to the main
 tree is `tier_check snapshot` before the dispatch and `tier_check check --unit proposal` after it.
 
-The command guard cannot read a renamed or copied binary, a wrapper script the agent wrote, code handed to an
-interpreter with `python -c` or `python -`, an alias, or anything behind a construct it refuses to read. The agent
-runs `git`, `python` and the two commands under their own names, and the guard says so when it refuses the rest."""
+The command guard cannot read a renamed or copied binary, a wrapper script the agent wrote, an alias, code
+handed to any interpreter or to a shell (`python -c`, `python -` reading a pipe, `awk`, `perl -e` and the same shape
+in any language), or anything behind a construct it refuses to read. The agent runs `git`, `python` and the two
+commands under their own names, and the guard says so when it refuses the rest."""
 
 from __future__ import annotations
 
@@ -178,7 +179,7 @@ _GIT_READS = frozenset({
     "blame", "shortlog", "for-each-ref", "name-rev",
 })
 """git subcommands that only read. Everything else counts as a write and needs `-C <this workspace>`."""
-_GIT_NEVER = frozenset({"gc", "prune", "update-ref", "push"})
+_GIT_NEVER = frozenset({"gc", "prune", "update-ref", "push", "tag", "notes", "replace"})
 """git subcommands that reach beyond one workspace or cannot be undone, refused even with `-C <this workspace>`."""
 _GIT_FLAGS = frozenset({
     "--no-pager", "-P", "--paginate", "-p", "--no-optional-locks", "--literal-pathspecs", "--glob-pathspecs",
@@ -556,6 +557,9 @@ def _scan(tree: Path, words: list[str]) -> list[str]:
     found: list[str] = []
     for i, word in enumerate(words):
         name, after = _tool_name(word), words[i + 1:]
+        bare = Path(word).name or word
+        if bare in _UNREADABLE:
+            found.append(f"{_UNREADABLE_WHY} It runs {bare!r}.")
         if name == "git":
             found.extend(_git_reasons(tree, after))
         elif name in ("workspace", "proposal"):
@@ -577,7 +581,12 @@ def _scan(tree: Path, words: list[str]) -> list[str]:
 
 
 def _command_reasons(words: list[str], start: int) -> list[str]:
-    """Judge the command word of one command, which is `words[start]`, and any word it hands the command to."""
+    """
+    Judge the command word of one command, which is `words[start]`, and a launcher's own flags.
+
+    A word in `_UNREADABLE` is judged in `_scan` instead, since it runs text the guard cannot see wherever it sits in
+    the command, not only in this position.
+    """
     found: list[str] = []
     command = words[start]
     if command in _RESERVED:
@@ -593,8 +602,6 @@ def _command_reasons(words: list[str], start: int) -> list[str]:
             i += 1
     if i < len(words):
         name = Path(words[i]).name or words[i]
-        if name in _UNREADABLE:
-            found.append(f"{_UNREADABLE_WHY} It runs {name!r}.")
         if name in _SHELLS:
             positional = [token for token in words[i + 1:] if not token.startswith(("-", "+"))]
             if not positional or positional[0].startswith("/dev/"):
