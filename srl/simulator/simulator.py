@@ -212,6 +212,12 @@ class Simulator:
         """The livelock counter of `_run_rounds`, an attribute so it survives a pause."""
         self._pause_target: float = math.inf
         """The time `run_until` wants the run to stop at."""
+        self._agent_floor: float | None = None
+        """The earliest instant a future agent row can carry, set by a pause return.
+
+        `run_until` flushes agent telemetry up to this instant, so every row a process
+        exiting after a pause has produced at a safe order is already on disk.
+        """
         self._resume: _Resume | None = None
         """Set while `run_until` has paused inside the engine loop, until the next call resumes there."""
         self._paused_at: float = 0.0
@@ -798,6 +804,10 @@ class Simulator:
         Raises:
             ValueError: If `level` is not a known level.
         """
+        if store is self.telemetry.store:
+            # A same-store rebind keeps agent changes buffered, since rows emitted after
+            # it may still precede them. Write the subset that is safe to order now.
+            self.telemetry.flush_agent(upto=self._agent_future_floor())
         self.telemetry.rebind(store, level, self.instances)
         self.cfg.telemetry_level = level
         for comp in self._rollout_components:
@@ -834,24 +844,48 @@ class Simulator:
         """
         if math.isnan(t_target):
             raise ValueError("run_until needs a time to stop at, got NaN.")
-        if self.train_version >= self.cfg.n_versions:
-            self._settled = True
-            return self._result()
-        # Both livelock checks return before the engine runs, so the counter
-        # never exceeds its limit at a pause.
-        if self._idle_rounds > self.cfg.livelock_rounds:
-            self._settled = True
-            return self._result(livelocked=True)
-        now = max(self.t, self._paused_at)
-        if now >= t_target:
-            self._settled = True
-            return Pause(t=now, train_version=self.train_version)
-        self._pause_target = t_target
         try:
-            self._settled = False
-            return self._run_rounds()
+            if self.train_version >= self.cfg.n_versions:
+                self._settled = True
+                return self._result()
+            # Both livelock checks return before the engine runs, so the counter
+            # never exceeds its limit at a pause.
+            if self._idle_rounds > self.cfg.livelock_rounds:
+                self._settled = True
+                return self._result(livelocked=True)
+            now = max(self.t, self._paused_at)
+            if now >= t_target:
+                self._settled = True
+                return Pause(t=now, train_version=self.train_version)
+            self._pause_target = t_target
+            try:
+                self._settled = False
+                return self._run_rounds()
+            finally:
+                self._pause_target = math.inf
         finally:
-            self._pause_target = math.inf
+            self._flush_agent_at_return()
+
+    def _flush_agent_at_return(self) -> None:
+        """Write the agent rows a caller can read without disturbing future order."""
+        floor = self._agent_floor
+        self._agent_floor = None
+        self.telemetry.flush_agent(upto=floor if floor is not None else self._agent_future_floor())
+
+    def _agent_future_floor(self) -> float:
+        """The earliest instant any future agent row can carry, for a safe flush.
+
+        A park is stamped with its instance's clock, which never moves backwards, and a
+        tool return fires no earlier than the proxy's next scheduled event. A completion
+        or discard emits at `self.t`, which is monotonic. All three bound the next row.
+        """
+        floor = self.t
+        for inst in self.instances:
+            floor = min(floor, inst.t_local)
+        future = self.agent_proxy.next_event_time()
+        if future is not None:
+            floor = min(floor, future)
+        return floor
 
     def _run_rounds(self) -> SimResult | Pause:
         pbar = tqdm(
@@ -868,6 +902,7 @@ class Simulator:
                     self._paused_at = 0.0
                     had_batch, before = resume.had_batch, resume.before
                     paused = self._run_engine(resume=True)
+                    self._flush_agent_at_return()
                 else:
                     self._stage()
 
@@ -897,6 +932,7 @@ class Simulator:
                     # `training_system`, so there is nothing to pass.
                     before = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
                     paused = self._run_engine()
+                    self._flush_agent_at_return()
 
                 if paused:
                     self._resume = _Resume(had_batch, before)
@@ -1747,6 +1783,9 @@ class Simulator:
                 when it left for any other reason.
         """
         queue: list[QueueEntry] = []
+        # A pause return makes the queue top the earliest future row instant. Any other
+        # return leaves it None, so the caller falls back to the committed-clock floor.
+        self._agent_floor = None
 
         # A resume continues a loop that already did both, so neither runs again.
         if not resume:
@@ -1768,6 +1807,7 @@ class Simulator:
             if queue[0][0] > self._pause_target:
                 # Everything at or before the target is committed. What was produced past it is
                 # taken back, and nothing is aligned, so the run continues as if never stopped.
+                self._agent_floor = queue[0][0]
                 self._rollback_rollout_fleet()
                 self.agent_proxy.rollback()
                 return True

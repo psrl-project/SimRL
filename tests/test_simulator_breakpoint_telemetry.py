@@ -18,7 +18,7 @@ KEYED = {**SHAPE, "policy": PSRLPolicy, "staleness": 2}
 
 def _keys(sim) -> dict:
     # Agent rows are buffered until a flush, so their duplicate-sample key is recorded then.
-    sim.telemetry.flush_agent()
+    sim.telemetry.flush_agent(upto=sim._agent_future_floor())
     sink = sim.telemetry
     return {
         "instance": dict(sink._last_instance_key),

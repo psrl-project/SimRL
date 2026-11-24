@@ -379,3 +379,16 @@ class AgentProxy(Component):
         """`speculate` has no side effects to roll back."""
         self._last_advanced = None
         self._last_kind = None
+
+    def next_event_time(self) -> float | None:
+        """The earliest instant this component could produce an event, or None.
+
+        Read-only, unlike `speculate`, which arms the outstanding pointer. A
+        telemetry flush uses this as a lower bound on every future agent row.
+        """
+        times: list[float] = []
+        if self.pending:
+            times.append(min(traj.tool_wait.fire_time for traj in self.pending.values()))
+        if self._next_tick is not None:
+            times.append(self._next_tick)
+        return min(times) if times else None
