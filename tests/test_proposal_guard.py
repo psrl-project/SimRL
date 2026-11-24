@@ -11,6 +11,7 @@ from git_fixtures import write
 from proposal_fixtures import given_record, make_repo, new_workspace, workspace_cli
 
 from proposal import commands, guard, ledger
+from proposal.errors import ProposalError
 
 BUDGET = {"dev_runs": 2, "wall_hours": 2.0}
 
@@ -340,6 +341,11 @@ ALLOWED = [
     "python workflow/proposal/scripts/proposal note ws-a/1 'tried it'",
     "python workflow/proposal/scripts/proposal amend ws-a/1 risks --value '[]' --by agent",
     "ls -la",
+    "python -c 'print(1)'",
+    "python -W error -m pytest -q",
+    "git -C /WS -c user.name=x commit -m y",
+    "git -C /WS worktree list",
+    "echo \"<<\"",
 ]
 
 
@@ -483,7 +489,7 @@ def test_the_real_invocation_forms_with_a_root_option_are_allowed(repo, tmp_path
     assert code == 0, said
 
 
-def test_a_decision_adds_no_subprocess_beyond_the_registry_read(repo, tmp_path, monkeypatch):
+def test_a_bash_decision_never_runs_the_workspace_command(repo, tmp_path, monkeypatch):
     tree = new_workspace(repo, "ws-a")
     _open(repo, tmp_path)
     asked = []
@@ -510,7 +516,6 @@ UNREADABLE = [
     ". ./x.sh",
     "ls && . ./x.sh",
     "nohup eval ls",
-    "env -i git push",
     "cat <<EOF\ngit push\nEOF",
     "cat <<-EOF\ngit push\nEOF",
     "bash <<< 'git push'",
@@ -544,3 +549,203 @@ def test_git_config_is_a_write_and_needs_dash_c(repo, tmp_path):
     assert commands.cmd_guard_bash(repo, _bash("git config user.email x"))[0] == 2
     code, said = commands.cmd_guard_bash(repo, _bash(f"git -C {tree} config user.email x"))
     assert code == 0, said
+
+
+@pytest.fixture
+def tree(tmp_path):
+    path = tmp_path / "ws"
+    path.mkdir()
+    return path
+
+
+def _reasons(tree, command):
+    """What the guard says about `command` with `/WS` as the workspace, a refusal to read it counting as one."""
+    try:
+        return guard._judge(tree, command.replace("/WS", str(tree)))
+    except ProposalError as error:
+        return [str(error)]
+
+
+SPELLINGS = [
+    ">/tmp/o git push", "2>/dev/null git push", "2>&1 git push", "git push 2>&1", "< /dev/null git push",
+    "{ git push; }", "if true; then git push; fi", "while true; do git push; done", "! git push",
+    "command git push", "exec git push", "timeout 5 git push", "nice -n 5 git push", "stdbuf -o0 git push",
+    "env -u X git push", "env -i git push", "env -i -- git push", "nohup git push &", "/usr/bin/git push",
+    "'git' push", '"git" push',
+    "g'i't push", "g\\it push", 'g""it push', "\\git push", "git \\\n push", "git\rpush",
+]
+
+
+@pytest.mark.parametrize("command", SPELLINGS)
+def test_a_git_write_is_refused_in_every_spelling_of_the_command(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+EXPANDED = [
+    "g${x}it push", "git${IFS}push", "{git,push}", "gi? push", "g* push", "[g]it push", "g$'\\x69't push",
+    "$G push", "$(echo git) push", "`echo git` push", "$'git' push",
+]
+
+
+@pytest.mark.parametrize("command", EXPANDED)
+def test_a_command_word_that_the_shell_would_expand_is_refused(tree, command):
+    reasons = _reasons(tree, command)
+    assert reasons, f"{command!r} was allowed"
+
+
+RESERVED = ["{ eval x; }", "then eval x", "do eval x", "else xargs", "! sudo x", "if true; then eval x; fi", "} ; ls"]
+
+
+@pytest.mark.parametrize("command", RESERVED)
+def test_a_reserved_word_cannot_hide_the_command_after_it(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+INSTALLERS = [
+    "pip3 install x", "pip3.12 install x", "pip uninstall x", "python3.12 -m pip install x", "python -mpip install x",
+    "python -m  pip install -e .", "python -m pip -q install x", "python -m pip --quiet install x",
+    "uv pip install x", "conda install x", "mamba install x", "micromamba install x", "python3.12 setup.py develop",
+    "python setup.py build develop", "./setup.py develop", "python setup.py install",
+    "python -W ignore -m pip install x", "/usr/bin/python3.12 -m pip install x",
+]
+
+
+@pytest.mark.parametrize("command", INSTALLERS)
+def test_an_installer_is_refused_in_every_spelling(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+MAIN_SESSION = [
+    "python workflow/proposal/scripts/proposal/__main__.py open --record x",
+    "python workflow/proposal/scripts/proposal/ open", "python -m proposal open", "python -m proposal.commands open",
+    "python -m proposal --root /r open", "python -m workspace merge x",
+    "python workflow/_shared/scripts/workspace/__main__.py merge x", "workspace --root /r --json merge x",
+    "workspace --root run merge x", "proposal --root /r --root /s open", "proposal -q open",
+    "proposal amend x y --by  person", "proposal amend x y --by=person", "proposal amend x y --by p''erson",
+    "proposal amend x y --b person", "proposal amend --by person ws/1 y", "proposal amend x y --by PERSON",
+    "workspace m''erge x", "./workspace discard x", "FOO=1 proposal close x",
+]
+
+
+@pytest.mark.parametrize("command", MAIN_SESSION)
+def test_a_main_session_command_is_refused_in_every_spelling(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+ESCAPES = [
+    "GIT_DIR=/x git -C /WS commit -m x", "env GIT_DIR=/x git -C /WS commit -m x",
+    "export GIT_DIR=/x; git -C /WS commit -m x", "GIT_WORK_TREE=/x git -C /WS commit -m x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!sh' git -C /WS x",
+    "git -C /WS -C /else commit -m x", "git -C /else -C /WS commit -m x",
+    "git -C /WS -c alias.x=!sh x", "git -C /WS -c core.pager=x log", "git -C /WS -c core.sshCommand=x fetch",
+    "git -C /WS --config-env=alias.x=EVIL x", "git -C /WS --config-env alias.x=EVIL x", "git -C /WS -c",
+    "git -C /WS -Cx commit", "git -C /WS --exec-path=/x commit", "git -C /WS --bare commit",
+    "git -C /WS --git-d=/x commit", "git -C", "git -C /WS --work-tree /x commit",
+]
+
+
+@pytest.mark.parametrize("command", ESCAPES)
+def test_a_git_write_cannot_be_pointed_away_from_the_workspace(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+GIT_NEVER = [
+    "git worktree add x", "git -C /WS worktree add x", "git -C /WS worktree remove x", "git -C /WS worktree prune",
+    "git -C /WS worktree", "git -C /WS gc", "git -C /WS prune", "git -C /WS update-ref -d refs/heads/x",
+    "git -C /WS push", "git -C /WS push origin main", "git symbolic-ref HEAD refs/heads/x",
+    "git -C /WS log --output=/tmp/x", "git -C /WS diff --output /tmp/x", "git show --output=/x HEAD",
+    "git diff --output=/x", "git -C /WS config --global user.name x", "git -C /WS config core.hooksPath /x",
+    "git -C /WS config --file /tmp/x user.name y", "git config user.email x",
+]
+
+
+@pytest.mark.parametrize("command", GIT_NEVER)
+def test_a_git_command_that_reaches_beyond_the_workspace_is_refused(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+CASES = [
+    "echo $(case x in x) git push;; esac)", "echo $(case x in x) ls;; esac)", 'echo "$(case x in x) ls;; esac)"',
+    "echo `case x in x) ls;; esac`", "echo $(echo ')' ; git push)", 'echo $(echo ")" ; git push)',
+    "echo $(echo '(' ; git push)", "echo $(echo \\( ; git push)", "echo $( (git push) )",
+    "echo \\\\$(git push)", "echo ${x:-$(git push)}", "echo ${x:-`git push`}", 'echo "${x:-$(git push)}"',
+    "echo a>(git push)", "echo a<(git push)", "cat <$(git push)", "echo $'\\'' $(git push) $'\\''",
+    'echo "$(git push)" \'', "echo $(# comment )\ngit push)", "echo $((git push))",
+]
+
+
+@pytest.mark.parametrize("command", CASES)
+def test_a_refusal_survives_every_quoting_trick_inside_a_substitution(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+@pytest.mark.parametrize("command", ["echo $(echo case x in x)", "echo `echo case`", 'echo "$(ls case)"'])
+def test_a_case_anywhere_inside_a_substitution_is_refused_for_being_a_case(tree, command):
+    reasons = _reasons(tree, command)
+    assert reasons and any("ends the substitution early" in reason for reason in reasons), reasons
+
+
+def test_a_case_outside_a_substitution_is_only_a_word(tree):
+    assert _reasons(tree, "echo case") == []
+
+
+UNREADABLE_SHAPES = [
+    "env xargs x", "nohup eval ls", "time . x", "FOO=1 eval x", "FOO=1 source x", "env bash -c x",
+    "env FOO=1 bash -c x", "env -S 'bash -c x'", "/usr/bin/env bash -c x", "workspace run x -- bash -c y",
+    "find . -exec sh -c x {} +", "bash -ec x", "bash -O extglob -c x", "zsh -fc x", "echo 'git push' | bash",
+    "echo x | sh", "echo x | bash -s", "bash -s", "bash /dev/stdin", "bash < script", "doas git push",
+    "pkexec git push", ">/tmp/o eval x", "2>/dev/null xargs x", "2>&1 sudo x", "<in source x", ">o 2>&1 . x",
+    ">/tmp/o g${x}it push", "2>&1 bash -c x",
+]
+
+
+@pytest.mark.parametrize("command", UNREADABLE_SHAPES)
+def test_a_shape_that_hands_text_to_an_interpreter_is_refused(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
+
+
+LEGIT = [
+    "python -c 'import srl; print(srl.__file__)'", "python -W error -m pytest -q", "python -X dev -m pytest",
+    "python -B -m pytest", "python -O x.py", "python -E x.py", "python -I x.py", "python -m pytest -k source",
+    "python -m pytest -q 2>&1 | tail -30", "cd /tmp && python x.py", "FOO=1 python x.py", "PYTHONPATH=. python x.py",
+    "X=$(pwd) python x.py", "timeout 600 python -m pytest -q", "nohup python x.py > o 2>&1 &",
+    "[ -f x ]", "[[ -f x ]]", "test -f x && echo ok", "export X=1 && python -m pytest",
+    "diff <(sort a) <(sort b)", "wc -l $(git ls-files)", "git -C /WS diff $(git -C /WS merge-base HEAD main)",
+    "git -C /WS log --format='%h %s' -5", "git -C /WS commit -F msg.txt", "git -C /WS commit -C HEAD",
+    "git -C /WS stash && python -m pytest && git -C /WS stash pop", "git -C /WS symbolic-ref HEAD",
+    "cat srl/x.py", "grep -rn foo srl/ | head -20", "git --no-pager log -3", "git -P log", "git -c user.name=x log",
+    "git -C /WS -c user.name=x commit -m y", "git -C /WS --config-env=user.name=NAME commit -m y",
+    "git worktree list", "git -C /WS worktree list --porcelain", "git -C /WS config user.email x",
+    "git -C /WS config --list", "git status --porcelain && git log -1",
+    "git diff --name-only $(git merge-base HEAD main)",
+    "ls .", "echo `pwd`", "echo $((1+1))", "echo $HOME $PATH", "echo $?", "workspace run ws-a -- python -m pytest",
+    "env FOO=1 python -m pytest", "env -i PATH=$PATH python x.py", "time python x.py", "conda activate x",
+    "echo \"<<\"", "echo '<<'", "grep '<<' f", "echo 'a << b'", "echo $'<<'", "bash script.sh", "sh script.sh -x",
+    "git -C /WS commit -m 'fix pip install'", "git -C /WS commit -m \"$(date)\"", "echo 'git push'",
+    "git -C /WS add -p", "git -C /WS diff --stat | tail", "git diff HEAD~1 -- srl/", "git -C . status",
+    "python workflow/proposal/scripts/proposal --root /r note ws-a/1 x", "proposal amend x y --by agent",
+]
+
+
+@pytest.mark.parametrize("command", LEGIT)
+def test_a_legitimate_command_is_allowed(tree, command):
+    assert _reasons(tree, command) == [], f"{command!r} was refused: {_reasons(tree, command)}"
+
+
+HEREDOCS = ["cat <<EOF\nx\nEOF", "bash <<< 'git push'", "cat <<-EOF\nx\nEOF", "cat 0<<EOF\nx\nEOF", "ls <<x"]
+
+
+@pytest.mark.parametrize("command", HEREDOCS)
+def test_a_here_document_or_here_string_is_refused_as_unreadable(tree, command):
+    reasons = _reasons(tree, command)
+    assert reasons and "cannot read" in reasons[0] and "run it directly" in reasons[0], reasons
+
+
+NEWLINES = [
+    "ls\ngit push", "ls\r\ngit push", "echo ok #\ngit push", "echo a#b; git push", "ls\neval x", "x=1\ngit push",
+]
+
+
+@pytest.mark.parametrize("command", NEWLINES)
+def test_a_newline_or_a_hash_does_not_hide_the_next_command(tree, command):
+    assert _reasons(tree, command), f"{command!r} was allowed"
