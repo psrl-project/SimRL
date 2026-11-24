@@ -471,7 +471,7 @@ class _Drain:
         return hit
 
     def _blocked_stretch(self, cut: float) -> bool:
-        """Advance iterations in which the queue gets nothing, through the one past the next completion or `cut`."""
+        """Advance iterations in which the queue gets nothing, to the next completion or the one that passes `cut`."""
         n_d = len(self.keys)
         if not n_d:
             return False

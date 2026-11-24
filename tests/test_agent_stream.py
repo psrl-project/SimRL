@@ -166,6 +166,7 @@ def test_the_agent_stream_stays_monotonic_across_a_pause(tmp_path):
             pauses += 1
             # Read through the store the pause wrote to, with no later flush in between.
             times = [row["t"] for row in store.iter("agent")]
+            assert times, "The pause must flush at least one agent row to the store."
             assert times == sorted(times), "The agent stream inverted at a pause."
     sim.run_until(math.inf)
     store.close()

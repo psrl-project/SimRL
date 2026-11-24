@@ -25,7 +25,6 @@ pinned property is therefore the bound and the mostly-under-prediction sign, not
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -56,33 +55,21 @@ def _has_the_pinned_sweep() -> bool:
     """The pins below describe one recorded sweep, not whatever file now sits at this path."""
     if not _RECORDS.is_file():
         return False
+    from srl.profiler.io import read_records
+
     try:
-        lines = _RECORDS.read_text().splitlines()
-    except OSError:
+        records = read_records(_RECORDS, record_type="training")
+    except Exception:  # a profile the loader would reject must skip, not break collection
         return False
-    count = 0
-    nmb: set[int] = set()
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict) or record.get("record_type") != "training":
-            continue
-        run = record.get("run")
-        if not isinstance(run, dict) or run.get("status", "success") != "success":
-            continue
-        payload = record.get("payload")
-        if not isinstance(payload, dict) or "num_microbatches" not in payload:
-            continue
-        try:
-            nmb.add(int(payload["num_microbatches"]))
-        except (TypeError, ValueError):
-            continue
-        count += 1
-    return count == _RECORD_COUNT and nmb == _PINNED_NMB
+    kept = [
+        record
+        for record in records
+        if record.run.status == "success"
+        and record.payload.packing == "thd"
+        and record.payload.step_times_s
+    ]
+    nmb = {record.payload.num_microbatches for record in kept}
+    return len(kept) == _RECORD_COUNT and nmb == _PINNED_NMB
 
 
 _PINNED_SWEEP_MISSING = (
