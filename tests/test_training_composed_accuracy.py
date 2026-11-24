@@ -56,10 +56,11 @@ def _has_the_pinned_sweep() -> bool:
     if not _RECORDS.is_file():
         return False
     from srl.profiler.io import read_records
+    from srl.profiler.schema import ProfileValidationError
 
     try:
         records = read_records(_RECORDS, record_type="training")
-    except Exception:  # a profile the loader would reject must skip, not break collection
+    except (ProfileValidationError, OSError, UnicodeDecodeError, OverflowError):
         return False
     kept = [
         record
