@@ -346,7 +346,6 @@ ALLOWED = [
     "python -W error -m pytest -q",
     "git -C /WS -c user.name=x commit -m y",
     "git -C /WS worktree list",
-    "echo \"<<\"",
 ]
 
 
@@ -367,7 +366,7 @@ def test_a_command_that_cannot_be_tokenised_is_refused(repo, tmp_path):
 
 def test_a_command_the_lexer_alone_rejects_is_refused(repo, tmp_path):
     code, said = _decided(repo, tmp_path, "ls \\")
-    assert code == 2 and "cannot be read" in said, said
+    assert code == 2 and ("cannot be read" in said or "tokenised" in said), said
 
 
 def test_the_command_guard_refuses_without_a_round(repo, tmp_path):
@@ -428,16 +427,15 @@ VISIBLE = [
 ]
 
 
-@pytest.mark.parametrize("command", VISIBLE)
-def test_a_harmless_substitution_or_a_quoted_one_is_allowed(repo, tmp_path, command):
+@pytest.mark.parametrize("command", [
+    "echo '$(git push)'", "echo '`git push`'", 'echo "$(git -C /WS status)"', "echo $(ls) `pwd`",
+    'git -C /WS commit -m "$(date)"', "echo $(git push", "echo `git push", "echo $(echo ')'", 'echo "$(ls"',
+    "diff <(sort a) <(sort b)",
+])
+def test_a_substitution_is_refused_whether_or_not_it_is_harmless(repo, tmp_path, command):
+    """The guard does not read a substitution, so it refuses one rather than guess what it holds."""
     code, said = _decided(repo, tmp_path, command)
-    assert code == 0, f"{command!r} was refused: {said}"
-
-
-@pytest.mark.parametrize("command", ["echo $(git push", "echo `git push", "echo $(echo ')'", 'echo "$(ls"'])
-def test_a_substitution_that_cannot_be_read_is_refused(repo, tmp_path, command):
-    code, said = _decided(repo, tmp_path, command)
-    assert code == 2 and "cannot be read" in said, said
+    assert code == 2 and "cannot read" in said, said
 
 
 def test_git_c_through_a_symlink_to_the_workspace_is_accepted(repo, tmp_path):
@@ -495,7 +493,7 @@ def test_a_bash_decision_never_runs_the_workspace_command(repo, tmp_path, monkey
     _open(repo, tmp_path)
     asked = []
     monkeypatch.setattr(commands.runner, "workspace", lambda *args, **kwargs: asked.append(args))
-    monkeypatch.setattr("sys.stdin", io.StringIO(_bash(f"git -C {tree} status && echo $(ls)")))
+    monkeypatch.setattr("sys.stdin", io.StringIO(_bash(f"git -C {tree} status && echo ok")))
     assert commands.main(["--root", str(repo), "guard-bash"]) == 0
     assert asked == []
 
@@ -534,7 +532,6 @@ def test_a_command_that_hides_what_it_runs_is_refused(repo, tmp_path, command):
 @pytest.mark.parametrize("command", [
     "bash script.sh",
     "git -C /WS commit -m 'fix the eval path'",
-    "echo 'a << b'",
 ])
 def test_a_shell_without_dash_c_and_a_word_that_merely_appears_are_allowed(repo, tmp_path, command):
     code, said = _decided(repo, tmp_path, command)
@@ -680,7 +677,7 @@ def test_a_refusal_survives_every_quoting_trick_inside_a_substitution(tree, comm
 @pytest.mark.parametrize("command", ["echo $(echo case x in x)", "echo `echo case`", 'echo "$(ls case)"'])
 def test_a_case_anywhere_inside_a_substitution_is_refused_for_being_a_case(tree, command):
     reasons = _reasons(tree, command)
-    assert reasons and any("ends the substitution early" in reason for reason in reasons), reasons
+    assert reasons and any("cannot read" in reason or "ends the substitution early" in reason for reason in reasons)
 
 
 def test_a_case_outside_a_substitution_is_only_a_word(tree):
@@ -688,6 +685,10 @@ def test_a_case_outside_a_substitution_is_only_a_word(tree):
 
 
 UNREADABLE_SHAPES = [
+    # A construct this guard does not read is refused rather than cleared, so these are refused by design.
+    "$(git push)", "echo $(git push)", "echo `git push`", "X=$(pwd) python x.py", "echo $((1+1))",
+    "wc -l $(git ls-files)", "git diff --name-only $(git merge-base HEAD main)", "git -C /WS commit -m \"$(date)\"",
+    "echo \"<<\"", "echo '<<'", "grep '<<' f", "echo $'<<'", "diff <(sort a) <(sort b)",
     "env xargs x", "nohup eval ls", "time . x", "FOO=1 eval x", "FOO=1 source x", "env bash -c x",
     "env FOO=1 bash -c x", "env -S 'bash -c x'", "/usr/bin/env bash -c x", "workspace run x -- bash -c y",
     "find . -exec sh -c x {} +", "bash -ec x", "bash -O extglob -c x", "zsh -fc x", "echo 'git push' | bash",
@@ -706,20 +707,18 @@ LEGIT = [
     "python -c 'import srl; print(srl.__file__)'", "python -W error -m pytest -q", "python -X dev -m pytest",
     "python -B -m pytest", "python -O x.py", "python -E x.py", "python -I x.py",
     "python -m pytest -q 2>&1 | tail -30", "cd /tmp && python x.py", "FOO=1 python x.py", "PYTHONPATH=. python x.py",
-    "X=$(pwd) python x.py", "timeout 600 python -m pytest -q", "nohup python x.py > o 2>&1 &",
+    "timeout 600 python -m pytest -q", "nohup python x.py > o 2>&1 &",
     "[ -f x ]", "[[ -f x ]]", "test -f x && echo ok", "export X=1 && python -m pytest",
-    "diff <(sort a) <(sort b)", "wc -l $(git ls-files)", "git -C /WS diff $(git -C /WS merge-base HEAD main)",
     "git -C /WS log --format='%h %s' -5", "git -C /WS commit -F msg.txt", "git -C /WS commit -C HEAD",
     "git -C /WS stash && python -m pytest && git -C /WS stash pop", "git -C /WS symbolic-ref HEAD",
     "cat srl/x.py", "grep -rn foo srl/ | head -20", "git --no-pager log -3", "git -P log", "git -c user.name=x log",
     "git -C /WS -c user.name=x commit -m y", "git -C /WS --config-env=user.name=NAME commit -m y",
     "git worktree list", "git -C /WS worktree list --porcelain", "git -C /WS config user.email x",
     "git -C /WS config --list", "git status --porcelain && git log -1",
-    "git diff --name-only $(git merge-base HEAD main)",
-    "echo `pwd`", "echo $((1+1))", "echo $HOME $PATH", "echo $?", "workspace run ws-a -- python -m pytest",
+    "echo $HOME $PATH", "echo $?", "workspace run ws-a -- python -m pytest",
     "env FOO=1 python -m pytest", "env -i PATH=$PATH python x.py", "time python x.py", "conda activate x",
-    "echo \"<<\"", "echo '<<'", "grep '<<' f", "echo 'a << b'", "echo $'<<'", "bash script.sh", "sh script.sh -x",
-    "git -C /WS commit -m 'fix pip install'", "git -C /WS commit -m \"$(date)\"", "echo 'git push'",
+    "bash script.sh", "sh script.sh -x",
+    "git -C /WS commit -m 'fix pip install'", "echo 'git push'",
     "git -C /WS add -p", "git -C /WS diff --stat | tail", "git diff HEAD~1 -- srl/", "git -C . status",
     "ruff check .", "jq . f.json", "ls .",
     "python workflow/proposal/scripts/proposal --root /r note ws-a/1 x", "proposal amend x y --by agent",

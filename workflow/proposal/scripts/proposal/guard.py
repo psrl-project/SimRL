@@ -8,8 +8,9 @@ tree is `tier_check snapshot` before the dispatch and `tier_check check --unit p
 
 The command guard cannot read a renamed or copied binary, a wrapper script the agent wrote, an alias, code
 handed to any interpreter or to a shell (`python -c`, `python -` reading a pipe, `awk`, `perl -e` and the same shape
-in any language), or anything behind a construct it refuses to read. The agent runs `git`, `python` and the two
-commands under their own names, and the guard says so when it refuses the rest."""
+in any language), or anything behind a construct it refuses to read rather than guess at: `$(...)`, a backtick, a
+heredoc, and a process substitution. The agent runs `git`, `python` and the two commands under their own names, and
+the guard says so when it refuses the rest."""
 
 from __future__ import annotations
 
@@ -203,262 +204,13 @@ _UNREADABLE_WHY = "The guard cannot read what this command would run, so run it 
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 _GIT_ENVIRONMENT = re.compile(r"GIT_[A-Za-z0-9_]*\+?=")
 _TOOL_WORD = re.compile(r"(proposal|workspace)(\.commands|\.__main__)?")
-_PLACEHOLDER = "$SUBSTITUTED"
-"""What stands in a word for a command substitution that was lifted out to be judged on its own."""
-_BLANKS = " \t\r\x0b\x0c"
-_HERE_DOCUMENTS = ("<<<", "<<-", "<<")
-_REDIRECTS = ("&>>", "&>", ">>", ">&", ">|", "<>", "<&", ">", "<")
-_SEPARATORS = (";;&", "&&", "||", "|&", ";;", ";&", "|", "&", ";", "(", ")")
-_OPERATORS = tuple(sorted((*_HERE_DOCUMENTS, *_REDIRECTS, *_SEPARATORS), key=len, reverse=True))
-_ANSI_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|.)", re.DOTALL)
-_ANSI_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
-
-
-def _unclosed(what: str, text: str) -> ProposalError:
-    """Return the error for a quote, backtick or substitution that is never closed."""
-    return ProposalError(f"{what} is never closed, so the command cannot be read: {text!r}")
-
-
-def _skip_single(text: str, at: int) -> int:
-    """Return the index just past the single quoted string that starts at `at`."""
-    end = text.find("'", at + 1)
-    if end < 0:
-        raise _unclosed("A single quote", text[at:])
-    return end + 1
-
-
-def _skip_ansi(text: str, at: int) -> int:
-    """Return the index just past the `$'...'` string that starts at `at`."""
-    i = at + 2
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-        elif text[i] == "'":
-            return i + 1
-        else:
-            i += 1
-    raise _unclosed("A $'...' string", text[at:])
-
-
-def _skip_backtick(text: str, at: int) -> int:
-    """Return the index just past the backtick substitution that starts at `at`."""
-    i = at + 1
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-        elif text[i] == "`":
-            return i + 1
-        else:
-            i += 1
-    raise _unclosed("A backtick", text[at:])
-
-
-def _skip_double(text: str, at: int) -> int:
-    """Return the index just past the double quoted string that starts at `at`, nested substitutions included."""
-    i = at + 1
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-        elif text[i] == '"':
-            return i + 1
-        elif text.startswith("$(", i):
-            i = _close_of(text, i + 2) + 1
-        elif text[i] == "`":
-            i = _skip_backtick(text, i)
-        else:
-            i += 1
-    raise _unclosed("A double quote", text[at:])
-
-
-def _close_of(text: str, start: int) -> int:
-    """
-    Return the index of the `)` that closes a substitution whose body starts at `start`.
-
-    Quotes, backticks and nested substitutions are skipped as units, so a `)` inside any of them does not close the
-    body. A `)` that belongs to a `case` pattern still would, which is why a body holding `case` is refused whole.
-
-    Raises:
-        ProposalError: When the body is never closed.
-    """
-    depth, i = 0, start
-    while i < len(text):
-        char = text[i]
-        if char == "\\":
-            i += 2
-        elif char == "'":
-            i = _skip_single(text, i)
-        elif char == '"':
-            i = _skip_double(text, i)
-        elif char == "`":
-            i = _skip_backtick(text, i)
-        elif text.startswith("$'", i):
-            i = _skip_ansi(text, i)
-        elif text.startswith(("$(", "<(", ">("), i):
-            i = _close_of(text, i + 2) + 1
-        elif char == "(":
-            depth, i = depth + 1, i + 1
-        elif char == ")":
-            if depth == 0:
-                return i
-            depth, i = depth - 1, i + 1
-        else:
-            i += 1
-    raise _unclosed("A command substitution", text[start:])
-
-
-def _decode_ansi(raw: str) -> str:
-    """Return the text a `$'...'` string stands for."""
-
-    def one(match: re.Match[str]) -> str:
-        code = match.group(1)
-        if code[0] == "x" and len(code) > 1 or code[0] in "uU" and len(code) > 1:
-            return chr(int(code[1:], 16))
-        if code[0] in "01234567":
-            return chr(int(code, 8) % 256)
-        return _ANSI_SIMPLE.get(code, code)
-
-    return _ANSI_ESCAPE.sub(one, raw)
-
-
-class _Reader:
-    """
-    Reads one shell command into the word lists of its separate commands and the bodies of its substitutions.
-
-    This is not a shell. It resolves quoting and escapes the way a shell does, splits at the operators that end a
-    command, drops each redirection with its target, and lifts every substitution out for the caller to judge on its
-    own. A construct it cannot place raises rather than guesses.
-    """
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.at = 0
-        self.segments: list[list[str]] = []
-        self.bodies: list[str] = []
-        self._words: list[str] = []
-        self._part: list[str] = []
-        self._open = False
-        self._quoted = False
-        self._target = False
-
-    def read(self) -> tuple[list[list[str]], list[str]]:
-        """Return the word list of each command and the body of each substitution, in the order they appear."""
-        text = self.text
-        while self.at < len(text):
-            char = text[self.at]
-            if char == "\\":
-                self._escape()
-            elif char == "'":
-                end = _skip_single(text, self.at)
-                self._add(text[self.at + 1:end - 1], quoted=True)
-                self.at = end
-            elif char == '"':
-                self._double()
-            elif text.startswith("$'", self.at):
-                end = _skip_ansi(text, self.at)
-                self._add(_decode_ansi(text[self.at + 2:end - 1]), quoted=True)
-                self.at = end
-            elif text.startswith("$(", self.at) or (char in "<>" and text.startswith("(", self.at + 1)):
-                self.at = self._substitution(self.at)
-            elif char == "`":
-                self.at = self._backtick(self.at)
-            elif char in _BLANKS:
-                self._end_word()
-                self.at += 1
-            elif char == "\n":
-                self._end_segment()
-                self.at += 1
-            elif not self._operator():
-                self._add(char)
-                self.at += 1
-        self._end_segment()
-        return self.segments, self.bodies
-
-    def _add(self, chunk: str, quoted: bool = False) -> None:
-        self._part.append(chunk)
-        self._open = True
-        self._quoted = self._quoted or quoted
-
-    def _end_word(self) -> None:
-        if not self._open:
-            return
-        word = "".join(self._part)
-        self._part, self._open, self._quoted = [], False, False
-        if self._target:
-            self._target = False
-        else:
-            self._words.append(word)
-
-    def _end_segment(self) -> None:
-        self._end_word()
-        if self._words:
-            self.segments.append(self._words)
-        self._words, self._target = [], False
-
-    def _escape(self) -> None:
-        if self.at + 1 >= len(self.text):
-            raise _unclosed("A trailing backslash", self.text[self.at:])
-        following = self.text[self.at + 1]
-        if following != "\n":
-            self._add(following, quoted=True)
-        self.at += 2
-
-    def _double(self) -> None:
-        text = self.text
-        self._add("", quoted=True)
-        i = self.at + 1
-        while i < len(text):
-            char = text[i]
-            if char == '"':
-                self.at = i + 1
-                return
-            if char == "\\":
-                if i + 1 >= len(text):
-                    break
-                following = text[i + 1]
-                if following == "\n":
-                    pass
-                elif following in '$`"\\':
-                    self._add(following, quoted=True)
-                else:
-                    self._add(char + following, quoted=True)
-                i += 2
-            elif text.startswith("$(", i):
-                i = self._substitution(i)
-            elif char == "`":
-                i = self._backtick(i)
-            else:
-                self._add(char, quoted=True)
-                i += 1
-        raise _unclosed("A double quote", text[self.at:])
-
-    def _substitution(self, at: int) -> int:
-        end = _close_of(self.text, at + 2)
-        self.bodies.append(self.text[at + 2:end])
-        self._add(_PLACEHOLDER)
-        return end + 1
-
-    def _backtick(self, at: int) -> int:
-        end = _skip_backtick(self.text, at)
-        self.bodies.append(re.sub(r"\\([`$\\])", r"\1", self.text[at + 1:end - 1]))
-        self._add(_PLACEHOLDER)
-        return end
-
-    def _operator(self) -> bool:
-        for operator in _OPERATORS:
-            if not self.text.startswith(operator, self.at):
-                continue
-            if operator in _HERE_DOCUMENTS:
-                raise ProposalError(f"{_UNREADABLE_WHY} A here-document or here-string hides text from it.")
-            if operator in _REDIRECTS:
-                if self._open and not self._quoted and "".join(self._part).isdigit():
-                    self._part, self._open = [], False
-                self._end_word()
-                self._target = True
-            else:
-                self._end_segment()
-            self.at += len(operator)
-            return True
-        return False
+_REDIRECT_LEAD = re.compile(r"^[0-9]?[<>]")
+"""A redirection in front of a command, which the shell consumes before it runs anything."""
+_SEPARATORS = frozenset({"&&", "||", ";", "|", "&"})
+"""The tokens shlex gives a separator of its own when it stands alone, which split one line into commands."""
+_HIDES = ("$(", "`", "<<", "<(", ">(")
+"""Constructs whose contents this guard does not read: a substitution, a backtick, a heredoc. A command
+holding one is refused rather than cleared."""
 
 
 def _tool_name(word: str) -> str:
@@ -587,6 +339,10 @@ def _command_reasons(words: list[str], start: int) -> list[str]:
     or a filter.
     """
     found: list[str] = []
+    while start < len(words) and _REDIRECT_LEAD.match(words[start]):
+        start += 1
+    if start >= len(words):
+        return found
     command = words[start]
     if command in _RESERVED:
         return [f"{_UNREADABLE_WHY} It starts with the shell keyword {command!r}."]
@@ -605,39 +361,8 @@ def _command_reasons(words: list[str], start: int) -> list[str]:
             found.append(f"{_UNREADABLE_WHY} It runs the `.` builtin.")
         if name in _SHELLS:
             positional = [token for token in words[i + 1:] if not token.startswith(("-", "+"))]
-            if not positional or positional[0].startswith("/dev/"):
+            if "<" in words[i + 1:] or not positional or positional[0].startswith("/dev/"):
                 found.append(f"{_UNREADABLE_WHY} It is a shell reading its commands from input.")
-    return found
-
-
-def _judge(tree: Path, command: str, *, nested: bool = False) -> list[str]:
-    """
-    Return the reasons any command inside `command` is refused, looking inside every substitution too.
-
-    Args:
-        tree (Path): The workspace of the round being implemented.
-        command (str): A shell command line, or the body of a substitution found in one.
-        nested (bool): Whether `command` is the body of a substitution, where `case` is refused.
-
-    Raises:
-        ProposalError: When the command cannot be read, so it is refused rather than cleared.
-    """
-    segments, bodies = _Reader(command).read()
-    found: list[str] = []
-    for words in segments:
-        shown = shlex.join(words)
-        reasons: list[str] = []
-        if nested and "case" in words:
-            reasons.append(f"{_UNREADABLE_WHY} A case inside a substitution ends the substitution early.")
-        if any(_GIT_ENVIRONMENT.match(word) for word in words):
-            reasons.append("A GIT_ variable can move git to another repository or make it run a command.")
-        start = next((i for i, word in enumerate(words) if not _ASSIGNMENT.match(word)), None)
-        if start is not None:
-            reasons.extend(_command_reasons(words, start))
-        reasons.extend(_scan(tree, words))
-        found.extend(f"{reason} In: {shown}" for reason in reasons)
-    for body in bodies:
-        found.extend(_judge(tree, body, nested=True))
     return found
 
 
@@ -645,10 +370,11 @@ def decide_bash(main: Path, command: str) -> list[str]:
     """
     Return the reasons the agent may not run `command`, empty when it may.
 
-    Every command of the line is judged, so a refused command cannot be hidden after a `&&`, a pipe or a newline, and
-    so is the body of every command substitution. The tools it knows are found by scanning every word of a command,
-    not only the first, so a redirection, a launcher or a keyword in front does not hide one. A command that cannot be
-    read, including one whose substitution is never closed, raises rather than passes.
+    This is a deny list, not a sandbox. It finds the tools it knows by scanning every word of the command, so a
+    launcher, a redirection or a second command after `&&` does not hide one. It refuses the constructs it cannot
+    read, since guessing would be worse than refusing: `$(...)`, a backtick and a heredoc. It does not model quoting
+    the way the shell does, so a command built to slip past it can. What catches a change to the main tree is
+    `tier_check` around the dispatch, not this.
 
     Args:
         main (Path): The main checkout, where the ledger and the pointer live.
@@ -664,3 +390,39 @@ def decide_bash(main: Path, command: str) -> list[str]:
         return ["The tool named no command to run."]
     _, tree = implementing(main)
     return _judge(tree, command)
+
+
+def _judge(tree: Path, command: str) -> list[str]:
+    """
+    Return the reasons `command` is refused, given the workspace it would run in.
+
+    Raises:
+        ProposalError: When the command holds a construct this guard does not read, or cannot be tokenised.
+    """
+    for construct in _HIDES:
+        if construct in command:
+            raise ProposalError(f"{_UNREADABLE_WHY} It holds {construct!r}.")
+    try:
+        words = shlex.split(command, comments=False)
+    except ValueError as error:
+        raise ProposalError(f"{_UNREADABLE_WHY} It cannot be tokenised: {error}.") from error
+    found: list[str] = []
+    for segment in _segments(words):
+        if any(_GIT_ENVIRONMENT.match(word) for word in segment):
+            found.append("A GIT_ variable can move git to another repository or make it run a command.")
+        start = next((i for i, word in enumerate(segment) if not _ASSIGNMENT.match(word)), None)
+        if start is not None:
+            found.extend(_command_reasons(segment, start))
+        found.extend(_scan(tree, segment))
+    return found
+
+
+def _segments(words: list[str]) -> list[list[str]]:
+    """Split a tokenised command at the separators the shell joins commands with, dropping empty segments."""
+    found: list[list[str]] = [[]]
+    for word in words:
+        if word in _SEPARATORS:
+            found.append([])
+        else:
+            found[-1].append(word)
+    return [segment for segment in found if segment]

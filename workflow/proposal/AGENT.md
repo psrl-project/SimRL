@@ -61,6 +61,8 @@ The command guard refuses, in any position of a command:
 - `eval`, `xargs`, `sudo`, `su`, `doas`, `pkexec`, `source`, and `.` as the command word of a segment.
 - a shell with `-c` (`bash -c`, `sh -lc`), a shell reading from a pipe, and a heredoc. `if`, `for`, `while` and `case`
   are refused too. Write a script file under the workspace and run it if you need any of that.
+- a command substitution `$(...)`, a backtick, or a process substitution `<(..)`, because the guard does not read what
+  they would run. Compute the value in one Bash call and pass it to the next.
 - `workspace new`, `merge` and `discard`, and `proposal open`, `close`, `judge` and `reseal`, which belong to the main
   session, and `proposal amend ... --by person`.
 - any `GIT_*` assignment, a second `-C`, and `git -c` outside `user.*`.
