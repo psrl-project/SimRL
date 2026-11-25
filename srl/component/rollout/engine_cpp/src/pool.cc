@@ -31,6 +31,7 @@ BlockPool::BlockPool(int num_blocks, bool enable_caching)
     throw std::invalid_argument(
         "Expected num_blocks >= 0, got " + std::to_string(num_blocks) + ".");
   }
+  hash_to_block_.reserve(static_cast<size_t>(num_blocks));
 }
 
 // --- Read-only methods ---
@@ -223,7 +224,12 @@ void BlockPool::reset_hashes_impl(Recorder& rec) {
   if (hash_to_block_.empty()) return;
 
   if constexpr (std::is_same_v<Recorder, UndoLog>) {
-    rec.record(HashMapBulkRestore{this, hash_to_block_});
+    std::vector<std::pair<BlockHash, KvBlock*>> entries;
+    entries.reserve(hash_to_block_.size());
+    for (const auto& [hash, block] : hash_to_block_) {
+      entries.emplace_back(hash, block);
+    }
+    rec.record(HashMapBulkRestore{this, std::move(entries)});
   }
   for (auto& [hash, block] : hash_to_block_) {
     block->reset_hash();

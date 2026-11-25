@@ -121,12 +121,9 @@ void VectorTruncate::restore() {
 }
 
 void HashMapBulkRestore::restore() {
-  // Merge old entries back into the pool's map (Python: dict.update).
-  for (auto& [hash, block] : old_map) {
+  // Merge the cleared pairs back into the pool's map (Python: dict.update).
+  for (auto& [hash, block] : old_entries) {
     pool->hash_to_block_[hash] = block;
-  }
-  // Restore each block's own hash field.
-  for (auto& [hash, block] : old_map) {
     block->reset_hash();
     block->set_hash(hash);
   }
