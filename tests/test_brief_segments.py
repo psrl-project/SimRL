@@ -7,6 +7,8 @@ import pytest
 import srl.telemetry.brief.segments as segments_mod
 from srl.telemetry.brief.segments import cut_segments, delta, fixed_bins, integrate, peak
 
+pytestmark = pytest.mark.core
+
 
 def _events(*pairs):
     """`pairs` is a sequence of `(t, value)` tuples, each wrapped into `{"t": t, "v": value}`."""

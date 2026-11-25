@@ -6,6 +6,8 @@ from diagnosis_fixtures import run_mixed
 from srl.telemetry.brief.sections.rollout import Rollout
 from srl.telemetry.brief.windows import training_windows
 
+pytestmark = pytest.mark.core
+
 
 def test_attributed_steps_matches_a_full_rescan_even_when_t_is_not_monotonic(tmp_path):
     """`_attributed_steps` used to rescan the whole `rollout_step` stream for every call, which

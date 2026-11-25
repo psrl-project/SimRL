@@ -1,7 +1,11 @@
 """Training-step windows are cut from the train stream's own publish times, nothing else."""
 
+import pytest
+
 from srl.telemetry.brief.windows import TrainWindow, training_windows
 from srl.telemetry.store import JsonlStore
+
+pytestmark = pytest.mark.core
 
 
 def _store(tmp_path, rows):

@@ -325,6 +325,16 @@ tests/                       # Flat. Prefixes group them (kernel_, engine_, trai
                               #   fsdp_, diagnosis_, kv_, forecast_, router_, policy_, dynamic_, ...)
 ```
 
+## Running tests
+
+`pyproject.toml` marks the invariant set `core` and runs it by default.
+
+```bash
+pytest                                         # The invariant set. About 20 minutes.
+pytest -m ""                                   # The full suite. About 2 hours, run it before a merge.
+pytest -m "" tests/test_workspace_registry.py  # One unmarked file on its own.
+```
+
 ## Key Interfaces
 
 ### Request (`srl/component/rollout/engine/request.py`)

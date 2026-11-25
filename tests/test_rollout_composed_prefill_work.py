@@ -29,7 +29,7 @@ class _Ops:
     def gemm_queries(self, tokens, requests):
         return ()
 
-    def comm_queries(self, tokens):
+    def comm_queries(self, tokens, *, backend=None):
         return ()
 
     def moe_queries(self, tokens):

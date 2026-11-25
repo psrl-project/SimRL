@@ -13,6 +13,8 @@ ruff check .
 make -C docs strict        # warnings promoted to errors
 ```
 
+The bare `pytest` runs the invariant core set. Use `pytest -m ""` for the full suite.
+
 ## Where things live
 
 [`docs/development/index.md`](docs/development/index.md) lists SimRL's six extension points (kernel

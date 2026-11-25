@@ -10,6 +10,8 @@ from srl.simulator import SimConfig, Simulator
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
+pytestmark = pytest.mark.core
+
 
 def _cfg(batch_size: int, n_versions: int) -> SimConfig:
     return SimConfig(

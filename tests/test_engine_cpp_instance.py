@@ -20,7 +20,7 @@ from srl.component.rollout.engine.instance import PythonRolloutInstance
 from srl.component.rollout.engine.request import Request
 from srl.cost.rollout import UnifiedRoofline
 
-pytestmark = pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled")
+pytestmark = [pytest.mark.skipif(not HAS_CPP, reason="C++ engine not compiled"), pytest.mark.core]
 
 
 def _py_cost():

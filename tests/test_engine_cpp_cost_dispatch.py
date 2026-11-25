@@ -13,6 +13,8 @@ import pytest
 
 from srl.cost.rollout import UnifiedRoofline
 
+pytestmark = pytest.mark.core
+
 pytest.importorskip("srl._engine_cpp")
 
 from srl._engine_cpp import PyWrappedCostModel  # noqa: E402

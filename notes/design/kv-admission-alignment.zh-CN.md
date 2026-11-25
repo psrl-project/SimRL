@@ -326,8 +326,10 @@ C++ 后端：   3766.602208724595
 ## 15. 单元测试
 
 ```bash
-pytest tests/test_eviction_strategies.py tests/test_kv_scenarios.py -q
+pytest -m "" tests/test_eviction_strategies.py tests/test_kv_scenarios.py -q
 ```
+
+`-m ""` 取消默认的 `core` 选择，否则未标记的 `test_eviction_strategies.py` 会被静默跳过。
 
 C++ 与 Python 两个后端必须产出逐位相同的结果，这是既有约定
 （`tests/test_engine_cpp_eviction.py`、`examples/analysis/diff_backends.py`）。

@@ -9,6 +9,8 @@ import pytest
 from srl.component.rollout.engine import PythonRolloutInstance, Request
 from srl.cost.rollout import UnifiedRoofline
 
+pytestmark = pytest.mark.core
+
 
 def _inst(**kwargs) -> PythonRolloutInstance:
     defaults = dict(
@@ -570,12 +572,15 @@ class TestAFullPoolStillMakesProgress:
             if not inst.running and not inst.waiting:
                 break
             if inst.free_blocks() == 0 and inst.running:
+                # `advance_to` can return between a full step and the preemption it
+                # forces, so run the next attempt before judging the pool.
+                inst.advance_one_event(version=0)
+                inst.commit_last_event()
                 boundary = sum(
                     1 for r in inst.running if (r.prefilled % inst.block_size) == 0
                 )
-                assert boundary == 0, (
-                    f"pool empty with {boundary} residents on a block boundary: "
-                    f"the next decode step cannot advance them"
+                assert inst.free_blocks() >= boundary, (
+                    "The pool cannot fund one decode token per resident after the next attempt."
                 )
         assert len(inst.completed) == 188, (
             f"only {len(inst.completed)} of 188 finished. A pool-bound batch must "

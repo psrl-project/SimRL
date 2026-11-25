@@ -12,8 +12,8 @@ class Pause:
     Attributes:
         t: The time the run stopped at. A pause is at any time, once every
             event at or before the target is committed, so this is the target
-            itself. It is later only when a round returned past the target on
-            its own.
+            itself unless the committed clock had already moved past it. It is
+            never earlier than the committed clock.
         train_version: The training version in force at that moment.
     """
 

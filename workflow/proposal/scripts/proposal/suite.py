@@ -10,7 +10,11 @@ from pathlib import Path
 from proposal import runner
 from proposal.errors import ProposalError
 
-PYTEST = (sys.executable, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", "--continue-on-collection-errors")
+# The record's arguments must not be narrowed by the default selection.
+PYTEST = (
+    sys.executable, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", "--continue-on-collection-errors",
+    "-m", "",
+)
 CODE_CHANGED = 70
 _FAILED = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$")
 _SUMMARY = re.compile(

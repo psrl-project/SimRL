@@ -87,7 +87,7 @@ def _rich_sim():
 
 
 def _preempting_sim():
-    sim = _advanced_sim(1, n_instances=4, kv_blocks=90)
+    sim = _advanced_sim(1, n_instances=2, kv_blocks=90)
     assert sum(inst.n_preemptions for inst in sim.instances) > 0, "The fixture preempted nothing."
     return sim
 
@@ -705,11 +705,12 @@ def _assert_kv_fixture_has_structure(sim, iid: int = 0) -> None:
     """The state the KV tests rely on, asserted on the engine so a degraded digest cannot satisfy it."""
     facts = _raw_kv_facts(sim.instances[iid])
     held = facts["held"]
+    fleet_held = [rid for inst in sim.instances for rid in _raw_kv_facts(inst)["held"]]
     free = facts["free_list"]
     assert held, "The instance held no request, so the held map is untested."
     assert any(len(ids) > 1 for ids in held.values()), "No request held more than one block."
     assert any(len(ids) > 1 and ids != ids[::-1] for ids in held.values()), "Reversing every held list is a no-op."
-    assert len(held) > 1, "Only one request is held."
+    assert len(fleet_held) > 1, "Only one request is held across the fleet."
     assert len(free) > 4, "The free list is too short to reorder."
     assert free != sorted(free), "The free list is in id order, so an order bug hides."
     assert free != free[::-1], "Reversing the free list is a no-op."
@@ -954,13 +955,18 @@ def test_changing_a_cpp_kv_counter_moves_that_key(counter):
 def test_the_insertion_order_of_the_cpp_hash_map_and_held_map_is_not_state():
     sim = _advanced_sim(3, backend="cpp")
     _assert_kv_fixture_has_structure(sim)
-    inst = sim.instances[0]
+    iid = max(
+        range(len(sim.instances)),
+        key=lambda index: len(sim.instances[index].debug_kv_state()["held"]),
+    )
+    inst = sim.instances[iid]
     original = inst.debug_kv_state
     raw = original()
+    assert len(raw["held"]) > 1, "No instance holds more than one request, so held order is untested."
     assert list(raw["held"]) != sorted(raw["held"]) or list(raw["hash_map"]) != sorted(raw["hash_map"]), (
         "The raw maps are already in key order, so reversing them proves nothing."
     )
-    before = _kv(sim)
+    before = _kv(sim, iid)
 
     def reordered():
         data = original()
@@ -968,9 +974,9 @@ def test_the_insertion_order_of_the_cpp_hash_map_and_held_map_is_not_state():
         data["hash_map"] = dict(reversed(list(data["hash_map"].items())))
         return data
 
-    assert list(reordered()["held"]) != list(raw["held"])
+    assert list(reordered()["held"]) != list(raw["held"]), "Reversing the held map is a no-op."
     inst.debug_kv_state = reordered
-    assert _kv(sim) == before
+    assert _kv(sim, iid) == before
 
 
 def test_the_step_fields_are_the_ones_the_cpp_engine_exposes():

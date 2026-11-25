@@ -30,6 +30,8 @@ from srl.forecast import (
 )
 from srl.forecast.plan import _without_arrival
 
+pytestmark = pytest.mark.core
+
 BLOCK = 16
 BUDGET = 8192
 BIG_POOL = 1_000_000

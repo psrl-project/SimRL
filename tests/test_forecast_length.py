@@ -15,6 +15,8 @@ from srl.forecast import (
     build_length_predictor,
 )
 
+pytestmark = pytest.mark.core
+
 
 def traj(generated: int = 0, target_len: int = 8000, prompt_key: int = 3, prompt_len: int = 140) -> TrajView:
     return TrajView(

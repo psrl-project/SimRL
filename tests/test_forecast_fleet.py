@@ -28,6 +28,8 @@ from srl.forecast import (
     members_of,
 )
 
+pytestmark = pytest.mark.core
+
 BLOCK = 16
 BUDGET = 8192
 BIG_POOL = 1_000_000

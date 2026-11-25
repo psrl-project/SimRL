@@ -8,6 +8,8 @@ import pytest
 
 from srl.cost.rollout.kv_cache import KvCacheGeometry, dtype_bytes, kv_blocks_from_memory
 
+pytestmark = pytest.mark.core
+
 # Qwen3-8B, from its config.json.
 _QWEN3_8B = {
     "num_hidden_layers": 36,

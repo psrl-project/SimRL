@@ -14,6 +14,8 @@ from srl.component.rollout.router import (
 )
 from srl.cost.rollout import LinearLPS
 
+pytestmark = pytest.mark.core
+
 
 def _req(rid: int, prompt_len: int = 100, group_id: int = 0, v_traj: int = 0) -> Request:
     return Request(

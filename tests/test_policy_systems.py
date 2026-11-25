@@ -23,6 +23,8 @@ from srl.simulator import SimConfig, Simulator
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
+pytestmark = pytest.mark.core
+
 
 def _group_view(group_id: int, admit_version: int, status: str = "done") -> GroupView:
     return GroupView(

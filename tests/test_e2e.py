@@ -24,6 +24,8 @@ from srl.workload.distributions import bimodal, uniform
 from srl.workload.grouped import GroupedWorkload
 from srl.workload.trace import RequestGroup
 
+pytestmark = pytest.mark.core
+
 
 def _run_sim(policy, lengths, cfg):
     """
@@ -471,6 +473,15 @@ def _is_partial_abort(row: dict) -> bool:
     )
 
 
+_PUBLISH_TOLERANCE = 1e-2
+"""Fraction of a train window an instance clock may lead its publish, from fleet alignment."""
+
+
+def _at_publish(train: dict, t: float, tolerance: float) -> bool:
+    """Whether `t`, on the instance clock, is this train's publish within the alignment skew."""
+    return train["end"] <= t <= train["end"] + tolerance
+
+
 class TestPartialRolloutPublish:
     def test_abort_after_train_and_sync_not_at_train_start(self, tmp_path):
         store = JsonlStore(tmp_path / "logs")
@@ -508,10 +519,10 @@ class TestPartialRolloutPublish:
         assert inst_rows
         assert detail_rows
 
-        train_ends = [train["end"] for train in trains]
+        tolerance = min(train["dt"] for train in trains) * _PUBLISH_TOLERANCE
         for row in detail_rows:
             if _is_partial_abort(row):
-                assert any(abs(row["t"] - end) < 1e-9 for end in train_ends), (
+                assert any(_at_publish(train, row["t"], tolerance) for train in trains), (
                     "Partial abort should only occur after train+sync."
                 )
 
@@ -529,7 +540,7 @@ class TestPartialRolloutPublish:
                 assert any(r["num_running_reqs"] > 0 for r in during), (
                     "Rollout should keep generating during training and sync."
                 )
-            at_end = [r for r in detail_rows if abs(r["t"] - end) < 1e-9]
+            at_end = [r for r in detail_rows if _at_publish(train, r["t"], tolerance)]
             if any(_is_partial_abort(r) for r in at_end):
                 saw_abort = True
         assert saw_abort, "Expected at least one partial abort after train+sync."

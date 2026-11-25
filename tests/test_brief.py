@@ -2,10 +2,13 @@
 
 import json
 
+import pytest
 from diagnosis_fixtures import run_mixed
 
 from srl.telemetry.brief.brief import DEFAULT_THRESHOLDS, SCHEMA, build_brief, read_brief, write_brief
 from srl.telemetry.manifest import write_manifest
+
+pytestmark = pytest.mark.core
 
 
 def test_the_brief_has_one_entry_per_window_and_every_present_section(tmp_path):

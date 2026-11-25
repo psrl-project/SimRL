@@ -26,6 +26,8 @@ from srl.policy.verl import VerlPolicy
 from srl.simulator import SimConfig, Simulator
 from srl.workload.agentic import AgenticGroup, AgenticTrajectory, AgenticWorkload, ToolTurn
 
+pytestmark = pytest.mark.core
+
 
 def _sim(groups, **cfg_kwargs) -> Simulator:
     workload = AgenticWorkload.from_groups(groups)

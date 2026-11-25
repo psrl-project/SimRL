@@ -13,6 +13,8 @@ from srl.telemetry import JsonlStore
 from srl.telemetry import probe as probe_module
 from srl.telemetry.probe import HOOKS, Probe, RequestSnapshot, attach_probes, build_probe, register_probe
 
+pytestmark = pytest.mark.core
+
 SCENARIOS = [(1, 120), (2, 90)]
 
 

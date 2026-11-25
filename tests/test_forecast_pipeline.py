@@ -17,6 +17,8 @@ from srl.simulator.simulator import Simulator
 from srl.workload.distributions import uniform
 from srl.workload.grouped import GroupedWorkload
 
+pytestmark = pytest.mark.core
+
 EPS = 0.25
 """A power of two so every tolerance boundary below is exact in binary floating point."""
 

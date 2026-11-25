@@ -6,6 +6,8 @@ from srl.telemetry.levels import LEVELS, TURNS, check_level, writes
 from srl.telemetry.store import JsonlStore
 from srl.telemetry.writer import SimTelemetry
 
+pytestmark = pytest.mark.core
+
 STANDARD = (
     "instance/0",
     "instance/7",

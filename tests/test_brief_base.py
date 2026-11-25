@@ -14,6 +14,8 @@ from srl.telemetry.brief.segments import EventList, Segment
 from srl.telemetry.brief.windows import TrainWindow
 from srl.telemetry.store import JsonlStore
 
+pytestmark = pytest.mark.core
+
 
 def test_segment_to_dict_carries_every_field():
     seg = Segment(t0=1.0, t1=2.0, bands=("a", "b"), label="axb", numbers={"x": 1.0})

@@ -264,7 +264,7 @@ python examples/analysis/headroom_probe.py report heldout
 python examples/analysis/routing_ablation.py                        # 路由消融（~30min）
 python examples/analysis/kv_watermark_sweep.py run|report           # 闸门扫描（~40min）
 python examples/analysis/inventory_deadline_knobs.py run|report best
-python -m pytest tests/ -q                                           # ~16min, 1920 passed
+python -m pytest -m "" tests/ -q                                     # ~16min, 1920 passed
 ```
 
 **其他坑**（都吃过亏）：共享盘 2T 常年满，遥测写 `/tmp`。`fit-floor` 会顺着 symlink 写表目录，

@@ -212,12 +212,21 @@ class Simulator:
         """The livelock counter of `_run_rounds`, an attribute so it survives a pause."""
         self._pause_target: float = math.inf
         """The time `run_until` wants the run to stop at."""
+        self._agent_floor: float | None = None
+        """The earliest instant a future agent row can carry, set by a pause return.
+
+        At a pause this is the engine's queue top, and `run_until` flushes agent rows at
+        or before it. Rows stamped between that floor and the reported `Pause.t` stay
+        buffered, so a caller that needs coverage up to the pause time must either not
+        close the store there or rely on the exit flush.
+        """
         self._resume: _Resume | None = None
         """Set while `run_until` has paused inside the engine loop, until the next call resumes there."""
         self._paused_at: float = 0.0
-        """The target the run is paused at inside the engine loop, and zero otherwise.
+        """The time a pause inside the engine loop reported, and zero otherwise.
 
-        `self.t` is not moved to it, so `run_until` reads the later of the two as the current time.
+        It is `max(self.t, self._pause_target)`, the reported pause time. `self.t` is not
+        moved to it, so `run_until` reads `max(self.t, self._paused_at)` as the current time.
         A resume clears it, which keeps a continued run's state equal to an uninterrupted one's.
         """
         self._settled: bool = True
@@ -723,6 +732,7 @@ class Simulator:
         """
         group: list[Request] = []
         group_id = self.next_group_id
+        registered = 0
         for index in range(self.cfg.group_size):
             source_group_id, prompt_len, target_len, turns = next_shape()
             req = self._Request(
@@ -740,6 +750,7 @@ class Simulator:
                 # scheduler can mark it for hang while it is still resident on
                 # an instance (`AgentProxy.register_session`).
                 self.agent_proxy.register_session(req.rid)
+                registered += 1
             elif getattr(self.agent_proxy.scheduler, "requires_agentic_workload", False):
                 # Such a scheduler decides first placement through sessions, and
                 # an unregistered request would be invisible to it and then
@@ -757,6 +768,7 @@ class Simulator:
         self.router.enqueue(group, self.t)
         for req in group:
             self.telemetry.write_request("enqueue", self.t, req)
+        self.telemetry.register_agent_sessions(registered, self.t)
         return group
 
     def run(self) -> SimResult:
@@ -798,6 +810,10 @@ class Simulator:
         Raises:
             ValueError: If `level` is not a known level.
         """
+        if store is self.telemetry.store:
+            # A same-store rebind keeps agent changes buffered, since rows emitted after
+            # it may still precede them. Write the subset that is safe to order now.
+            self.telemetry.flush_agent(upto=self._agent_future_floor())
         self.telemetry.rebind(store, level, self.instances)
         self.cfg.telemetry_level = level
         for comp in self._rollout_components:
@@ -808,9 +824,10 @@ class Simulator:
 
         The stop is exact. The engine pauses inside its loop once every event at
         or before the target is committed, rolling back what it had produced past
-        it, without aligning the fleet. A round that returns past the target (a
-        step that publishes exactly on it, or an instance whose clock was already
-        ahead) still reports its own time.
+        it, without aligning the fleet. The reported time is never earlier than
+        the committed clock, so a committing event that aligned the fleet to an
+        instance whose clock was already ahead reports the time after that
+        alignment, not the target.
 
         A later call continues from where this one stopped.
 
@@ -833,24 +850,48 @@ class Simulator:
         """
         if math.isnan(t_target):
             raise ValueError("run_until needs a time to stop at, got NaN.")
-        if self.train_version >= self.cfg.n_versions:
-            self._settled = True
-            return self._result()
-        # Both livelock checks return before the engine runs, so the counter
-        # never exceeds its limit at a pause.
-        if self._idle_rounds > self.cfg.livelock_rounds:
-            self._settled = True
-            return self._result(livelocked=True)
-        now = max(self.t, self._paused_at)
-        if now >= t_target:
-            self._settled = True
-            return Pause(t=now, train_version=self.train_version)
-        self._pause_target = t_target
         try:
-            self._settled = False
-            return self._run_rounds()
+            if self.train_version >= self.cfg.n_versions:
+                self._settled = True
+                return self._result()
+            # Both livelock checks return before the engine runs, so the counter
+            # never exceeds its limit at a pause.
+            if self._idle_rounds > self.cfg.livelock_rounds:
+                self._settled = True
+                return self._result(livelocked=True)
+            now = max(self.t, self._paused_at)
+            if now >= t_target:
+                self._settled = True
+                return Pause(t=now, train_version=self.train_version)
+            self._pause_target = t_target
+            try:
+                self._settled = False
+                return self._run_rounds()
+            finally:
+                self._pause_target = math.inf
         finally:
-            self._pause_target = math.inf
+            self._flush_agent_at_return()
+
+    def _flush_agent_at_return(self) -> None:
+        """Write the agent rows a caller can read without disturbing future order."""
+        floor = self._agent_floor
+        self._agent_floor = None
+        self.telemetry.flush_agent(upto=floor if floor is not None else self._agent_future_floor())
+
+    def _agent_future_floor(self) -> float:
+        """The earliest instant any future agent row can carry, for a safe flush.
+
+        A park is stamped with its instance's clock, which never moves backwards, and a
+        tool return fires no earlier than the proxy's next scheduled event. A completion
+        or discard emits at `self.t`, which is monotonic. All three bound the next row.
+        """
+        floor = self.t
+        for inst in self.instances:
+            floor = min(floor, inst.t_local)
+        future = self.agent_proxy.next_event_time()
+        if future is not None:
+            floor = min(floor, future)
+        return floor
 
     def _run_rounds(self) -> SimResult | Pause:
         pbar = tqdm(
@@ -867,6 +908,7 @@ class Simulator:
                     self._paused_at = 0.0
                     had_batch, before = resume.had_batch, resume.before
                     paused = self._run_engine(resume=True)
+                    self._flush_agent_at_return()
                 else:
                     self._stage()
 
@@ -896,12 +938,15 @@ class Simulator:
                     # `training_system`, so there is nothing to pass.
                     before = (self.t, len(self.inv.inflight), len(self.inv.ready), len(self.inv.dropped))
                     paused = self._run_engine()
+                    self._flush_agent_at_return()
 
                 if paused:
                     self._resume = _Resume(had_batch, before)
-                    self._paused_at = self._pause_target
+                    # The last commit may have aligned the fleet to an instance already ahead.
+                    t_pause = max(self.t, self._pause_target)
+                    self._paused_at = t_pause
                     self._settled = True
-                    return Pause(t=self._pause_target, train_version=self.train_version)
+                    return Pause(t=t_pause, train_version=self.train_version)
 
                 if had_batch:
                     pbar.set_postfix(t=f"{self.t:.1f}s", refresh=False)
@@ -1012,6 +1057,15 @@ class Simulator:
         self._emit_inventory()
 
     def _emit_agent(self, t: float) -> None:
+        """Log the agent proxy's state at the physical instant `t` of the change.
+
+        `t` can be out of processing order: a park's `complete_time` is the instance's
+        own clock, which can overshoot the instant its completion was collected at, and a
+        tool return fires at its own scheduled time even when alignment has already run an
+        instance past it. `SimTelemetry.emit_agent` buffers rows and writes them in
+        non-decreasing `t`, so the physical instant is kept here rather than replaced by
+        the committed clock.
+        """
         self.telemetry.emit_agent(
             t, self.agent_proxy, self._tool_returns, self._session_continues, self._session_hangs
         )
@@ -1735,6 +1789,9 @@ class Simulator:
                 when it left for any other reason.
         """
         queue: list[QueueEntry] = []
+        # A pause return makes the queue top the earliest future row instant. Any other
+        # return leaves it None, so the caller falls back to the committed-clock floor.
+        self._agent_floor = None
 
         # A resume continues a loop that already did both, so neither runs again.
         if not resume:
@@ -1756,6 +1813,7 @@ class Simulator:
             if queue[0][0] > self._pause_target:
                 # Everything at or before the target is committed. What was produced past it is
                 # taken back, and nothing is aligned, so the run continues as if never stopped.
+                self._agent_floor = queue[0][0]
                 self._rollback_rollout_fleet()
                 self.agent_proxy.rollback()
                 return True
@@ -2259,6 +2317,8 @@ class Simulator:
         self.inv.check(parked=set(self.agent_proxy.pending) | set(self.agent_proxy.hung))
 
     def _result(self, livelocked: bool = False) -> SimResult:
+        # The run is over, so no agent row can still arrive with an earlier instant.
+        self.telemetry.flush_agent()
         engine = self._engine_time_split()
         route_decisions = (
             RouteDecisionStats(**self._route_decision_totals)

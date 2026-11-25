@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import pytest
+
+from srl.component.rollout.engine import Request
 from srl.policy.areal import ArealPolicy
 from srl.policy.base import Cancel, CancelAction, PolicyContext, SimState
 from srl.policy.ledger import GroupView
 from srl.policy.roll import RollPolicy
 from srl.policy.rules import (
-    CancelBelowVersion,
     FIFO,
+    CancelBelowVersion,
     LegacyOverage,
     ProgressQuota,
     VersionWindow,
 )
-from srl.component.rollout.engine import Request
+
+pytestmark = pytest.mark.core
 
 
 def _group_view(

@@ -142,6 +142,6 @@ def test_a_relative_checkpoint_path_resolves_against_base_dir():
     ops = ModelOps.from_checkpoint(
         "models/Qwen3-8B",
         tensor_parallel=1,
-        base_dir=Path("/apdcephfs_zwfy/share_303760348/lhy"),
+        base_dir=_CHECKPOINT.parents[1],
     )
     assert ops.num_layers == 36

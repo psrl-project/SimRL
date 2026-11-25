@@ -22,6 +22,8 @@ from srl.forecast.lanes import (
     state_for,
 )
 
+pytestmark = pytest.mark.core
+
 
 def job(rid: int, remaining: int, group_id: int = 0, prompt_len: int = 100) -> LaneJob:
     return LaneJob(

@@ -42,6 +42,9 @@ class SimTelemetry:
         self._last_gateway_key: tuple | None = None
         self._last_inventory_key: tuple | None = None
         self._last_agent_key: tuple | None = None
+        self._agent_rows: list[tuple[float, tuple[int, ...]]] = []
+        self._agent_state: tuple[int, ...] = (0, 0, 0, 0, 0, 0)
+        self._agent_base: tuple[int, ...] = (0, 0, 0, 0, 0, 0)
 
     @property
     def enabled(self) -> bool:
@@ -253,7 +256,9 @@ class SimTelemetry:
         The write position moves past every step row each instance has already made,
         so the run's earlier history is not written into the new store. That is a
         no-op when the sink was already writing, because at a settled boundary every
-        row has been flushed. The duplicate-sample keys describe the streams the old
+        row has been flushed. Agent rows are the exception: a same-store rebind keeps
+        those later than the caller's safe flush instant buffered, because a resumed
+        row can still precede them. The duplicate-sample keys describe the streams the old
         level wrote, so they are kept when the level is unchanged, which makes a
         resumed run write exactly what an uninterrupted one would, and cleared when
         it changes, because the first sample of a newly written stream must appear.
@@ -268,6 +273,11 @@ class SimTelemetry:
             instances: The fleet, whose step row counts set the write position.
         """
         changed = level != self.level
+        if store is not self.store:
+            # The old store receives no rows after this, so its remaining agent rows can
+            # be written in one sorted batch. A same-store rebind keeps them buffered
+            # because rows emitted after it may still precede them.
+            self.flush_agent()
         self.level = check_level(level)
         self.store = store if level != "off" else None
         for inst in instances:
@@ -557,7 +567,16 @@ class SimTelemetry:
 
     def emit_agent(self, t: float, proxy, returns: int, continues: int, hangs: int) -> None:
         """
-        Log the agent proxy's state after a change, skipping exact duplicates.
+        Buffer the agent proxy's state change for a time-ordered flush.
+
+        Rows are stamped with the physical instant of the change, which the caller can
+        produce out of processing order: a park's instance clock can overshoot the instant
+        its completion was collected at, and a tool return fires at its own scheduled time
+        even when alignment already ran an instance past it. A snapshot taken now would
+        describe processing order rather than the instant it is stamped with, so the buffer
+        holds the change since the previous emission. `flush_agent` sorts those changes and
+        rebuilds the cumulative state, which leaves every row reporting the state at its own
+        `t` and the stream non-decreasing in file order.
 
         Args:
             t (float): The physical instant of the change. A turn's end for a park, the tool's
@@ -571,20 +590,72 @@ class SimTelemetry:
         if self._suppressed("agent"):
             return
         state = (len(proxy.pending), len(proxy.hung), len(proxy.sessions), returns, continues, hangs)
-        if self._last_agent_key == (t, *state):
-            return
-        self._last_agent_key = (t, *state)
-        self.store.write(
-            "agent",
-            t=t,
-            n_in_tool=state[0],
-            n_held=state[1],
-            n_sessions=state[2],
-            returns=returns,
-            continues=continues,
-            hangs=hangs,
+        delta = tuple(s - p for s, p in zip(state, self._agent_state))
+        assert all(d >= 0 for d in delta[3:]), (
+            f"Agent cumulative counters went backwards from {self._agent_state!r} to {state!r}."
         )
+        self._agent_rows.append((t, delta))
+        self._agent_state = state
+
+    def register_agent_sessions(self, count: int, t: float) -> None:
+        """Record `count` sessions registered at the staging instant `t`.
+
+        Registration emits no other row, so without this its growth would be carried by
+        the next emission. That next emission can be a park stamped later than a
+        retirement processed after it, and the replay would then apply the decrease
+        before the growth. Stamping registration at staging keeps it first.
+
+        Args:
+            count (int): How many sessions this staging pass registered.
+            t (float): The committed clock when they were registered.
+        """
+        if count <= 0 or self._suppressed("agent"):
+            return
+        self._agent_rows.append((t, (0, 0, count, 0, 0, 0)))
+        state = self._agent_state
+        self._agent_state = (*state[:2], state[2] + count, *state[3:])
+
+    def flush_agent(self, upto: float | None = None) -> None:
+        """Write buffered agent changes at or before `upto` in non-decreasing `t`.
+
+        `upto` must be a lower bound on every future row's instant, so a later emission
+        cannot precede what this call writes. None flushes the whole buffer, which is
+        only safe once the run is over or the buffer's store will receive nothing more.
+        Changes after `upto` stay buffered, because only a later instant can place them.
+        """
+        if not self._agent_rows or self.store is None:
+            return
+        rows = sorted(self._agent_rows, key=lambda item: item[0])
+        state = self._agent_base
+        last_key = self._last_agent_key
+        stop = len(rows)
+        for i, (t, delta) in enumerate(rows):
+            if upto is not None and t > upto:
+                stop = i
+                break
+            state = tuple(s + d for s, d in zip(state, delta))
+            assert all(v >= 0 for v in state), (
+                f"Agent state went negative at t={t!r}, so the buffered changes are not causally orderable: {state!r}."
+            )
+            key = (t, *state)
+            if last_key == key:
+                continue
+            last_key = key
+            self.store.write(
+                "agent",
+                t=t,
+                n_in_tool=state[0],
+                n_held=state[1],
+                n_sessions=state[2],
+                returns=state[3],
+                continues=state[4],
+                hangs=state[5],
+            )
+        self._last_agent_key = last_key
+        self._agent_base = state
+        self._agent_rows = rows[stop:]
 
     def close(self) -> None:
+        self.flush_agent()
         if self.store is not None:
             self.store.close()

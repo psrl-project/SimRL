@@ -21,6 +21,8 @@ from srl.forecast import (
     Resident,
 )
 
+pytestmark = pytest.mark.core
+
 try:
     from srl._engine_cpp import CppRolloutInstance, CppRequest, PyWrappedCostModel
 
@@ -972,6 +974,49 @@ class TestInterrupts:
         engine.cut(ix.time)
         expected = sum(r.ctx for r in engine.requests)
         assert result.reprefill_tokens == (expected,)
+
+    @pytest.mark.parametrize("backend", BACKENDS)
+    def test_an_arrival_inside_the_straddling_iteration_is_not_aborted(self, backend, cost):
+        engine = Engine(backend, cost)
+        engine.add(0, 5000, 3000, 0.0)
+        engine.settle()
+        state = engine.state()
+        n_d = len(state.running)
+        ctxsum = sum(r.ctx for r in state.running)
+        first_step = cost.decode_segment_time(n_d, ctxsum, 1)
+        ix = Interrupt(time=state.now + 0.4 * first_step, resume_delay=2.0)
+        arrival = Arrival(
+            key=900,
+            arrive_time=state.now + 0.7 * first_step,
+            prompt_len=1200,
+            generated=0,
+            remaining=400,
+        )
+        result = InstanceForecast(state, (arrival,), (ix,)).finish_times()
+        probe = Engine(backend, cost)
+        probe.add(0, 5000, 3000, 0.0)
+        probe.settle()
+        probe.cut(ix.time)
+        expected = sum(r.ctx for r in probe.requests)
+        assert result.reprefill_tokens == (expected,), (
+            f"A dead-window arrival was aborted: {result.reprefill_tokens!r}."
+        )
+        engine = Engine(backend, cost)
+        engine.add(0, 5000, 3000, 0.0)
+        engine.settle()
+        apply_interrupt(engine, ix)
+        engine.add(
+            arrival.key,
+            arrival.prompt_len,
+            arrival.generated + arrival.remaining,
+            engine.inst.t_local,
+            generated=arrival.generated,
+        )
+        engine.drain()
+        assert result.finish_times[arrival.key] >= ix.time + ix.resume_delay, (
+            "The dead-window arrival finished before the resume instant."
+        )
+        assert max(relative_errors(result, engine)) <= STRETCH
 
     def test_reprefill_tokens_pads_zero_when_the_pool_overflows_first(self, cost):
         waiting = tuple(resident(i, 320, 160, 50, False) for i in range(2))
