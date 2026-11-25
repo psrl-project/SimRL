@@ -39,8 +39,8 @@ yourself: the session that dispatched you took one.
 
    | Item | Asks |
    |---|---|
-   | R1 | Does the diff implement exactly the stated `change` and nothing else? |
-   | R2 | Does every touched path class belong to the kind, by the rule below? |
+   | R1 | Does the diff do the stated `change`, without an unrelated change carried in with it? |
+   | R2 | Are the touched path classes explained by the change, by the rule below? |
    | R3 | Does anything change how consumption or `SimResult` is counted? |
    | R4 | Is there a special case for a point, seed, trace name or instance id? |
    | R5 | Can the `mechanism_signature` be seen in existing telemetry? |
@@ -50,20 +50,51 @@ yourself: the session that dispatched you took one.
 
    The verdict is `revise` exactly when an item failed, and `pass` otherwise.
 
-   R2 is decided by `scope`'s `classes`, with no judgement. The classes, by the first glob that matches a path, are
-   `measuring_stick`, `engine`, `cost`, `workload`, `behavior`, `tests`, `docs` and `other`. R2 fails when the diff
-   touches a class the record's `kind` does not justify. The table is this unit's policy and the code does not enforce
-   it, so when R2 fails, your note names the class you judged unjustified and why.
+   **A `fail` means the round cannot go to `validate` as it stands.** That is the only thing it means, and it is
+   expensive: `revise` sends the round back for a new head and a second review, so a `fail` on something that did not
+   have to change costs a round trip and buys nothing. Everything you see that is true but not blocking belongs in the
+   `note` of a `pass`, where the ledger keeps it and `judge` and the person both read it. A note on a passing item is
+   not a weaker finding, it is a finding recorded in the place that does not stop the round.
 
-   | Kind | Justifies |
+   Reach for `fail` when the change is not the one the record describes, when a number `validate` will compare is
+   computed differently, when a test would pass against broken code, when a path class says the scope globs do not
+   describe the change, or when the complexity statement is wrong about something a sweep will feel. Do not reach for
+   it because a defensive tightening came along with the change it defends, because a name or a comment could be
+   better, because coverage could be broader, or because you would have built it differently.
+
+   R1 asks whether a **different** piece of work rode in with this one: a second feature, a refactor nobody asked
+   for, an unrelated fix. It does not ask whether the diff is the smallest possible expression of the change. Work the
+   change itself needs is part of the change, including a guard that makes the new path safe, a correction to something
+   the change exposed, and the tests and docs that come with it. If you cannot name what the extra work is *instead*
+   of the stated change, it is not an R1 failure.
+
+   R2 reads `scope`'s `classes`. The classes, by the first glob that matches a path, are `measuring_stick`, `engine`,
+   `cost`, `workload`, `behavior`, `tests`, `docs` and `other`. The table below says what each kind is normally about.
+   It is this unit's policy, not something the code enforces, and it is a description rather than a gate: a kind that
+   does not list a class is a reason to look, and your note says what you found, not a reason to stop the round.
+
+   | Kind | Normally about |
    |---|---|
    | performance | `behavior`, `engine`, `tests`, `docs` |
    | fidelity | `cost`, `workload`, `behavior`, `tests`, `docs` |
-   | refactor | any class except `measuring_stick` and `other` |
+   | refactor | any class except `other` |
    | tooling | `measuring_stick`, `tests`, `docs` |
 
-   A path in class `other` always fails R2. A `measuring_stick` path outside `tooling` fails R2, and your note says
-   that the verdict of `judge` is `needs_human` whatever the numbers. Put the first offending path and line in `where`.
+   **Two cases fail R2, and only these two.**
+
+   A path in class `other` fails: no glob of the record's `scope` matched it, so the record does not describe where the
+   change went. Amending `scope` fixes it, which is why it is worth stopping for.
+
+   A class the change does not explain fails: the kind is one thing and the diff reaches somewhere the stated `change`
+   gives no reason to be. Say in the note what the class is and what you could not account for.
+
+   **`measuring_stick` beside another class is not a failure.** A round whose product is an instrument touches both the
+   thing measured and the thing that measures it, and that is what instrument-building looks like rather than a defect
+   in it. `judge` already makes every verdict `needs_human` when a `measuring_stick` path is touched, whatever the
+   numbers and whatever you write, so failing R2 for it blocks the round to force an outcome the code already
+   guarantees. Record it in the note instead, name what the instrument is, and say that `judge` will ask for a person.
+   What is worth a hard look there is narrower and belongs in your note: whether the change edits the measuring stick
+   in a direction that would flatter its own result.
 5. Choose the surfaces that must be checked and write one contract each, as `reference/contracts.md` says. Always
    include the mandatory ones for the record's kind and flag.
 6. Write `review.json` and `contracts.json` into your scratch directory, then run
@@ -107,3 +138,5 @@ return the diff.
   `record`.
 - Write a `holds` or a measured number into a contract. Rules only: a `tolerance` is a rule, not a measurement.
 - Pass an item because the plan says the code is meant that way.
+- Fail an item for something that does not have to change before `validate` runs. A true observation that does not
+  block belongs in the `note` of a `pass`.
