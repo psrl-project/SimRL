@@ -144,3 +144,44 @@ class TestNativeFittedModelsPriceTheWorkFeature:
         fold_psrl = PsrlCostModel(**self._PSRL, chunk_work_mode=False)
         work_psrl = PsrlCostModel(**self._PSRL, chunk_work_mode=True)
         assert work_psrl.step_time(*args) < fold_psrl.step_time(*args)
+
+
+class _CountingSegmentCost(_SegmentAwareCost):
+    """Count how often C++ reaches back into Python for each segment query."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.segment_calls = 0
+        self.saturated_calls = 0
+
+    def decode_segment_time(self, n_d: int, ctxsum: float, k: int) -> float:
+        self.segment_calls += 1
+        return super().decode_segment_time(n_d, ctxsum, k)
+
+    def decode_saturated_steps(self, n_d: int, ctxsum: float, k: int) -> int:
+        self.saturated_calls += 1
+        return super().decode_saturated_steps(n_d, ctxsum, k)
+
+
+class TestSegmentQueriesAreMemoised:
+    """One exact key calls Python once, and a different key calls it again."""
+
+    def _wrapped(self):
+        py_cost = _CountingSegmentCost(F=0.005, W=0.001, G=0.0001, A_p=0.0, A_d=1e-7)
+        return py_cost, PyWrappedCostModel(py_cost)
+
+    def test_decode_segment_time(self):
+        py_cost, cpp_cost = self._wrapped()
+        for _ in range(5):
+            assert cpp_cost.decode_segment_time(4, 4096.0, 500) == _SegmentAwareCost.SEGMENT_SECONDS
+        assert py_cost.segment_calls == 1
+        cpp_cost.decode_segment_time(4, 4097.0, 500)
+        assert py_cost.segment_calls == 2
+
+    def test_decode_saturated_steps(self):
+        py_cost, cpp_cost = self._wrapped()
+        for _ in range(5):
+            assert cpp_cost.decode_saturated_steps(4, 4096.0, 500) == _SegmentAwareCost.SATURATED_STEPS
+        assert py_cost.saturated_calls == 1
+        cpp_cost.decode_saturated_steps(4, 4096.0, 501)
+        assert py_cost.saturated_calls == 2
