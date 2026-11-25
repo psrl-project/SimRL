@@ -177,6 +177,10 @@ class TestSegmentQueriesAreMemoised:
         assert py_cost.segment_calls == 1
         cpp_cost.decode_segment_time(4, 4097.0, 500)
         assert py_cost.segment_calls == 2
+        cpp_cost.decode_segment_time(5, 4096.0, 500)
+        assert py_cost.segment_calls == 3
+        cpp_cost.decode_segment_time(5, 4096.0, 500)
+        assert py_cost.segment_calls == 3
 
     def test_decode_saturated_steps(self):
         py_cost, cpp_cost = self._wrapped()
@@ -185,3 +189,7 @@ class TestSegmentQueriesAreMemoised:
         assert py_cost.saturated_calls == 1
         cpp_cost.decode_saturated_steps(4, 4096.0, 501)
         assert py_cost.saturated_calls == 2
+        cpp_cost.decode_saturated_steps(5, 4096.0, 500)
+        assert py_cost.saturated_calls == 3
+        cpp_cost.decode_saturated_steps(5, 4096.0, 500)
+        assert py_cost.saturated_calls == 3

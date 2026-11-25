@@ -101,6 +101,8 @@ class GroupLedger:
 
     def views(self) -> tuple[GroupView, ...]:
         """Return one immutable snapshot per live group, rebuilt only after a mutation."""
+        # NOTE(claude): Every `GroupView` field must come from `_Entry` state that only `begin`, `complete` and
+        # `drop` change. A field read from a live `Request` would go stale, because nothing bumps the revision.
         if self._views_revision != self._revision:
             self._views_cache = tuple(view for gid in self._groups if (view := self.peek(gid)) is not None)
             self._views_revision = self._revision
