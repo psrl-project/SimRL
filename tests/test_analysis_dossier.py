@@ -115,7 +115,90 @@ def test_check_accepts_a_residual_with_only_absent(tmp_path: Path) -> None:
 def test_check_rejects_a_pointer_whose_file_is_missing(tmp_path: Path) -> None:
     path = tmp_path / "dossier.md"
     path.write_text(GOOD)
-    assert any("brief.json" in m for m in dos.check(path, root=tmp_path))
+    messages = dos.check(path, root=tmp_path)
+    assert any("F1" in m and "Pointer" in m and "brief.json" in m for m in messages)
+
+
+def test_check_rejects_a_tried_pointer_whose_file_is_missing(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(
+        GOOD.replace(
+            "- Tried: per-window decode rate from the brief::`brief.json#windows[2].mean_kv`",
+            "- Tried: per-window decode rate::`gone.json#windows`",
+        )
+    )
+    (tmp_path / "brief.json").write_text("{}\n")
+    messages = dos.check(path, root=tmp_path)
+    assert any("U1" in m and "Tried" in m and "gone.json" in m for m in messages)
+    assert not any("F1" in m for m in messages)
+
+
+def test_check_rejects_a_repeated_fact_id(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("## F2:", "## F1:"))
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("F1" in m and "order" in m for m in dos.check(path, root=tmp_path))
+
+
+def test_check_rejects_a_missing_why_undecided(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(
+        GOOD.replace(
+            "- Why undecided: the brief's window means mix both batches, so neither rate is attributable\n",
+            "",
+        )
+    )
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("Why undecided" in m and "U1" in m for m in dos.check(path, root=tmp_path))
+
+
+def test_check_rejects_an_empty_heading_statement(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("## F1: admit_quota opens 1+max_staleness buffers at once", "## F1:"))
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("F1" in m and "no statement" in m for m in dos.check(path, root=tmp_path))
+
+
+def test_check_rejects_a_malformed_heading(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("## F2: the fleet empties", "### F2 the fleet empties"))
+    (tmp_path / "brief.json").write_text("{}\n")
+    messages = dos.check(path, root=tmp_path)
+    assert any("F2" in m and "line" in m for m in messages)
+
+
+def test_check_rejects_a_malformed_heading_with_no_colon(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("## F2: the fleet empties", "## F2 the fleet empties"))
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("F2" in m and "line" in m for m in dos.check(path, root=tmp_path))
+
+
+def test_check_rejects_a_duplicated_singleton_field(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(
+        GOOD.replace(
+            "- Pointer: `brief.json#windows[2].mean_kv`",
+            "- Pointer: `brief.json#windows[2].mean_kv`\n- Pointer: `brief.json#windows[3].mean_kv`",
+        )
+    )
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("F2" in m and "Pointer" in m and "twice" not in m and "2 times" in m
+               for m in dos.check(path, root=tmp_path))
+
+
+def test_check_rejects_a_residual_with_no_bounded_by(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("- Bounded by: F1, F2\n", ""))
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("Bounded by" in m and "U1" in m for m in dos.check(path, root=tmp_path))
+
+
+def test_check_rejects_a_bare_established_by_prefix(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("- Established by: source read", "- Established by: source readXYZ"))
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("Established by" in m and "F1" in m for m in dos.check(path, root=tmp_path))
 
 
 def test_check_rejects_a_residual_bounded_by_an_unknown_fact(tmp_path: Path) -> None:

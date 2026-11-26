@@ -23,9 +23,15 @@ ROOT = Path(__file__).resolve().parents[3]
 NEEDS = ("probe", "experiment", "full")
 ESTABLISHED = ("source read", "brief/diff reading", "stream reader")
 
-_HEADING = re.compile(r"^##\s+([FU])(\d+)\s*:\s*(.+?)\s*$")
+_HEADING = re.compile(r"^##\s+([FU])(\d+)\s*:\s*(.*?)\s*$")
 _FIELD = re.compile(r"^-\s+([A-Za-z ]+?)\s*:\s*(.*?)\s*$")
 _LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
+_HEADINGISH = re.compile(r"^#+\s*[FUfu]\d")
+
+_SINGLETONS = {
+    "F": ("Established by", "Pointer", "Rules out"),
+    "U": ("Bounded by", "Why undecided", "Would need"),
+}
 
 
 @dataclass(frozen=True)
@@ -132,10 +138,39 @@ def ids(path: Path) -> tuple[frozenset[str], frozenset[str]]:
 
 
 def pointer_file(pointer: str) -> str:
-    """The file part of a `<file>[:<line>[-<line>]]`, `<file>#<where>` or `<what>::<file>#<where>` pointer."""
+    """
+    The file part of a pointer.
+
+    Args:
+        pointer (str): `<file>`, `<file>:<line>[-<line>]`, `<file>#<where>`, or any of these
+            behind a `<what>::` prefix.
+
+    Returns:
+        str: The file path, without ticks, line range or anchor.
+    """
     tail = pointer.split("::", 1)[-1]
     name = _strip_ticks(tail).split("#", 1)[0]
     return _LINE_SUFFIX.sub("", name)
+
+
+def _malformed_headings(text: str) -> list[str]:
+    """One message per line that looks like an F or U row heading but does not parse as one."""
+    return [
+        f"line {number}: {line.strip()!r} looks like an F or U row heading but is not "
+        "`## F<n>: <statement>` or `## U<n>: <statement>`, so the row would be dropped."
+        for number, line in enumerate(text.splitlines(), start=1)
+        if _HEADINGISH.match(line) and not _HEADING.match(line)
+    ]
+
+
+def _repeated_singletons(text: str) -> list[str]:
+    """One message per row and per single-valued field that the row states more than once."""
+    return [
+        f"{row_id}: {name} is stated {len(values)} times, so the row takes exactly one line."
+        for row_id, _, fields in _sections(text)
+        for name in _SINGLETONS[row_id[0]]
+        if len((values := fields.get(name, ()))) > 1
+    ]
 
 
 def _pointer_problem(owner: str, label: str, pointer: str, root: Path) -> str | None:
@@ -160,23 +195,30 @@ def check(path: Path, root: Path = ROOT) -> list[str]:
         list[str]: One message per problem, empty when the dossier is sound. Checks that ids run
             `F1..Fn` and `U1..Un` in order, that every required line is present and non-empty, that
             `Established by` and `Would need` are in their enums, that every pointer's file exists,
-            that each residual carries at least one `Tried` or `Absent` line, and that every
-            `Bounded by` id is a fact the dossier declares.
+            that each residual carries at least one `Tried` or `Absent` line, that every residual is
+            bounded by at least one fact and only by facts the dossier declares, that no
+            single-valued line is repeated, and that no heading that looks like a row is malformed.
     """
     if not path.is_file():
         return [f"{path} does not exist, so there is nothing to check."]
+    text = path.read_text()
     facts, residuals = parse(path)
+    problems = _malformed_headings(text)
     if not facts and not residuals:
-        return [f"{path} declares no F or U row."]
-    problems: list[str] = []
+        return [*problems, f"{path} declares no F or U row."]
+    problems += _repeated_singletons(text)
     for index, fact in enumerate(facts, start=1):
         if fact.id != f"F{index}":
             problems.append(f"{fact.id}: facts must run F1..Fn in order; expected F{index}.")
         if not fact.text:
             problems.append(f"{fact.id}: the heading carries no statement.")
-        if not any(fact.established_by.startswith(kind) for kind in ESTABLISHED):
+        if not any(
+            fact.established_by == kind or fact.established_by.startswith(kind + " ")
+            for kind in ESTABLISHED
+        ):
             problems.append(
-                f"{fact.id}: Established by must begin with one of {ESTABLISHED}, not "
+                f"{fact.id}: Established by must be one of {ESTABLISHED}, optionally followed by a "
+                "space and a remark, not "
                 f"{fact.established_by!r}."
             )
         if not fact.rules_out:
@@ -190,6 +232,11 @@ def check(path: Path, root: Path = ROOT) -> list[str]:
             problems.append(f"{residual.id}: residuals must run U1..Un in order; expected U{index}.")
         if not residual.text:
             problems.append(f"{residual.id}: the heading carries no statement.")
+        if not residual.bounded_by:
+            problems.append(
+                f"{residual.id}: Bounded by is missing or empty, so the residual is bounded by at least "
+                "one fact."
+            )
         if residual.would_need not in NEEDS:
             problems.append(
                 f"{residual.id}: Would need must be one of {NEEDS}, not {residual.would_need!r}."
