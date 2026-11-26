@@ -87,18 +87,34 @@ def test_the_real_path_prepare_observe_zoom_and_hypothesize_converges(tmp_path):
     probe_path = Path(out["bundle"]) / "logs" / "probe" / "session_hung.jsonl"
     assert probe_path.is_file() and probe_path.read_text().strip(), "The probe wrote nothing inside the zoom."
 
-    with pytest.raises(ValueError, match="figure"):
-        hyp.add_question(
-            [], text="t", motivation="m", observation="O1", observations=[{"id": "O1", "source": "figure"}],
-        )
-
     tree = tmp_path / "tree"
     tree.mkdir()
     (tree / "mechanisms.md").write_text("## breakpoint\n")
+    (tree / "dossier.md").write_text(
+        "## F1: the zoom re-runs window 1 from the parent's own prefix\n\n"
+        "- Established by: source read\n"
+        "- Pointer: `mechanisms.md#breakpoint`\n"
+        "- Rules out: a cache the zoom ignores\n\n"
+        "## U1: whether the zoom's train rows equal the parent's field for field\n\n"
+        "- Bounded by: F1\n"
+        "- Tried: the parent's train rows::`mechanisms.md#breakpoint`\n"
+        "- Why undecided: the parent rows record the coarse run, not the zoomed window\n"
+        "- Would need: probe\n"
+    )
     mechanism = f"{tree / 'mechanisms.md'}#breakpoint"
+    tried = f"the parent's train rows::{tree / 'mechanisms.md'}#breakpoint"
+
+    with pytest.raises(ValueError, match="figure"):
+        hyp.add_question(
+            [], text="t", motivation="m", observation="O1", observations=[{"id": "O1", "source": "figure"}],
+            residual="U1", tried=[tried], needs="probe", decides="whether to zoom again", tree_dir=tree, root=tree,
+        )
+
     nodes = hyp.add_question(
         [], text="does window 1 re-run deterministically off its parent's prefix", motivation="O1",
         observation="O1", observations=[{"id": "O1", "source": "brief"}],
+        residual="U1", known=["F1"], tried=[tried], needs="probe",
+        decides="whether the zoom can be trusted to test anything else", tree_dir=tree, root=tree,
     )
     nodes = hyp.add_hypothesis(
         nodes, parent="Q1", claim="window 1 re-runs deterministically off its parent's prefix",

@@ -66,10 +66,23 @@ def test_prepare_then_observe_then_hypothesize_round_trips(tmp_path):
     assert problems == []
 
     (out / "mechanisms.md").write_text("## step-count\n")
+    (out / "dossier.md").write_text(
+        "## F1: prepare wrote a diff of the two bundles' run rows\n\n"
+        "- Established by: stream reader run\n"
+        "- Pointer: `diff.json`\n"
+        "- Rules out: a difference the diff already names\n\n"
+        "## U1: which of step count and step duration accounts for the span gap\n\n"
+        "- Bounded by: F1\n"
+        "- Tried: each bundle's run row from the diff::`diff.json`\n"
+        "- Why undecided: the diff records the totals, not the per-step rows behind them\n"
+        "- Would need: probe\n"
+    )
     mechanism = f"{out / 'mechanisms.md'}#step-count"
     nodes = hyp.add_question(
         [], text="why do the two bundles' spans differ", motivation="O1 shows the gap",
         observation="O1", observations=[{"id": "O1", "source": "diff"}],
+        residual="U1", known=["F1"], tried=["each bundle's run row from the diff::diff.json"], needs="probe",
+        decides="whether the gap is step count or per-step duration", tree_dir=out, root=out,
     )
     nodes = hyp.add_hypothesis(
         nodes, parent="Q1", claim="the reference bundle simply ran more training steps",
