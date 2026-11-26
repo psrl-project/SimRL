@@ -211,6 +211,11 @@ def _hypotheses(nodes: list[Node]) -> list[Hypothesis]:
     return [node for node in nodes if isinstance(node, Hypothesis)]
 
 
+def _normalised(text: str) -> str:
+    """A prediction compared without regard to case or runs of whitespace, so a rewording is still a repeat."""
+    return " ".join(text.split()).casefold()
+
+
 def _answers_to(nodes: list[Node], question_id: str) -> list[Hypothesis]:
     return [node for node in _hypotheses(nodes) if node.parent == question_id]
 
@@ -449,8 +454,9 @@ def add_hypothesis(
     Raises:
         ValueError: A field or test is empty, the parent is not a question, the question already has
             `MAX_HYPOTHESES`, the mechanism pointer has no `#` row or names a missing file, a
-            `consistent_with` entry has no note or the entries do not equal the question's known facts,
-            `distinguishes` is empty, or a sibling already predicts exactly the same.
+            `consistent_with` entry has no fact id or no note, a fact is named twice, the entries do not
+            equal the question's known facts, `distinguishes` is empty, or a sibling of any status already
+            predicts the same up to case and whitespace.
         KeyError: The parent does not exist.
     """
     for name, value in (("claim", claim), ("prediction", prediction), ("refutes_if", refutes_if)):
@@ -472,13 +478,19 @@ def add_hypothesis(
     for entry in consistent_with:
         fact, _, note = entry.partition("::")
         fact = fact.strip()
+        if not fact:
+            raise ValueError(f"A --consistent-with entry needs a fact id before '::', not {entry!r}.")
         if not note.strip():
             raise ValueError(
                 f"A --consistent-with entry needs a note after '::' saying why the claim does not "
-                f"contradict {fact or entry!r}."
+                f"contradict {fact!r}."
             )
         pairs.append({"fact": fact, "note": note.strip()})
-    named = {pair["fact"] for pair in pairs}
+    named = [pair["fact"] for pair in pairs]
+    repeated = sorted({fact for fact in named if named.count(fact) > 1})
+    if repeated:
+        raise ValueError(f"A hypothesis names {repeated[0]} more than once in --consistent-with. Cite each fact once.")
+    named = set(named)
     if named != expected:
         missing, extra = sorted(expected - named), sorted(named - expected)
         raise ValueError(
@@ -491,7 +503,7 @@ def add_hypothesis(
             "with the direction, rough size and location it predicts there."
         )
     for sibling in _answers_to(nodes, parent):
-        if sibling.distinguishes.strip() == distinguishes.strip():
+        if _normalised(sibling.distinguishes) == _normalised(distinguishes):
             raise ValueError(
                 f"{sibling.id} already predicts exactly this. Siblings that predict the same thing "
                 "for the same measurement cannot be told apart by any test."

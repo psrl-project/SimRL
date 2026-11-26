@@ -825,6 +825,43 @@ def test_a_hypothesis_under_a_hypothesis_is_refused_before_the_fact_check(tree_d
         _proposed(nodes, tree_dir, parent="H1")
 
 
+def test_a_fact_named_twice_in_consistent_with_is_refused(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="F1 more than once"):
+        _proposed(_asked((), tree_dir), tree_dir, consistent_with=["F1::first", "F1::second"])
+
+
+def test_a_consistent_with_entry_needs_a_fact_id(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="fact id"):
+        _proposed(_asked((), tree_dir), tree_dir, consistent_with=["::the note alone"])
+
+
+def test_a_consistent_with_entry_without_a_separator_needs_a_note(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="note"):
+        _proposed(_asked((), tree_dir), tree_dir, consistent_with=["F1"])
+
+
+def test_a_sibling_may_not_repeat_a_distinguishes_after_normalising(tree_dir: Path) -> None:
+    first = _proposed(_asked((), tree_dir), tree_dir)
+    repeated = "  DECODE tok/s of the  waited-on batch,   lower by about a third, inside step 3 "
+    with pytest.raises(ValueError, match="H1"):
+        _proposed(first, tree_dir, claim="the router sent them to a busier instance", distinguishes=repeated)
+
+
+def test_a_concluded_sibling_still_blocks_a_repeated_distinguishes(tree_dir: Path) -> None:
+    nodes = _proposed(_asked((), tree_dir), tree_dir)
+    nodes = _proposed(
+        nodes,
+        tree_dir,
+        claim="the router sent them to a busier instance",
+        distinguishes="per-instance queue depth at admit",
+    )
+    repeated = hyp._find(nodes, "H1").distinguishes
+    nodes = _done(nodes, tree_dir, "H1", status="refuted")
+    assert hyp._find(nodes, "H1").status == "refuted"
+    with pytest.raises(ValueError, match="H1"):
+        _proposed(nodes, tree_dir, claim="a third reading", distinguishes=repeated)
+
+
 def test_the_new_hypothesis_fields_survive_a_json_round_trip(tree_dir: Path) -> None:
     nodes = _proposed(_asked((), tree_dir), tree_dir)
     path = tree_dir / "hypotheses.json"
