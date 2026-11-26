@@ -167,6 +167,13 @@ def test_check_rejects_a_malformed_heading(tmp_path: Path) -> None:
     assert any("F2" in m and "line" in m for m in messages)
 
 
+def test_check_rejects_an_indented_row_heading(tmp_path: Path) -> None:
+    path = tmp_path / "dossier.md"
+    path.write_text(GOOD.replace("## F2: the fleet empties", " ## F2: the fleet empties"))
+    (tmp_path / "brief.json").write_text("{}\n")
+    assert any("F2" in m and "line" in m for m in dos.check(path, root=tmp_path))
+
+
 def test_check_rejects_a_malformed_heading_with_no_colon(tmp_path: Path) -> None:
     path = tmp_path / "dossier.md"
     path.write_text(GOOD.replace("## F2: the fleet empties", "## F2 the fleet empties"))
@@ -183,8 +190,7 @@ def test_check_rejects_a_duplicated_singleton_field(tmp_path: Path) -> None:
         )
     )
     (tmp_path / "brief.json").write_text("{}\n")
-    assert any("F2" in m and "Pointer" in m and "twice" not in m and "2 times" in m
-               for m in dos.check(path, root=tmp_path))
+    assert any("F2" in m and "Pointer" in m and "stated 2 times" in m for m in dos.check(path, root=tmp_path))
 
 
 def test_check_rejects_a_residual_with_no_bounded_by(tmp_path: Path) -> None:

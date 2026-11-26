@@ -26,7 +26,7 @@ ESTABLISHED = ("source read", "brief/diff reading", "stream reader")
 _HEADING = re.compile(r"^##\s+([FU])(\d+)\s*:\s*(.*?)\s*$")
 _FIELD = re.compile(r"^-\s+([A-Za-z ]+?)\s*:\s*(.*?)\s*$")
 _LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
-_HEADINGISH = re.compile(r"^#+\s*[FUfu]\d")
+_HEADINGISH = re.compile(r"^\s*#+\s*[FUfu]\d")
 
 _SINGLETONS = {
     "F": ("Established by", "Pointer", "Rules out"),
