@@ -14,7 +14,8 @@ question by id, and is never more confident than the weakest hypothesis it rests
 
 Usage:
     python workflow/analysis/scripts/hypotheses.py add-question --file <hypotheses.json> --text ... \\
-        --motivation ... (--observation O3 --observations-file observations.json | --parent H1)
+        --motivation ... --residual U1 [--known F1] [--tried ...::<file>#<row>] [--absent ...] \\
+        --needs probe --decides ... (--observation O3 --observations-file observations.json | --parent H1)
     python workflow/analysis/scripts/hypotheses.py add-hypothesis --file <hypotheses.json> --parent Q1 \\
         --claim ... --prediction ... --refutes-if ... --mechanism <mechanisms.md>#<row> --test ... [--test ...]
     python workflow/analysis/scripts/hypotheses.py add-test --file <hypotheses.json> --id H1 --test ...
@@ -36,6 +37,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from dataclasses import asdict, dataclass, field, replace
@@ -44,9 +46,15 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 
+_dossier_spec = importlib.util.spec_from_file_location("analysis_dossier", Path(__file__).with_name("dossier.py"))
+dossier = importlib.util.module_from_spec(_dossier_spec)
+sys.modules[_dossier_spec.name] = dossier
+_dossier_spec.loader.exec_module(dossier)
+
 MAX_ROOTS = 10
 MAX_DEPTH = 10
 MAX_HYPOTHESES = 6
+MAX_KNOWN = 5
 MIN_COMPETING = 2
 THRESHOLD = 0.8
 UNEVIDENCED_CAP = 0.5
@@ -54,6 +62,7 @@ CONCLUSIONS = ("confirmed", "refuted", "inconclusive")
 TOOL_KINDS = ("reader", "probe", "figure")
 VERDICTS = ("explained", "unexplained", "expectation_met", "expectation_unmet")
 _TUPLE_FIELDS = ("tests", "evidence", "tools", "dropped", "errata")
+_QUESTION_TUPLE_FIELDS = ("known", "tried", "absent")
 
 
 @dataclass(frozen=True)
@@ -61,7 +70,11 @@ class Question:
     """Why something happened. Frozen at `add_question`. A root's `observation` names the
     `observations.json` entry it asks about. A child's `parent` is the hypothesis it goes deeper under.
     `closed_unanswered` is set only by `close_question`, never by `add_question`, and records why the
-    hypothesis agent judged no further hypothesis would resolve the question."""
+    hypothesis agent judged no further hypothesis would resolve the question.
+
+    `residual` names the `dossier.md` row this question closes, `known` the facts it takes as settled,
+    `tried` and `absent` what the available artifacts were already asked and what they turned out not
+    to hold, `needs` the class of new observation it requires, and `decides` what its answer changes."""
 
     id: str
     text: str
@@ -69,6 +82,12 @@ class Question:
     observation: str | None = None
     parent: str | None = None
     closed_unanswered: str | None = None
+    residual: str | None = None
+    known: tuple[str, ...] = ()
+    tried: tuple[str, ...] = ()
+    absent: tuple[str, ...] = ()
+    needs: str | None = None
+    decides: str = ""
 
 
 @dataclass(frozen=True)
@@ -135,7 +154,7 @@ def load(path: Path) -> list[Node]:
         fields = dict(raw)
         kind = fields.pop("kind")
         if kind == "question":
-            nodes.append(Question(**fields))
+            nodes.append(Question(**{k: tuple(v) if k in _QUESTION_TUPLE_FIELDS else v for k, v in fields.items()}))
         else:
             nodes.append(Hypothesis(**{k: tuple(v) if k in _TUPLE_FIELDS else v for k, v in fields.items()}))
     return nodes
@@ -263,9 +282,21 @@ def add_question(
     observation: str | None = None,
     observations: list[dict[str, Any]] | None = None,
     parent: str | None = None,
+    residual: str | None = None,
+    known: list[str] | tuple[str, ...] = (),
+    tried: list[str] | tuple[str, ...] = (),
+    absent: list[str] | tuple[str, ...] = (),
+    needs: str | None = None,
+    decides: str = "",
+    tree_dir: Path | None = None,
+    root: Path = ROOT,
 ) -> list[Node]:
     """
     Add a question.
+
+    A question reaches the tree only when it needs an observation that does not exist yet, so it
+    cites the dossier residual it closes, the facts it takes as settled, and -- with a pointer at a
+    file that exists -- what the available artifacts were already asked.
 
     Args:
         nodes (list[Node]): The tree so far.
@@ -274,18 +305,63 @@ def add_question(
         observation (str | None): Required for a root, forbidden for a child.
         observations (list[dict] | None): The loaded `observations.json` entries a root is checked against.
         parent (str | None): A confirmed or inconclusive hypothesis this question goes deeper under.
+        residual (str | None): The `U<n>` row of `dossier.md` this question closes.
+        known (list[str] | tuple[str, ...]): The `F<n>` rows it takes as settled, at most `MAX_KNOWN`.
+        tried (list[str] | tuple[str, ...]): `<what was asked>::<file>#<where>` entries.
+        absent (list[str] | tuple[str, ...]): `<quantity>::<file>#<where>` entries, for a quantity
+            looked for and not found. At least one `tried` or one `absent` is required.
+        needs (str | None): The class of new observation, one of `dossier.NEEDS`.
+        decides (str): One line on what the answer changes.
+        tree_dir (Path | None): The analysis directory holding `dossier.md`. Defaults to `root`.
+        root (Path): The directory a relative pointer is resolved against.
 
     Returns:
         list[Node]: The tree with the question appended as the next `Q<n>`.
 
     Raises:
         ValueError: A field is empty, the roots or the depth are at their limit, a root cites no valid
-            observation, a child cites one, or the parent is not a confirmed or inconclusive hypothesis.
+            observation, a child cites one, the parent is not a confirmed or inconclusive hypothesis,
+            the residual or a named fact is not in the dossier, more than `MAX_KNOWN` facts are named,
+            neither `tried` nor `absent` is given, a pointer names a file that does not exist, or
+            `needs` is not one of `dossier.NEEDS`.
         KeyError: The parent does not exist.
     """
-    for name, value in (("text", text), ("motivation", motivation)):
+    for name, value in (("text", text), ("motivation", motivation), ("decides", decides)):
         if not value.strip():
             raise ValueError(f"A question needs a non-empty {name}.")
+    facts, residuals = dossier.ids((tree_dir or root) / "dossier.md")
+    if not residual or not residual.strip():
+        raise ValueError(
+            "A question needs the dossier residual it closes. Excavate first: a question whose answer "
+            "the available artifacts already hold belongs in dossier.md as a fact, not on the tree."
+        )
+    if residual not in residuals:
+        raise ValueError(f"No residual {residual!r} in dossier.md, which declares {sorted(residuals)}.")
+    known = tuple(known)
+    if len(known) > MAX_KNOWN:
+        raise ValueError(
+            f"A question names at most {MAX_KNOWN} facts, not {len(known)}. One that needs more has "
+            "not been narrowed."
+        )
+    for unknown in sorted(set(known) - facts):
+        raise ValueError(f"No fact {unknown!r} in dossier.md, which declares {sorted(facts)}.")
+    tried, absent = tuple(tried), tuple(absent)
+    if not tried and not absent:
+        raise ValueError(
+            "A question carries at least one --tried or one --absent entry, so that it records what "
+            "the available results were asked. Use Absent when the quantity is not recorded anywhere: "
+            "the pointer then names where it was looked for."
+        )
+    for label, entries in (("tried", tried), ("absent", absent)):
+        for entry in entries:
+            name = dossier.pointer_file(entry)
+            if not name:
+                raise ValueError(f"A --{label} entry needs a <what>::<file>#<where> pointer, not {entry!r}.")
+            path = Path(name)
+            if not (path if path.is_absolute() else root / path).is_file():
+                raise ValueError(f"A --{label} entry points at {name!r}, which does not exist.")
+    if needs not in dossier.NEEDS:
+        raise ValueError(f"A question's needs must be one of {dossier.NEEDS}, not {needs!r}.")
     if parent is None:
         if len(_root_ids(nodes)) >= MAX_ROOTS:
             raise ValueError(f"The tree already holds {MAX_ROOTS} roots, which is the limit.")
@@ -313,7 +389,17 @@ def add_question(
         if question_depth(nodes, above) >= MAX_DEPTH:
             raise ValueError(f"Hypothesis {parent} already sits at question depth {MAX_DEPTH}, the limit.")
     question = Question(
-        id=f"Q{len(_questions(nodes)) + 1}", text=text, motivation=motivation, observation=observation, parent=parent
+        id=f"Q{len(_questions(nodes)) + 1}",
+        text=text,
+        motivation=motivation,
+        observation=observation,
+        parent=parent,
+        residual=residual,
+        known=known,
+        tried=tried,
+        absent=absent,
+        needs=needs,
+        decides=decides,
     )
     return [*nodes, question]
 
@@ -787,6 +873,12 @@ def main(argv: list[str] | None = None) -> int:
     asker.add_argument("--parent")
     asker.add_argument("--observation")
     asker.add_argument("--observations-file", type=Path)
+    asker.add_argument("--residual", required=True, help="the U<n> row of dossier.md this question closes")
+    asker.add_argument("--known", action="append", default=[], help=f"F<n> row, repeatable, at most {MAX_KNOWN}")
+    asker.add_argument("--tried", action="append", default=[], help="<what was asked>::<file>#<where>, repeatable")
+    asker.add_argument("--absent", action="append", default=[], help="<quantity>::<file>#<where>, repeatable")
+    asker.add_argument("--needs", required=True, choices=dossier.NEEDS)
+    asker.add_argument("--decides", required=True, help="one line: what the answer changes")
     proposer = sub.choices["add-hypothesis"]
     for flag in ("parent", "claim", "prediction", "refutes-if", "mechanism"):
         proposer.add_argument(f"--{flag}", required=True)
@@ -833,6 +925,13 @@ def main(argv: list[str] | None = None) -> int:
             observation=args.observation,
             observations=_observations(args.observations_file),
             parent=args.parent,
+            residual=args.residual,
+            known=args.known,
+            tried=args.tried,
+            absent=args.absent,
+            needs=args.needs,
+            decides=args.decides,
+            tree_dir=args.file.parent,
         )
         save(args.file, nodes, conclusion)
         print(nodes[-1].id)
