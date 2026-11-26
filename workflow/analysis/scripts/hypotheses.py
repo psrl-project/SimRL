@@ -322,8 +322,8 @@ def add_question(
         ValueError: A field is empty, the roots or the depth are at their limit, a root cites no valid
             observation, a child cites one, the parent is not a confirmed or inconclusive hypothesis,
             the residual or a named fact is not in the dossier, more than `MAX_KNOWN` facts are named,
-            neither `tried` nor `absent` is given, a pointer names a file that does not exist, or
-            `needs` is not one of `dossier.NEEDS`.
+            a fact is named twice, neither `tried` nor `absent` is given, a pointer names a file that
+            does not exist, or `needs` is not one of `dossier.NEEDS`.
         KeyError: The parent does not exist.
     """
     for name, value in (("text", text), ("motivation", motivation), ("decides", decides)):
@@ -338,6 +338,9 @@ def add_question(
     if residual not in residuals:
         raise ValueError(f"No residual {residual!r} in dossier.md, which declares {sorted(residuals)}.")
     known = tuple(known)
+    repeated = sorted({fact for fact in known if known.count(fact) > 1})
+    if repeated:
+        raise ValueError(f"A question names {repeated[0]!r} more than once. Cite each fact once.")
     if len(known) > MAX_KNOWN:
         raise ValueError(
             f"A question names at most {MAX_KNOWN} facts, not {len(known)}. One that needs more has "

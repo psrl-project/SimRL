@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -40,19 +39,6 @@ DOSSIER = """## F1: the gate opens two buffers at once
 - Would need: probe
 """
 
-_SCRATCH = Path(tempfile.mkdtemp(prefix="analysis-hypotheses-"))
-
-
-def _dir_with_dossier(tree_dir: Path | None = None) -> Path:
-    """The directory a question resolves its dossier against: the one asked for, or a scratch one
-    written once for the tests that do not name one."""
-    target = _SCRATCH if tree_dir is None else tree_dir
-    for name, text in (("dossier.md", DOSSIER), ("mechanisms.md", "## admission\n")):
-        if not (target / name).is_file():
-            (target / name).write_text(text)
-    return target
-
-
 def _asked(nodes, tree_dir, **over):
     kwargs = dict(
         text="why does a waited-on batch decode slower",
@@ -78,19 +64,13 @@ def tree_dir(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def dossier_dir(tree_dir: Path) -> Path:
-    (tree_dir / "dossier.md").write_text(DOSSIER)
-    return tree_dir
-
-
 def _mech(tree_dir: Path) -> str:
     return f"{tree_dir / 'mechanisms.md'}#admission"
 
 
-def _root(nodes=(), observation="O1", tree_dir=None):
+def _root(tree_dir: Path, nodes=(), observation="O1"):
     return _asked(
-        nodes, _dir_with_dossier(tree_dir), text="why is the span shorter", motivation="O1 shows a gap",
+        nodes, tree_dir, text="why is the span shorter", motivation="O1 shows a gap",
         observation=observation, observations=OBS,
     )
 
@@ -104,7 +84,7 @@ def _hyp(nodes, tree_dir, parent="Q1", claim="c", tests=("zoom window 0, compare
 
 def _pair(tree_dir):
     """A root question Q1 with two open competing hypotheses H1 and H2."""
-    return _hyp(_hyp(_root(tree_dir=tree_dir), tree_dir, claim="mechanism"), tree_dir, claim="deflationary")
+    return _hyp(_hyp(_root(tree_dir), tree_dir, claim="mechanism"), tree_dir, claim="deflationary")
 
 
 def _write_evidence(tree_dir: Path, hid: str, tids) -> list[dict]:
@@ -123,13 +103,13 @@ def _done(nodes, tree_dir, hid, status="confirmed", confidence=0.9):
     )
 
 
-def test_a_root_question_must_cite_an_existing_non_figure_observation(dossier_dir):
+def test_a_root_question_must_cite_an_existing_non_figure_observation(tree_dir):
     with pytest.raises(ValueError, match="cite"):
-        _asked((), dossier_dir, observation=None)
+        _asked((), tree_dir, observation=None)
     with pytest.raises(ValueError, match="No observation"):
-        _root(observation="O9")
+        _root(tree_dir, observation="O9")
     with pytest.raises(ValueError, match="figure"):
-        _root(observation="O2")
+        _root(tree_dir, observation="O2")
 
 
 def test_ids_are_numbered_within_each_kind(tree_dir):
@@ -140,11 +120,11 @@ def test_ids_are_numbered_within_each_kind(tree_dir):
     assert [t["id"] for t in hyp._find(nodes, "H1").tests] == ["T1"]
 
 
-def test_root_questions_are_capped_at_max_roots(monkeypatch):
+def test_root_questions_are_capped_at_max_roots(tree_dir, monkeypatch):
     monkeypatch.setattr(hyp, "MAX_ROOTS", 2)
-    nodes = _root(_root())
+    nodes = _root(tree_dir, _root(tree_dir))
     with pytest.raises(ValueError, match="roots"):
-        _root(nodes)
+        _root(tree_dir, nodes)
 
 
 def test_a_hypothesis_must_answer_a_question(tree_dir):
@@ -187,7 +167,7 @@ def test_hypotheses_per_question_are_capped(tree_dir, monkeypatch):
 
 
 def test_the_mechanism_pointer_must_name_an_existing_file_and_a_row(tree_dir):
-    nodes = _root()
+    nodes = _root(tree_dir)
     with pytest.raises(ValueError, match="does not exist"):
         hyp.add_hypothesis(nodes, parent="Q1", claim="c", prediction="p", refutes_if="r",
                            mechanism=f"{tree_dir / 'missing.md'}#row", tests=["t"])
@@ -198,13 +178,13 @@ def test_the_mechanism_pointer_must_name_an_existing_file_and_a_row(tree_dir):
 
 def test_a_hypothesis_needs_a_test(tree_dir):
     with pytest.raises(ValueError, match="test"):
-        _hyp(_root(), tree_dir, tests=())
+        _hyp(_root(tree_dir), tree_dir, tests=())
     with pytest.raises(ValueError, match="test"):
-        _hyp(_root(), tree_dir, tests=("  ",))
+        _hyp(_root(tree_dir), tree_dir, tests=("  ",))
 
 
 def test_a_lone_hypothesis_cannot_be_concluded(tree_dir):
-    nodes = _hyp(_root(), tree_dir)
+    nodes = _hyp(_root(tree_dir), tree_dir)
     with pytest.raises(ValueError, match="competing"):
         _done(nodes, tree_dir, "H1")
     nodes = _hyp(nodes, tree_dir)
@@ -483,9 +463,9 @@ def test_a_weak_hypothesis_keeps_the_tree_going(tree_dir):
     assert decision.kind == "continue" and decision.below_threshold == ("H2",)
 
 
-def test_an_empty_tree_continues_and_a_lone_question_is_open():
+def test_an_empty_tree_continues_and_a_lone_question_is_open(tree_dir):
     assert hyp.decide([]).kind == "continue"
-    decision = hyp.decide(_root())
+    decision = hyp.decide(_root(tree_dir))
     assert decision.kind == "continue" and decision.open == ("Q1",)
 
 
@@ -522,7 +502,7 @@ def test_synthesize_answers_every_root_question_exactly_once_by_id(tree_dir):
         _synth(child, answers=[{"question": "Q1", "answer": "a"}, {"question": "Q2", "answer": "b"}],
                rests_on=["H1", "H2", "H3", "H4"])
     assert _synth(nodes).answers == ({"question": "Q1", "answer": "a"},)
-    second = _root(nodes, observation="O3")
+    second = _root(tree_dir, nodes, observation="O3")
     second = _done(_done(_hyp(_hyp(second, tree_dir, parent="Q2"), tree_dir, parent="Q2"), tree_dir, "H3"),
                    tree_dir, "H4", status="refuted")
     with pytest.raises(ValueError, match="root question"):
@@ -554,7 +534,7 @@ def test_a_conclusion_goes_stale_when_the_tree_grows(tree_dir):
     nodes = _converged(tree_dir)
     conclusion = _synth(nodes)
     assert hyp.decide(nodes, conclusion).conclusion == "current"
-    grown = _root(nodes, observation="O3")
+    grown = _root(tree_dir, nodes, observation="O3")
     assert hyp.decide(grown, conclusion).conclusion == "stale"
     assert hyp.decide(nodes, None).conclusion == "missing"
 
@@ -634,8 +614,8 @@ def test_the_cli_rejects_a_repeated_drop_test_id(tree_dir):
              "--drop-test", "T2::first reason", "--drop-test", "T2::second reason"])
 
 
-def test_a_question_with_every_new_field_is_accepted(dossier_dir: Path) -> None:
-    nodes = _asked((), dossier_dir)
+def test_a_question_with_every_new_field_is_accepted(tree_dir: Path) -> None:
+    nodes = _asked((), tree_dir)
     question = nodes[-1]
     assert question.residual == "U1"
     assert question.known == ("F1",)
@@ -643,23 +623,24 @@ def test_a_question_with_every_new_field_is_accepted(dossier_dir: Path) -> None:
     assert question.tried == ("window means::mechanisms.md#admission",)
 
 
-def test_a_question_needs_a_residual_that_exists(dossier_dir: Path) -> None:
+def test_a_question_needs_a_residual_that_exists(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="U9"):
-        _asked((), dossier_dir, residual="U9")
+        _asked((), tree_dir, residual="U9")
 
 
-def test_a_question_needs_a_residual_at_all(dossier_dir: Path) -> None:
+def test_a_question_needs_a_residual_at_all(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="residual"):
-        _asked((), dossier_dir, residual=None)
+        _asked((), tree_dir, residual=None)
 
 
-def test_a_question_needs_known_facts_that_exist(dossier_dir: Path) -> None:
+def test_a_question_needs_known_facts_that_exist(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="F9"):
-        _asked((), dossier_dir, known=["F1", "F9"])
+        _asked((), tree_dir, known=["F1", "F9"])
 
 
-def test_a_question_may_name_at_most_five_facts(dossier_dir: Path) -> None:
-    (dossier_dir / "dossier.md").write_text(
+def _with_more_facts(tree_dir: Path) -> Path:
+    """The dossier plus F3 to F8, so a test can name more facts than the cap allows."""
+    (tree_dir / "dossier.md").write_text(
         DOSSIER
         + "".join(
             f"## F{n}: fact {n}\n\n- Established by: source read\n"
@@ -667,49 +648,95 @@ def test_a_question_may_name_at_most_five_facts(dossier_dir: Path) -> None:
             for n in range(3, 9)
         )
     )
-    with pytest.raises(ValueError, match="5"):
-        _asked((), dossier_dir, known=["F1", "F2", "F3", "F4", "F5", "F6"])
+    return tree_dir
 
 
-def test_a_question_needs_a_tried_or_an_absent(dossier_dir: Path) -> None:
+def test_a_question_may_name_at_most_five_facts(tree_dir: Path) -> None:
+    _with_more_facts(tree_dir)
+    with pytest.raises(ValueError, match="at most 5"):
+        _asked((), tree_dir, known=["F1", "F2", "F3", "F4", "F5", "F6"])
+
+
+def test_a_question_may_not_name_the_same_fact_twice(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="'F1' more than once"):
+        _asked((), tree_dir, known=["F1", "F1"])
+    nodes = _asked((), tree_dir, known=["F1", "F2"])
+    assert nodes[-1].known == ("F1", "F2")
+
+
+def test_a_question_needs_a_tried_or_an_absent(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="Absent"):
-        _asked((), dossier_dir, tried=[], absent=[])
+        _asked((), tree_dir, tried=[], absent=[])
 
 
-def test_a_question_with_only_absent_is_accepted(dossier_dir: Path) -> None:
-    nodes = _asked((), dossier_dir, tried=[], absent=["per-batch decode::mechanisms.md#admission"])
+def test_a_question_with_only_absent_is_accepted(tree_dir: Path) -> None:
+    nodes = _asked((), tree_dir, tried=[], absent=["per-batch decode::mechanisms.md#admission"])
     assert nodes[-1].absent == ("per-batch decode::mechanisms.md#admission",)
 
 
-def test_a_tried_pointer_must_resolve_to_a_file(dossier_dir: Path) -> None:
+def test_a_tried_pointer_must_resolve_to_a_file(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="gone.json"):
-        _asked((), dossier_dir, tried=["window means::gone.json#x"])
+        _asked((), tree_dir, tried=["window means::gone.json#x"])
 
 
-def test_an_absent_pointer_must_resolve_to_a_file(dossier_dir: Path) -> None:
+def test_an_absent_pointer_must_resolve_to_a_file(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="gone.json"):
-        _asked((), dossier_dir, tried=[], absent=["per-batch decode::gone.json#x"])
+        _asked((), tree_dir, tried=[], absent=["per-batch decode::gone.json#x"])
 
 
-def test_a_question_needs_a_known_observation_class(dossier_dir: Path) -> None:
-    with pytest.raises(ValueError, match="needs"):
-        _asked((), dossier_dir, needs="thinking")
+def test_a_question_needs_a_known_observation_class(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="must be one of"):
+        _asked((), tree_dir, needs="thinking")
 
 
-def test_a_question_needs_decides(dossier_dir: Path) -> None:
+def test_a_question_needs_decides(tree_dir: Path) -> None:
     with pytest.raises(ValueError, match="decides"):
-        _asked((), dossier_dir, decides="   ")
+        _asked((), tree_dir, decides="   ")
 
 
-def test_a_child_question_carries_the_new_fields_too(dossier_dir: Path) -> None:
-    nodes = _done(_pair(dossier_dir), dossier_dir, "H1")
-    child = _asked(nodes, dossier_dir, observation=None, parent="H1")
+def test_a_child_question_carries_the_new_fields_too(tree_dir: Path) -> None:
+    nodes = _done(_pair(tree_dir), tree_dir, "H1")
+    child = _asked(nodes, tree_dir, observation=None, parent="H1")
     assert child[-1].parent == "H1"
     assert child[-1].residual == "U1"
 
 
-def test_the_new_question_fields_survive_a_json_round_trip(dossier_dir: Path) -> None:
-    nodes = _asked((), dossier_dir)
-    path = dossier_dir / "hypotheses.json"
+def test_the_new_question_fields_survive_a_json_round_trip(tree_dir: Path) -> None:
+    nodes = _asked((), tree_dir)
+    path = tree_dir / "hypotheses.json"
     hyp.save(path, nodes)
     assert hyp.load(path) == nodes
+
+
+@pytest.mark.parametrize(
+    ("over", "match"),
+    [
+        ({"residual": None}, "residual"),
+        ({"known": ["F1", "F2", "F3", "F4", "F5", "F6"]}, "at most 5"),
+        ({"tried": [], "absent": []}, "Absent"),
+        ({"needs": "thinking"}, "must be one of"),
+    ],
+    ids=("residual", "too-many-facts", "no-tried-or-absent", "unknown-needs"),
+)
+def test_a_child_question_obeys_the_same_gates_as_a_root(tree_dir: Path, over, match) -> None:
+    """The dossier gates run before the root branch, so a child is held to every one of them."""
+    nodes = _done(_pair(_with_more_facts(tree_dir)), tree_dir, "H1")
+    with pytest.raises(ValueError, match=match):
+        _asked(nodes, tree_dir, observation=None, parent="H1", **over)
+
+
+def test_a_tried_pointer_resolves_against_root_not_tree_dir(tmp_path: Path) -> None:
+    """`dossier.md` is read from `tree_dir`, while a pointer is resolved against `root`."""
+    tree_dir = tmp_path / "analysis"
+    tree_dir.mkdir()
+    (tree_dir / "dossier.md").write_text(DOSSIER)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "mechanisms.md").write_text("## admission\n")
+
+    nodes = _asked((), tree_dir, root=root)
+    assert nodes[-1].tried == ("window means::mechanisms.md#admission",)
+
+    (tree_dir / "only_here.md").write_text("x\n")
+    with pytest.raises(ValueError, match="only_here.md"):
+        _asked((), tree_dir, root=root, tried=["window means::only_here.md#x"])
