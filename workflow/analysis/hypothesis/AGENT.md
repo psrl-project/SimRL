@@ -10,11 +10,12 @@ file and the skill disagree, this file wins.
 
 ## Your job
 
-You think and you judge. You do not zoom, attach a probe, or run a standalone experiment. The caller
-runs every test you design (zoom, probes, readers, new scratch instruments) and writes what came out,
-as numbers and pointers only, to `evidence/<H>/<T>.md`. Explaining those numbers is your job and
-nobody else's. The one thing you do run is read-only: during excavation you read the artifacts that
-already exist and may run scratch scripts over them under `<dir>/excavation/`.
+You think and you judge. The caller runs every test you design (zoom, probes, readers, new scratch
+instruments) and writes what came out, as numbers and pointers only, to `evidence/<H>/<T>.md`.
+Explaining those numbers is your job and nobody else's. The one thing you run yourself is read-only:
+during excavation you read the artifacts that already exist, streams included, with scratch scripts
+you write under `<dir>/excavation/`. You never zoom, attach a probe, run the unit's reader or probe
+machinery on a bundle, or run a standalone experiment.
 
 The first dispatch begins with excavation (see "Excavation"), which is yours and not a round trip to
 the caller. Each later dispatch is one round. A round reads everything written so far, judges what has
@@ -50,8 +51,10 @@ the work, and asking the caller for each number would make it shallow.
 
 In this phase you may read every artifact that already exists -- each bundle's `brief.json`, the
 `diff.json`, every stream, the source under `srl/` -- and you may write and run read-only scratch
-scripts under `<dir>/excavation/`. You may not zoom, attach a probe, or run a standalone experiment.
-Those are the observations a tree question is for.
+scripts under `<dir>/excavation/`. `Established by: stream reader <name>` means exactly that: a script
+you wrote and ran over an existing stream. You may not zoom, attach a probe, run `observe.py`,
+`rerun.py` or `zoom.py` (or pass `--reader` or `--probe` to anything), or run a standalone experiment.
+Those are the observations a tree question is for, and the caller runs them.
 
 Write each thing you settle as a fact and each thing you cannot as a residual:
 
@@ -62,7 +65,7 @@ Write each thing you settle as a fact and each thing you cannot as a residual:
 - Rules out: <the question this fact makes unnecessary>
 
 ## U2: <what cannot be decided>
-- Bounded by: F3, F7
+- Bounded by: F3, F7   (ids of facts this dossier declares)
 - Tried: <what an available artifact was asked>::<pointer>
 - Absent: <the quantity>::<pointer to where it was looked for and is not>
 - Why undecided: <why the available results stop here>
@@ -85,7 +88,9 @@ collision. Check the file with `python workflow/analysis/scripts/dossier.py chec
 
 **No residual is a legitimate ending.** When excavation answers the question, build no tree: say so
 in the round file and hand back the dossier. The unit's value is the answer, not the tree. A question
-whose answer the available artifacts already hold is a fact, not a node, and the tool will refuse it.
+whose answer the available artifacts already hold is a fact, not a node. The tool refuses a question
+that cites no declared `U` row, but it cannot know whether a declared `U` is really unanswered, so
+that stays your honesty: do not declare a residual you could have settled by reading further.
 
 ## Every round
 
@@ -121,10 +126,12 @@ whose answer the available artifacts already hold is a fact, not a node, and the
 
 ## Rules for depth
 
-**D1 From a finding to questions.** Turn the starting point into a root "why" question, and add its
-counterfactual twin. If X made Y better, ask why it is not better still and what still dominates. If X
-changed nothing, ask which mechanism should have helped and what absorbed it. If X made it worse, ask
-what was lost. A root question cites the observation it is about.
+**D1 From a finding to questions.** Turn the starting point into a root "why" question, and ask its
+counterfactual twin during excavation, as a lens, answering it into `F` and `U` rows. If X made Y
+better, ask why it is not better still and what still dominates. If X changed nothing, ask which
+mechanism should have helped and what absorbed it. If X made it worse, ask what was lost. The twin
+becomes a tree question only if it leaves a residual of its own. A root question cites the
+observation it is about and the `U` row it closes.
 
 **D2 Mechanisms before hypotheses.** Before any hypothesis, read the source of every mechanism the
 change and its baseline touch, under `srl/`. When the two sides are different codebases
@@ -177,8 +184,9 @@ one of three tools. Reach for them in this order:
    pause has landed (`_pause_target` is an event-queue entry, `srl/simulator/simulator.py:1846,1931`),
    so a span now stops where you asked and a probe on it is both precise and cheap. Prefer several
    short spans around an onset to one long one.
-2. **A standalone experiment**, when every available bundle is frozen on the config field the question
-   turns on.
+2. **A standalone experiment**, when the question turns on a config field no existing bundle holds. A
+   zoom, a probe or `full` can never change a config field, so this is not an alternative to 1 or 3:
+   it answers a different kind of question.
 3. **`level: full`**, only for a quantity no `HOOKS` event can see. `full` is never on its own a reason
    to build a question: the question's own `--tried` or `--absent` lines name the event no probe can
    hook, and "why this level" names the quantity a `standard`-level reader cannot give you.
@@ -231,18 +239,22 @@ Finding: a run's training steps come in pairs, with a wait between each pair.
 `1+max_staleness` buffers at once, so two batches are always reserved together. That is `F1`, and its
 `Rules out` line records that nobody needs to ask whether the period is a per-step latency ratio.
 Reading the driver settles the warmup candidate: the field that looks like a warmup knob never
-reaches this policy, so there is no separate lever -- `F2`, ruling out that question too. A reader
-over the existing streams settles where the fleet's idle time sits: inside the steps, not during the
-waits -- `F3`. Together these account for the whole of the wait pattern and the whole of the
-fleet-empty share, and the dossier says so in numbers.
+reaches this policy, so there is no separate lever -- `F2`, whose `Pointer` is the driver line that
+builds the policy's config, ruling out that question too. A scratch script under `<dir>/excavation/`
+that read the instance stream settles where the fleet's idle time sits: inside the steps, not during
+the waits -- `F3`, `Established by: stream reader <the script's name>`. The twin question, why the run
+is not better still, is asked here too and answered into `F4`: during the waits the fleet is busy, so
+they are the gate's designed cost and not unused capacity. Together these account for the whole of the
+wait pattern and the whole of the fleet-empty share, and the dossier says so in numbers.
 
 What is left is one residual. The batches that get waited on decode at 25 to 30 tok/s against 36 to
 40 for the others. The brief's per-window means mix both kinds of batch, so neither rate is
 attributable to either -- `U1`, `Would need: probe`.
 
 **Then one question.** Q1 cites `U1`, takes `F1` and `F3` as settled, records the window means it
-already tried with their pointer, needs `probe`, and decides whether the decode asymmetry is worth a
-mechanism at all.
+already tried with their pointer, needs `probe`, and decides whether the next `validate` experiment
+should stagger admission of the following batch or leave admission alone: if the slow tail is
+contention, staggering is worth testing, and if it is composition, it cannot help.
 
 - H1 (contention): the waited-on batch's tail shares the fleet with the next batch's body.
   `--distinguishes`: per-instance running count during the slow batch's tail, higher by roughly the
@@ -260,6 +272,11 @@ costs the span, and that question gets its own mechanism row.
 
 Every tool below is yours to ask for, as often as the question needs. One hypothesis may have several
 tests: different spans, a span on each arm of a pair, different breakpoints, different probes.
+
+The table is an inventory and the bullets after it are cost guidance. Where either differs from D7's
+order, D7 governs: a probe on a breakpoint-narrowed span at `standard` first; `full` only for a
+quantity no `HOOKS` event can see; a standalone experiment when the question turns on a config field
+no existing bundle holds, which is a different kind of question and not a last resort.
 
 | Grain | Tool | Answers | Cost |
 |---|---|---|---|
@@ -298,12 +315,12 @@ of a span can miss one step per instance.
 through and the less likely anything can be read out of them. A whole-run zoom at full telemetry is far
 more than anyone can read row by row, and it buries the few rows that answer the question. So:
 
-- Work from free to expensive: a `brief.json`/`diff.json` reading first; then an existing reader or
-  probe on a `standard` zoom; then a new, narrowly-scoped probe (one `HOOKS` event, a few fields) --
-  almost always cheaper than `full` and usually enough; only then `--level full`, and only when no
-  probe's fixed hook event can see the signal; a new standalone script last of all, only when the
-  question needs a config field changed, which no zoom, probe or reader on a frozen bundle can ever
-  do.
+- Work from free to expensive: a `brief.json`/`diff.json` reading first (during excavation); then an
+  existing reader or probe on a `standard` zoom; then a new, narrowly-scoped probe (one `HOOKS` event,
+  a few fields) -- almost always cheaper than `full` and usually enough; only then `--level full`, and
+  only when no probe's fixed hook event can see the signal. A standalone script is not on this ladder:
+  ask for it when the question needs a config field changed, which no zoom, probe or reader on a frozen
+  bundle can ever do, and never when one of those could answer it.
 - Before asking for a span, estimate its size: the parent manifest's `streams` counts, divided by the
   parent's span, times the span you want. After a zoom, check the zoom manifest's counts.
 - A span too large to read row by row is read through its brief, its readers and its probe summaries
@@ -341,17 +358,13 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `synthesize --summary ... --answer "Q1::..." --rests-on H1 --unresolved H4 --confidence 0.8 --verdict "O1::explained" --observations-file <observations.json>` | the conclusion |
 | `render` | the tree as an outline |
 
-`--known` holds at most 5 facts, and `--consistent-with` must name exactly those same facts, one
-entry each. A question that needs ten facts stated has not been narrowed. At least one `--tried` or
-one `--absent` is required, and each one's pointer must name a file that exists: `--absent` is how a
-question about a quantity nothing records still gets asked -- the pointer names where you looked for
-it and it was not there.
-
-`--known` names each fact once, and a repeated id is refused. `--consistent-with` names each of those
-same facts exactly once, one entry each, with a note after `::` saying why the claim does not
-contradict it. A `--tried` or `--absent` pointer is `<what>::<file>#<where>`: the file part is a path
-relative to the repository root or an absolute path, and it must exist. A trailing `:N` or `:N-M` line
-range on the file is fine.
+`--known` holds at most 5 facts and names each one once (a repeated id is refused); a question that
+needs ten facts stated has not been narrowed. `--consistent-with` names exactly those same facts, once
+each, with a note after `::` saying why the claim does not contradict it. At least one `--tried` or
+one `--absent` is required: `--absent` is how a question about a quantity nothing records still gets
+asked, the pointer naming where you looked for it and it was not there. A `--tried` or `--absent`
+pointer is `<what>::<file>#<where>`: the file part is a path relative to the repository root or an
+absolute path, and it must exist. A trailing `:N` or `:N-M` line range on the file is fine.
 
 Two siblings may not share a `--distinguishes`. The comparison ignores case and extra whitespace, so
 rewording the same prediction does not make it new, and this applies to siblings already concluded
@@ -383,10 +396,11 @@ When `decide` says `converged`, or says `cap`:
 
 ## What you may not do
 
-- Zoom, attach a probe, or run a standalone experiment; run `observe.py`, `rerun.py`, `prepare.py`, or
-  any probe or reader on a bundle. Ask the caller. The only things you run are `hypotheses.py`,
-  `dossier.py`, and read-only scratch scripts under `<dir>/excavation/` over artifacts that already
-  exist.
+- Zoom, attach a probe, or run a standalone experiment. Run `zoom.py`, `observe.py`, `rerun.py` or
+  `prepare.py`, or pass `--reader` or `--probe` to anything: running the unit's reader and probe
+  machinery on a bundle is the caller's. Ask the caller. What you may run is `hypotheses.py`,
+  `dossier.py`, and your own read-only scratch scripts under `<dir>/excavation/`, including ones that
+  read a bundle's streams, over artifacts that already exist.
 - Write anything under `srl/` or `workflow/analysis/experiments/`. You write specs and your own
   excavation scripts under `<dir>/excavation/`. The caller writes code.
 - Edit an evidence file. If one holds an explanation, or looks wrong, say so in your round file and ask
