@@ -101,7 +101,7 @@ summary.json
    │ ④ diagnose.write    依次运行一组 reader，各自往 diagnosis.json 里加一块，然后画图
    ▼
 diagnosis.json + figures/
-   │ ⑤ hypothesis subagent 一轮 → 调用方跑测试 → 下一轮，每轮末尾 hypotheses.decide
+   │ ⑤ hypothesis subagent 先刨根写 dossier.md → 一轮 → 主会话跑测试 → 下一轮，每轮末尾 hypotheses.decide
    │ ⓘ observer 子代理      读 brief(s)、diff、instance_load 图，写 observations.json，
    │                        在任何假设之前
 ```
@@ -470,7 +470,7 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 以上都是 scratch。有价值的，报告里点名，由你判断后沉淀进 srl/diagnosis/。
 ```
 
-深挖现在是问题节点和假设节点交替的一棵树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动，调用方和 hypothesis subagent 一轮一轮地跑（见上面的流程图）。根节点是问题，必须引用 `observations.json` 里一条非 `source: figure` 的观察（`add-question --observation <id>`）。每个问题下至少有两个互相竞争的假设才允许判定其中任何一个，其中一个必须是去魅解释（效应是定义本身、测量 artifact、相关而非因果，或者是改动顺手带动的另一个旋钮）。每个假设引用 `mechanisms.md` 里的一行（`--mechanism <dir>/mechanisms.md#<row id>`），带若干测试，每个测试要有 `evidence/<H>/<T>.md`，或者 `conclude` 时用 `--drop-test` 写明放弃理由。判完为证实或不确定的假设下面可以再挂更细的子问题，还开着的假设不能挂。根问题最多 10 个，问题最多 10 层，每个问题最多 6 个假设，测试、zoom、probe 和 reader 不设上限。节点写完结论后不改，只能用 `erratum` 追加勘误。
+深挖现在是问题节点和假设节点交替的一棵树，记在 `hypotheses.json`，由 `hypotheses.py` 驱动，主会话和 hypothesis subagent 一轮一轮地跑（见上面的流程图）。树之前先有刨根（见本节末尾），根节点是问题，必须引用 `observations.json` 里一条非 `source: figure` 的观察（`add-question --observation <id>`），还要引用 dossier 里一个 `U` 残差、至多 5 条已定的 `F` 事实，以及一条 `--tried` 或 `--absent` 指针。每个问题下至少有两个互相竞争的假设才允许判定其中任何一个，每个都得是有人真打算去验证的断言，不能是对另一个的单纯否定。去魅类的检查（效应是定义本身、测量 artifact、相关而非因果、配置 diff）在刨根阶段做完，记成 `F` 行。每个假设引用 `mechanisms.md` 里的一行（`--mechanism <dir>/mechanisms.md#<row id>`），带若干测试，每个测试要有 `evidence/<H>/<T>.md`，或者 `conclude` 时用 `--drop-test` 写明放弃理由。判完为证实或不确定的假设下面可以再挂更细的子问题，还开着的假设不能挂。根问题最多 10 个，问题最多 10 层，每个问题最多 6 个假设，测试、zoom、probe 和 reader 不设上限。节点写完结论后不改，只能用 `erratum` 追加勘误。
 
 没有可判的测试之后，由 hypothesis subagent 跑 `synthesize` 写总的 conclusion，对每个根问题给一个 `--answer "Q1::..."`，把每个假设恰好归到某个答案的 `--rests-on` 或者 `--unresolved` 之一，不确定或置信度低于 0.8 的假设必须归为未解决，整体置信度不高于它所依据的最弱假设。`synthesize` 还要给 `observations.json` 里的每一条观察恰好一个 `--verdict`，这样没人去查的观察也不会被悄悄漏掉。树加了新节点之后，`decide` 会报 conclusion 已过期。
 
@@ -478,7 +478,15 @@ analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
 
 已有的 reader 和 probe 列在 `srl/diagnosis/readers/README.md` 和 `srl/diagnosis/probes/README.md`，写新的之前先看，能用就直接按名字用。
 
-模型分工：提问、提假设、判结论、写 conclusion 都是 hypothesis subagent（`.claude/agents/hypothesis.md`）的工作，派它必须用 Sonnet 或更强，不能用更便宜的模型。Observing 属于 observer subagent，同一条规则。调用方在自己的模型上，跑 hypothesis agent 设计的每一个测试，按它给的规格写 scratch reader 和 probe，写证据文件。有明确对错的机械步骤可以交给 `analysis` subagent 并显式传 `model: "haiku"`：预检、权限检查、`scripts/prepare.py`、`rerun.run` 和 `fidelity`、`diagnose.write`、`observe.py`、`zoom.py`、`observations.py check` 和 `check-evidence`、`hypotheses.py decide`。Haiku 跑出来可以因为 `cap` 或 `invalid` 停下，但不能往树里加东西、下结论、改正或写总结，不能给置信度，不能宣布 `converged`，也不能往任何 `lessons.md` 里追加。
+模型分工：主会话是调度者。它跑 `prepare.py`，在各自独立的上下文里派 observer 和 hypothesis 两个 subagent，跑每一轮设计出来的每个测试，写证据文件。subagent 不能再派 subagent，所以把整个 analysis 单元丢给一个 agent，就会在同一个上下文里把 observer 和 hypothesis 两个角色演完，这正是树里全是薄节点的来源。刨根、提问、提假设、判结论、写 conclusion 都是 hypothesis subagent（`.claude/agents/hypothesis.md`）的工作，派它必须用 Sonnet 或更强，不能用更便宜的模型。Observing 属于 observer subagent，同一条规则。有明确对错的机械步骤可以交给 `analysis-runner` subagent 并显式传 `model: "haiku"`：预检、权限检查、`scripts/prepare.py`、`rerun.run` 和 `fidelity`、`diagnose.write`、`observe.py`、`zoom.py`、`observations.py check` 和 `check-evidence`、`dossier.py check`、`hypotheses.py decide`。Haiku 跑出来可以因为 `cap` 或 `invalid` 停下，但不能写 `dossier.md`，不能往树里加东西、下结论、改正或写总结，不能跑 `close-question` 或 `accept-unresolved`，不能给置信度，不能宣布 `converged`，也不能往任何 `lessons.md` 里追加。
+
+### 刨根（先于提问）
+
+hypothesis subagent 的第一次派发不是先提问，而是先把现有的产物读到底，写 `<dir>/dossier.md`。能读的有每个 bundle 的 `brief.json`、`diff.json`、各条 stream 和 `srl/` 里的源码，也可以在 `<dir>/excavation/` 下写只读的 scratch 脚本去读已有的 stream。它不能 zoom、挂 probe、跑 `observe.py`、`rerun.py`、`prepare.py`，也不能跑独立实验，这些是需要新观察时才有的事，由主会话去跑。
+
+dossier 里每个读定的结论是一行 `F`（带指针，以及它让哪个问题不必再问），每个读不出来的是一行 `U`（带它被问过什么，或哪个量根本没人记，以及要补的观察是 probe、experiment 还是 full）。`dossier.py check` 检查格式和指针。刨根结束要满足三条：`observations.json` 的每条观察要么被某行 `F` 解释，要么进了某行 `U`；用户点名的每个候选都过了一遍；效应的大小按数字拆开，说清已定事实占多少、残差是多少。
+
+一个问题只有在需要一个还不存在的观察时才进树，答案已经躺在现有产物里的问题是事实，不是节点。所以**没有残差本身就是合法的结局**：直接用 dossier 写报告，不建树。进树之后选工具按这个顺序：先在断点缩窄的窗口上挂 probe，用 `standard` 级别；问题取决于任何现有 bundle 都没有的配置字段时跑独立实验；只有某个量没有任何 `HOOKS` 事件看得见时才用 `--level full`。
 
 ---
 

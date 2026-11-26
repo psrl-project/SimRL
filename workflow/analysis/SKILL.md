@@ -24,15 +24,20 @@ description: Diagnose where span goes in one simulator run, or how two runs (a s
    names the measurement behind it, the share of the measured effect it explains, the residual, and
    the `validate` experiment that would falsify it. The hypothesis tree (below) is where they come from.
 
-**Model split.** Asking questions, proposing hypotheses, judging them and writing the conclusion belong
-to the `hypothesis` subagent (`.claude/agents/hypothesis.md`), dispatched at Sonnet or above and never
-at a cheaper model. Observing belongs to the `observer` subagent, under the same rule. The caller,
-at its own model, runs every test the hypothesis agent designs, writes the scratch readers and probes it
-specifies, and writes the evidence files. The mechanical steps have a pass or fail answer and can go to
-the `analysis` subagent with an explicit `model: "haiku"`: preflight, the permission check,
-`scripts/prepare.py`, `rerun.run` and `fidelity`, `diagnose.write`, `observe.py`, `zoom.py`,
-`observations.py check` and `check-evidence`, and `hypotheses.py decide`. A Haiku run may stop on a
-`cap` or `invalid` result. It may not add, conclude, correct or synthesize anything in the tree, run
+**Who runs what.** The main session loads this skill and is the dispatcher. It runs `prepare.py`,
+dispatches the `observer` and the `hypothesis` subagents in their own contexts, runs every test each
+round designs, and writes the evidence files. A subagent cannot dispatch a subagent, so a session
+that hands this whole unit to one agent gets the observer and the hypothesis agent role-played in a
+single context, which is how a tree of thin nodes gets built.
+
+Excavating, asking questions, proposing hypotheses, judging them and writing the conclusion belong to
+the `hypothesis` subagent (`.claude/agents/hypothesis.md`), dispatched at Sonnet or above and never at
+a cheaper model. Observing belongs to the `observer` subagent, under the same rule. The mechanical
+steps have a pass or fail answer and can go to the `analysis-runner` subagent with an explicit
+`model: "haiku"`: preflight, the permission check, `scripts/prepare.py`, `rerun.run` and `fidelity`,
+`diagnose.write`, `observe.py`, `zoom.py`, `observations.py check` and `check-evidence`,
+`dossier.py check`, and `hypotheses.py decide`. A Haiku run may stop on a `cap` or `invalid` result.
+It may not write `dossier.md`, nor add, conclude, correct or synthesize anything in the tree, run
 `close-question` or `accept-unresolved`, give a confidence, declare `converged`, or append to any
 `lessons.md`.
 
@@ -169,12 +174,23 @@ Deepening is a loop between the `hypothesis` subagent and you. The tree lives in
 `outputs/analysis/<experiment>/<row>/hypotheses.json`, driven by `scripts/hypotheses.py`, beside the
 hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/<H>/<T>.md`.
 
-1. **Round 1.** Dispatch the `hypothesis` subagent with the analysis directory, `session.json`,
-   `observations.json`, and the starting point in the user's own words. It reads the code of every
-   mechanism involved, asks root questions, proposes competing hypotheses with frozen predictions and
-   tests, and returns the tests to run as `H<n>/T<m>: <test>` lines.
-2. **Run every test as written.** Zoom, attach probes, run readers, and write a scratch reader or probe
-   when a test specifies one (table below). Before writing a new one, check
+1. **Excavation.** Dispatch the `hypothesis` subagent with the analysis directory, `session.json`,
+   `observations.json`, and the starting point in the user's own words. Before it asks anything it
+   reads the available artifacts to the bottom and writes `<dir>/dossier.md`: the facts those
+   artifacts settle (`F1..Fn`, each with a pointer and the question it makes unnecessary) and the
+   residuals they cannot (`U1..Un`, each with what was already asked of them and the class of new
+   observation it would take). Run `python workflow/analysis/scripts/dossier.py check --file
+   <dir>/dossier.md`; a non-empty result goes back to that agent, never patched by you. **A dossier
+   with no residual is a legitimate ending**: write the report from it and build no tree.
+2. **Round 1.** The same agent then asks the root questions that close its own residuals, each
+   citing a `U` row, the facts it takes as settled, what the available results already failed to
+   settle with a real pointer, and the class of new observation it needs. It proposes competing
+   hypotheses that reconcile with those facts and predict different numbers, and returns the tests to
+   run as `H<n>/T<m>: <test>` lines.
+3. **Run every test as written.** Zoom, attach probes, run readers, and write a scratch reader or
+   probe when a test specifies one (table below). A test's default shape is a probe on a
+   breakpoint-narrowed span at `level: standard`; `--level full` is the last resort and its test says
+   which quantity no `HOOKS` event can see. Before writing a new one, check
    `workflow/analysis/experiments/{readers,probes,figures}/` itself, not only the promoted READMEs --
    it is gitignored but not cleared between analyses, so an earlier session may have already written
    what this test needs. When a new scratch reader or probe is needed, record in its evidence file how
@@ -200,11 +216,11 @@ hypothesis agent's `mechanisms.md` and `rounds/round_<k>.md` and your `evidence/
    workflow/analysis/scripts/observations.py check-evidence --dir <dir>/evidence` and fix any hit. A
    test that cannot run (a known gap, a failed fidelity compare) gets an evidence file saying exactly
    what failed and how.
-3. **Round k.** Dispatch the hypothesis agent again, naming the new evidence files. It concludes what
+4. **Round k.** Dispatch the hypothesis agent again, naming the new evidence files. It concludes what
    has evidence, asks narrower questions, adds tests, and returns the next tests to run.
-4. Repeat 2 and 3 until a round returns `converged`, `cap` or `invalid`. The final round writes the
+5. Repeat 3 and 4 until a round returns `converged`, `cap` or `invalid`. The final round writes the
    conclusion with `synthesize` and an Answers section with its magnitude accounting.
-5. Write the report to `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md` from the round files,
+6. Write the report to `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md` from the round files,
    following `reference/report.md`.
 
 The tree holds at most 10 root questions, 10 question levels deep, and 6 hypotheses per question.
@@ -263,7 +279,8 @@ which is `validate`'s job, and you never claim a speedup.
 | `memory/lessons.md` | Cross-run gotchas, never result numbers |
 | `workflow/_shared/lessons.md` | Gotchas every unit shares |
 | `workflow/_shared/PERMISSIONS.md` | What this unit may create, edit and never touch |
-| `scripts/` | Deterministic work: preflight, pick_rows, rerun, diagnose, observe, prepare, observations, hypotheses, zoom |
+| `scripts/` | Deterministic work: preflight, pick_rows, rerun, diagnose, observe, prepare, observations, dossier, hypotheses, zoom |
+| `scripts/dossier.py` | The register of established facts and residuals, written before any question and checked with `check` |
 | `srl/diagnosis/readers/README.md`, `srl/diagnosis/probes/README.md` | The readers and probes that already exist, and what each answers |
 | `observer/AGENT.md` | The observer subagent's system prompt, dispatched via `.claude/agents/observer.md` |
 | `hypothesis/AGENT.md` | The hypothesis subagent's system prompt, dispatched via `.claude/agents/hypothesis.md` |

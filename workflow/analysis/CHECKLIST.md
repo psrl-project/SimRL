@@ -51,6 +51,20 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] Every cross-source check passed
 - [ ] `diagnosis.json` and all four figures written under `outputs/analysis/`
 
+## Excavation and the tree
+
+- [ ] `dossier.md` exists and `dossier.py check --file <dir>/dossier.md` is clean
+- [ ] every `observations.json` entry is explained by an `F` row or carried into a `U` row
+- [ ] every candidate the user named is an `F` row or a `U` row, none left unexamined
+- [ ] the dossier apportions the magnitude in numbers, with the residual named
+- [ ] no tree was built when the dossier had no residual
+- [ ] every question cites a `U` row, names at most 5 facts, and carries a `--tried` or `--absent`
+      whose pointer resolves to a file that exists
+- [ ] every question's `--needs` is `probe`, `experiment` or `full`, and a `full` one names the event
+      no probe can hook
+- [ ] every hypothesis reconciles with exactly the facts its question named, and no two siblings
+      predict the same thing
+
 ## Reporting
 
 - [ ] The report is at `workflow/analysis/reports/<YYYY-MM-DD>-<topic>.md`, and the handback is its
@@ -79,12 +93,13 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] `mechanisms.md` has a row for every mechanism a hypothesis cites, with file:line, and a
       side-by-side table for every pair of overlapping mechanisms
 - [ ] Every root question cites an observation that exists and is not `source: figure`
-- [ ] Every question had at least two hypotheses before any was concluded, one of them deflationary
+- [ ] Every question had at least two hypotheses before any was concluded, none the bare negation of
+      another (the deflationary checks are `F` rows from excavation)
 - [ ] Every test was run as written, and has `evidence/<H>/<T>.md` or a dropped reason
 - [ ] Independent tests that need different scratch files were dispatched in parallel, not queued one
       at a time, unless one depends on another's output
-- [ ] A `tool: new experiment` test was only used after zoom, probe and reader on an existing bundle
-      were ruled out, and a new narrowly-scoped probe was considered before `level: full`
+- [ ] A `tool: new experiment` test names the frozen config field no zoom, probe or `full` run can
+      change, and a probe on a breakpoint-narrowed span at `standard` was considered before `level: full`
 - [ ] A closed question or an accepted-unresolved hypothesis carries a real, specific reason, and
       was done by the hypothesis agent, not a delegated run
 - [ ] `observations.py check-evidence` printed nothing
