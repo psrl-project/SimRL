@@ -22,7 +22,7 @@
 
 下面这些是**没做完**的，我不想让你以为做完了：
 
-1. **没有派出过真正的 analysis 子代理。** 我跑的是 `examples/diagnosis/run_example.py`，它调用的就是子代理会调用的那组函数，但"子代理自己读 SKILL.md、自己决定写什么 reader"这一环没有实际跑过。
+1. **新流程还没有真实跑过。** 主会话当调度者、`analysis-runner` 只跑机械步骤，这在设计上已经堵住了"一个 agent 一个上下文里把 observer 和 hypothesis 都演了"这个缺口，但按新流程从头到尾真实派发一次还没做。之前我跑的是 `examples/diagnosis/run_example.py`，它调用的就是子代理会调用的那组函数，但"子代理自己读 SKILL.md、自己决定写什么 reader"这一环没有实际跑过。
 2. **往 `simulator.py` 里插一行（tier 1）的"无扰动证明"脚本没写。** `tier_check.py` 只会标出"这个改动需要证明"，证明本身要人手做。
 3. **置信度是 agent 自报的。** 机械检查只保证有证据指针、预测先于结论，保证不了置信度本身准确，所以 `converged` 只有 hypothesis subagent 能宣布。
 
@@ -456,7 +456,7 @@ rm workflow/analysis/experiments/readers/train_wait_reader.py workflow/analysis/
 
 ## 8. 一个 agent 加新观察时的完整流程
 
-analysis agent 遇到"诊断里有一块解释不了"时，按这个顺序想：
+遇到"诊断里有一块解释不了"时（主会话和各 subagent 都一样），按这个顺序想：
 
 ```
 数据已经在日志里？ ──是──▶ 在 experiments/readers/ 写 reader
@@ -492,7 +492,7 @@ dossier 里每个读定的结论是一行 `F`（带指针，以及它让哪个�
 
 ## 9. 已知的问题和遗留
 
-**1. 没有派出真正的 analysis 子代理。** 见第 0 节。
+**1. 新流程还没有真实跑过。** 见第 0 节。"一个 agent 演全套"这个缺口已由主会话调度堵上，等一次真实派发来验证。
 
 **2. tier 1 的无扰动证明脚本没写。** 见第 5 节。
 

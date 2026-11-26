@@ -24,16 +24,18 @@ description: Diagnose where span goes in one simulator run, or how two runs (a s
    names the measurement behind it, the share of the measured effect it explains, the residual, and
    the `validate` experiment that would falsify it. The hypothesis tree (below) is where they come from.
 
-**Who runs what.** The main session loads this skill and is the dispatcher. It runs `prepare.py`,
-dispatches the `observer` and the `hypothesis` subagents in their own contexts, runs every test each
-round designs, and writes the evidence files. A subagent cannot dispatch a subagent, so a session
-that hands this whole unit to one agent gets the observer and the hypothesis agent role-played in a
-single context, which is how a tree of thin nodes gets built.
+**Who runs what.** The main session loads this skill and is the dispatcher. It dispatches the
+`observer` and the `hypothesis` subagents in their own contexts, and is responsible for `prepare.py`,
+for every test each round designs, and for the evidence files; it may hand the mechanical ones to the
+`analysis-runner` subagent (below), and where it does, the runner executes them and writes the
+evidence. A subagent cannot dispatch a subagent, so a session that hands this whole unit to one agent
+gets the observer and the hypothesis agent role-played in a single context, which is how a tree of
+thin nodes gets built.
 
 Excavating, asking questions, proposing hypotheses, judging them and writing the conclusion belong to
 the `hypothesis` subagent (`.claude/agents/hypothesis.md`), dispatched at Sonnet or above and never at
 a cheaper model. Observing belongs to the `observer` subagent, under the same rule. The mechanical
-steps have a pass or fail answer and can go to the `analysis-runner` subagent with an explicit
+steps have a pass or fail answer and the main session may hand them to the `analysis-runner` subagent with an explicit
 `model: "haiku"`: preflight, the permission check, `scripts/prepare.py`, `rerun.run` and `fidelity`,
 `diagnose.write`, `observe.py`, `zoom.py`, `observations.py check` and `check-evidence`,
 `dossier.py check`, and `hypotheses.py decide`. A Haiku run may stop on a `cap` or `invalid` result.
@@ -42,6 +44,11 @@ It may not write `dossier.md`, nor add, conclude, correct or synthesize anything
 `lessons.md`.
 
 ## Steps
+
+This path is for covering a sweep: no question, only rows to diagnose. When the request asks WHY
+something happened, use Observing and Deepening below, which begin with excavation, and write the
+report from the dossier and the tree. This path alone produces no dossier and no tree, so it never
+answers a "why" question.
 
 1. Export `SIMRL_ENV_HOME`. Run every script of this unit that imports `srl` as
    `python workflow/_shared/scripts/workspace run <workspace> -- python workflow/analysis/scripts/<script>.py ...`,

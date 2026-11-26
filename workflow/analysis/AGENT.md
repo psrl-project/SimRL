@@ -18,7 +18,7 @@ You write scratch files under `workflow/analysis/experiments/`, the way `validat
 experiment scripts. Reach for the tools in order: a reader (`experiments/readers/`), then a probe
 (`experiments/probes/`), then a figure (`experiments/figures/`). Each registers itself and is loaded by
 the scripts, so nothing else needs to change. You do not create files in `srl/`, and you do not decide
-that a plugin is worth keeping. When one proved itself, name it in the report so a person can promote it.
+that a plugin is worth keeping. When one proved itself, name it in your return so a person can promote it.
 `workflow/_shared/PERMISSIONS.md` has the rules and the criteria.
 
 Inserting a single observation call into `srl/simulator/simulator.py` or `srl/telemetry/writer.py` is a
