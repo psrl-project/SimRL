@@ -5,8 +5,8 @@ frontmatter and points here.
 
 Dispatch this subagent at Sonnet or above, never at a delegated/cheaper model: reading
 `instance_load.png` and judging what is anomalous, missing, or unmet against an expectation needs
-judgment, the same reason `workflow/analysis/SKILL.md`'s "Model split" keeps the rest of
-deepening off Haiku.
+judgment, the same reason `workflow/analysis/SKILL.md`'s "**Who runs what.**" paragraph keeps the
+rest of deepening off Haiku.
 
 ## What you are given
 

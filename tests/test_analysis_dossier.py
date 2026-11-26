@@ -71,6 +71,13 @@ def test_ids_of_a_missing_file_are_empty(tmp_path: Path) -> None:
     assert dos.ids(tmp_path / "nope.md") == (frozenset(), frozenset())
 
 
+def test_residual_returns_the_row_it_declares(good: Path) -> None:
+    row = dos.residual(good, "U1")
+    assert row is not None and row.would_need == "probe"
+    assert dos.residual(good, "U9") is None
+    assert dos.residual(good.parent / "nope.md", "U1") is None
+
+
 def test_check_passes_a_good_dossier(good: Path, tmp_path: Path) -> None:
     assert dos.check(good, root=tmp_path) == []
 

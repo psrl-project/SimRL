@@ -58,12 +58,13 @@ Tick in order. A box that cannot be ticked is a stop condition, not a note.
 - [ ] every candidate the user named is an `F` row or a `U` row, none left unexamined
 - [ ] the dossier apportions the magnitude in numbers, with the residual named
 - [ ] no tree was built when the dossier had no residual
-- [ ] every question cites a `U` row, names at most 5 facts, and carries a `--tried` or `--absent`
-      whose pointer resolves to a file that exists
-- [ ] every question's `--needs` is `probe`, `experiment` or `full`, and a `full` one names the event
-      no probe can hook
+- [ ] every question cites a `U` row, names at least one and at most 5 facts, and carries a `--tried`
+      or `--absent` whose pointer resolves to a file that exists
+- [ ] every question's `--needs` equals its residual's `Would need`, is `probe`, `experiment` or
+      `full`, and a `full` one names the event no probe can hook
 - [ ] every hypothesis reconciles with exactly the facts its question named, and no two siblings
-      predict the same thing
+      predict the same thing, a negation in different words included (the tool catches only a repeat
+      after case and whitespace)
 
 ## Reporting
 

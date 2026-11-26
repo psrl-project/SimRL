@@ -87,7 +87,7 @@ cross-source check fails, or when a re-run exceeds its time budget. For a timeou
 elapsed time and what completed. Never shrink the workload to make it finish: a smaller workload is
 a different question. A bundle whose manifest names a source other than `sim`, or a `sim`-sourced
 bundle whose manifest carries no config, cannot be rebuilt into a simulator: `prepare.py`'s
-`session.json` reports it as `bundle_zoomable: false`. Tests about one run readers only, and the
+`session.json` reports it as `bundle_zoomable: false`. Tests about one run use readers only, and the
 hypothesis agent concludes them with `--not-zoomable`. A bundle `bundle_zoomable: true` reports
 can be rerun through `scripts/zoom.py`, which rebuilds the run from the manifest's config and reruns
 any span with probes, readers and the chosen telemetry level. A zoom this way also caches a

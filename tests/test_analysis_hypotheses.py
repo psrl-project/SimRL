@@ -443,10 +443,10 @@ def test_decide_still_blocks_on_an_unaccepted_weak_hypothesis(tree_dir):
 
 def test_render_shows_the_accepted_reason_only_when_accepted(tree_dir):
     nodes = _weak_but_resolved(tree_dir)
-    unaccepted_line = hyp.render(nodes).splitlines()[2]
+    unaccepted_line = _node_line(hyp.render(nodes), "H2")
     assert "[accepted:" not in unaccepted_line
     accepted = hyp.accept_unresolved(nodes, "H2", "no further test would move this past the bar")
-    accepted_line = hyp.render(accepted).splitlines()[2]
+    accepted_line = _node_line(hyp.render(accepted), "H2")
     assert "[accepted: no further test would move this past the bar]" in accepted_line
 
 
@@ -564,13 +564,81 @@ def test_save_and_load_round_trip(tree_dir):
     assert kinds == ["question", "hypothesis", "hypothesis"]
 
 
+def _node_line(rendered: str, node_id: str) -> str:
+    """The first line of a node in `render`'s output, which its field lines follow."""
+    return next(line for line in rendered.splitlines() if line.strip().startswith(f"{node_id} "))
+
+
 def test_render_alternates_questions_and_hypotheses(tree_dir):
     nodes = _asked(_converged(tree_dir), tree_dir, text="why does it hold", observation=None, parent="H1")
+    node_lines = [line for line in hyp.render(nodes).splitlines() if line.strip()[:1] in ("Q", "H")]
+    assert node_lines[0].startswith("Q1 <- O1 answered")
+    assert node_lines[1].startswith("  H1 confirmed 0.90")
+    assert node_lines[2].startswith("    Q2 open")
+    assert node_lines[3].startswith("  H2 refuted 0.90")
+
+
+OLD_TREE = {
+    "nodes": [
+        {
+            "kind": "question", "id": "Q1", "text": "why is the span shorter", "motivation": "O1 shows a gap",
+            "observation": "O1", "parent": None, "closed_unanswered": None,
+        },
+        {
+            "kind": "hypothesis", "id": "H1", "parent": "Q1", "claim": "contention", "prediction": "p",
+            "refutes_if": "r", "mechanism": "mechanisms.md#admission",
+            "tests": [{"id": "T1", "test": "zoom window 0"}], "status": "open", "confidence": None,
+            "observed": "", "evidence": [], "tools": [], "dropped": [], "capped": False, "errata": [],
+            "accepted_unresolved": None,
+        },
+    ],
+    "conclusion": None,
+}
+
+
+def test_a_tree_written_before_the_new_fields_renders_exactly_as_before(tmp_path: Path) -> None:
+    """Every node in an older `hypotheses.json` lacks the new keys entirely, so `load` fills them
+    empty and `render` must add no line. The first line of each node is fixed too."""
+    path = tmp_path / "hypotheses.json"
+    path.write_text(json.dumps(OLD_TREE))
+    assert hyp.render(hyp.load(path)) == (
+        "Q1 <- O1 open: why is the span shorter\n"
+        "  H1 open - [mechanisms.md#admission] (T1): contention"
+    )
+
+
+def test_render_shows_every_new_question_field_under_its_node(tree_dir: Path) -> None:
+    asked = _asked(
+        (), tree_dir, known=["F1", "F2"],
+        tried=["window means::mechanisms.md#admission", "per-instance running::mechanisms.md#admission"],
+        absent=["per-batch decode::mechanisms.md#admission"],
+    )
+    lines = hyp.render(asked).splitlines()
+    assert lines[0].startswith("Q1 <- O1 open: why does a waited-on batch decode slower")
+    assert "  - residual: U1" in lines
+    assert "  - known: F1, F2" in lines
+    assert "  - needs: probe" in lines
+    assert "  - decides: whether a probe on decode is worth attaching" in lines
+    assert "  - tried: window means::mechanisms.md#admission" in lines
+    assert "  - tried: per-instance running::mechanisms.md#admission" in lines
+    assert "  - absent: per-batch decode::mechanisms.md#admission" in lines
+
+
+def test_render_omits_a_question_field_that_is_empty(tree_dir: Path) -> None:
+    asked = _asked((), tree_dir, tried=[], absent=["per-batch decode::mechanisms.md#admission"])
+    text = hyp.render(asked)
+    assert "- tried:" not in text
+    assert "- absent: per-batch decode::mechanisms.md#admission" in text
+
+
+def test_render_shows_a_hypothesis_distinguishes_and_consistent_with(tree_dir: Path) -> None:
+    asked = _asked((), tree_dir, known=["F1", "F2"])
+    nodes = _proposed(asked, tree_dir, consistent_with=["F1::the gate is unchanged", "F2::idle stays inside"])
     lines = hyp.render(nodes).splitlines()
-    assert lines[0].startswith("Q1 <- O1 answered")
-    assert lines[1].startswith("  H1 confirmed 0.90")
-    assert lines[2].startswith("    Q2 open")
-    assert lines[3].startswith("  H2 refuted 0.90")
+    assert lines[0].startswith("Q1 <- O1 open")
+    assert lines[-3].startswith("  H1 open")
+    assert lines[-2] == f"    - distinguishes: {hyp._find(nodes, 'H1').distinguishes}"
+    assert lines[-1] == "    - consistent with: F1, F2"
 
 
 def test_the_cli_builds_a_tree_and_decide_exits_by_kind(tree_dir, capsys):
@@ -703,6 +771,23 @@ def test_a_question_needs_decides(tree_dir: Path) -> None:
         _asked((), tree_dir, decides="   ")
 
 
+def test_needs_must_equal_the_residuals_would_need(tree_dir: Path) -> None:
+    """The dossier already says what class of observation U1 needs. A question that asks for a
+    cheaper one has quietly changed the residual's meaning."""
+    with pytest.raises(ValueError, match="U1 says Would need: probe"):
+        _asked((), tree_dir, needs="full")
+    with pytest.raises(ValueError, match="correct the dossier row first"):
+        _asked((), tree_dir, needs="experiment")
+    assert _asked((), tree_dir, needs="probe")[-1].needs == "probe"
+
+
+def test_needs_must_equal_a_residual_that_says_full(tree_dir: Path) -> None:
+    (tree_dir / "dossier.md").write_text(DOSSIER.replace("- Would need: probe", "- Would need: full"))
+    with pytest.raises(ValueError, match="Would need: full but the question says --needs probe"):
+        _asked((), tree_dir, needs="probe")
+    assert _asked((), tree_dir, needs="full")[-1].needs == "full"
+
+
 def test_a_child_question_carries_the_new_fields_too(tree_dir: Path) -> None:
     nodes = _done(_pair(tree_dir), tree_dir, "H1")
     child = _asked(nodes, tree_dir, observation=None, parent="H1")
@@ -721,11 +806,13 @@ def test_the_new_question_fields_survive_a_json_round_trip(tree_dir: Path) -> No
     ("over", "match"),
     [
         ({"residual": None}, "residual"),
+        ({"known": []}, "at least one settled fact"),
         ({"known": ["F1", "F2", "F3", "F4", "F5", "F6"]}, "at most 5"),
         ({"tried": [], "absent": []}, "Absent"),
         ({"needs": "thinking"}, "must be one of"),
+        ({"needs": "full"}, "U1 says Would need: probe"),
     ],
-    ids=("residual", "too-many-facts", "no-tried-or-absent", "unknown-needs"),
+    ids=("residual", "no-known-facts", "too-many-facts", "no-tried-or-absent", "unknown-needs", "needs-mismatch"),
 )
 def test_a_child_question_obeys_the_same_gates_as_a_root(tree_dir: Path, over, match) -> None:
     """The dossier gates run before the root branch, so a child is held to every one of them."""
@@ -791,10 +878,11 @@ def test_a_consistent_with_entry_needs_a_note(tree_dir: Path) -> None:
         _proposed(_asked((), tree_dir), tree_dir, consistent_with=["F1::  "])
 
 
-def test_a_question_with_no_known_facts_needs_no_consistent_with(tree_dir: Path) -> None:
-    asked = _asked((), tree_dir, known=[])
-    nodes = _proposed(asked, tree_dir, consistent_with=[])
-    assert nodes[-1].consistent_with == ()
+def test_a_question_needs_at_least_one_known_fact(tree_dir: Path) -> None:
+    """With no `--known` the `--consistent-with` set equality holds between two empty sets, so the
+    gate would check nothing at all. The residual's `Bounded by` facts are where it starts."""
+    with pytest.raises(ValueError, match="at least one settled fact"):
+        _asked((), tree_dir, known=[])
 
 
 def test_a_hypothesis_needs_distinguishes(tree_dir: Path) -> None:
@@ -804,8 +892,11 @@ def test_a_hypothesis_needs_distinguishes(tree_dir: Path) -> None:
 
 def test_a_sibling_may_not_repeat_a_distinguishes_verbatim(tree_dir: Path) -> None:
     first = _proposed(_asked((), tree_dir), tree_dir)
-    with pytest.raises(ValueError, match="H1"):
+    with pytest.raises(ValueError, match="H1") as caught:
         _proposed(first, tree_dir, claim="the router sent them to a busier instance")
+    assert "decode tok/s of the waited-on batch" in str(caught.value), (
+        "the refusal must quote the prediction it duplicates, so a rewording is visible side by side"
+    )
 
 
 def test_a_sibling_with_its_own_distinguishes_is_accepted(tree_dir: Path) -> None:

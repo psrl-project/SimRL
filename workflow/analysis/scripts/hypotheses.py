@@ -14,7 +14,8 @@ question by id, and is never more confident than the weakest hypothesis it rests
 
 Usage:
     python workflow/analysis/scripts/hypotheses.py add-question --file <hypotheses.json> --text ... \\
-        --motivation ... --residual U1 [--known F1] [--tried ...::<file>#<row>] [--absent ...] \\
+        --motivation ... --residual U1 --known F1 [--known F2] \\
+        [--tried ...::<file>#<row>] [--absent ...] \\
         --needs probe --decides ... (--observation O3 --observations-file observations.json | --parent H1)
     python workflow/analysis/scripts/hypotheses.py add-hypothesis --file <hypotheses.json> --parent Q1 \\
         --claim ... --prediction ... --refutes-if ... --mechanism <mechanisms.md>#<row> --test ... [--test ...]
@@ -317,11 +318,13 @@ def add_question(
         observations (list[dict] | None): The loaded `observations.json` entries a root is checked against.
         parent (str | None): A confirmed or inconclusive hypothesis this question goes deeper under.
         residual (str | None): The `U<n>` row of `dossier.md` this question closes.
-        known (list[str] | tuple[str, ...]): The `F<n>` rows it takes as settled, at most `MAX_KNOWN`.
+        known (list[str] | tuple[str, ...]): The `F<n>` rows it takes as settled, at least one and at
+            most `MAX_KNOWN`.
         tried (list[str] | tuple[str, ...]): `<what was asked>::<file>#<where>` entries.
         absent (list[str] | tuple[str, ...]): `<quantity>::<file>#<where>` entries, for a quantity
             looked for and not found. At least one `tried` or one `absent` is required.
-        needs (str | None): The class of new observation, one of `dossier.NEEDS`.
+        needs (str | None): The class of new observation, one of `dossier.NEEDS`, equal to the cited
+            residual's `Would need`.
         decides (str): One line on what the answer changes.
         tree_dir (Path | None): The analysis directory holding `dossier.md`. Defaults to `root`.
         root (Path): The directory a relative pointer is resolved against.
@@ -332,9 +335,10 @@ def add_question(
     Raises:
         ValueError: A field is empty, the roots or the depth are at their limit, a root cites no valid
             observation, a child cites one, the parent is not a confirmed or inconclusive hypothesis,
-            the residual or a named fact is not in the dossier, more than `MAX_KNOWN` facts are named,
-            a fact is named twice, neither `tried` nor `absent` is given, a pointer names a file that
-            does not exist, or `needs` is not one of `dossier.NEEDS`.
+            the residual or a named fact is not in the dossier, no fact is named at all, more than
+            `MAX_KNOWN` facts are named, a fact is named twice, neither `tried` nor `absent` is given,
+            a pointer names a file that does not exist, `needs` is not one of `dossier.NEEDS`, or
+            `needs` differs from the cited residual's `Would need`.
         KeyError: The parent does not exist.
     """
     for name, value in (("text", text), ("motivation", motivation), ("decides", decides)):
@@ -349,6 +353,12 @@ def add_question(
     if residual not in residuals:
         raise ValueError(f"No residual {residual!r} in dossier.md, which declares {sorted(residuals)}.")
     known = tuple(known)
+    if not known:
+        raise ValueError(
+            "A question names at least one settled fact in --known: with none, the --consistent-with "
+            "set equality holds between two empty sets and checks nothing. The residual's Bounded by "
+            "facts are the place to start."
+        )
     repeated = sorted({fact for fact in known if known.count(fact) > 1})
     if repeated:
         raise ValueError(f"A question names {repeated[0]!r} more than once. Cite each fact once.")
@@ -376,6 +386,13 @@ def add_question(
                 raise ValueError(f"A --{label} entry points at {name!r}, which does not exist.")
     if needs not in dossier.NEEDS:
         raise ValueError(f"A question's needs must be one of {dossier.NEEDS}, not {needs!r}.")
+    row = dossier.residual((tree_dir or root) / "dossier.md", residual)
+    if row is not None and row.would_need != needs:
+        raise ValueError(
+            f"{residual} says Would need: {row.would_need} but the question says --needs {needs}. "
+            "If excavation misjudged the class, correct the dossier row first, otherwise ask for "
+            "what the residual needs."
+        )
     if parent is None:
         if len(_root_ids(nodes)) >= MAX_ROOTS:
             raise ValueError(f"The tree already holds {MAX_ROOTS} roots, which is the limit.")
@@ -505,8 +522,9 @@ def add_hypothesis(
     for sibling in _answers_to(nodes, parent):
         if _normalised(sibling.distinguishes) == _normalised(distinguishes):
             raise ValueError(
-                f"{sibling.id} already predicts exactly this. Siblings that predict the same thing "
-                "for the same measurement cannot be told apart by any test."
+                f"{sibling.id} already predicts exactly this: {sibling.distinguishes!r}. Siblings that "
+                "predict the same thing for the same measurement cannot be told apart by any test. "
+                "Predict a different direction, size or location, or drop the sibling."
             )
     node = Hypothesis(
         id=f"H{len(_hypotheses(nodes)) + 1}",
@@ -849,7 +867,14 @@ def decide(nodes: list[Node], conclusion: Conclusion | None = None) -> Decision:
 
 
 def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
-    """Return the tree as an outline that alternates questions and hypotheses, then the conclusion."""
+    """Return the tree as an outline that alternates questions and hypotheses, then the conclusion.
+
+    Each node's first line is fixed and carries the fields the outline has always shown. Under it,
+    one indented `- <field>: <value>` line per non-empty field: a question's `residual`, `known`,
+    `needs`, `decides`, and each `tried` and `absent` entry; a hypothesis's `distinguishes` and the
+    fact ids it is `consistent with`. A tree whose nodes carry none of these renders exactly as it
+    did before they existed.
+    """
     children: dict[str | None, list[Node]] = {}
     for node in nodes:
         children.setdefault(node.parent, []).append(node)
@@ -863,6 +888,16 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
                 status = question_status(nodes, node.id)
                 closed = f" [closed: {node.closed_unanswered}]" if node.closed_unanswered else ""
                 lines.append(f"{pad}{node.id}{tag} {status}{closed}: {node.text}")
+                for label, value in (
+                    ("residual", node.residual),
+                    ("known", ", ".join(node.known)),
+                    ("needs", node.needs),
+                    ("decides", node.decides),
+                ):
+                    if value:
+                        lines.append(f"{pad}  - {label}: {value}")
+                for label, entries in (("tried", node.tried), ("absent", node.absent)):
+                    lines.extend(f"{pad}  - {label}: {entry}" for entry in entries)
             else:
                 score = "-" if node.confidence is None else f"{node.confidence:.2f}"
                 flag = " (capped: no evidence)" if node.capped else ""
@@ -873,6 +908,11 @@ def render(nodes: list[Node], conclusion: Conclusion | None = None) -> str:
                     f"{pad}{node.id} {node.status} {score}{flag}{note}{accepted} [{node.mechanism}] "
                     f"({tests}): {node.claim}"
                 )
+                if node.distinguishes:
+                    lines.append(f"{pad}  - distinguishes: {node.distinguishes}")
+                if node.consistent_with:
+                    facts = ", ".join(pair["fact"] for pair in node.consistent_with)
+                    lines.append(f"{pad}  - consistent with: {facts}")
             walk(node.id, level + 1)
 
     walk(None, 0)
@@ -934,10 +974,16 @@ def main(argv: list[str] | None = None) -> int:
     asker.add_argument("--observation")
     asker.add_argument("--observations-file", type=Path)
     asker.add_argument("--residual", required=True, help="the U<n> row of dossier.md this question closes")
-    asker.add_argument("--known", action="append", default=[], help=f"F<n> row, repeatable, at most {MAX_KNOWN}")
+    asker.add_argument(
+        "--known", action="append", default=[],
+        help=f"F<n> row, repeatable, at least one and at most {MAX_KNOWN}",
+    )
     asker.add_argument("--tried", action="append", default=[], help="<what was asked>::<file>#<where>, repeatable")
     asker.add_argument("--absent", action="append", default=[], help="<quantity>::<file>#<where>, repeatable")
-    asker.add_argument("--needs", required=True, choices=dossier.NEEDS)
+    asker.add_argument(
+        "--needs", required=True, choices=dossier.NEEDS,
+        help="the class of new observation; must equal the cited residual's Would need",
+    )
     asker.add_argument("--decides", required=True, help="one line: what the answer changes")
     proposer = sub.choices["add-hypothesis"]
     for flag in ("parent", "claim", "prediction", "refutes-if", "mechanism"):

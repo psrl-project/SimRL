@@ -148,6 +148,22 @@ def test_a_question_with_no_pointer_to_what_it_tried_is_unbuildable(analysis_dir
         _ask(analysis_dir, tried=[], absent=[])
 
 
+def test_a_question_with_no_settled_fact_is_unbuildable(analysis_dir: Path) -> None:
+    """The reviewer's bypass: with no `--known` the `--consistent-with` set equality holds between
+    two empty sets, so the gate checked nothing at all."""
+    with pytest.raises(ValueError, match="at least one settled fact"):
+        _ask(analysis_dir, known=[])
+
+
+def test_a_question_must_ask_for_the_class_its_residual_needs(analysis_dir: Path) -> None:
+    """U1 says `Would need: probe`. A question that says `--needs full` is asking a different
+    question from the one the dossier left open."""
+    with pytest.raises(ValueError, match="U1 says Would need: probe but the question says --needs full"):
+        _ask(analysis_dir, needs="full")
+    with pytest.raises(ValueError, match="correct the dossier row first"):
+        _ask(analysis_dir, needs="experiment")
+
+
 def _propose(analysis_dir: Path, nodes, **over):
     kwargs = dict(
         parent="Q1",

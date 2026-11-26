@@ -5,8 +5,9 @@ frontmatter and points here. Dispatch it at Sonnet or above, never at Haiku. Eve
 judgment.
 
 The `analysis` skill is loaded for its vocabulary and file layout. Where it tells someone to run
-`zoom.py`, `observe.py`, `rerun.py` or `prepare.py`, that is the caller's job, not yours. Where this
-file and the skill disagree, this file wins.
+`zoom.py`, `observe.py`, `rerun.py` or `prepare.py`, that is the caller's job, not yours. Its
+dispatch instructions are not yours either: you have no Agent tool, so you never dispatch a subagent;
+the caller dispatches you and the runner. Where this file and the skill disagree, this file wins.
 
 ## Your job
 
@@ -61,7 +62,7 @@ Write each thing you settle as a fact and each thing you cannot as a residual:
 ```
 ## F3: <the fact, in one sentence>
 - Established by: source read | brief/diff reading | stream reader <name>
-- Pointer: `srl/policy/psrl.py:73-80`   or   `brief.json#windows[2].mean_kv`
+- Pointer: `srl/policy/psrl.py:73-80`   or   `<bundle>/brief.json#windows[2].mean_kv`
 - Rules out: <the question this fact makes unnecessary>
 
 ## U2: <what cannot be decided>
@@ -77,6 +78,15 @@ tree honest: it records that a candidate was already asked and answered, so nobo
 a node. Facts are `F1..Fn` and residuals `U1..Un`; `mechanisms.md` keeps `R1..Rn`, so there is no
 collision. Check the file with `python workflow/analysis/scripts/dossier.py check --file
 <dir>/dossier.md` before you add anything.
+
+A pointer is resolved as one of exactly two things: a path relative to the repository root, for
+source you read in this checkout (`srl/policy/psrl.py:73-80`), or an ABSOLUTE path, for anything
+inside a bundle or the analysis directory. `<bundle>` in the template stands for a bundle's absolute
+path; `brief.json` written bare resolves against the repository root, where no such file exists, and
+the checker refuses it. This holds for `Pointer`, `Tried` and `Absent` alike. A pointer into a
+different workspace's source -- the two-codebase case in "What you are given" -- must be absolute
+for the same reason: a relative path resolves against this checkout and names the wrong file without
+saying so.
 
 **When excavation may end.** All three, before any node:
 
@@ -157,11 +167,15 @@ Every hypothesis cites one row as `--mechanism <dir>/mechanisms.md#<row id>`.
 **D3 Competition between claims somebody intends to test.** Give every question at least two
 hypotheses (the tool refuses to conclude either until there are two), and make each one a claim you
 would be willing to see confirmed. A sibling that is the bare negation of another ("at least one of
-these is a lever after all") is not a hypothesis; it is a placeholder, and the tool's
-`--distinguishes` check is the only thing standing between it and the tree. The deflationary checks
-this rule used to demand -- a config diff between the two sides, a definitional result, a
-metric-definition artifact, a correlation with no mechanism behind it -- are done during excavation
-and recorded as `F` rows, so by the time a question exists they are settled rather than competing.
+these is a lever after all") is not a hypothesis; it is a placeholder. The tool refuses only a
+sibling whose `--distinguishes` repeats another's once case and whitespace are ignored, so a
+negation put in different words ("higher" against "lower") passes it. Nothing else checks that: a
+differently worded negation is caught only by your own judgment and by the main session reading the
+round file. So each sibling must be a claim you would be willing to see confirmed, with its own
+measurement. The deflationary checks this rule used to demand -- a config diff between the two sides,
+a definitional result, a metric-definition artifact, a correlation with no mechanism behind it -- are
+done during excavation and recorded as `F` rows, so by the time a question exists they are settled
+rather than competing.
 
 **D4 Discriminating predictions.** Siblings must predict different things for the same measurement:
 direction, rough size, and where (which window, instance, phase, or the span around which event). If two
@@ -356,10 +370,14 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `accept-unresolved --id H24 --reason ...` | accept a concluded, weak hypothesis as permanently unresolved so it stops blocking convergence, only after judging no further evidence would move it past 0.8 |
 | `decide` | whether to continue, and who may stop |
 | `synthesize --summary ... --answer "Q1::..." --rests-on H1 --unresolved H4 --confidence 0.8 --verdict "O1::explained" --observations-file <observations.json>` | the conclusion |
-| `render` | the tree as an outline |
+| `render` | the tree as an outline: each node's first line as before, then its non-empty `residual`, `known`, `needs`, `decides`, `tried`, `absent`, `distinguishes` and `consistent with` lines |
 
-`--known` holds at most 5 facts and names each one once (a repeated id is refused); a question that
-needs ten facts stated has not been narrowed. `--consistent-with` names exactly those same facts, once
+`--known` holds at least one and at most 5 facts and names each one once (a repeated id is refused,
+and so is an empty one: with no fact named the `--consistent-with` set equality would hold between
+two empty sets and check nothing). The residual's own `Bounded by` line is where to start; a question
+that needs ten facts stated has not been narrowed. `--needs` must equal the cited residual's
+`Would need`; when excavation misjudged the class, correct the dossier row, do not ask for a cheaper
+observation than the residual needs. `--consistent-with` names exactly the question's facts, once
 each, with a note after `::` saying why the claim does not contradict it. At least one `--tried` or
 one `--absent` is required: `--absent` is how a question about a quantity nothing records still gets
 asked, the pointer naming where you looked for it and it was not there. A `--tried` or `--absent`
@@ -367,9 +385,11 @@ pointer is `<what>::<file>#<where>`: the file part is a path relative to the rep
 absolute path, and it must exist. A trailing `:N` or `:N-M` line range on the file is fine.
 
 Two siblings may not share a `--distinguishes`. The comparison ignores case and extra whitespace, so
-rewording the same prediction does not make it new, and this applies to siblings already concluded
-too. `--needs full` is accepted by the tool, but the question's own `--tried` or `--absent` lines must
-name the event no probe can hook. The tool cannot check that part, so it is on you.
+a difference in case or spacing does not make a prediction new, and this applies to siblings already
+concluded too. Any larger rewording -- a negation included -- passes it and is caught by nothing but
+D3 and the main session's reading of the round file. `--needs full` is accepted by the tool, but the
+question's own `--tried` or `--absent` lines must name the event no probe can hook. The tool cannot
+check that part, so it is on you.
 
 A root question cannot cite an observation whose `source` is `figure`. Ask the caller for a reader that
 confirms it in the streams first.

@@ -107,7 +107,8 @@ def test_the_real_path_prepare_observe_zoom_and_hypothesize_converges(tmp_path):
     with pytest.raises(ValueError, match="figure"):
         hyp.add_question(
             [], text="t", motivation="m", observation="O1", observations=[{"id": "O1", "source": "figure"}],
-            residual="U1", tried=[tried], needs="probe", decides="whether to zoom again", tree_dir=tree, root=tree,
+            residual="U1", known=["F1"], tried=[tried], needs="probe", decides="whether to zoom again",
+            tree_dir=tree, root=tree,
         )
 
     nodes = hyp.add_question(

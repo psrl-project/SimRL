@@ -137,6 +137,22 @@ def ids(path: Path) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(f.id for f in facts), frozenset(u.id for u in residuals)
 
 
+def residual(path: Path, residual_id: str) -> Residual | None:
+    """
+    The residual row a dossier declares under an id.
+
+    Args:
+        path (Path): The `dossier.md` to read.
+        residual_id (str): The `U<n>` id to find.
+
+    Returns:
+        Residual | None: The row, or None when the file or the id is absent. A caller that has
+            already checked `ids` can rely on it being found.
+    """
+    _, residuals = parse(path)
+    return next((row for row in residuals if row.id == residual_id), None)
+
+
 def pointer_file(pointer: str) -> str:
     """
     The file part of a pointer.
