@@ -30,6 +30,10 @@ dos = _module("dossier_gate_test", "dossier.py")
 
 OBS = [{"id": "O8", "source": "brief"}, {"id": "O7", "source": "brief"}]
 
+DISTINGUISHES = (
+    "per-instance running count during the slow batch's tail, higher by the next batch's concurrency"
+)
+
 DOSSIER = """## F1: admit_quota opens 1+max_staleness buffers at once
 
 - Established by: source read
@@ -129,23 +133,14 @@ def test_both_questions_share_one_tree_under_their_own_roots(analysis_dir: Path)
     ]
 
 
-@pytest.mark.parametrize(
-    "text,motivation",
-    [
-        ("does any knob shorten the initial fill", "the old Q4"),
-        ("can oversampling shorten the wait", "the old Q5"),
-        ("which of the two losses is worth attacking", "the old Q2"),
-        ("does any of the three candidates give a lever", "the old Q3"),
-    ],
-)
-def test_a_question_the_source_already_answers_is_unbuildable(
-    analysis_dir: Path, text: str, motivation: str
-) -> None:
-    """Each of these was settled by F1, F2 or F3, so no residual covers it and none can be cited."""
+def test_a_question_with_no_declared_residual_is_unbuildable(analysis_dir: Path) -> None:
+    """The old Q4 ("does any knob shorten the initial fill") and its siblings were settled by F1, F2
+    or F3, so no residual covers them and a question that closes none cannot be built. Naming a
+    residual the dossier does not declare is refused too, naming the unknown id."""
     with pytest.raises(ValueError, match="A question needs the dossier residual it closes"):
-        _ask(analysis_dir, text=text, motivation=motivation, residual=None)
+        _ask(analysis_dir, text="does any knob shorten the initial fill", residual=None)
     with pytest.raises(ValueError, match="U9"):
-        _ask(analysis_dir, text=text, motivation=motivation, residual="U9")
+        _ask(analysis_dir, text="can oversampling shorten the wait", residual="U9")
 
 
 def test_a_question_with_no_pointer_to_what_it_tried_is_unbuildable(analysis_dir: Path) -> None:
@@ -165,19 +160,26 @@ def _propose(analysis_dir: Path, nodes, **over):
             "F1::the gate still opens two buffers; this is about what follows",
             "F3::the idle still sits inside the steps",
         ],
-        distinguishes="per-instance running count during the slow batch's tail, higher by the next batch's concurrency",
+        distinguishes=DISTINGUISHES,
         root=analysis_dir,
     )
     kwargs.update(over)
     return hyp.add_hypothesis(list(nodes), **kwargs)
 
 
-def test_a_sibling_that_only_negates_its_rival_is_unbuildable(analysis_dir: Path) -> None:
-    """The old H13 said 'at least one of these is a lever after all' and predicted nothing new, so the
-    gate refuses a sibling whose `distinguishes` repeats H1's after normalising case and whitespace."""
+def test_a_sibling_repeating_its_rivals_distinguishes_is_unbuildable(analysis_dir: Path) -> None:
+    """The old H13 said 'at least one of these is a lever after all' and predicted nothing new. The
+    gate catches the part it can: a sibling whose `distinguishes` repeats H1's after normalising case
+    and whitespace. A negation worded with a DIFFERENT `distinguishes` is NOT caught by the tool, and
+    that stays with the prompt rules in workflow/analysis/hypothesis/AGENT.md."""
     first = _propose(analysis_dir, _ask(analysis_dir))
     with pytest.raises(ValueError, match="H1"):
-        _propose(analysis_dir, first, claim="contention is not what does it after all")
+        _propose(
+            analysis_dir,
+            first,
+            claim="contention is not what does it after all",
+            distinguishes=DISTINGUISHES,
+        )
 
 
 def test_a_hypothesis_that_ignores_a_known_fact_is_unbuildable(analysis_dir: Path) -> None:
