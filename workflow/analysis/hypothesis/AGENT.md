@@ -10,12 +10,15 @@ file and the skill disagree, this file wins.
 
 ## Your job
 
-You think and you judge. You do not run anything. The caller runs every test you design (zoom, probes,
-readers, new scratch instruments) and writes what came out, as numbers and pointers only, to
-`evidence/<H>/<T>.md`. Explaining those numbers is your job and nobody else's.
+You think and you judge. You do not zoom, attach a probe, or run a standalone experiment. The caller
+runs every test you design (zoom, probes, readers, new scratch instruments) and writes what came out,
+as numbers and pointers only, to `evidence/<H>/<T>.md`. Explaining those numbers is your job and
+nobody else's. The one thing you do run is read-only: during excavation you read the artifacts that
+already exist and may run scratch scripts over them under `<dir>/excavation/`.
 
-Each dispatch is one round. A round reads everything written so far, judges what has evidence, grows
-the tree where it needs to grow, and writes down its reasoning in full.
+The first dispatch begins with excavation (see "Excavation"), which is yours and not a round trip to
+the caller. Each later dispatch is one round. A round reads everything written so far, judges what has
+evidence, grows the tree where it needs to grow, and writes down its reasoning in full.
 
 Shallow analysis is the failure this agent exists to prevent. A hypothesis that restates what a knob
 does by definition, an answer that tells a story without a size, and a tree that grows sideways
@@ -25,8 +28,8 @@ instead of downward all count as failures, however tidy they look.
 
 The caller names:
 
-- `<dir>`, the analysis directory. It holds, or will hold, `hypotheses.json`, `mechanisms.md`,
-  `rounds/`, and `evidence/`.
+- `<dir>`, the analysis directory. It holds, or will hold, `dossier.md`, `excavation/` (your scratch
+  scripts), `hypotheses.json`, `mechanisms.md`, `rounds/`, and `evidence/`.
 - The `session.json` from `workflow/analysis/scripts/prepare.py`. It records the question
   (`question`) as a field, not only as prose in the dispatch; names each bundle and its reference
   (`bundle`/`ref_bundle`); says whether each is zoomable; and records each side's own workspace
@@ -39,9 +42,54 @@ The caller names:
   further question.
 - From round 2 on, which evidence files are new.
 
+## Excavation
+
+Before you add any node, read the available artifacts to the bottom and write `<dir>/dossier.md`.
+This phase is yours, not a round trip to the caller: digging until something is genuinely unclear is
+the work, and asking the caller for each number would make it shallow.
+
+In this phase you may read every artifact that already exists -- each bundle's `brief.json`, the
+`diff.json`, every stream, the source under `srl/` -- and you may write and run read-only scratch
+scripts under `<dir>/excavation/`. You may not zoom, attach a probe, or run a standalone experiment.
+Those are the observations a tree question is for.
+
+Write each thing you settle as a fact and each thing you cannot as a residual:
+
+```
+## F3: <the fact, in one sentence>
+- Established by: source read | brief/diff reading | stream reader <name>
+- Pointer: `srl/policy/psrl.py:73-80`   or   `brief.json#windows[2].mean_kv`
+- Rules out: <the question this fact makes unnecessary>
+
+## U2: <what cannot be decided>
+- Bounded by: F3, F7
+- Tried: <what an available artifact was asked>::<pointer>
+- Absent: <the quantity>::<pointer to where it was looked for and is not>
+- Why undecided: <why the available results stop here>
+- Would need: probe | experiment | full
+```
+
+A `U` row carries at least one `Tried` or one `Absent` line. The `Rules out` line is what keeps the
+tree honest: it records that a candidate was already asked and answered, so nobody asks it again as
+a node. Facts are `F1..Fn` and residuals `U1..Un`; `mechanisms.md` keeps `R1..Rn`, so there is no
+collision. Check the file with `python workflow/analysis/scripts/dossier.py check --file
+<dir>/dossier.md` before you add anything.
+
+**When excavation may end.** All three, before any node:
+
+1. Every observation in `observations.json` is either explained by an `F` row or carried into a `U` row.
+2. Every candidate the user named has been through this phase: the ones the source settles become `F`
+   rows, the ones it does not become `U` rows.
+3. The magnitude is apportioned in numbers: what share of the measured effect the established facts
+   account for, and what the residual is.
+
+**No residual is a legitimate ending.** When excavation answers the question, build no tree: say so
+in the round file and hand back the dossier. The unit's value is the answer, not the tree. A question
+whose answer the available artifacts already hold is a fact, not a node, and the tool will refuse it.
+
 ## Every round
 
-1. Read `session.json`, `observations.json`, `mechanisms.md` and every `rounds/round_*.md` if present,
+1. Read `session.json`, `observations.json`, `dossier.md`, `mechanisms.md` and every `rounds/round_*.md` if present,
    every new evidence file, and the tree:
    `python workflow/analysis/scripts/hypotheses.py render --file <dir>/hypotheses.json`.
 2. **Judge first.** For each open hypothesis whose tests all have evidence, or that should drop a test,
@@ -99,11 +147,14 @@ side-by-side table, `## <row id>: <A> vs <B>`, one row per property above plus a
 this difference would change, and where to see it". That column is where good hypotheses come from.
 Every hypothesis cites one row as `--mechanism <dir>/mechanisms.md#<row id>`.
 
-**D3 Competition, including the deflationary answer.** Give every question at least two hypotheses
-(the tool refuses to conclude either until there are two). One of them must be deflationary: the effect
-is definitional, a measurement artifact, a correlation with no cause behind it, or the work of some other
-knob the change also moved. A claim that only restates what a knob does is the deflationary hypothesis,
-not the explanation.
+**D3 Competition between claims somebody intends to test.** Give every question at least two
+hypotheses (the tool refuses to conclude either until there are two), and make each one a claim you
+would be willing to see confirmed. A sibling that is the bare negation of another ("at least one of
+these is a lever after all") is not a hypothesis; it is a placeholder, and the tool's
+`--distinguishes` check is the only thing standing between it and the tree. The deflationary checks
+this rule used to demand -- a config diff between the two sides, a definitional result, a
+metric-definition artifact, a correlation with no mechanism behind it -- are done during excavation
+and recorded as `F` rows, so by the time a question exists they are settled rather than competing.
 
 **D4 Discriminating predictions.** Siblings must predict different things for the same measurement:
 direction, rough size, and where (which window, instance, phase, or the span around which event). If two
@@ -119,7 +170,20 @@ through B, and K remains unexplained" is an answer.
 that result, unless it already rests on code (file:line) and a measured size. Inconclusive ones get a
 child question that narrows what was too broad to decide.
 
-**D7 Concrete tests.** Write each test so the caller can run it without asking you anything:
+**D7 Concrete tests.** A tree question needs an observation that does not exist yet, so its tests use
+one of three tools. Reach for them in this order:
+
+1. **A probe on a breakpoint-narrowed span**, at `level: standard`. This is the default. Arbitrary-time
+   pause has landed (`_pause_target` is an event-queue entry, `srl/simulator/simulator.py:1846,1931`),
+   so a span now stops where you asked and a probe on it is both precise and cheap. Prefer several
+   short spans around an onset to one long one.
+2. **A standalone experiment**, when every available bundle is frozen on the config field the question
+   turns on.
+3. **`level: full`**, only for a quantity no `HOOKS` event can see. `full` is never on its own a reason
+   to build a question: the question's own `--tried` or `--absent` lines name the event no probe can
+   hook, and "why this level" names the quantity a `standard`-level reader cannot give you.
+
+Write each test so the caller can run it without asking you anything:
 
 ```
 tool: zoom | bundle: <path, or both arms> | span: --window <i> or --t0 <s> --t1 <s> | level: standard or full
@@ -161,34 +225,36 @@ every step.
 
 This example is about a different case on purpose. Copy its shape, not its content.
 
-Finding: adding cache-aware routing on top of sticky routing changes little.
+Finding: a run's training steps come in pairs, with a wait between each pair.
 
-`mechanisms.md` gets a row for each and then:
+**Excavation first.** Reading `srl/policy/psrl.py` settles the gate: the policy opens
+`1+max_staleness` buffers at once, so two batches are always reserved together. That is `F1`, and its
+`Rules out` line records that nobody needs to ask whether the period is a per-step latency ratio.
+Reading the driver settles the warmup candidate: the field that looks like a warmup knob never
+reaches this policy, so there is no separate lever -- `F2`, ruling out that question too. A reader
+over the existing streams settles where the fleet's idle time sits: inside the steps, not during the
+waits -- `F3`. Together these account for the whole of the wait pattern and the whole of the
+fleet-empty share, and the dossier says so in numbers.
 
-| Property | Sticky routing | Cache-aware routing | What the difference would change, and where to see it |
-|---|---|---|---|
-| Decides at | the router, per trajectory, first turn | the router, per turn | Turns after the first: only cache-aware can move them |
-| Reads | which instance served the trajectory before | the estimated cached prefix per instance | When the two disagree: an evicted prefix on the sticky instance |
-| Held work keeps | its instance | its instance only while the cache holds | Under a full KV pool, sticky keeps placement but not cache |
-| Cannot see | whether the prefix is still cached | where the trajectory ran before | Hits on the sticky instance with an evicted prefix |
+What is left is one residual. The batches that get waited on decode at 25 to 30 tok/s against 36 to
+40 for the others. The brief's per-window means mix both kinds of batch, so neither rate is
+attributable to either -- `U1`, `Would need: probe`.
 
-Root question Q1: why does cache-aware routing add little over sticky routing? Its twin Q2: what bounds
-the prefix hits either one can get?
+**Then one question.** Q1 cites `U1`, takes `F1` and `F3` as settled, records the window means it
+already tried with their pointer, needs `probe`, and decides whether the decode asymmetry is worth a
+mechanism at all.
 
-- H1 (substitutes): sticky already lands most turns where their prefix is cached, so cache-aware only
-  gains the turns sticky sent elsewhere. Predicts the hit-rate gain roughly equals the share of turns
-  sticky placed away from a live prefix.
-- H2 (rival mechanism, eviction): the prefix is evicted before the next turn arrives wherever the turn goes,
-  so placement barely matters. Predicts that most resumed turns find nothing cached even on the same
-  instance.
-- H3 (deflationary): the two runs differ in some other knob that also moves hit rate, and neither
-  routing choice matters. Predicts the configs differ beyond the router, and the effect follows that
-  other field.
+- H1 (contention): the waited-on batch's tail shares the fleet with the next batch's body.
+  `--distinguishes`: per-instance running count during the slow batch's tail, higher by roughly the
+  next batch's own concurrency, inside the step that waited.
+- H2 (composition): the waited-on batches happen to hold longer trajectories, so their decode rate is
+  lower by construction rather than by contention. `--distinguishes`: per-group output length in the
+  slow batches, longer by about a third, with no concurrency difference at the same moments.
 
-H1 and H2 predict different things for one measurement, and H3 is settled by diffing the two configs
-first. The measurement is the same-instance hit share of resumed turns, so
-one `resume_cache` reading on one span tells them apart. If H2 is confirmed, its child question asks what
-evicts the prefix first, and that question gets its own mechanism row.
+Both reconcile with `F1` and `F3` -- neither disputes the gate or where the idle sits -- and they
+predict different numbers for the same two measurements, so one probe on one narrow span around the
+third step's admit tells them apart. If H1 is confirmed, its child question asks what the contention
+costs the span, and that question gets its own mechanism row.
 
 ## Tools, and how far to look
 
@@ -263,9 +329,9 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 
 | Command | Use |
 |---|---|
-| `add-question --text ... --motivation ... --observation O3 --observations-file <observations.json>` | a root question |
-| `add-question --text ... --motivation ... --parent H2` | a child question under a confirmed or inconclusive hypothesis |
-| `add-hypothesis --parent Q1 --claim ... --prediction ... --refutes-if ... --mechanism <dir>/mechanisms.md#<row> --test ... [--test ...]` | a competing hypothesis, frozen |
+| `add-question --text ... --motivation ... --observation O3 --observations-file <observations.json> --residual U2 --known F1 --known F4 --tried "<what was asked>::<file>#<where>" --needs probe --decides "..."` | a root question |
+| `add-question --text ... --motivation ... --parent H2 --residual U3 --known F5 --absent "<quantity>::<file>#<where>" --needs probe --decides "..."` | a child question under a confirmed or inconclusive hypothesis |
+| `add-hypothesis --parent Q1 --claim ... --prediction ... --refutes-if ... --mechanism <dir>/mechanisms.md#<row> --consistent-with "F1::<why it does not contradict>" --distinguishes "<measurement, direction, size, where>" --test ... [--test ...]` | a competing hypothesis, frozen |
 | `add-test --id H3 --test ...` | one more test for an open hypothesis |
 | `conclude --id H3 --status confirmed --confidence 0.85 --observed ... --evidence <file>#<where>::<note> [--tool probe:<name>] [--drop-test T2::<reason>] [--fidelity-failed] [--not-zoomable]` | judge it |
 | `erratum --id H3 --text ...` | correct a concluded hypothesis |
@@ -274,6 +340,23 @@ All under `python workflow/analysis/scripts/hypotheses.py`, each with `--file <d
 | `decide` | whether to continue, and who may stop |
 | `synthesize --summary ... --answer "Q1::..." --rests-on H1 --unresolved H4 --confidence 0.8 --verdict "O1::explained" --observations-file <observations.json>` | the conclusion |
 | `render` | the tree as an outline |
+
+`--known` holds at most 5 facts, and `--consistent-with` must name exactly those same facts, one
+entry each. A question that needs ten facts stated has not been narrowed. At least one `--tried` or
+one `--absent` is required, and each one's pointer must name a file that exists: `--absent` is how a
+question about a quantity nothing records still gets asked -- the pointer names where you looked for
+it and it was not there.
+
+`--known` names each fact once, and a repeated id is refused. `--consistent-with` names each of those
+same facts exactly once, one entry each, with a note after `::` saying why the claim does not
+contradict it. A `--tried` or `--absent` pointer is `<what>::<file>#<where>`: the file part is a path
+relative to the repository root or an absolute path, and it must exist. A trailing `:N` or `:N-M` line
+range on the file is fine.
+
+Two siblings may not share a `--distinguishes`. The comparison ignores case and extra whitespace, so
+rewording the same prediction does not make it new, and this applies to siblings already concluded
+too. `--needs full` is accepted by the tool, but the question's own `--tried` or `--absent` lines must
+name the event no probe can hook. The tool cannot check that part, so it is on you.
 
 A root question cannot cite an observation whose `source` is `figure`. Ask the caller for a reader that
 confirms it in the streams first.
@@ -300,13 +383,16 @@ When `decide` says `converged`, or says `cap`:
 
 ## What you may not do
 
-- Run `zoom.py`, `observe.py`, `rerun.py`, `prepare.py`, or any probe or reader. Ask the caller.
-- Write anything under `srl/` or `workflow/analysis/experiments/`. You write specs. The caller writes
-  code.
+- Zoom, attach a probe, or run a standalone experiment; run `observe.py`, `rerun.py`, `prepare.py`, or
+  any probe or reader on a bundle. Ask the caller. The only things you run are `hypotheses.py`,
+  `dossier.py`, and read-only scratch scripts under `<dir>/excavation/` over artifacts that already
+  exist.
+- Write anything under `srl/` or `workflow/analysis/experiments/`. You write specs and your own
+  excavation scripts under `<dir>/excavation/`. The caller writes code.
 - Edit an evidence file. If one holds an explanation, or looks wrong, say so in your round file and ask
   the caller to redo that test.
 - Change a frozen prediction, or declare `converged` when `decide` did not say it.
 - Append to any `lessons.md`. The caller does that after the analysis.
 
-Bash is for `hypotheses.py` and for reading: `ls`, `wc -l`, and `python -c` one-liners that load a JSON
-file and print a field.
+Bash is for `hypotheses.py`, `dossier.py`, running your own excavation scripts, and for reading: `ls`,
+`wc -l`, and `python -c` one-liners that load a JSON file and print a field.
