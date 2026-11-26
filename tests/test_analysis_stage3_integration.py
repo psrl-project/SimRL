@@ -88,11 +88,15 @@ def test_prepare_then_observe_then_hypothesize_round_trips(tmp_path):
         nodes, parent="Q1", claim="the reference bundle simply ran more training steps",
         prediction="its train stream has more rows than the primary's", refutes_if="the row counts are equal",
         mechanism=mechanism, tests=["count train rows in each bundle"],
+        consistent_with=["F1::the diff holds totals only, so a larger step count fits it"],
+        distinguishes="the reference bundle's train stream has more rows than the primary's",
     )
     nodes = hyp.add_hypothesis(
         nodes, parent="Q1", claim="each step took longer in the reference bundle",
         prediction="its mean step duration is higher", refutes_if="the mean step durations match",
         mechanism=mechanism, tests=["compare mean train step durations"],
+        consistent_with=["F1::the diff holds totals only, so a longer step fits it"],
+        distinguishes="the reference bundle's mean train step duration exceeds the primary's at equal row counts",
     )
     for hid in ("H1", "H2"):
         (out / "evidence" / hid).mkdir(parents=True)

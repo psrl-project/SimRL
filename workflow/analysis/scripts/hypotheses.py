@@ -61,7 +61,7 @@ UNEVIDENCED_CAP = 0.5
 CONCLUSIONS = ("confirmed", "refuted", "inconclusive")
 TOOL_KINDS = ("reader", "probe", "figure")
 VERDICTS = ("explained", "unexplained", "expectation_met", "expectation_unmet")
-_TUPLE_FIELDS = ("tests", "evidence", "tools", "dropped", "errata")
+_TUPLE_FIELDS = ("tests", "evidence", "tools", "dropped", "errata", "consistent_with")
 _QUESTION_TUPLE_FIELDS = ("known", "tried", "absent")
 
 
@@ -95,7 +95,11 @@ class Hypothesis:
     """One competing answer to its parent question. `claim`, `prediction`, `refutes_if`, `mechanism`
     and `parent` never change after `add_hypothesis`, and `tests` only grows while the node is open.
     `accepted_unresolved` is set only by `accept_unresolved`, never by `conclude`, and records why the
-    hypothesis agent judged no further evidence would move this hypothesis past `THRESHOLD`."""
+    hypothesis agent judged no further evidence would move this hypothesis past `THRESHOLD`.
+
+    `consistent_with` reconciles the claim with every fact its question named as settled, and
+    `distinguishes` is the measurement that separates it from its siblings, with the direction, rough
+    size and location it predicts there."""
 
     id: str
     parent: str
@@ -113,6 +117,8 @@ class Hypothesis:
     capped: bool = False
     errata: tuple[str, ...] = ()
     accepted_unresolved: str | None = None
+    consistent_with: tuple[dict[str, str], ...] = ()
+    distinguishes: str = ""
 
 
 Node = Question | Hypothesis
@@ -416,6 +422,8 @@ def add_hypothesis(
     refutes_if: str,
     mechanism: str,
     tests: list[str],
+    consistent_with: list[str] | tuple[str, ...] = (),
+    distinguishes: str = "",
     root: Path = ROOT,
 ) -> list[Node]:
     """
@@ -429,6 +437,10 @@ def add_hypothesis(
         refutes_if (str): What they will show if it is false.
         mechanism (str): `<mechanisms.md>#<row>`, the mechanism row the claim rests on. The file must exist.
         tests (list[str]): At least one test design, numbered `T1`, `T2`, ... in order.
+        consistent_with (list[str] | tuple[str, ...]): `<F<n>>::<why the claim does not contradict it>`
+            entries, covering exactly the facts the parent question names as settled.
+        distinguishes (str): The measurement that separates this from its siblings, with the direction,
+            rough size and location it predicts there.
         root (Path): What a relative `mechanism` path is resolved against.
 
     Returns:
@@ -436,7 +448,9 @@ def add_hypothesis(
 
     Raises:
         ValueError: A field or test is empty, the parent is not a question, the question already has
-            `MAX_HYPOTHESES`, or the mechanism pointer has no `#` row or names a missing file.
+            `MAX_HYPOTHESES`, the mechanism pointer has no `#` row or names a missing file, a
+            `consistent_with` entry has no note or the entries do not equal the question's known facts,
+            `distinguishes` is empty, or a sibling already predicts exactly the same.
         KeyError: The parent does not exist.
     """
     for name, value in (("claim", claim), ("prediction", prediction), ("refutes_if", refutes_if)):
@@ -453,6 +467,35 @@ def add_hypothesis(
         raise ValueError(f"The mechanism pointer {mechanism!r} must be <file>#<row>.")
     if not _pointer_exists(mechanism, root):
         raise ValueError(f"The mechanism pointer {mechanism!r} names a file that does not exist.")
+    expected = set(above.known)
+    pairs: list[dict[str, str]] = []
+    for entry in consistent_with:
+        fact, _, note = entry.partition("::")
+        fact = fact.strip()
+        if not note.strip():
+            raise ValueError(
+                f"A --consistent-with entry needs a note after '::' saying why the claim does not "
+                f"contradict {fact or entry!r}."
+            )
+        pairs.append({"fact": fact, "note": note.strip()})
+    named = {pair["fact"] for pair in pairs}
+    if named != expected:
+        missing, extra = sorted(expected - named), sorted(named - expected)
+        raise ValueError(
+            f"A hypothesis reconciles with exactly the facts {sorted(expected)} its question named as "
+            f"settled. Missing {missing}, unasked for {extra}."
+        )
+    if not distinguishes.strip():
+        raise ValueError(
+            "A hypothesis needs distinguishes: the measurement that separates it from its siblings, "
+            "with the direction, rough size and location it predicts there."
+        )
+    for sibling in _answers_to(nodes, parent):
+        if sibling.distinguishes.strip() == distinguishes.strip():
+            raise ValueError(
+                f"{sibling.id} already predicts exactly this. Siblings that predict the same thing "
+                "for the same measurement cannot be told apart by any test."
+            )
     node = Hypothesis(
         id=f"H{len(_hypotheses(nodes)) + 1}",
         parent=parent,
@@ -461,6 +504,8 @@ def add_hypothesis(
         refutes_if=refutes_if,
         mechanism=mechanism,
         tests=tuple({"id": f"T{i}", "test": test} for i, test in enumerate(tests, 1)),
+        consistent_with=tuple(pairs),
+        distinguishes=distinguishes,
     )
     return [*nodes, node]
 
@@ -886,6 +931,14 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("parent", "claim", "prediction", "refutes-if", "mechanism"):
         proposer.add_argument(f"--{flag}", required=True)
     proposer.add_argument("--test", action="append", default=[], help="repeatable, at least one")
+    proposer.add_argument(
+        "--consistent-with", action="append", default=[],
+        help="<F<n>>::<why this claim does not contradict it>, repeatable; must cover the question's --known",
+    )
+    proposer.add_argument(
+        "--distinguishes", required=True,
+        help="the measurement that separates this from its siblings, with direction, size and location",
+    )
     tester = sub.choices["add-test"]
     tester.add_argument("--id", required=True)
     tester.add_argument("--test", required=True)
@@ -948,6 +1001,8 @@ def main(argv: list[str] | None = None) -> int:
             refutes_if=args.refutes_if,
             mechanism=args.mechanism,
             tests=args.test,
+            consistent_with=args.consistent_with,
+            distinguishes=args.distinguishes,
         )
         save(args.file, nodes, conclusion)
         print(nodes[-1].id)

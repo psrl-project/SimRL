@@ -121,12 +121,16 @@ def test_the_real_path_prepare_observe_zoom_and_hypothesize_converges(tmp_path):
         prediction="the zoom's train row for that version equals the parent's",
         refutes_if="any shared field between the two rows differs",
         mechanism=mechanism, tests=["zoom window 1 with session_hung and compare train rows"],
+        consistent_with=["F1::the parent's prefix is exactly what the zoom replays"],
+        distinguishes="every shared field of the zoom's train row equals the parent's, at the zoomed version",
     )
     nodes = hyp.add_hypothesis(
         nodes, parent="Q1", claim="the zoom drifts from its parent once probes attach",
         prediction="the zoom's train row differs from the parent's in some field",
         refutes_if="every shared field matches",
         mechanism=mechanism, tests=["same zoom, same comparison"],
+        consistent_with=["F1::the prefix is shared, only the probes added after it could differ"],
+        distinguishes="at least one shared field of the zoom's train row differs from the parent's, once probes attach",
     )
     for hid in ("H1", "H2"):
         (tree / "evidence" / hid).mkdir(parents=True)

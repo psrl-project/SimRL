@@ -76,9 +76,16 @@ def _root(tree_dir: Path, nodes=(), observation="O1"):
 
 
 def _hyp(nodes, tree_dir, parent="Q1", claim="c", tests=("zoom window 0, compare peak_running",)):
+    """A hypothesis whose `distinguishes` is unique among its siblings and whose `consistent_with`
+    covers the facts its parent question names."""
+    above = hyp._find(nodes, parent)
+    siblings = len(hyp._answers_to(nodes, parent))
+    known = above.known if isinstance(above, hyp.Question) else ()
     return hyp.add_hypothesis(
         nodes, parent=parent, claim=claim, prediction="p", refutes_if="r",
         mechanism=_mech(tree_dir), tests=list(tests),
+        consistent_with=[f"{fact}::unaffected" for fact in known],
+        distinguishes=f"measurement {siblings + 1}",
     )
 
 
@@ -578,7 +585,8 @@ def test_the_cli_builds_a_tree_and_decide_exits_by_kind(tree_dir, capsys):
                 "--needs", "probe", "--decides", "whether to attach a probe"]) == 0
     for claim in ("a", "b"):
         assert run(["add-hypothesis", "--file", str(file), "--parent", "Q1", "--claim", claim,
-                    "--prediction", "p", "--refutes-if", "r", "--mechanism", mech, "--test", "t1"]) == 0
+                    "--prediction", "p", "--refutes-if", "r", "--mechanism", mech, "--test", "t1",
+                    "--consistent-with", "F1::the gate is unchanged", "--distinguishes", f"measurement {claim}"]) == 0
     assert run(["add-test", "--file", str(file), "--id", "H1", "--test", "t2"]) == 0
     assert run(["decide", "--file", str(file)]) == 0
     _write_evidence(tree_dir, "H1", ["T1"])
@@ -605,7 +613,8 @@ def test_the_cli_rejects_a_repeated_drop_test_id(tree_dir):
                 "--needs", "probe", "--decides", "whether to attach a probe"]) == 0
     for claim in ("a", "b"):
         assert run(["add-hypothesis", "--file", str(file), "--parent", "Q1", "--claim", claim,
-                    "--prediction", "p", "--refutes-if", "r", "--mechanism", mech, "--test", "t1"]) == 0
+                    "--prediction", "p", "--refutes-if", "r", "--mechanism", mech, "--test", "t1",
+                    "--consistent-with", "F1::the gate is unchanged", "--distinguishes", f"measurement {claim}"]) == 0
     assert run(["add-test", "--file", str(file), "--id", "H1", "--test", "t2"]) == 0
     _write_evidence(tree_dir, "H1", ["T1"])
     with pytest.raises(ValueError, match="T2"):
@@ -740,3 +749,84 @@ def test_a_tried_pointer_resolves_against_root_not_tree_dir(tmp_path: Path) -> N
     (tree_dir / "only_here.md").write_text("x\n")
     with pytest.raises(ValueError, match="only_here.md"):
         _asked((), tree_dir, root=root, tried=["window means::only_here.md#x"])
+
+
+def _proposed(nodes, tree_dir, **over):
+    kwargs = dict(
+        parent="Q1",
+        claim="the waited-on batch shares the fleet with the next batch's body",
+        prediction="its decode rate is 25 to 30 tok/s against 36 to 40 for the others",
+        refutes_if="both batches decode at the same rate",
+        mechanism=_mech(tree_dir),
+        tests=["probe decode_rate on the span around step 3's admit"],
+        consistent_with=["F1::the gate still opens two buffers; this is about what happens after"],
+        distinguishes="decode tok/s of the waited-on batch, lower by about a third, inside step 3",
+    )
+    kwargs.update(over)
+    return hyp.add_hypothesis(list(nodes), root=tree_dir, **kwargs)
+
+
+def test_a_hypothesis_with_the_new_fields_is_accepted(tree_dir: Path) -> None:
+    nodes = _proposed(_asked((), tree_dir), tree_dir)
+    assert nodes[-1].consistent_with == (
+        {"fact": "F1", "note": "the gate still opens two buffers; this is about what happens after"},
+    )
+    assert nodes[-1].distinguishes.startswith("decode tok/s")
+
+
+def test_consistent_with_must_cover_every_fact_the_question_names(tree_dir: Path) -> None:
+    asked = _asked((), tree_dir, known=["F1", "F2"])
+    with pytest.raises(ValueError, match="F2"):
+        _proposed(asked, tree_dir)
+
+
+def test_consistent_with_may_not_name_a_fact_the_question_did_not(tree_dir: Path) -> None:
+    asked = _asked((), tree_dir, known=["F1"])
+    with pytest.raises(ValueError, match="F2"):
+        _proposed(asked, tree_dir, consistent_with=["F1::ok", "F2::extra"])
+
+
+def test_a_consistent_with_entry_needs_a_note(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="note"):
+        _proposed(_asked((), tree_dir), tree_dir, consistent_with=["F1::  "])
+
+
+def test_a_question_with_no_known_facts_needs_no_consistent_with(tree_dir: Path) -> None:
+    asked = _asked((), tree_dir, known=[])
+    nodes = _proposed(asked, tree_dir, consistent_with=[])
+    assert nodes[-1].consistent_with == ()
+
+
+def test_a_hypothesis_needs_distinguishes(tree_dir: Path) -> None:
+    with pytest.raises(ValueError, match="distinguishes"):
+        _proposed(_asked((), tree_dir), tree_dir, distinguishes="  ")
+
+
+def test_a_sibling_may_not_repeat_a_distinguishes_verbatim(tree_dir: Path) -> None:
+    first = _proposed(_asked((), tree_dir), tree_dir)
+    with pytest.raises(ValueError, match="H1"):
+        _proposed(first, tree_dir, claim="the router sent them to a busier instance")
+
+
+def test_a_sibling_with_its_own_distinguishes_is_accepted(tree_dir: Path) -> None:
+    first = _proposed(_asked((), tree_dir), tree_dir)
+    nodes = _proposed(
+        first,
+        tree_dir,
+        claim="the router sent them to a busier instance",
+        distinguishes="per-instance queue depth at admit, higher on the batch's own instances",
+    )
+    assert len(nodes) == 3
+
+
+def test_a_hypothesis_under_a_hypothesis_is_refused_before_the_fact_check(tree_dir: Path) -> None:
+    nodes = _proposed(_asked((), tree_dir), tree_dir)
+    with pytest.raises(ValueError, match="answers a question"):
+        _proposed(nodes, tree_dir, parent="H1")
+
+
+def test_the_new_hypothesis_fields_survive_a_json_round_trip(tree_dir: Path) -> None:
+    nodes = _proposed(_asked((), tree_dir), tree_dir)
+    path = tree_dir / "hypotheses.json"
+    hyp.save(path, nodes)
+    assert hyp.load(path) == nodes
