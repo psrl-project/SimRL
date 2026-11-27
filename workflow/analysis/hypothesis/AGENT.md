@@ -88,6 +88,18 @@ different workspace's source -- the two-codebase case in "What you are given" --
 for the same reason: a relative path resolves against this checkout and names the wrong file without
 saying so.
 
+**Write as you go, and keep the evidence where it lasts.** Excavation is the longest phase and runs
+entirely in your own context, so an interruption mid-way loses everything you have not written down.
+Create `dossier.md` early, append each `F` row the moment you establish it and each `U` row the
+moment you are sure it is a residual, and run `dossier.py check` as you go. A bundle usually lives
+under `/tmp`, which is cleared between sessions, so a pointer into it stops resolving and the
+dossier fails its own check later. For every `stream reader` fact, save the script's printed output
+beside the script as `<dir>/excavation/<name>.out`, and let the fact's `Pointer` name that file (an
+absolute path under `<dir>`); give the command that regenerates it in the fact's sentence or in the
+script's docstring. A `Pointer` into a bundle is acceptable for a quantity you read straight out of
+its `brief.json`, but then the quantity itself belongs in the fact's sentence so the claim survives
+the bundle.
+
 **When excavation may end.** All three, before any node:
 
 1. Every observation in `observations.json` is either explained by an `F` row or carried into a `U` row.
