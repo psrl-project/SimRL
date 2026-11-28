@@ -262,3 +262,20 @@ Never record result numbers. Remove a bullet when it stops being true.
 - 2026-11-26: A clean `git archive` extraction has no `.git`, so `workspace run` cannot launch it. Run the driver there with
   `SIMRL_CODE_ROOT`, `SIMRL_CODE_FINGERPRINT` (any string naming the commit) and `PYTHONPATH` set to the tree, from inside
   it, and verify the extraction against `git ls-tree` with `git hash-object` per file before trusting it as a reference.
+- 2026-11-29: A `differs` contract on an `inventory_deadline` point needs two checks beyond "the drain sees an Interrupt". The run
+  must complete (`livelocked` false, all versions consumed): at the 240-block, uncapped point it livelocks short of the last version
+  on every arm and all arms come out byte-identical, which proves nothing. And most completing configs are still byte-identical to
+  the unfixed tree even with thousands of straddling publishes, because decisions are eps-tied, so sweep a small kv_blocks x
+  `max_concurrent_seqs_per_instance` grid against the `clean` extraction and report how many cells moved, not just the chosen one.
+- 2026-11-29: `root` being "dirty with another session's rewrite" can go stale between the brief and the run: here the rewrite had
+  been committed (155f16b) and `srl/` was clean, yet base still differed from the round's `head_at_open` by a few ms of span. Read
+  `git rev-parse HEAD` and `git status --porcelain` at the base run, and keep the `clean` arm, because base vs head then carries the
+  commit as well as the change under test.
+- 2026-11-29: When the round's default-path contract is `identical`, `gates.py combine` MUST come back `ok` false: its
+  `treatment_differs` gate fails on exactly the fields an identity contract asks to be equal, and `n_gated` drops that point.
+  Read the per-field comparison as the contract verdict and say explicitly in the report that the failing gate is the
+  contract holding, so the `ok: false` is not read as a defect.
+- 2026-11-29: An engagement probe for a "the code forgot to take the max" bug is blind on the unfixed side: `_Drain.run`
+  assigns `self.t = self.resume_at` before calling `_resume`, so a counter that asks "was the clock already past
+  `resume_at` when the resume ran" reads 0 there by construction, while the fixed side reads the real count. Instrument
+  the treatment tree and read the control's zero as the bug's signature, not as "nothing happens on base".
