@@ -173,9 +173,10 @@ class _Drain:
         stuck = False
         while True:
             if self.resume_at is not None:
-                # Resuming is anchored to the publish time, not to the clock. A
-                # straddling step can leave the clock past `time + resume_delay`.
-                self.t = self.resume_at
+                # The engine's clock only moves forward, and a straddling step may
+                # already have carried it past `time + resume_delay`, so resume at
+                # the later of the two.
+                self.t = max(self.t, self.resume_at)
                 self._resume()
                 continue
             if self._interrupt_due():
