@@ -23,4 +23,7 @@ pybind11_add_module(_engine_cpp
 target_include_directories(_engine_cpp PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_include_directories(_engine_cpp SYSTEM PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
 target_compile_options(_engine_cpp PRIVATE -O2 -Wall -Wextra -Wpedantic)

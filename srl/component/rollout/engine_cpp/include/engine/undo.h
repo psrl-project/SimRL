@@ -122,7 +122,7 @@ struct HashAssigned {
 };
 
 struct HashMapEvicted {
-  std::unordered_map<BlockHash, KvBlock*, BlockHashHasher>* map;
+  BlockHashMap* map;
   BlockHash key;
   KvBlock* block;
 
@@ -149,7 +149,7 @@ struct HashMapChanged {
     BlockHash key;
     KvBlock* old_block;  // nullptr = was absent (MISSING)
   };
-  std::unordered_map<BlockHash, KvBlock*, BlockHashHasher>* map;
+  BlockHashMap* map;
   std::vector<Entry> changes;
 
   void restore();
