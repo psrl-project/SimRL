@@ -250,3 +250,15 @@ Never record result numbers. Remove a bullet when it stops being true.
   per-row `max_staleness`) on a finished run; record the parameter, the effective staleness, and the
   `SimConfig.staleness_horizon` separately (`policy_threshold`, `staleness`, `sim_staleness_horizon`
   in the colocate driver). PSRL's preset `staleness` is a true staleness and needs no +1.
+- 2026-11-26: A c1-style pair "strategy A vs observer strategy B must be identical" is vacuous if B records nothing for
+  the workload's policy. `colocate_observer.begin_dispatch` returns early unless the policy has a staleness inventory,
+  so under `VerlV1Policy` it is inert and a perfect match proves nothing. Build the pair under `PSRLPolicy`, and confirm
+  engagement from one full-telemetry run (`forecast.jsonl` exists with rows on the on arm and not on the off arm), not
+  from the measured fields, which cannot show it.
+- 2026-11-26: When `root` is a side and carries another session's uncommitted refactor, the same driver may not even
+  build the same config in each tree (that WIP replaced `SimConfig.colocate` + handover times with `shared_gpus` +
+  `lifecycle_cost`). Probe `SimConfig.__dataclass_fields__` in each tree first, spell the point per tree, put the API used
+  on the row, and say the row is translated. A `treatment_differs` pass against a dirty base is not wiring evidence.
+- 2026-11-26: A clean `git archive` extraction has no `.git`, so `workspace run` cannot launch it. Run the driver there with
+  `SIMRL_CODE_ROOT`, `SIMRL_CODE_FINGERPRINT` (any string naming the commit) and `PYTHONPATH` set to the tree, from inside
+  it, and verify the extraction against `git ls-tree` with `git hash-object` per file before trusting it as a reference.

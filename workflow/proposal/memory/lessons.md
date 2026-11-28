@@ -10,3 +10,14 @@ Remove a bullet when it stops being true.
   a block would add. This replaces an earlier bullet that told the next session to split such a round before `open`.
 - 2026-11-24: A tooling round with `prediction.points: []` makes `judge` skip `prediction_outcome` entirely, so
   `prediction.unchanged` is inert and the contracts are the only thing that binds the default-path claim.
+- 2026-11-26: Main moving while a round is open needs no action. The `base` gate's own text binds only "whenever the
+  prediction names points", so a round with `points: []` is unaffected, and `check` refusing merge commits is the unit
+  saying so. Merging main in costs a `reset --hard` to undo, because `git revert -m 1` restores the tree but leaves the
+  merge in `rev-list --merges`, and the hook refuses that command whatever the person said. Whether main's commits could
+  even reach the contract points is an empirical question: a default-strategy point constructs `_Drain` zero times, so
+  no `srl/forecast/**` change is reachable from one.
+- 2026-11-26: A `default_path` contract whose `base` arm runs in `root` is only as clean as `root`'s working tree, and on
+  a shared checkout that is another session's business. Measure one extra arm on a `git archive` extraction of a commit,
+  under a name the contracts do not use, so a `c0` failure can be attributed instead of argued about: if the clean arm
+  matches the head arm and `base` differs from both, the difference is the other session's work in progress. Keep the
+  dirty arm in the contract rows, and preserve `git status` and the `git diff` md5 as evidence.
