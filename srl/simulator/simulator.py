@@ -11,7 +11,7 @@ import heapq
 import math
 import statistics
 from dataclasses import dataclass
-from typing import get_args
+from typing import TYPE_CHECKING, get_args
 
 from tqdm import tqdm
 
@@ -24,6 +24,7 @@ from ..component.agent.session import (
     build_session_scheduler,
 )
 from ..component.base import Component, QueueEntry
+from ..component.coordinator import Coordinator, Lifecycle, ResourceId, ResourceTable, Role
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
 from ..component.rollout.backend import (
     RolloutBackend,
@@ -62,9 +63,12 @@ from .config import (
 from .inventory import Inventory
 from .runtime import SchedulingRuntime
 
+if TYPE_CHECKING:
+    from .dynamic_parallel import ReshapePlanner, SlotFleet
+
 _PAUSE_ENTRY_ID = 0
 """The id slot of the bound a pause target imposes on a run of iterations. Paired with
-`ComponentKind.AGENT_PROXY`, the highest kind, so the bound admits every event at the target itself.
+`ComponentKind.COORDINATOR`, the highest kind, so the bound admits every event at the target itself.
 The id slot is never reached, because the kind alone orders the bound against every rollout instance."""
 
 
@@ -79,6 +83,21 @@ class _Resume:
 
     had_batch: bool
     before: tuple[float, int, int, int]
+
+
+@dataclass(frozen=True)
+class _PendingStep:
+    """A consumed batch waiting for training's GPUs to wake before it can be priced.
+
+    Held here rather than on the training component because the step does not exist yet:
+    its duration depends on the batch, but its start time is the coordinator's to decide.
+    """
+
+    batch: list[Request]
+    taken_at: float
+    dropped_before: int
+    n_interrupted: int
+    interrupted_reprefill_tokens: int
 
 
 def _drop_entries(queue: list[QueueEntry], kind: ComponentKind) -> None:
@@ -163,9 +182,26 @@ class Simulator:
             cfg, rollout_cost, backend
         )
 
+        # The lifecycle authority. Built before the router so the router reads routability
+        # from it instead of keeping a second copy of the awake set.
+        table = self._build_resource_table(cfg)
+        self.coordinator = Coordinator(
+            table,
+            cfg.lifecycle_cost,
+            self._initial_awake(cfg, table),
+        )
+        self._pending_step: _PendingStep | None = None
+        """A consumed batch waiting for training's GPUs to wake, if they had to."""
+        self._slept_for_training: frozenset[ResourceId] = frozenset()
+        """Rollout resources this step put to sleep, so the publish wakes exactly them back."""
+        self._woke_training: bool = False
+        """Whether this step had to wake training. A disaggregated step never does, so its
+        publish must leave training alone instead of sleeping it with the batch."""
+
         self.router = Router(
             strategy=build_strategy(cfg.routing_strategy, **cfg.routing_strategy_args),
             instances=self.instances,
+            routable=self.coordinator.is_routable,
             gate=AdmissionGate(
                 max_concurrent_seqs_per_instance=cfg.max_concurrent_seqs_per_instance,
                 reject_on_waiting=cfg.router_reject_on_waiting,
@@ -195,9 +231,9 @@ class Simulator:
                 cfg, rollout_costs
             )
             self.instances = self._dynamic_fleet.instances
+            self.router.instances = self.instances
 
-        if cfg.colocate:
-            self._check_colocate()
+        self._check_claims()
 
         bind_runtime = getattr(self.router.strategy, "bind_runtime", None)
         if callable(bind_runtime):
@@ -317,27 +353,50 @@ class Simulator:
         """
         self.components: dict[tuple[ComponentKind, int], Component] = {
             (c.kind, c.cid): c
-            for c in (*self._rollout_components, self.training_system, self.agent_proxy)
+            for c in (*self._rollout_components, self.training_system, self.agent_proxy, self.coordinator)
         }
         """Every queue participant, keyed the way a queue entry identifies one.
 
-        The three kinds differ in what they do when their event fires, and in
+        The four kinds differ in what they do when their event fires, and in
         what firing must take back. They do not differ in how the loop asks.
         """
 
-    def _check_colocate(self) -> None:
-        """Refuse a colocated run whose two sides do not hold the same GPUs, or whose strategy forecasts overlap."""
-        rollout_gpus = sum(inst.tp for inst in self.instances)
-        training_gpus = self.training_parallelism.world_size
-        if rollout_gpus != training_gpus:
-            raise ValueError(
-                f"Colocate needs rollout and training on the same GPUs, got {rollout_gpus} rollout GPUs "
-                f"over {len(self.instances)} instances and {training_gpus} training GPUs (tp*pp*dp*cp)."
+    def _build_resource_table(self, cfg: SimConfig) -> ResourceTable:
+        """Every rollout slot's and training's GPU claim, with `shared_gpus` deciding the overlap."""
+        world = self.training_parallelism.world_size
+        if cfg.dynamic_parallel is not None:
+            return ResourceTable.from_slot_degrees(
+                cfg.dynamic_parallel.tp_degrees,
+                cfg.dynamic_parallel.n_gpus,
+                world,
+                cfg.shared_gpus,
             )
-        if callable(getattr(self.router.strategy, "bind_runtime", None)):
+        return ResourceTable.from_rollout_widths([inst.tp for inst in self.instances], world, cfg.shared_gpus)
+
+    def _initial_awake(self, cfg: SimConfig, table: ResourceTable) -> frozenset[ResourceId]:
+        """What serves at `t=0`: the rollout slots the static or dynamic shape names, plus training
+        when its claim does not collide with any of them. A colocated run starts on rollout."""
+        if cfg.dynamic_parallel is not None:
+            initial_tp = cfg.dynamic_parallel.initial_tp
+            if initial_tp is None:
+                initial_tp = min(cfg.dynamic_parallel.tp_degrees)
+            awake: set[ResourceId] = set(table.uniform_awake(initial_tp))
+        else:
+            awake = set(table.rollout)
+        if table.is_disjoint(awake | {table.training}):
+            awake.add(table.training)
+        return frozenset(awake)
+
+    def _check_claims(self) -> None:
+        """Refuse a strategy that assumes rollout keeps running when training takes every GPU."""
+        table = self.coordinator.table
+        conflicts = table.conflicts_of(table.training)
+        if not conflicts:
+            return
+        if callable(getattr(self.router.strategy, "bind_runtime", None)) and conflicts >= set(table.rollout):
             raise ValueError(
                 f"Router strategy {self.cfg.routing_strategy!r} forecasts rollout running through training, "
-                "which never happens under colocate."
+                "which never happens when training takes every rollout GPU."
             )
 
     def _build_dynamic_fleet(
@@ -348,7 +407,7 @@ class Simulator:
         Local import: the single-TP static path (`cfg.dynamic_parallel is None`, still the
         common case) must not pay for importing this package at all.
         """
-        from .dynamic_parallel import SlotFleet, SlotTable, build_reshape_planner
+        from .dynamic_parallel import SlotFleet, build_reshape_planner
 
         dp = cfg.dynamic_parallel
         if rollout_costs is None:
@@ -357,8 +416,6 @@ class Simulator:
         if missing:
             raise ValueError(f"dynamic_parallel uses TP {missing} but rollout_costs has no model for it.")
 
-        table = SlotTable.from_degrees(dp.tp_degrees, dp.n_gpus)
-        initial_tp = dp.initial_tp if dp.initial_tp is not None else min(dp.tp_degrees)
         instance_cfg = dict(
             token_budget=cfg.token_budget,
             block_size=cfg.block_size,
@@ -371,12 +428,10 @@ class Simulator:
             eviction=build_eviction(cfg.eviction_strategy),
         )
         fleet = SlotFleet(
-            table=table,
+            coordinator=self.coordinator,
             cost_models=rollout_costs,
             kv_blocks_per_tp=dp.kv_blocks_per_tp,
-            router=self.router,
             instance_cfg=instance_cfg,
-            initial_awake=table.uniform_awake(initial_tp),
             t=0.0,
         )
         planner = build_reshape_planner(dp.planner, **dp.planner_args)
@@ -392,27 +447,78 @@ class Simulator:
         from .dynamic_parallel import ReshapeState
 
         fleet = self._dynamic_fleet
-        residents = {inst.instance_id: inst.n_active for inst in fleet.awake_instances}
+        awake = fleet.awake_resources
+        residents = {resource: self.instances[resource.index].n_active for resource in awake}
         state = ReshapeState(
             t=self.t,
-            awake=fleet.awake,
+            awake=awake,
             residents=residents,
             queue_depth=self.router.queue_len,
             train_version=self.train_version,
         )
         target = self._reshape_planner.plan(fleet.table, state)
-        if target is None or target == fleet.awake:
+        if target is None or target == awake:
             return False
-        dp = self.cfg.dynamic_parallel
-        from_awake = fleet.awake
-        aborted = fleet.reshape(target, self.t, reconfig_time_s=dp.reconfig_time_s)
-        reprefill_tokens = sum(req.ctx for req in aborted)
-        if aborted:
-            self.router.enqueue(aborted, self.t)
-        self.telemetry.write_reshape(
-            self.t, fleet.table, from_awake, target, len(aborted), reprefill_tokens
-        )
+        result = fleet.reshape(target, self.t)
+        if result.aborted:
+            self.router.enqueue(result.aborted, self.t)
+        self._emit_transition(result.transition, result.ready, "reshape", result.aborted)
         return True
+
+    def _emit_transition(
+        self,
+        transition,
+        ready: dict,
+        reason: str,
+        aborted=(),
+        weight_load=frozenset(),
+    ) -> None:
+        """Report one applied transition and every lifecycle state it opened.
+
+        A transition that moved nothing and paused nothing for a weight load is not an
+        event: a disaggregated take moves nothing, and recording it would fill the stream
+        with rows no reader can act on.
+        """
+        if transition.is_empty and not weight_load:
+            return
+        for resource in sorted(transition.touched):
+            self.telemetry.write_lifecycle(
+                self.t,
+                resource,
+                self.coordinator.lifecycle_of(resource),
+                ready.get(resource),
+            )
+        self.telemetry.write_transition(
+            self.t,
+            self.train_version,
+            reason,
+            self.coordinator.table,
+            transition,
+            ready,
+            n_interrupted=len(aborted),
+            reprefill_tokens=sum(req.ctx for req in aborted),
+            weight_load=weight_load,
+            weight_load_until=(self.t + self.cfg.weight_load_time) if weight_load else None,
+        )
+
+    def _apply_transition(
+        self,
+        transition,
+        reason: str,
+        aborted=(),
+        rollout_weight_load_s: float = 0.0,
+        weight_load=frozenset(),
+    ) -> dict:
+        """Apply `transition` at the current time and report it."""
+        ready = self.coordinator.apply(transition, self.t, rollout_weight_load_s)
+        self._emit_transition(
+            transition,
+            ready,
+            reason,
+            aborted=aborted,
+            weight_load=weight_load,
+        )
+        return ready
 
     @staticmethod
     def _default_ingress_groups(cfg: SimConfig) -> int:
@@ -461,7 +567,11 @@ class Simulator:
             n_admitted=self.inv.n_admitted,
             n_consumed=self.inv.n_consumed,
             n_instances=self.cfg.n_instances,
-            kv_capacity_tokens=sum(inst.kv_blocks * inst.block_size for inst in self.instances),
+            kv_capacity_tokens=sum(
+                inst.kv_blocks * inst.block_size
+                for inst in self.instances
+                if self.coordinator.is_routable(inst.instance_id)
+            ),
             max_model_len=self.cfg.max_model_len or (
                 (self.cfg.max_prompt_length or 0) + (self.cfg.max_output_length or 0)
             ),
@@ -918,11 +1028,14 @@ class Simulator:
                     # shape, a trainer waits for a sampleable batch, assembles it,
                     # re-checks it live, and goes back to waiting if the recheck
                     # emptied it, so the extra rounds here are modelled, not noise.
-                    batch = self._next_batch(consume=True)
+                    # A consumed batch still waiting for training's GPUs is this round's
+                    # work, so taking another would overwrite it.
+                    pending_at_start = self._pending_step is not None
+                    batch = None if pending_at_start else self._next_batch(consume=True)
                     if batch is not None:
                         self._start_training(batch)
                         self._idle_rounds = 0
-                    else:
+                    elif not pending_at_start:
                         self.policy.on_batch_unavailable(self._state())
                         if not self.inv.inflight and self._stage() == 0 and not self._has_work_pending():
                             self._idle_rounds += 1
@@ -930,7 +1043,7 @@ class Simulator:
                                 self._settled = True
                                 return self._result(livelocked=True)
                             continue
-                    had_batch = batch is not None
+                    had_batch = batch is not None or pending_at_start
 
                     # One call, both cases. With a step running it advances to that
                     # step's deadline and publishes it, with none it advances until
@@ -977,7 +1090,11 @@ class Simulator:
         and a staging pass that credited nothing: all three true means a round
         genuinely cannot advance.
         """
-        return any(inst.n_waiting for inst in self.instances) or bool(self.router)
+        return (
+            self._pending_step is not None
+            or any(inst.n_waiting for inst in self.instances)
+            or bool(self.router)
+        )
 
     def _next_batch(self, consume: bool) -> list[Request] | None:
         """Return the next training batch, or None while the policy's sampling gate is closed.
@@ -1773,7 +1890,8 @@ class Simulator:
           from `training_system.is_idle`. It could not -- stopping for a ready
           batch while a step is in progress would be pointless, since `start`
           refuses a second one, and the only caller that passed False was the
-          one that had just started a step.
+          one that had just started a step. The condition now also excludes a
+          consumed batch still waiting for training's GPUs to wake.
 
         Returns when a batch is worth taking, when the training step publishes,
         when the queue drains, or when the next event is later than the pause
@@ -1902,6 +2020,31 @@ class Simulator:
                 self._seed_events(queue)
                 continue
 
+            # --- Coordinator: a sleep or wake finished ---
+            if kind is ComponentKind.COORDINATOR:
+                # A transition completion changes which instances may serve, so the
+                # fleet is settled to this instant before anything is placed on it.
+                self._rollback_rollout_fleet_and_align(queue, t_event)
+                self.coordinator.commit()
+                for resource in sorted(self.coordinator.last_ready):
+                    self.telemetry.write_lifecycle(
+                        t_event,
+                        resource,
+                        self.coordinator.lifecycle_of(resource),
+                        t_event,
+                    )
+                if self.coordinator.table.training in self.coordinator.last_awake:
+                    # Training only ever wakes for a batch already taken, which is the
+                    # pending step `_start_training` left behind. Its sleep completion
+                    # also appears here, and must not start a step.
+                    self._begin_training_step()
+                self.telemetry.sync_all(self.instances)
+                # A newly awake instance is capacity the router can use now. No staging:
+                # a wake creates no admission credit, so it cannot pull a new group.
+                self._dispatch_router()
+                self._seed_events(queue)
+                continue
+
             # kind is ComponentKind.ROLLOUT_INSTANCE
             iid = extra
             comp = self._rollout_components[iid]
@@ -1947,10 +2090,10 @@ class Simulator:
                 # `event.completed` actually parked.
                 self._refresh_agent_proxy_entry(queue)
 
-                # Worth stopping for a batch only while no step is running:
-                # `TrainingSystem.start` refuses a second one, so a batch taken
-                # now could not be trained on anyway.
-                if self.training_system.is_idle:
+                # Worth stopping for a batch only while no step is running and no
+                # consumed batch is still waiting for training's GPUs: `start` refuses a
+                # second step, so a batch taken now could not be trained on anyway.
+                if self._pending_step is None and self.training_system.is_idle:
                     if self._next_batch(consume=False) is not None:
                         if not cross_instance:
                             self._rollback_rollout_fleet_and_align(queue, t_event)
@@ -2029,15 +2172,15 @@ class Simulator:
         return False
 
     def _publish_weights(self) -> None:
-        """Publish the finished training step, then pause generation as the policy directs.
+        """Publish the finished training step, hand the shared GPUs back, and pause generation
+        as the policy directs.
 
         `train_version` advances here, after recompute/train/sync actually finished. The
-        policy's publish hook runs first, then rollout loads the new weights, interrupts
-        in-flight work if the policy's pause mode is `abort`, rebases unstarted staged
-        groups, and opens one new dataset batch -- unless this was the last training
-        step, in which case there is nothing left to overlap the new batch with. Under
-        colocate the fleet is already empty, so rollout gets its GPUs back here instead
-        of being paused.
+        policy's publish hook runs first, then the sleeping instances wake while the
+        instances that never stopped load the new weights in place, in-flight work is
+        interrupted if the policy's pause mode is `abort`, unstarted staged groups are
+        rebased, and one new dataset batch opens -- unless this was the last training step,
+        in which case there is nothing left to overlap the new batch with.
         """
         previous_rollout_version = self.rollout_version
         self.train_version += 1
@@ -2058,14 +2201,17 @@ class Simulator:
                 assert req.generated == 0
                 req.v_traj = self.rollout_version
             self.router.rekey(staged)
-        if self.cfg.colocate:
-            # Reopened before staging, so the partials and the batch this publish unlocks are both
-            # queued before either is placed, and the version-ordered queue decides between them.
-            self._bring_fleet_online()
-        elif weights_changed and pause_mode == "abort" and self.inv.inflight:
+        # The GPUs come back before staging, so the partials this publish returns and the
+        # batch it unlocks are both queued before either is placed, and the version-ordered
+        # queue decides between them.
+        self._restore_rollout_gpus(weights_changed)
+        if weights_changed and pause_mode == "abort" and self.inv.inflight:
             aborted: list[Request] = []
             for inst in self.instances:
-                aborted.extend(inst.abort_all(requeue=False))
+                # A sleeping instance was emptied when training took its GPUs, so only the
+                # ones still serving have anything to interrupt.
+                if self.coordinator.is_routable(inst.instance_id):
+                    aborted.extend(inst.abort_all(requeue=False))
             self.router.enqueue(aborted, self.t)
             # What was actually interrupted, which is not `self.inv.inflight`. A
             # weight update reaches requests resident on an instance and nothing
@@ -2080,10 +2226,14 @@ class Simulator:
             self.telemetry.emit_instance_all(self.instances)
             self.telemetry.emit_gateway(self.t, self.router, self.instances)
         if weights_changed and self.cfg.weight_load_time > 0:
-            load_t = self.cfg.weight_load_time
-            self.t += load_t
+            # Only the instances that kept serving pay this here. A woken one already paid
+            # it inside its wake, so bumping its clock too would charge the load twice.
+            pause_until = self.t + self.cfg.weight_load_time
             for inst in self.instances:
-                inst.t_local = max(inst.t_local, self.t)
+                resource = ResourceId(Role.ROLLOUT, inst.instance_id)
+                if self.coordinator.lifecycle_of(resource) is not Lifecycle.AWAKE:
+                    continue
+                inst.t_local = max(inst.t_local, pause_until)
             self.telemetry.emit_instance_all(self.instances)
             # No dispatch here: `_stage` below enqueues the batch this update
             # unlocks and dispatches once, so both cohorts are in the queue
@@ -2164,24 +2314,56 @@ class Simulator:
         self._emit_inventory()
 
     def _start_training(self, batch: list[Request]) -> None:
-        """Take `batch` out of inventory, price the step, and start the clock.
+        """Take `batch` out of inventory and ask the coordinator for training's GPUs.
 
-        The second half of a training step -- publishing and reporting it --
-        belongs to the moment its deadline fires, so it lives in `_run_engine`'s
-        training branch rather than here. Everything that half needs is recorded
-        on the component as a `TrainingStep`.
+        Pricing waits for those GPUs: the step's clock must start when the work can begin,
+        not while the rollout instances sharing them are still releasing KV. When training
+        already serves, the step begins here. Otherwise the coordinator's wake completion
+        calls `_begin_training_step`.
 
-        Rollout keeps the previous `rollout_version` until train+sync finish, and
-        the policy decides at publish which live groups the new version makes
-        worthless. Under colocate the step also takes every GPU first
-        (`_take_fleet_offline`), so nothing generates until it publishes.
+        Rollout keeps the previous `rollout_version` until train+sync finish, and the
+        policy decides at publish which live groups the new version makes worthless.
         """
-        started_at = self.t
+        taken_at = self.t
         dropped_before = len(self.inv.dropped)
+        assert self._pending_step is None and self.training_system.is_idle, (
+            "A batch was taken while another was still waiting for training's GPUs."
+        )
         self._consume_batch(batch)
-        n_interrupted, interrupted_reprefill = self._take_fleet_offline() if self.cfg.colocate else (0, 0)
 
-        sequence_lengths = tuple(self._training_sequence_length(req) for req in batch)
+        transition = self.coordinator.plan_serving(frozenset({self.coordinator.table.training}))
+        aborted: list[Request] = []
+        for resource in sorted(transition.to_sleep):
+            if resource.role is not Role.ROLLOUT:
+                raise AssertionError(f"Training's wake tried to sleep non-rollout resource {resource}.")
+            aborted.extend(self.instances[resource.index].abort_all(requeue=False))
+        if aborted:
+            self.router.enqueue(aborted, self.t)
+            self.policy.on_interrupt(aborted, self._state())
+        self._slept_for_training = frozenset(
+            resource for resource in transition.to_sleep if resource.role is Role.ROLLOUT
+        )
+        self._woke_training = self.coordinator.table.training in transition.to_wake
+        self._pending_step = _PendingStep(
+            batch=batch,
+            taken_at=taken_at,
+            dropped_before=dropped_before,
+            n_interrupted=len(aborted),
+            interrupted_reprefill_tokens=sum(req.ctx for req in aborted),
+        )
+        self._apply_transition(transition, "training", aborted=aborted)
+        self.telemetry.emit_instance_all(self.instances)
+        self.telemetry.emit_gateway(self.t, self.router, self.instances)
+        if self.coordinator.is_awake(self.coordinator.table.training):
+            self._begin_training_step()
+
+    def _begin_training_step(self) -> None:
+        """Price the pending batch and start its clock now that training has its GPUs."""
+        pending = self._pending_step
+        assert pending is not None, "A training step began with no batch waiting."
+        self._pending_step = None
+
+        sequence_lengths = tuple(self._training_sequence_length(req) for req in pending.batch)
         estimate, workload, sync_time, recompute_time = self._train_cycle(sequence_lengths)
         if (
             self.cfg.training_gpu_memory_bytes is not None
@@ -2195,25 +2377,22 @@ class Simulator:
         # Sum the durations first, then add the clock. Float addition is not
         # associative, so `self.t + a + b` rounds differently from `self.t + (a + b)`.
         total_duration = estimate.latency_s + sync_time + recompute_time
-        if self.cfg.colocate:
-            total_duration = self.cfg.rollout_to_train_time + total_duration + self.cfg.train_to_rollout_time
         deadline = self.t + total_duration
         self.training_system.start(
             TrainingStep(
-                batch=batch,
+                batch=pending.batch,
                 deadline=deadline,
-                started_at=started_at,
-                dropped_before=dropped_before,
+                started_at=self.t,
+                taken_at=pending.taken_at,
+                dropped_before=pending.dropped_before,
                 estimate=estimate,
                 workload=workload,
                 train_time=estimate.latency_s,
                 sync_time=sync_time,
                 recompute_time=recompute_time,
                 total_tokens=sum(sequence_lengths),
-                rollout_to_train_time=self.cfg.rollout_to_train_time,
-                train_to_rollout_time=self.cfg.train_to_rollout_time,
-                n_interrupted=n_interrupted,
-                interrupted_reprefill_tokens=interrupted_reprefill,
+                n_interrupted=pending.n_interrupted,
+                interrupted_reprefill_tokens=pending.interrupted_reprefill_tokens,
             )
         )
         # Mirrors the deadline for `SchedulingRuntime.train_state`, which a
@@ -2221,35 +2400,33 @@ class Simulator:
         # `_finish_training`.
         self._training_end = deadline
 
-    def _take_fleet_offline(self) -> tuple[int, int]:
-        """
-        Hand every GPU to training: interrupt the whole fleet and close placement until the publish.
+    def _restore_rollout_gpus(self, weights_changed: bool) -> None:
+        """Give the GPUs back to rollout.
 
-        Each resident keeps its tokens and loses its KV, the interrupt a weight update's `abort_all`
-        applies, and waits in the router. Emptying `Router.awake` is what stops every path that
-        reaches the router, a returning tool call or a session continue included, from placing
-        anything while training holds the GPUs.
-
-        Returns:
-            tuple[int, int]: How many requests were cut off, and the context they must re-prefill.
+        A woken instance loads the published weights before it can serve, so that load is
+        charged to its wake rather than to a fleet-wide clock bump. Instances that stayed
+        awake are paused for the same load in `_publish_weights`.
         """
-        aborted: list[Request] = []
-        for inst in self.instances:
-            aborted.extend(inst.abort_all(requeue=False))
-        self.router.enqueue(aborted, self.t)
-        self.router.awake = frozenset()
-        self.policy.on_interrupt(aborted, self._state())
+        table = self.coordinator.table
+        give_back = {table.training} if self._woke_training else set()
+        target = (self.coordinator.desired - give_back) | self._slept_for_training
+        self._slept_for_training = frozenset()
+        self._woke_training = False
+        transition = self.coordinator.plan(frozenset(target))
+        load_s = self.cfg.weight_load_time if weights_changed else 0.0
+        in_place = frozenset(
+            resource
+            for resource in table.rollout
+            if load_s > 0 and resource not in transition.to_wake and self.coordinator.is_awake(resource)
+        )
+        self._apply_transition(
+            transition,
+            "publish",
+            rollout_weight_load_s=load_s,
+            weight_load=in_place,
+        )
         self.telemetry.emit_instance_all(self.instances)
         self.telemetry.emit_gateway(self.t, self.router, self.instances)
-        return len(aborted), sum(req.ctx for req in aborted)
-
-    def _bring_fleet_online(self) -> None:
-        """Give the GPUs back to rollout. The publish then places the queued partials with its staging
-        dispatch, or with `_dispatch_router`'s fallback when the final publish stages no new batch."""
-        assert all(inst.n_active == 0 for inst in self.instances), (
-            "A colocated fleet came back from training still holding requests."
-        )
-        self.router.awake = None
 
     def _finish_training(self, step: TrainingStep) -> None:
         """The step's deadline fired: publish the new weights and report it.
@@ -2289,19 +2466,35 @@ class Simulator:
             n_dropped_step=len(self.inv.dropped) - step.dropped_before,
             extrapolation_notes=step.estimate.diagnostics.get("extrapolation_notes"),
         )
-        if self.cfg.colocate:
-            self.telemetry.write_offline(
-                t=self.t,
-                start=step.started_at,
-                end=self.t,
-                version=self.train_version,
-                rollout_to_train_time=step.rollout_to_train_time,
-                train_to_rollout_time=step.train_to_rollout_time,
-                n_interrupted=step.n_interrupted,
-                reprefill_tokens=step.interrupted_reprefill_tokens,
-            )
         self.policy.check_invariants(self._state())
         self._check_inventory()
+        if self.train_version >= self.cfg.n_versions:
+            self._drain_transitions()
+
+    def _drain_transitions(self) -> None:
+        """Finish every scheduled sleep or wake once no further version will be trained.
+
+        The engine returns at the final publish, so without this the last handover would stay
+        scheduled forever: the run's span would stop at the publish, a woken instance would
+        never be recorded as available again, and its offline window would end at the wrong
+        instant. Nothing is dispatched, because no work remains.
+        """
+        while (event := self.coordinator.speculate(self.rollout_version)) is not None:
+            self.t = max(self.t, event.t)
+            self.coordinator.commit()
+            for resource in sorted(self.coordinator.last_ready):
+                self.telemetry.write_lifecycle(
+                    event.t,
+                    resource,
+                    self.coordinator.lifecycle_of(resource),
+                    event.t,
+                )
+            self.telemetry.sync_all(self.instances)
+        # A served instance may have been paused in place for the last weight load. Its own
+        # clock already carries that pause, and the run is not over until it is done.
+        for inst in self.instances:
+            if self.coordinator.is_routable(inst.instance_id):
+                self.t = max(self.t, inst.t_local)
 
     def _check_inventory(self) -> None:
         """Assert the inventory contract, once per training step.

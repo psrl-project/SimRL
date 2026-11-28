@@ -5,7 +5,7 @@ is a sequence of discrete, non-overlapping intervals (one per committed engine s
 phase). Neither alone has the full picture: KV comes only from `instance/*`, and "what kind of
 work" comes only from `rollout_step`. `_events` merges them into one event list carrying both,
 with a `phase` of None wherever no `rollout_step` interval is active, which is this section's
-definition of idle. Inside a colocated training window (`offline` stream) the instance holds no
+definition of idle. Inside one of the instance's offline spans (`lifecycle` stream) it holds no
 GPU, and that time is `offline` instead.
 """
 
@@ -18,7 +18,7 @@ from ...store import JsonlStore
 from ..base import (
     BriefSection,
     cached_events,
-    cached_offline_windows,
+    cached_instance_offline,
     cached_per_store,
     register_brief_section,
     segment_to_dict,
@@ -79,11 +79,11 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
     occ = sorted(store.iter(f"instance/{instance_id}"), key=lambda r: r["t"])
     intervals = _phase_intervals(store, instance_id)
     starts = [start for start, _, _ in intervals]
-    windows = cached_offline_windows(store)
+    spans = cached_instance_offline(store, instance_id)
     boundary_ts = sorted(
         {start for start, _, _ in intervals}
         | {end for _, end, _ in intervals}
-        | {bound for w in windows for bound in (w.start, w.end)}
+        | {bound for span in spans for bound in span}
     )
     events: list[dict] = []
     for row in occ:
@@ -129,11 +129,11 @@ def _build_events(store: JsonlStore, instance_id: int) -> list[dict]:
             continue
         events.append({"t": t, **state})
     events.sort(key=lambda e: e["t"])
-    offline_starts = [w.start for w in windows]
+    offline_starts = [start for start, _ in spans]
     for event in events:
         event["phase"] = _phase_at(starts, intervals, event["t"])
         i = bisect.bisect_right(offline_starts, event["t"]) - 1
-        event["offline"] = i >= 0 and event["t"] < windows[i].end
+        event["offline"] = i >= 0 and event["t"] < spans[i][1]
     return events
 
 
@@ -246,10 +246,9 @@ class Rollout(BriefSection):
         n_bins = thresholds.get("n_bins", 10)
         segments: dict[str, list[dict]] = {}
         bins: dict[str, list[dict]] = {}
-        holes = tuple((window.start, window.end) for window in cached_offline_windows(store))
         for instance_id in _instance_ids(store):
             events = _events(store, instance_id)
-            numbers_fn = _numbers_fn(store, instance_id, holes)
+            numbers_fn = _numbers_fn(store, instance_id, cached_instance_offline(store, instance_id))
             segs = cut_segments(
                 events, window.t0, window.t1,
                 band_fn=_band_fn(kv_low, kv_high), numbers_fn=numbers_fn, min_segment_s=min_segment_s,

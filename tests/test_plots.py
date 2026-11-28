@@ -390,20 +390,45 @@ class TestColocatedLoad:
 
     def _store(self, tmp_path, colocated: bool):
         store = JsonlStore(tmp_path / "logs", overwrite=True)
-        store.write(
-            "train", t=10.0, start=0.0, end=10.0, dt=10.0, version=1,
-            recompute_time=2.0, train_time=5.0, sync_time=1.0,
-        )
         if colocated:
+            # The train row is the step alone. The switches live in the two transitions that
+            # bracket it, one taking the GPUs at 0.0 and one returning them at 10.0.
             store.write(
-                "offline", t=10.0, start=0.0, end=10.0, version=1, rollout_to_train_time=1.5,
-                train_to_rollout_time=0.5, n_interrupted=3, reprefill_tokens=900,
+                "train", t=9.5, start=1.5, end=9.5, dt=8.0, version=1,
+                recompute_time=2.0, train_time=5.0, sync_time=1.0,
+            )
+            store.write(
+                "transition", t=0.0, version=0, reason="training",
+                to_sleep=["rollout:0", "rollout:1"], to_wake=["training:0"], unchanged=[],
+                ready={"training:0": 1.5}, from_shape="", to_shape="",
+                n_interrupted=3, reprefill_tokens=900, weight_load=[], weight_load_until=None,
+            )
+            store.write(
+                "transition", t=9.5, version=1, reason="publish",
+                to_sleep=["training:0"], to_wake=["rollout:0", "rollout:1"], unchanged=[],
+                ready={"training:0": 9.5, "rollout:0": 10.0, "rollout:1": 10.0},
+                from_shape="", to_shape="", n_interrupted=0, reprefill_tokens=0,
+                weight_load=[], weight_load_until=None,
+            )
+        else:
+            store.write(
+                "train", t=10.0, start=0.0, end=10.0, dt=10.0, version=1,
+                recompute_time=2.0, train_time=5.0, sync_time=1.0,
             )
         for iid in (0, 1):
             store.write(
                 f"instance/{iid}", t=0.0, instance_id=iid, num_running_reqs=2, num_waiting_reqs=0,
                 kv_cache_usage=0.4,
             )
+            if colocated:
+                store.write(
+                    "lifecycle", t=0.0, resource=f"rollout:{iid}", role="rollout", instance_id=iid,
+                    state="sleeping",
+                )
+                store.write(
+                    "lifecycle", t=10.0, resource=f"rollout:{iid}", role="rollout", instance_id=iid,
+                    state="awake",
+                )
         store.close()
         return JsonlStore(tmp_path / "logs")
 
@@ -419,11 +444,11 @@ class TestColocatedLoad:
 
     def test_instance_rows_are_covered_only_when_colocated(self, tmp_path):
         colocated = SimPlotter(self._store(tmp_path / "a", True), tmp_path / "a" / "plots")
-        covers = colocated._offline_cover_spans(colocated._train_phase_spans())
+        covers = colocated._offline_cover_spans(0, colocated._train_phase_spans())
         assert covers[0][0] == 0.0 and covers[-1][1] == 10.0
         assert sum(end - start for start, end, _ in covers) == pytest.approx(10.0)
         disaggregated = SimPlotter(self._store(tmp_path / "b", False), tmp_path / "b" / "plots")
-        assert disaggregated._offline_cover_spans(disaggregated._train_phase_spans()) == []
+        assert disaggregated._offline_cover_spans(0, disaggregated._train_phase_spans()) == []
 
     def test_the_figure_renders(self, tmp_path):
         path = SimPlotter(self._store(tmp_path, True), tmp_path / "plots").plot_instance_load()

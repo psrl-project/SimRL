@@ -1,9 +1,8 @@
 """Deciding the target awake set from the fleet's current occupancy.
 
-Kept narrow on purpose, mirroring the real psrl `CohortPlanner.plan(table, state) -> awake` seam
-(see `memory/psrl-dynamic-parallel-mechanism-and-costs.md`): a planner reads a `SlotTable` and a
-`ReshapeState` snapshot and returns either `None` (no change) or a new GPU-disjoint awake set. It
-never touches instances, the router, or telemetry -- that is `SlotFleet.reshape`'s job.
+Kept narrow on purpose, mirroring the real psrl `CohortPlanner.plan(table, state) -> awake` seam:
+a planner reads a `ResourceTable` and a `ReshapeState` snapshot and returns either `None` (no
+change) or a new GPU-disjoint awake set. It never touches instances, the router, or telemetry.
 """
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from .plan import Slot, SlotTable
+from ...component.coordinator import ResourceId, ResourceTable
 
 
 @dataclass(frozen=True)
@@ -20,39 +19,46 @@ class ReshapeState:
 
     Carries more than `ResidentThresholdPlanner` uses (`remaining_tokens`, `queue_depth`,
     `train_version`) because the whole point of this seam is that a later deadline-aware planner
-    reads the same snapshot without a new plumbing pass -- the real psrl `BoundaryState` had to
+    reads the same snapshot without a new plumbing pass. The real psrl `BoundaryState` had to
     be extended once already for exactly this reason.
     """
 
     t: float
-    awake: frozenset[int]
-    """Slot ids currently awake. A drained awake slot (0 residents) is still awake, and is
-    exactly the state a merge trigger watches for -- distinct from a slot that was never woken."""
-    residents: dict[int, int]
-    """Slot id -> resident request count. Only awake slots can be non-zero."""
-    remaining_tokens: dict[int, float] = field(default_factory=dict)
-    """Slot id -> predicted tokens its residents still have to generate, summed."""
+    awake: frozenset[ResourceId]
+    """Rollout resources the coordinator wants awake. A drained awake slot (0 residents) is
+    still awake, and is exactly the state a merge trigger watches for -- distinct from a slot
+    that was never woken."""
+    residents: dict[ResourceId, int]
+    """Resource -> resident request count. Only awake resources can be non-zero."""
+    remaining_tokens: dict[ResourceId, float] = field(default_factory=dict)
+    """Resource -> predicted tokens its residents still have to generate, summed."""
     queue_depth: int = 0
     """Requests waiting in the router, unplaced."""
     train_version: int = 0
 
 
 class ReshapePlanner(Protocol):
-    def plan(self, table: SlotTable, state: ReshapeState) -> frozenset[int] | None:
-        """Return the target awake set, or None to leave the current one alone."""
+    def plan(self, table: ResourceTable, state: ReshapeState) -> frozenset[ResourceId] | None:
+        """Return the target rollout awake set, or None to leave the current one alone."""
         ...
 
 
-def _children(table: SlotTable, parent: Slot, child_tp: int) -> list[Slot]:
-    """Slots of `child_tp` whose GPUs are a subset of `parent`'s GPUs.
+def _width(table: ResourceTable, resource: ResourceId) -> int:
+    return len(table.by_id[resource].gpus)
 
-    `SlotTable.from_degrees` lays every degree's windows out as aligned, nested ranges, so a
-    higher-degree slot's GPU set is always exactly tiled by some slots of any smaller degree that
-    divides it -- this lookup is a filter, not a search for an approximate cover.
+
+def _children(table: ResourceTable, parent: ResourceId, child_tp: int) -> list[ResourceId]:
+    """Rollout resources of `child_tp` whose GPUs are a subset of `parent`'s GPUs.
+
+    The table lays every degree's windows out as aligned, nested ranges, so a higher-degree
+    slot's GPU set is always exactly tiled by some slots of any smaller degree that divides it.
+    This lookup is a filter, not a search for an approximate cover.
     """
+    parent_gpus = table.by_id[parent].gpus
     return sorted(
-        (slot for slot in table.slots if slot.tp == child_tp and slot.gpus <= parent.gpus),
-        key=lambda slot: slot.slot_id,
+        resource
+        for resource in table.rollout
+        if _width(table, resource) == child_tp and table.by_id[resource].gpus <= parent_gpus
     )
 
 
@@ -62,9 +68,8 @@ class ResidentThresholdPlanner:
 
     This is the "roofline-driven" trigger: a slot's own resident count crossing a threshold,
     not a fleet-wide average and not raw idleness. `merge_below` must be comfortably under the
-    decode-cost crossover for the TP degrees in play (see
-    `memory/tp-concentration-helps-only-below-the-crossover-total-demand.md`) or every merge
-    pays more in lost per-GPU throughput than it gains in latency.
+    decode-cost crossover for the TP degrees in play, or every merge pays more in lost per-GPU
+    throughput than it gains in latency.
     """
 
     name = "resident_threshold"
@@ -100,34 +105,34 @@ class ResidentThresholdPlanner:
         self.max_tp = max_tp
         self._last_change_t: float | None = None
 
-    def plan(self, table: SlotTable, state: ReshapeState) -> frozenset[int] | None:
+    def plan(self, table: ResourceTable, state: ReshapeState) -> frozenset[ResourceId] | None:
         if self._last_change_t is not None and state.t - self._last_change_t < self.min_dwell_s:
             return None
         awake = state.awake
-        degrees = sorted({slot.tp for slot in table.slots})
+        degrees = sorted({_width(table, resource) for resource in table.rollout})
         ceiling = self.max_tp if self.max_tp is not None else degrees[-1]
 
         for lower, higher in zip(degrees, degrees[1:]):
             if higher > ceiling:
                 break
-            for parent in (slot for slot in table.slots if slot.tp == higher):
+            for parent in (resource for resource in table.rollout if _width(table, resource) == higher):
                 children = _children(table, parent, lower)
-                if not all(child.slot_id in awake for child in children):
+                if not all(child in awake for child in children):
                     continue
-                if any(state.residents.get(child.slot_id, 0) >= self.merge_below for child in children):
+                if any(state.residents.get(child, 0) >= self.merge_below for child in children):
                     continue
                 self._last_change_t = state.t
-                return frozenset(awake - {c.slot_id for c in children} | {parent.slot_id})
+                return frozenset((awake - set(children)) | {parent})
 
         for lower, higher in zip(degrees, degrees[1:]):
-            for parent in (slot for slot in table.slots if slot.tp == higher):
-                if parent.slot_id not in awake:
+            for parent in (resource for resource in table.rollout if _width(table, resource) == higher):
+                if parent not in awake:
                     continue
-                if state.residents.get(parent.slot_id, 0) <= self.split_above:
+                if state.residents.get(parent, 0) <= self.split_above:
                     continue
                 children = _children(table, parent, lower)
                 self._last_change_t = state.t
-                return frozenset(awake - {parent.slot_id} | {c.slot_id for c in children})
+                return frozenset((awake - {parent}) | set(children))
 
         return None
 
@@ -138,10 +143,9 @@ _PLANNERS: dict[str, type] = {
 
 
 def build_reshape_planner(name: str, **kwargs) -> ReshapePlanner:
-    """Construct the named planner. Mirrors `component/rollout/router/strategy.build_strategy`'s
-    registry pattern, kept local since only one planner exists so far."""
+    """Build a planner by its registry name."""
     try:
         cls = _PLANNERS[name]
     except KeyError:
-        raise ValueError(f"Unknown reshape planner {name!r}. Available: {sorted(_PLANNERS)}.") from None
+        raise ValueError(f"Unknown reshape planner {name!r}, expected one of {sorted(_PLANNERS)}.") from None
     return cls(**kwargs)

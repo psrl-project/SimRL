@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..component.coordinator.cost import LifecycleCost
 from ..component.rollout.engine import Request
 from ..telemetry.levels import check_level
 from ..workload.agentic import AgenticTrajectory, AgenticWorkload, ToolTurn
@@ -283,17 +284,20 @@ class SimConfig:
     This is separate from `sync_time`, which covers the NIXL transfer
     to the training nodes.
     """
-    colocate: bool = False
-    """Whether rollout and training take turns on one set of GPUs.
+    shared_gpus: int = 0
+    """How many of rollout's leading GPUs training also claims.
 
-    Taking a batch interrupts every instance: each resident goes back to the router with its
-    tokens and without its KV, and nothing is placed until the step publishes. False runs the
-    two on separate GPUs, where rollout keeps generating through a training step.
+    Zero keeps the two sides on separate GPUs. The whole rollout budget is fully
+    colocated: every instance sleeps for each training step. In between is hybrid,
+    where only the instances on the shared GPUs sleep and the rest keep serving.
+    Must end on an instance boundary, so an instance either sleeps or it does not.
     """
-    rollout_to_train_time: float = 0.0
-    """Seconds to hand the GPUs from rollout to training. Charged at the start of every colocated step."""
-    train_to_rollout_time: float = 0.0
-    """Seconds to hand them back. Charged at the end of every colocated step, before the publish."""
+    lifecycle_cost: LifecycleCost = field(default_factory=LifecycleCost)
+    """Seconds charged to each side's sleep and wake.
+
+    Calibrated inputs, not fitted parameters: under colocate only the two sums around
+    a step are observable, so no simulated span can separate the four from each other.
+    """
     max_waiting_after_preempt: int | None = None
     """Instance queue depth past which preempted requests return to the router.
 
@@ -357,23 +361,8 @@ class SimConfig:
                 f"group_size {self.group_size} does not match the workload's "
                 f"{active_group_size}."
             )
-        handovers = (self.rollout_to_train_time, self.train_to_rollout_time)
-        if not self.colocate:
-            if any(handovers):
-                raise ValueError(
-                    f"rollout_to_train_time and train_to_rollout_time only apply under colocate, "
-                    f"got {handovers!r}."
-                )
-            return
-        if self.dynamic_parallel is not None:
-            raise ValueError("Colocate cannot run with dynamic_parallel. Training takes every GPU, not a slot subset.")
-        if self.weight_load_time > 0:
-            raise ValueError(
-                f"weight_load_time={self.weight_load_time!r} would be charged twice under colocate, "
-                "where train_to_rollout_time already covers loading the new weights. Set it to 0."
-            )
-        if min(handovers) < 0:
-            raise ValueError(f"Handover times must be non-negative, got {handovers!r}.")
+        if self.shared_gpus < 0:
+            raise ValueError(f"shared_gpus must be non-negative, got {self.shared_gpus!r}.")
 
     @property
     def responses_per_step(self) -> int:

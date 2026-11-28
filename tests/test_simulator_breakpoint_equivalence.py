@@ -227,13 +227,13 @@ def test_a_target_inside_a_training_step_changes_nothing(tmp_path, backend):
     """A target that falls while a step is in flight. The pause lands on the target, before the step publishes."""
     probe = _sim(None, level="off", backend=backend, **SHAPE)
     started: list[tuple[float, float]] = []
-    start_training = probe._start_training
+    begin_training = probe._begin_training_step
 
-    def record(batch):
-        start_training(batch)
+    def record():
+        begin_training()
         started.append((probe.t, probe.training_system.step.deadline))
 
-    probe._start_training = record
+    probe._begin_training_step = record
     probe.run()
     assert started, "The fixture never started a training step."
     begin, deadline = started[0]

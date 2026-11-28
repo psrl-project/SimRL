@@ -66,6 +66,8 @@ def test_build_events_runs_once_per_instance_across_many_windows(tmp_path, monke
     for window in windows:
         Rollout().read(store, window, {})
 
+    import srl.telemetry.brief.sections.rollout as rollout_mod
+
     instance_ids = {int(i) for i in rollout_mod._instance_ids(store)}
     assert set(calls) == instance_ids
     assert len(calls) == len(instance_ids), (
@@ -95,6 +97,8 @@ def test_build_rollout_rows_runs_once_per_instance_across_many_windows(tmp_path,
     for window in windows:
         Rollout().read(store, window, {})
 
+    import srl.telemetry.brief.sections.rollout as rollout_mod
+
     instance_ids = {int(i) for i in rollout_mod._instance_ids(store)}
     assert set(calls) == instance_ids
     assert len(calls) == len(instance_ids), (
@@ -103,22 +107,38 @@ def test_build_rollout_rows_runs_once_per_instance_across_many_windows(tmp_path,
     )
 
 
+def _offline(store, instance_id: int, start: float, end: float) -> None:
+    """Two lifecycle rows, the way the simulator records one instance's offline stretch."""
+    resource = f"rollout:{instance_id}"
+    store.write("lifecycle", t=start, resource=resource, role="rollout", instance_id=instance_id, state="sleeping")
+    store.write("lifecycle", t=end, resource=resource, role="rollout", instance_id=instance_id, state="awake")
+
+
 def _colocated_store(tmp_path):
     """Three colocated training steps, enough to catch a per-window rescan of the `offline` stream."""
     from srl.telemetry.store import JsonlStore
 
     store = JsonlStore(tmp_path / "logs", overwrite=True)
     for version in (1, 2, 3):
-        start = 10.0 * (version - 1)
+        start = 1.0 + 10.0 * (version - 1)
         end = start + 10.0
         store.write(
             "train", t=end, start=start, end=end, version=version, train_time=6.0,
             recompute_time=2.0, sync_time=1.0, total_tokens=100, n_reqs=2,
         )
         store.write(
-            "offline", t=end, start=start, end=end, version=version, rollout_to_train_time=0.5,
-            train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0,
+            "transition", t=start - 0.5, version=version - 1, reason="training",
+            to_sleep=[], to_wake=["training:0"], unchanged=["rollout:0"],
+            ready={"training:0": start}, from_shape="", to_shape="",
+            n_interrupted=0, reprefill_tokens=0, weight_load=[], weight_load_until=None,
         )
+        store.write(
+            "transition", t=end, version=version, reason="publish",
+            to_sleep=["training:0"], to_wake=[], unchanged=["rollout:0"],
+            ready={"training:0": end, "rollout:0": end + 0.5}, from_shape="", to_shape="",
+            n_interrupted=0, reprefill_tokens=0, weight_load=[], weight_load_until=None,
+        )
+        _offline(store, 0, start - 0.5, end + 0.5)
         store.write(
             "instance/0", t=start, instance_id=0, num_running_reqs=1, num_waiting_reqs=0,
             kv_cache_usage=0.2,
@@ -132,10 +152,10 @@ def _colocated_store(tmp_path):
     return JsonlStore(tmp_path / "logs")
 
 
-def test_offline_windows_runs_once_per_store_across_many_windows(tmp_path, monkeypatch):
-    """Both the rollout and training sections read the colocated windows once per window they
-    are handed, so without a shared cache a brief build on a run with many windows re-reads the
-    whole `offline` stream that many times. The cache must make it one read per store."""
+def test_offline_spans_are_read_once_per_instance_and_store(tmp_path, monkeypatch):
+    """Both sections read their derived windows once per window they are handed, so without a
+    shared cache a brief build on a run with many windows re-derives them every time. The cache
+    must make it one read per (store, instance) and one per store for the training windows."""
     import srl.telemetry.brief.base as base_mod
     from srl.telemetry.brief.sections.training import Training
 
@@ -143,20 +163,35 @@ def test_offline_windows_runs_once_per_store_across_many_windows(tmp_path, monke
     windows = training_windows(store)
     assert len(windows) > 1, "This regression needs more than one window to be meaningful."
 
-    calls = []
-    real_windows = base_mod.offline_windows
+    span_calls: list[int] = []
+    real_spans = base_mod.instance_offline_spans
 
-    def counting_windows(target):
-        calls.append(target)
-        return real_windows(target)
+    def counting_spans(target, instance_id):
+        span_calls.append(instance_id)
+        return real_spans(target, instance_id)
 
-    monkeypatch.setattr(base_mod, "offline_windows", counting_windows)
+    training_calls: list[object] = []
+    real_training = base_mod.training_windows
+
+    def counting_training(target):
+        training_calls.append(target)
+        return real_training(target)
+
+    monkeypatch.setattr(base_mod, "instance_offline_spans", counting_spans)
+    monkeypatch.setattr(base_mod, "training_windows", counting_training)
     for window in windows:
         Rollout().read(store, window, {})
         Training().read(store, window, {})
 
-    assert len(calls) == 1, (
-        f"offline_windows ran {len(calls)} times across {len(windows)} windows. "
+    import srl.telemetry.brief.sections.rollout as rollout_mod
+
+    instance_ids = {int(i) for i in rollout_mod._instance_ids(store)}
+    assert len(span_calls) == len(instance_ids), (
+        f"instance_offline_spans ran {len(span_calls)} times across {len(windows)} windows. "
+        "Expected exactly one run per instance."
+    )
+    assert len(training_calls) == 1, (
+        f"training_windows ran {len(training_calls)} times across {len(windows)} windows. "
         "Expected exactly one run per store."
     )
 
@@ -377,8 +412,7 @@ def test_colocated_training_is_offline_not_idle(tmp_path):
     store.write("rollout_step", t=9.0, instance_id=0, phase="decode", steps=1, n_prefill=0, n_prefill_hit=0,
                 n_prefill_computed=0, n_decode=2, n_tokens=2, dt=1.0, dt_prefill=0.0, saturated=False,
                 saturated_steps=0)
-    store.write("offline", t=15.0, start=8.0, end=15.0, version=1, rollout_to_train_time=0.5,
-                train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
+    _offline(store, 0, 8.0, 15.0)
     store.close()
     store = JsonlStore(tmp_path / "logs")
 
@@ -396,8 +430,7 @@ def test_offline_window_edges_need_no_occupancy_sample_to_bound_the_band(tmp_pat
     store = JsonlStore(tmp_path / "logs", overwrite=True)
     store.write("instance/0", t=0.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
     store.write("instance/0", t=30.0, instance_id=0, num_running_reqs=2, num_waiting_reqs=0, kv_cache_usage=0.3)
-    store.write("offline", t=20.0, start=10.0, end=20.0, version=1, rollout_to_train_time=0.5,
-                train_to_rollout_time=0.5, n_interrupted=0, reprefill_tokens=0)
+    _offline(store, 0, 10.0, 20.0)
     store.close()
     store = JsonlStore(tmp_path / "logs")
 

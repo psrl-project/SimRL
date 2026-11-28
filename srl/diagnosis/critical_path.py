@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..telemetry.offline import offline_windows
+from ..telemetry.offline import training_windows
 from .pricer import SoloPricer
 from .timeline import RequestTimeline
 
@@ -106,7 +106,7 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
             consumed_at.setdefault(rec["consume_version"], []).append(rec["group_id"])
 
     records = sorted(store.iter("train"), key=lambda rec: rec["version"])
-    handovers = {window.version: window for window in offline_windows(store)}
+    windows = {window.version: window for window in training_windows(store)}
     out: list[StepWait] = []
     previous_end = 0.0
     for rec in records:
@@ -115,11 +115,14 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
         # trained on is tagged with the version one below it.
         group_ids = tuple(sorted(set(consumed_at.get(version - 1, ()))))
         members = [line for gid in group_ids for line in by_group.get(gid, ())]
-        idle = max(0.0, rec["start"] - previous_end)
+        # A colocated step holds the GPUs from the moment rollout gives them up, which is
+        # before the train row starts and after it ends. Both handovers are fixed time,
+        # not headroom, so the step's CPU-side wait starts at the take.
+        window = windows.get(version)
+        step_start = window.take if window is not None else rec["start"]
+        step_end = window.rollout_ready if window is not None else rec["end"]
+        idle = max(0.0, step_start - previous_end)
         train_seconds = rec["train_time"] + rec["sync_time"] + rec["recompute_time"]
-        # A colocated step holds the GPUs through both handovers as well, and the
-        # train row does not carry them. They are fixed time too, not headroom.
-        window = handovers.get(version)
         if window is not None:
             train_seconds += window.rollout_to_train_s + window.train_to_rollout_s
         binding = max(members, key=lambda line: line.complete_time) if members else None
@@ -145,7 +148,7 @@ def steps(store, timelines: dict[int, RequestTimeline]) -> list[StepWait]:
                 sibling_spread=spread,
             )
         )
-        previous_end = rec["end"]
+        previous_end = step_end
     return out
 
 

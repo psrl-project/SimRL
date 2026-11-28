@@ -8,7 +8,7 @@ TURNS = "request_turns"
 """Not a file. The park/hold/resume rows of the `request` stream, switched as if they were a stream."""
 
 _STANDARD = frozenset(
-    {"instance", "rollout_step", "train", "request", "gateway", "buffer", "reshape", "offline", "agent"}
+    {"instance", "rollout_step", "train", "request", "gateway", "buffer", "transition", "lifecycle", "agent"}
 )
 _STREAMS = {
     "off": frozenset(),

@@ -16,8 +16,8 @@ STANDARD = (
     "request",
     "gateway",
     "buffer",
-    "reshape",
-    "offline",
+    "transition",
+    "lifecycle",
     "agent",
 )
 FULL_ONLY = ("instance_detail/0", TURNS, "route_decision")

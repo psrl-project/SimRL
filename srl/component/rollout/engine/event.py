@@ -43,7 +43,8 @@ class ComponentKind(IntEnum):
     Ordering matters, not just identity: queue entries sort by
     `(t, kind, id)`, so on an exact-time tie this is the tie-break
     precedence. A rollout instance's own event is committed before the
-    training system's, which is committed before the agent proxy's.
+    training system's, which is committed before the agent proxy's, which is
+    committed before the coordinator's.
 
     The integer values cross into the C++ engine, which mirrors this enum
     internally (`engine_cpp/include/engine/instance.h`) and never hands a
@@ -54,6 +55,7 @@ class ComponentKind(IntEnum):
     ROLLOUT_INSTANCE = 0
     TRAINING_SYSTEM = 1
     AGENT_PROXY = 2
+    COORDINATOR = 3
 
 
 @dataclass

@@ -65,7 +65,8 @@ A run's `output_dir` is a bundle: `manifest.json`, `logs/` and `plots/`. Both a 
 │   ├── rollout_step.jsonl
 │   ├── gateway.jsonl
 │   ├── buffer.jsonl
-│   ├── offline.jsonl
+│   ├── transition.jsonl
+│   ├── lifecycle.jsonl
 │   ├── agent.jsonl
 │   ├── instance/
 │   │   ├── 0.jsonl
@@ -92,7 +93,7 @@ knobs that decide what a run writes.
 | Setting | Effect |
 |---|---|
 | `telemetry.level=off` | nothing but `run.log` is written: no `logs/`, no `manifest.json`, no plots |
-| `telemetry.level=standard` (default) | `instance/*`, `rollout_step`, `train`, the `request` stream's lifecycle rows, `gateway`, `buffer`, `reshape`, `offline` and `agent` |
+| `telemetry.level=standard` (default) | `instance/*`, `rollout_step`, `train`, the `request` stream's lifecycle rows, `gateway`, `buffer`, `transition`, `lifecycle` and `agent` |
 | `telemetry.level=full` | `standard` plus `instance_detail/*`, the `request` stream's `park`/`hold`/`resume` rows and `route_decision` |
 | `telemetry.exclude=[instance,rollout_step]` | suppresses streams by name or prefix (`instance` covers every `instance/N` but not `instance_detail/N`, which is excluded by its own name) at the source, without building their records, regardless of level. For sweeps whose analysis reads only `request.jsonl` |
 
@@ -225,35 +226,37 @@ held for it but has not finished generating, so buffer `b` cannot become READY u
 `buffer_id - v_traj == staleness_horizon` means the reservation sits at its limit and cannot be
 moved to a later buffer.
 
-### `reshape.jsonl`: dynamic-parallel fleet reshapes
+### `transition.jsonl`: applied awake-set changes
 
-One record per committed change to which GPU-disjoint slot subset is awake, written only when
-`SimConfig.dynamic_parallel` is set (see `srl/simulator/dynamic_parallel/`). Not deduplicated:
-every reshape is a distinct event, not a continuous occupancy sample.
-
-| Field | Meaning |
-|---|---|
-| `t` | time the reshape committed at |
-| `from_awake`, `to_awake` | slot ids awake immediately before/after, sorted |
-| `from_shape`, `to_shape` | human-readable shape, e.g. `2xTP4 + 4xTP1` |
-| `slots_slept`, `slots_woken` | slot ids that changed awake state in this reshape |
-| `n_aborted` | requests aborted off slots leaving the awake set |
-| `reprefill_tokens` | total context those requests must re-prefill |
-
-### `offline.jsonl`: colocated training windows
-
-One record per colocated training step, written only when `colocate` is on. The step takes the
-GPUs from rollout at `start` and gives them back at `end`, so the rollout instances run nothing
-in between.
+One record per applied change to which resources may serve: a training take, a publish, or a
+dynamic-parallel reshape. Written whenever a transition actually moves something. Not
+deduplicated: every transition is a distinct event, not a continuous occupancy sample.
 
 | Field | Meaning |
 |---|---|
-| `t` | time the step published at, equal to `end` |
-| `start`, `end` | the window the rollout instances held no GPU, the same extent as the `train` row |
-| `version` | the training version the step produced |
-| `rollout_to_train_time`, `train_to_rollout_time` | the two GPU handovers, the first charged at `start`, the second just before `end` |
-| `n_interrupted` | requests cut off at `start` and sent back to the router |
-| `reprefill_tokens` | context those requests must compute again after `end` |
+| `t` | time the transition was applied at |
+| `version` | `train_version` at that instant |
+| `reason` | `training`, `publish` or `reshape` |
+| `to_sleep`, `to_wake`, `unchanged` | resource ids such as `rollout:0` and `training:0` |
+| `ready` | resource id to the instant it reaches its target state |
+| `from_shape`, `to_shape` | human-readable awake shape, e.g. `2xTP4 + 4xTP1` |
+| `n_interrupted`, `reprefill_tokens` | requests aborted off the resources going to sleep, and the context they must recompute |
+| `weight_load`, `weight_load_until` | resources paused in place to load published weights, and when that pause ends |
+
+### `lifecycle.jsonl`: per-resource state changes
+
+One record per resource entering `awake`, `asleep`, `waking` or `sleeping`. A transition writes a
+row for every resource it touches when it is applied, and one more when each resource reaches its
+target. Each instance's offline stretches are the `sleeping`-to-`awake` spans of its rows.
+
+| Field | Meaning |
+|---|---|
+| `t` | time the state became effective |
+| `resource` | `rollout:<id>` or `training:0` |
+| `role` | `rollout` or `training` |
+| `instance_id` | the rollouts instance id, or 0 for training |
+| `state` | `awake`, `asleep`, `waking` or `sleeping` |
+| `ready_at` | when the in-flight transition completes, present only on the row that opened it |
 
 ### `gateway.jsonl`: router queue
 

@@ -41,8 +41,13 @@ def _instances(n: int, kv_blocks: int = 1000, **kwargs) -> list[PythonRolloutIns
     ]
 
 
+def _all_routable(_instance_id: int) -> bool:
+    """Stand-in for the coordinator: every instance may serve."""
+    return True
+
+
 def _router(instances, strategy: str = "request_num_balance", **kwargs) -> Router:
-    return Router(build_strategy(strategy), instances, **kwargs)
+    return Router(build_strategy(strategy), instances, routable=_all_routable, **kwargs)
 
 
 class TestQueueOrdering:
@@ -217,15 +222,33 @@ class TestDispatch:
         assert len(router.dispatch(t=0.0)) == 1
 
     def test_nothing_is_placed_while_no_instance_is_awake(self):
-        """A colocated fleet hands its GPUs to training by emptying `awake`."""
+        """A colocated fleet hands its GPUs to training by making every instance unroutable."""
         instances = _instances(2)
-        router = _router(instances)
-        router.awake = frozenset()
+        awake: set[int] = set()
+        router = Router(
+            build_strategy("request_num_balance"),
+            instances,
+            routable=lambda instance_id: instance_id in awake,
+        )
         router.enqueue([_req(i) for i in range(3)], t=0.0)
         assert router.dispatch(t=0.0) == []
         assert len(router) == 3
-        router.awake = None
+        awake.update({0, 1})
         assert len(router.dispatch(t=0.0)) == 3
+
+    def test_only_the_routable_subset_receives_work(self):
+        """A hybrid fleet keeps serving on the instances training does not share."""
+        instances = _instances(2)
+        router = Router(
+            build_strategy("request_num_balance"),
+            instances,
+            routable=lambda instance_id: instance_id == 1,
+        )
+        router.enqueue([_req(i) for i in range(3)], t=0.0)
+        placed = router.dispatch(t=0.0)
+        assert {instance_id for _, instance_id in placed} == {1}
+        assert instances[0].n_active == 0
+        assert len(router) == 0
 
 
 class TestStrategyHooks:
@@ -243,7 +266,7 @@ class TestStrategyHooks:
             def select(self, req, candidates):
                 return 0
 
-        router = Router(Watcher(), _instances(1))
+        router = Router(Watcher(), _instances(1), routable=_all_routable)
         router.enqueue([_req(0), _req(1), _req(2)], t=0.0)
         assert seen == [[0, 1, 2]]
 
@@ -261,7 +284,7 @@ class TestStrategyHooks:
             def select(self, req, candidates):
                 return 0
 
-        router = Router(Picker(), _instances(1), queue_window=3)
+        router = Router(Picker(), _instances(1), routable=_all_routable, queue_window=3)
         router.enqueue([_req(i) for i in range(10)], t=0.0)
         router.dispatch(t=0.0)
         assert max(offered) == 3
@@ -299,6 +322,7 @@ class TestNarrowedDispatch:
         router = Router(
             _TierStub(reference_version),
             instances,
+            routable=_all_routable,
             gate=AdmissionGate(max_concurrent_seqs_per_instance=cap),
         )
         return router, instances
@@ -683,7 +707,7 @@ class TestDecisionTraceForwarding:
                 self.last_decision = {"branch": "scored", "chosen_instance_id": 0}
                 return 0
 
-        router = Router(_TracingStrategy(), _instances(1))
+        router = Router(_TracingStrategy(), _instances(1), routable=_all_routable)
         req = _req(1)
         router.enqueue([req], t=0.0)
         received = []
@@ -705,7 +729,7 @@ class TestDecisionTraceForwarding:
         # exercise the rejection branch.
         full_instance = _instances(1)[0]
         full_instance.add_request = lambda req, t: False
-        router = Router(_TracingStrategy(), [full_instance])
+        router = Router(_TracingStrategy(), [full_instance], routable=_all_routable)
         req = _req(1)
         router.enqueue([req], t=0.0)
         received = []
@@ -728,7 +752,7 @@ class TestDecisionTraceForwarding:
                 self.last_decision = {"branch": "no_score_fallback", "chosen_instance_id": None}
                 return None
 
-        router = Router(_AlwaysRefusingStrategy(), _instances(1))
+        router = Router(_AlwaysRefusingStrategy(), _instances(1), routable=_all_routable)
         req = _req(1)
         router.enqueue([req], t=0.0)
         refused = []

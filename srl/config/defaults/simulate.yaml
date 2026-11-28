@@ -211,17 +211,25 @@ rollout:
 
 # Whether rollout and training share GPUs.
 placement:
-  # disaggregate: separate GPU pools, rollout keeps generating while a step trains.
-  # colocate: one pool of rollout.n_instances x rollout TP GPUs, which must equal the
-  # training tp x pp x dp x cp. Taking a batch interrupts every in-flight request back
-  # to the router (tokens kept, KV dropped), and rollout resumes when the step publishes.
-  mode: disaggregate
+  # GPUs training takes from rollout's budget. Training's own GPUs are
+  # world_size - shared_gpus, placed after rollout's.
+  #   0                 -> disaggregated: separate pools, rollout keeps generating
+  #   n_instances x tp  -> fully colocated: every instance sleeps for each step
+  #   anything else     -> hybrid: only the instances on the shared GPUs sleep
+  # Must land on an instance boundary, so an instance either sleeps or it does not.
+  shared_gpus: 0
 
-  # Colocate only, required there. Seconds to hand the GPUs to training (sleep the
-  # engine, load the trainer's state) and back (offload it, wake the engine). The
-  # weight sync is still sync_cost, and sync_cost.weight_load_time must stay 0.
-  rollout_to_train_s: null
-  train_to_rollout_s: null
+# Seconds charged to each side's sleep and wake. Calibrated from the deployment
+# being modelled, not fitted from a simulated span.
+lifecycle:
+  # Putting a rollout engine to sleep: offload its weights and drop its KV.
+  rollout_sleep_s: 0.0
+  # Waking one: onload its weights. sync_cost.weight_load_time is charged on top
+  # for a woken instance, since the GPU handover discards the old weights.
+  rollout_wake_s: 0.0
+  # Loading/unloading the trainer's state on the shared GPUs.
+  training_sleep_s: 0.0
+  training_wake_s: 0.0
 
 # Directory for plots and simulation outputs.
 output_dir: outputs
@@ -229,7 +237,7 @@ output_dir: outputs
 # Which telemetry streams the run writes to output_dir/logs, and whether a
 # manifest and plots are produced. off: nothing (validate sweeps). standard:
 # occupancy, steps, train, request lifecycle, router, buffer, agent proxy, and
-# the offline windows of a colocated run.
+# the awake-set transitions and per-resource lifecycles.
 # full: standard plus per-resident detail, park/hold/resume rows and route
 # decisions (analysis). See srl/telemetry/levels.py.
 telemetry:

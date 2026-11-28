@@ -84,9 +84,16 @@ def _handover_store(tmp_path, handover):
         )
         if handover is not None:
             store.write(
-                "offline", t=end, start=start, end=end, version=version,
-                rollout_to_train_time=handover[0], train_to_rollout_time=handover[1],
-                n_interrupted=0, reprefill_tokens=0,
+                "transition", t=start, version=version - 1, reason="training",
+                to_sleep=[], to_wake=["training:0"], unchanged=[],
+                ready={"training:0": start + handover[0]}, from_shape="", to_shape="",
+                n_interrupted=0, reprefill_tokens=0, weight_load=[], weight_load_until=None,
+            )
+            store.write(
+                "transition", t=end, version=version, reason="publish",
+                to_sleep=["training:0"], to_wake=[], unchanged=[],
+                ready={"training:0": end, "rollout:0": end + handover[1]}, from_shape="", to_shape="",
+                n_interrupted=0, reprefill_tokens=0, weight_load=[], weight_load_until=None,
             )
     store.close()
     store = JsonlStore(tmp_path / "logs")

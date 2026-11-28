@@ -302,6 +302,7 @@ class TestCppBackendAutoDetection:
 
 
 def test_colocated_run_matches_across_backends():
+    from srl.component.coordinator import LifecycleCost
     from srl.policy.verl_v1 import VerlV1Policy
 
     def cfg():
@@ -311,9 +312,8 @@ def test_colocated_run_matches_across_backends():
             n_instances=2,
             training_dp=2,
             workload=GroupedWorkload.from_lengths([128], uniform(64, 40, 200, seed=3)),
-            colocate=True,
-            rollout_to_train_time=0.7,
-            train_to_rollout_time=0.4,
+            shared_gpus=2,
+            lifecycle_cost=LifecycleCost(rollout_sleep_s=0.7, rollout_wake_s=0.4),
         )
 
     native = _make_sim(VerlV1Policy(num_warmup_batches=2.0), cfg(), "native").run()

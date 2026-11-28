@@ -15,8 +15,12 @@ def _store(tmp_path, colocated: bool):
         store.write("instance/0", t=t, instance_id=0, num_running_reqs=running, num_waiting_reqs=0,
                     kv_cache_usage=0.5)
     if colocated:
-        store.write("offline", t=10.0, start=4.0, end=10.0, version=1, rollout_to_train_time=0.0,
-                    train_to_rollout_time=0.0, n_interrupted=2, reprefill_tokens=10)
+        store.write(
+            "lifecycle", t=4.0, resource="rollout:0", role="rollout", instance_id=0, state="sleeping",
+        )
+        store.write(
+            "lifecycle", t=10.0, resource="rollout:0", role="rollout", instance_id=0, state="awake",
+        )
     store.close()
     return JsonlStore(tmp_path / "logs")
 
@@ -46,8 +50,12 @@ def test_busy_averages_exclude_offline_seconds(tmp_path):
     ):
         store.write("instance/0", t=t, instance_id=0, num_running_reqs=running, num_waiting_reqs=0,
                     kv_cache_usage=usage)
-    store.write("offline", t=5.0, start=3.0, end=5.0, version=1, rollout_to_train_time=0.0,
-                train_to_rollout_time=0.0, n_interrupted=2, reprefill_tokens=10)
+    store.write(
+        "lifecycle", t=3.0, resource="rollout:0", role="rollout", instance_id=0, state="sleeping",
+    )
+    store.write(
+        "lifecycle", t=5.0, resource="rollout:0", role="rollout", instance_id=0, state="awake",
+    )
     store.close()
 
     series = Series.from_store(JsonlStore(tmp_path / "logs"), "sim")
@@ -58,6 +66,31 @@ def test_busy_averages_exclude_offline_seconds(tmp_path):
     assert series.offline_fraction == pytest.approx(1 / 6)
 
 
+def test_offline_seconds_are_counted_once_per_instance(tmp_path):
+    """The offline measure is instance-seconds, like idle and busy. A fleet-wide sum charged
+    the same interval once per instance again, double counting it."""
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    for iid in (0, 1):
+        for t in (0.0, 10.0):
+            store.write(
+                f"instance/{iid}", t=t, instance_id=iid, num_running_reqs=1, num_waiting_reqs=0,
+                kv_cache_usage=0.5,
+            )
+        store.write(
+            "lifecycle", t=4.0, resource=f"rollout:{iid}", role="rollout", instance_id=iid,
+            state="sleeping",
+        )
+        store.write(
+            "lifecycle", t=6.0, resource=f"rollout:{iid}", role="rollout", instance_id=iid,
+            state="awake",
+        )
+    store.close()
+
+    series = Series.from_store(JsonlStore(tmp_path / "logs"), "sim")
+    # 2 instances x 2 offline seconds out of 2 instances x 10 seconds.
+    assert series.offline_fraction == pytest.approx(0.2)
+
+
 def _per_window_sum(t0, t1, windows):
     """The definition `overlap_s` must match, written independently of the timeline."""
     return sum(max(0.0, min(t1, w.end) - max(t0, w.start)) for w in windows)
@@ -65,9 +98,9 @@ def _per_window_sum(t0, t1, windows):
 
 def test_timeline_before_agrees_with_overlap_s():
     windows = [
-        OfflineWindow(1, 0.5, 2.0, 0.0, 0.0, 0, 0),
-        OfflineWindow(2, 3.0, 4.5, 0.0, 0.0, 0, 0),
-        OfflineWindow(3, 4.0, 5.0, 0.0, 0.0, 0, 0),
+        OfflineWindow(1, 0.5, 2.0),
+        OfflineWindow(2, 3.0, 4.5),
+        OfflineWindow(3, 4.0, 5.0),
     ]
     timeline = offline_timeline(windows)
     intervals = [

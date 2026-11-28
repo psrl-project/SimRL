@@ -34,25 +34,32 @@ configured router strategy or eviction that declares `python_engine_only` (`inve
 Agentic trajectories are not on that list. Both backends run them and
 `tests/test_agentic_simulator.py` asserts identical results.
 
-`srl/simulator/dynamic_parallel/` adds a second fleet shape on top of the static,
-uniform-TP `n_instances` path: a `SlotFleet` of fixed-identity TP slots that a `ReshapePlanner`
-wakes and sleeps mid-run, GPU-disjoint subset by GPU-disjoint subset. It is wired into `Simulator`
-itself, not just a validate-time harness: setting `SimConfig.dynamic_parallel` makes
-`Simulator.__init__` build the `SlotFleet` in place of the static instance list, and `_run_engine`
-calls `_maybe_reshape` after every batch-ending completion. The only shipped planner
-(`resident_threshold`) merges and splits same-degree sibling slots on a per-slot resident-count
-threshold. Nothing has yet measured whether a reshape pays for its `abort_all` re-prefill tax on a
-real workload.
+`srl/component/coordinator/` owns every GPU consumer's lifecycle. A `ResourceTable` gives each
+rollout instance and the training singleton a `Claim` on a set of GPUs; whether the two sides are
+disaggregated, colocated or partially overlapping is then a set query, not a mode. `SimConfig.placement.shared_gpus`
+says how many of rollout's leading GPUs training also claims, and `SimConfig.lifecycle_cost` prices
+each side's sleep and wake. `Coordinator` is a fourth queue participant
+(`ComponentKind.COORDINATOR`): `plan_serving`/`apply` turn a target awake set into
+`WAKING`/`SLEEPING` states with per-resource `ready_at`, and its own event flips them at that
+instant. Sleep strictly precedes wake on a shared GPU by construction. `Router` reads routability
+from it (`routable=coordinator.is_routable`), so there is one authority and no `Router.awake` field.
 
-`placement.mode=colocate` (`SimConfig.colocate`) runs rollout and training on one GPU pool that must
-satisfy `n_instances x rollout TP == training tp*pp*dp*cp`. `Simulator._start_training` calls
-`_take_fleet_offline`: every instance's `abort_all` goes to the router with its tokens kept, and
-`Router.awake = frozenset()` closes placement. The deadline adds `rollout_to_train_time` and
-`train_to_rollout_time`. `_publish_weights` calls `_bring_fleet_online` before it stages, so
-interrupted partials and the new batch are placed together, oldest version first. Each step writes an
-`offline` row (`srl/telemetry/offline.py:offline_windows`), which the plot, the timeline's `offline`
-phase, the brief's `offline` band and `srl-compare`'s offline fraction read. Colocate refuses
-`dynamic_parallel`, `weight_load_time > 0` and any strategy with `bind_runtime`.
+`srl/simulator/dynamic_parallel/` adds a second fleet shape on top: a `SlotFleet` of fixed-identity
+TP slots whose awake subset a `ReshapePlanner` changes mid-run. Setting `SimConfig.dynamic_parallel`
+makes `Simulator.__init__` build the `SlotFleet` in place of the static instance list, and
+`_run_engine` calls `_maybe_reshape` after every batch-ending completion. A reshape is an ordinary
+coordinator transition, so it can run alongside training sharing some of the same GPUs. The shipped
+planner (`resident_threshold`) merges and splits same-degree sibling slots on a per-slot
+resident-count threshold.
+
+`Simulator._start_training` consumes a batch, then asks the coordinator for training's GPUs; the
+step is priced at its wake completion (`_begin_training_step`), so its train row covers training
+alone. `_publish_weights` hands the GPUs back before staging, so interrupted partials and the new
+batch are placed together, oldest version first. Every applied change writes a `transition` row and
+per-resource `lifecycle` rows (`srl/telemetry/offline.py:offline_windows` derives each instance's
+offline stretches from them), which the plot, the timeline's `offline` phase, the brief and
+`srl-compare`'s offline fraction read. A strategy with `bind_runtime` is refused only when training
+takes every rollout GPU, where its forecast would be wrong.
 
 Configuration is Hydra: structured dataclasses in `config/schema.py`, typed policy presets in
 `config/policies/`, YAML defaults in `config/defaults/`, overrides via `srl key=value`.
@@ -265,9 +272,9 @@ srl/
 │   ├── runtime.py           # SchedulingRuntime, the read-only facade for strategies
 │   ├── report.py            # StalenessReport, summarize
 │   └── dynamic_parallel/    # SlotFleet mid-round reshape (new), wired into Simulator
-│       ├── plan.py             # Slot, SlotTable, DynamicParallelConfig
+│       ├── plan.py             # DynamicParallelConfig
 │       ├── planner.py          # ReshapeState, ReshapePlanner, ResidentThresholdPlanner
-│       └── fleet.py             # SlotFleet: owns every slot's instance, reshapes the awake subset
+│       └── fleet.py             # SlotFleet: owns every slot's instance, reshapes through the coordinator
 ├── telemetry/
 │   ├── levels.py            # (new) LEVELS = off/standard/full: which streams each telemetry.level writes
 │   ├── manifest.py          # (new) write_manifest/read_manifest: <dir>/manifest.json for a run bundle
@@ -488,15 +495,27 @@ the proxy's own containers directly.
   when set).
 - `SimResult`: `throughput`, `scg(s)`, `scg_count(s)`, `scg_curve()`, `staleness_report()`
 
+### Coordinator (`srl/component/coordinator/`)
+The authority on which GPU consumer may serve, and when.
+- `ResourceTable(claims, n_gpus)`: one `Claim(resource, gpus)` per rollout instance and one for
+  training, plus a GPU-to-owners reverse index. `is_disjoint`, `conflicts_of`, and the
+  `from_rollout_widths` / `from_slot_degrees` constructors.
+- `Coordinator.plan(target)` validates the target awake set before anything mutates and returns a
+  `Transition(to_sleep, to_wake, unchanged)`; `plan_serving(required)` derives a target that wakes
+  exactly what conflicts with `required`. `apply(transition, t)` sets `SLEEPING`/`WAKING` with each
+  resource's `ready_at`, and `commit()` (its queue event) flips them.
+- `LifecycleCost` prices the four operations; `Lifecycle` is the four-state enum.
+
 ### SlotFleet (`srl/simulator/dynamic_parallel/fleet.py`)
-Owns every slot's `PythonRolloutInstance` for the whole run and tracks which GPU-disjoint subset is
-awake. Built once by `Simulator.__init__` when `cfg.dynamic_parallel` is set, then reshaped by
-`Simulator._maybe_reshape` after a batch-ending completion.
-- `reshape(awake, t, reconfig_time_s=0.0) -> list[Request]`: aborts everything leaving the awake
-  set (charging `reprefill_tokens` the same way a weight-update rebuild does), wakes the rest, and
-  hands the aborted requests back for the caller to re-enqueue into the router.
+Owns every slot's `PythonRolloutInstance` for the whole run. Built once by `Simulator.__init__` when
+`cfg.dynamic_parallel` is set, then reshaped by `Simulator._maybe_reshape` after a batch-ending
+completion.
+- `reshape(target, t) -> ReshapeResult`: aborts everything leaving the awake set (charging
+  `reprefill_tokens` the same way a weight-update rebuild does), applies the transition through the
+  coordinator, and hands the aborted requests and the applied transition back for the caller to
+  re-enqueue and report.
 - `instances` (fixed-length, position-equals-slot-id, awake or not), `awake_instances` (what the
-  router may place work on)
+  router may place work on), `awake_resources` (what the coordinator wants awake)
 - The one shipped planner, `ResidentThresholdPlanner` (`srl/simulator/dynamic_parallel/planner.py`),
   merges same-degree sibling slots whose resident counts both drop below `merge_below` and splits a
   merged slot back down once its own residents exceed `split_above`.

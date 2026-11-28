@@ -522,14 +522,30 @@ class RolloutConfig:
 
 @dataclass
 class PlacementConfig:
-    """Whether rollout and training run on separate GPUs or take turns on the same ones."""
+    """How much of rollout's GPU budget training shares."""
 
-    # disaggregate | colocate. Colocate hands every GPU to training when a batch is taken and
-    # back to rollout when it publishes, interrupting whatever was generating.
-    mode: str = "disaggregate"
-    # Colocate only, and required there: the seconds each handover costs on the deployment.
-    rollout_to_train_s: float | None = None
-    train_to_rollout_s: float | None = None
+    shared_gpus: int = 0
+    """Leading rollout GPUs training also claims.
+
+    Zero keeps the two sides on separate GPUs. The whole rollout budget is fully
+    colocated. In between is hybrid, where only the instances on the shared GPUs
+    sleep for each training step. Must end on an instance boundary.
+    """
+
+
+@dataclass
+class LifecycleConfig:
+    """Seconds charged to each side's sleep and wake.
+
+    Calibrated from the deployment, not fitted from a simulated span: under
+    colocate only the two sums around a step are observable, so no run can
+    separate these four from each other.
+    """
+
+    rollout_sleep_s: float = 0.0
+    rollout_wake_s: float = 0.0
+    training_sleep_s: float = 0.0
+    training_wake_s: float = 0.0
 
 
 @dataclass
@@ -558,6 +574,7 @@ class SimulateConfig:
     job: JobConfig = field(default_factory=JobConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     placement: PlacementConfig = field(default_factory=PlacementConfig)
+    lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     output_dir: str = "outputs"
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     log_level: str = "INFO"

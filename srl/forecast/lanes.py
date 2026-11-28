@@ -364,7 +364,7 @@ def _target_time(pipeline: Pipeline, train: TrainState, now: float, index: int) 
     """When buffer `index` must be ready for the trainer not to idle before it."""
     if index > 0:
         return pipeline.train_end[index - 1]
-    return now if train.training_end is None else train.training_end + train.weight_load
+    return now if train.training_end is None else train.training_end
 
 
 def _first_late_buffer(

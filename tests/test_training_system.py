@@ -30,6 +30,7 @@ def _step(deadline: float) -> TrainingStep:
         batch=[Request(rid=0, prompt_len=4, target_len=8, v_traj=0)],
         deadline=deadline,
         started_at=0.0,
+        taken_at=0.0,
         dropped_before=0,
         estimate=TrainingCostEstimate(latency_s=1.0, peak_memory_bytes=0, diagnostics={}),
         workload=TrainingWorkload(sequence_lengths=(8,), micro_batch_size=1),
@@ -37,8 +38,6 @@ def _step(deadline: float) -> TrainingStep:
         sync_time=0.0,
         recompute_time=0.0,
         total_tokens=8,
-        rollout_to_train_time=0.0,
-        train_to_rollout_time=0.0,
         n_interrupted=0,
         interrupted_reprefill_tokens=0,
     )

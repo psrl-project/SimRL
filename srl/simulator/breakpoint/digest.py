@@ -6,8 +6,9 @@ the written telemetry streams and the gated values. What the digest does cover
 is the clock, the record of a pause inside the engine loop, the version and
 ingress counters, the inventory containers, the state of every request
 reachable from them, each trajectory's content, each instance's queues and
-counters, the router's dwell queue in priority order, and the in-progress
-training step. It also looks inside each instance's KV pool
+counters, the router's dwell queue in priority order, every resource's
+lifecycle and readiness, a consumed batch waiting for training's GPUs, and the
+in-progress training step. It also looks inside each instance's KV pool
 (the free list's order read forward and backward, held blocks, cached counts,
 the hash map, every block's reference count and hash, the counters) and at the
 content of each step row rather than only their count.
@@ -18,7 +19,6 @@ What it does not cover, so a divergence in any of these is invisible to it:
 - Router internals: the group pins, the preempt loopbacks, the routed counter,
   the sequence counter and any strategy state.
 - The policy's own state.
-- The dynamic fleet's awake set.
 - The simulator's training deadline, its train timestamps, the route decision
   totals and the ledger.
 - On the C++ backend: each instance's completed request list, its
@@ -262,6 +262,23 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
             for inst in sim.instances
         },
         "router_queue": _router_queue(sim.router.queue),
+        "coordinator": {
+            "desired": sorted(str(resource) for resource in sim.coordinator.desired),
+            "resources": sim.coordinator.snapshot(),
+        },
+        "pending_step": (
+            None
+            if sim._pending_step is None
+            else {
+                "batch": [req.rid for req in sim._pending_step.batch],
+                "taken_at": sim._pending_step.taken_at,
+                "dropped_before": sim._pending_step.dropped_before,
+                "n_interrupted": sim._pending_step.n_interrupted,
+                "interrupted_reprefill_tokens": sim._pending_step.interrupted_reprefill_tokens,
+            }
+        ),
+        "slept_for_training": sorted(str(resource) for resource in sim._slept_for_training),
+        "woke_training": sim._woke_training,
         "training_step": (
             None
             if step is None

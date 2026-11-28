@@ -1010,19 +1010,27 @@ class TestRunManifest:
 
 
 class TestColocatedCli:
-    def test_a_colocated_run_writes_one_offline_row_per_step(self, tmp_path):
+    def test_a_colocated_run_writes_transitions_and_lifecycles(self, tmp_path):
+        from srl.telemetry.offline import offline_windows
+        from srl.telemetry.store import JsonlStore
+
         _simulate_cli(
             tmp_path,
             extra_overrides=[
-                "placement.mode=colocate",
-                "placement.rollout_to_train_s=1.0",
-                "placement.train_to_rollout_s=2.0",
+                "placement.shared_gpus=1",
+                "lifecycle.rollout_sleep_s=1.0",
+                "lifecycle.rollout_wake_s=2.0",
             ],
         )
-        offline = (tmp_path / "logs" / "offline.jsonl").read_text().splitlines()
         train = (tmp_path / "logs" / "train.jsonl").read_text().splitlines()
-        assert len(offline) == len(train) == 2, "Every training step writes one offline row."
+        transitions = (tmp_path / "logs" / "transition.jsonl").read_text().splitlines()
+        assert len(train) == 2, "The fixture runs two versions."
+        assert sum('"reason": "training"' in row for row in transitions) == 2
+        assert sum('"reason": "publish"' in row for row in transitions) == 2
+        windows = offline_windows(JsonlStore(tmp_path / "logs"))
+        assert {window.instance_id for window in windows} == {0}
+        assert len(windows) == 2, "Every step is one offline stretch for the shared instance."
 
-    def test_colocate_without_handover_times_is_refused(self, tmp_path):
-        with pytest.raises(ValueError, match="rollout_to_train_s"):
-            _simulate_cli(tmp_path, extra_overrides=["placement.mode=colocate"])
+    def test_a_shared_budget_beyond_the_gpu_pool_is_refused(self, tmp_path):
+        with pytest.raises(ValueError, match="exceeds"):
+            _simulate_cli(tmp_path, extra_overrides=["placement.shared_gpus=2"])

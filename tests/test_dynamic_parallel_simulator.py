@@ -111,6 +111,49 @@ def test_a_merge_fires_mid_round_and_the_run_still_completes_cleanly():
     )
 
 
+def test_dynamic_parallel_runs_with_a_shared_gpu_budget():
+    """A dynamic fleet may also share some of its slots' GPUs with training: the two mechanisms
+    are one, not exclusive modes."""
+    from srl.component.coordinator import LifecycleCost
+
+    workload = _workload(n_groups=16, lengths=[20, 60])
+    cfg = SimConfig(
+        batch_size=4,
+        staleness_horizon=0,
+        n_versions=2,
+        workload=workload,
+        kv_blocks=4000,
+        token_budget=4096,
+        telemetry_level="off",
+        shared_gpus=1,
+        lifecycle_cost=LifecycleCost(
+            rollout_sleep_s=0.5,
+            rollout_wake_s=0.5,
+            training_sleep_s=0.2,
+            training_wake_s=0.2,
+        ),
+        dynamic_parallel=DynamicParallelConfig(
+            tp_degrees=(1, 2),
+            n_gpus=2,
+            kv_blocks_per_tp={1: 4000, 2: 4000},
+            planner_args={"merge_below": 2.0, "split_above": 1e9, "min_dwell_s": 0.0},
+        ),
+    )
+    sim = Simulator(
+        rollout_cost=_cost(1),
+        training_cost=_TRAINING,
+        policy=RollPolicy(),
+        cfg=cfg,
+        rollout_costs={1: _cost(1), 2: _cost(2)},
+    )
+    result = sim.run()
+    assert not result.livelocked
+    assert result.versions_done == cfg.n_versions
+    assert sim.coordinator.table.conflicts_of(sim.coordinator.table.training)
+    # Whatever the planner asked for, no awake set ever overlapped training's claim.
+    assert sim.coordinator.table.is_disjoint(sim.coordinator.awake)
+
+
 def test_dynamic_parallel_on_the_cpp_backend_is_refused():
     workload = _workload(n_groups=8, lengths=[20])
     cfg = SimConfig(

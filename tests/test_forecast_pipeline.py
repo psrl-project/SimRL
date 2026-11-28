@@ -40,7 +40,7 @@ class TestEvaluateIdleTrainer:
         assert pipeline.buffers == (0,)
         assert pipeline.ready == (-math.inf,)
         assert pipeline.publish_times == (7.0,)
-        assert pipeline.train_end == (8.0,)
+        assert pipeline.train_end == (7.0,)
 
     def test_a_pending_buffer_starts_from_its_ready_time(self):
         snap = snapshot(0, 1, 1, (BufferView(buffer_id=0, ready_num_entries=1, n_occupied=0, reserved=((7, 0),)),))
@@ -48,7 +48,7 @@ class TestEvaluateIdleTrainer:
         pipeline = PipelineForecast(snap, train).evaluate({7: 9.0})
         assert pipeline.ready == (9.0,)
         assert pipeline.publish_times == (12.0,)
-        assert pipeline.train_end == (13.0,)
+        assert pipeline.train_end == (12.0,)
 
 
 class TestEvaluateTrainingInProgress:
@@ -56,23 +56,23 @@ class TestEvaluateTrainingInProgress:
         snap = snapshot(0, 1, 1, (BufferView(buffer_id=0, ready_num_entries=1, n_occupied=0, reserved=((0, 0),)),))
         train = TrainState(training_end=10.0, now=0.0, cycle=2.0, weight_load=1.0)
         pipeline = PipelineForecast(snap, train).evaluate({0: 5.0})
-        # e_prev = training_end + weight_load = 11.0, which beats the 5.0 ready time.
-        assert pipeline.publish_times == (13.0,)
-        assert pipeline.train_end == (14.0,)
+        # e_prev = training_end = 10.0, which beats the 5.0 ready time.
+        assert pipeline.publish_times == (12.0,)
+        assert pipeline.train_end == (12.0,)
 
     def test_a_later_ready_time_dominates_training_end(self):
         snap = snapshot(0, 1, 1, (BufferView(buffer_id=0, ready_num_entries=1, n_occupied=0, reserved=((0, 0),)),))
         train = TrainState(training_end=10.0, now=0.0, cycle=2.0, weight_load=1.0)
         pipeline = PipelineForecast(snap, train).evaluate({0: 20.0})
         assert pipeline.publish_times == (22.0,)
-        assert pipeline.train_end == (23.0,)
+        assert pipeline.train_end == (22.0,)
 
-    def test_reconfig_adds_to_the_weight_load(self):
+    def test_reconfig_delays_the_next_cycle_but_the_weight_load_does_not(self):
         snap = snapshot(0, 1, 1, (BufferView(buffer_id=0, ready_num_entries=1, n_occupied=1, reserved=()),))
         train = TrainState(training_end=None, now=0.0, cycle=1.0, weight_load=1.0, reconfig=0.5)
         pipeline = PipelineForecast(snap, train).evaluate({})
         assert pipeline.publish_times == (1.0,)
-        assert pipeline.train_end == (2.5,)
+        assert pipeline.train_end == (1.5,)
 
 
 class TestEvaluateChaining:
@@ -85,12 +85,12 @@ class TestEvaluateChaining:
         train = TrainState(training_end=None, now=0.0, cycle=2.0, weight_load=0.5)
         pipeline = PipelineForecast(snap, train).evaluate({0: 3.0, 1: 4.0})
         assert pipeline.ready == (3.0, 4.0)
-        # Buffer 0: start=3.0, publish=5.0, end=5.5.
+        # Buffer 0: start=3.0, publish=5.0, end=5.0.
         assert pipeline.publish_times[0] == pytest.approx(5.0)
-        assert pipeline.train_end[0] == pytest.approx(5.5)
-        # Buffer 1 is ready at 4.0 but training is still busy with buffer 0 until 5.5.
-        assert pipeline.publish_times[1] == pytest.approx(7.5)
-        assert pipeline.train_end[1] == pytest.approx(8.0)
+        assert pipeline.train_end[0] == pytest.approx(5.0)
+        # Buffer 1 is ready at 4.0 but training is still busy with buffer 0 until 5.0.
+        assert pipeline.publish_times[1] == pytest.approx(7.0)
+        assert pipeline.train_end[1] == pytest.approx(7.0)
 
     def test_an_unfillable_buffer_makes_every_later_buffer_infinite(self):
         buffers = (

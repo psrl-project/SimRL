@@ -298,39 +298,68 @@ def _engine_phases(store, timelines: dict[int, RequestTimeline]) -> dict[int, li
     return phases
 
 
-def _paused_windows(store) -> list[tuple[float, float, str]]:
-    """Return every `[start, end]` the system kept work off the instances, with the phase it counts as.
+def _paused_windows(store) -> dict[int, list[tuple[float, float, str]]]:
+    """Per instance, every `[start, end]` the system kept work off it, with the phase it counts as.
 
-    A colocated step is `offline` from the interrupt to the publish. Otherwise the remainder of a
-    `train` record after its priced components, and after a colocated step's handovers, is the
-    rollout-side weight load the publish paused for.
+    An instance that slept for a step is `offline` from routing closing to its wake completing.
+    An instance that stayed awake while loading new weights is `weight_load` for that pause.
+    Both are per instance: under a partial overlap the fleet has no single answer.
     """
-    offline = offline_windows(store)
-    handover = {w.version: w.rollout_to_train_s + w.train_to_rollout_s for w in offline}
-    windows = [(w.start, w.end, "offline") for w in offline]
-    for rec in store.iter("train"):
-        charged = rec["train_time"] + rec["sync_time"] + rec["recompute_time"] + handover.get(rec["version"], 0.0)
-        load = rec["dt"] - charged
-        if load > 1e-12:
-            windows.append((rec["end"] - load, rec["end"], "weight_load"))
+    windows: dict[int, list[tuple[float, float, str]]] = {}
+    for window in offline_windows(store):
+        windows.setdefault(window.instance_id, []).append((window.start, window.end, "offline"))
+    for rec in store.iter("transition"):
+        if rec.get("reason") != "publish" or rec.get("weight_load_until") is None:
+            continue
+        for resource in rec.get("weight_load", ()):
+            role, _, index = str(resource).partition(":")
+            if role != "rollout":
+                continue
+            windows.setdefault(int(index), []).append(
+                (rec["t"], rec["weight_load_until"], "weight_load")
+            )
     return windows
 
 
-def _fill_gaps(line: RequestTimeline, windows: list[tuple[float, float, str]]) -> list[Phase]:
+def _windows_for(
+    windows: dict[int, list[tuple[float, float, str]]],
+    instance_id: int | None,
+) -> list[tuple[float, float, str]]:
+    """The paused windows that belong to the instance a gap is attributed to."""
+    return windows.get(instance_id, []) if instance_id is not None else []
+
+
+def _fill_gaps(
+    line: RequestTimeline,
+    windows: dict[int, list[tuple[float, float, str]]],
+) -> list[Phase]:
     """Cover a request's lifetime completely, labelling uncovered stretches.
 
     An uncovered stretch is time the request was admitted and unfinished while on no instance,
-    which is router queueing, except where it overlaps one of the paused `windows`.
+    which is router queueing, except where it overlaps a pause of the instance it was waiting
+    for. A gap is attributed to the instance of the next phase when there is one, since that is
+    the one whose capacity the request was waiting on, and to the previous instance otherwise.
     """
     out = list(line.phases)
     cursor = line.admit_time
+    previous_instance = None
     for phase in sorted(line.phases, key=lambda p: p.t0):
         if phase.t0 > cursor + 1e-12:
-            out.extend(_label_gap(cursor, phase.t0, windows, phase.attempt))
+            target = phase.instance_id if phase.instance_id is not None else previous_instance
+            out.extend(_label_gap(cursor, phase.t0, _windows_for(windows, target), phase.attempt))
         cursor = max(cursor, phase.t1)
+        if phase.instance_id is not None:
+            previous_instance = phase.instance_id
     if line.complete_time > cursor + 1e-12:
         last_attempt = max((p.attempt for p in line.phases), default=0)
-        out.extend(_label_gap(cursor, line.complete_time, windows, last_attempt))
+        out.extend(
+            _label_gap(
+                cursor,
+                line.complete_time,
+                _windows_for(windows, previous_instance),
+                last_attempt,
+            )
+        )
     out.sort(key=lambda p: p.t0)
     return out
 

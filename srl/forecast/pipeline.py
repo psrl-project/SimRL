@@ -106,8 +106,9 @@ class PipelineForecast:
         ready = forecast_ready_times(self.snapshot, group_eta, new_groups)
         buffer_ids = sorted(ready)
         train = self.train
-        # An in-progress cycle still owes its weight load before the next one can start training.
-        e_prev = train.now if train.training_end is None else train.training_end + train.weight_load
+        # The trainer starts its next cycle at the publish. Rolling out the new weights is a
+        # rollout-side pause, and the trainer does not wait for it.
+        e_prev = train.now if train.training_end is None else train.training_end
         readies: list[float] = []
         publishes: list[float] = []
         ends: list[float] = []
@@ -115,7 +116,7 @@ class PipelineForecast:
             f_k = ready[buffer_id]
             start = max(f_k, e_prev)
             publish_k = start + train.cycle
-            e_k = publish_k + train.weight_load + train.reconfig
+            e_k = publish_k + train.reconfig
             readies.append(f_k)
             publishes.append(publish_k)
             ends.append(e_k)

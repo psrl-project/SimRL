@@ -1,8 +1,12 @@
-"""Colocated training windows: when the rollout instances hold no GPU because training has them.
+"""When a rollout instance held no GPU, and how one training step's handovers were spent.
 
-Only a colocated simulation writes the `offline` stream, one row per training step. A run without
-it, disaggregated or converted from a real system, never had its instances offline, so every
-reader gets an empty list and its numbers are unchanged.
+Offline time is per instance, not per fleet: under a partial overlap only the instances on
+the shared GPUs stop serving, so a fleet-wide window would charge training's occupancy to
+instances that never noticed it. The `lifecycle` stream is the source, because it records the
+moment routing closed on an instance and the moment it could serve again.
+
+A step's handover durations come from the `transition` stream instead, since they span both
+sides of the boundary and no single instance's lifecycle row carries them.
 """
 
 from __future__ import annotations
@@ -15,32 +19,103 @@ from .store import JsonlStore
 
 @dataclass(frozen=True)
 class OfflineWindow:
-    """One colocated training step, from the interrupt that took the GPUs to the publish that returned them."""
+    """One stretch one rollout instance could not serve, from routing closing to its wake completing."""
 
-    version: int
+    instance_id: int
     start: float
     end: float
-    rollout_to_train_s: float
-    train_to_rollout_s: float
-    n_interrupted: int
-    reprefill_tokens: int
+
+
+@dataclass(frozen=True)
+class TrainingWindow:
+    """One training step as the GPUs saw it, from taking them to everyone being able to serve again."""
+
+    version: int
+    take: float
+    train_start: float
+    publish: float
+    rollout_ready: float
+
+    @property
+    def rollout_to_train_s(self) -> float:
+        """Seconds from closing routing to training's first usable instant."""
+        return self.train_start - self.take
+
+    @property
+    def train_to_rollout_s(self) -> float:
+        """Seconds from the publish to the last woken instance being able to serve."""
+        return max(0.0, self.rollout_ready - self.publish)
 
 
 def offline_windows(store: JsonlStore) -> list[OfflineWindow]:
-    """Every offline window in `store`, in time order. Empty for a run that wrote no `offline` stream."""
-    rows = sorted(store.iter("offline"), key=lambda r: r["start"])
-    return [
-        OfflineWindow(
-            version=r["version"],
-            start=r["start"],
-            end=r["end"],
-            rollout_to_train_s=r["rollout_to_train_time"],
-            train_to_rollout_s=r["train_to_rollout_time"],
-            n_interrupted=r["n_interrupted"],
-            reprefill_tokens=r["reprefill_tokens"],
+    """Every instance's offline stretches, in time order. Empty when nothing ever slept."""
+    windows: list[OfflineWindow] = []
+    open_at: dict[int, float] = {}
+    last_t = 0.0
+    for row in store.iter("lifecycle"):
+        last_t = max(last_t, row["t"])
+        if row.get("role") != "rollout":
+            continue
+        instance_id = row["instance_id"]
+        state = row["state"]
+        if state == "sleeping":
+            open_at.setdefault(instance_id, row["t"])
+        elif state == "awake" and instance_id in open_at:
+            start = open_at.pop(instance_id)
+            if row["t"] > start:
+                windows.append(OfflineWindow(instance_id=instance_id, start=start, end=row["t"]))
+    # An instance still asleep when the run ends was offline until the end.
+    for instance_id, start in open_at.items():
+        if last_t > start:
+            windows.append(OfflineWindow(instance_id=instance_id, start=start, end=last_t))
+    windows.sort(key=lambda w: (w.start, w.instance_id))
+    return windows
+
+
+def instance_offline_spans(store: JsonlStore, instance_id: int) -> tuple[tuple[float, float], ...]:
+    """`(start, end)` pairs for one instance, ready for a bisect over `start`."""
+    return tuple(
+        (window.start, window.end)
+        for window in offline_windows(store)
+        if window.instance_id == instance_id
+    )
+
+
+def training_windows(store: JsonlStore) -> list[TrainingWindow]:
+    """Every training step, paired with the transition that took the GPUs and the one that returned them.
+
+    A training transition carries the version of the step it begins. The publish that follows
+    it has already advanced the counter, so it belongs to the previous version.
+    """
+    windows: list[TrainingWindow] = []
+    pending: dict | None = None
+    for row in sorted(store.iter("transition"), key=lambda r: r["t"]):
+        reason = row.get("reason")
+        if reason == "training":
+            pending = row
+            continue
+        if reason != "publish" or pending is None:
+            continue
+        if row["version"] != pending["version"] + 1:
+            continue
+        ready = row.get("ready") or {}
+        rollout_ready = [
+            when
+            for resource, when in ready.items()
+            if resource.startswith("rollout:")
+        ]
+        train_ready = pending.get("ready", {}).get("training:0", pending["t"])
+        windows.append(
+            TrainingWindow(
+                version=row["version"],
+                take=pending["t"],
+                train_start=train_ready,
+                publish=row["t"],
+                rollout_ready=max(rollout_ready) if rollout_ready else row["t"],
+            )
         )
-        for r in rows
-    ]
+        pending = None
+    return windows
 
 
 @dataclass(frozen=True)
@@ -78,7 +153,7 @@ def offline_timeline(windows: list[OfflineWindow]) -> OfflineTimeline:
     Build the offline measure over `windows`.
 
     Args:
-        windows (list[OfflineWindow]): Training windows, in any order.
+        windows (list[OfflineWindow]): Instance windows, in any order.
 
     Returns:
         OfflineTimeline: A timeline whose `before` method costs one bisect per query.

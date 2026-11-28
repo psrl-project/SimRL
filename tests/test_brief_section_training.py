@@ -22,12 +22,25 @@ def _store(tmp_path):
 
 def _colocated_store(tmp_path):
     store = JsonlStore(tmp_path / "logs", overwrite=True)
-    # The handovers are inside the train row's own extent (7.0 == 20.0 - 13.0) but not inside its
-    # recompute, train and sync fields, which sum to 5.5. Only the `offline` row carries them.
-    store.write("train", t=20.0, start=13.0, end=20.0, dt=7.0, version=1, train_time=3.0,
+    # The handovers are outside the train row's own extent (13.0 -> 20.0) and live in the
+    # two transition rows that bracket it: one takes the GPUs at 12.0 and training can
+    # start at 13.0, the other publishes at 20.0 and rollout serves again at 20.5.
+    store.write("train", t=20.0, start=13.0, end=20.0, dt=7.0, version=1, train_time=4.5,
                 recompute_time=2.0, sync_time=0.5, total_tokens=4000, n_reqs=8)
-    store.write("offline", t=20.0, start=13.0, end=20.0, version=1, rollout_to_train_time=1.0,
-                train_to_rollout_time=0.5, n_interrupted=3, reprefill_tokens=900)
+    store.write(
+        "transition", t=12.0, version=0, reason="training",
+        to_sleep=["rollout:0"], to_wake=["training:0"], unchanged=[],
+        ready={"rollout:0": 13.0, "training:0": 13.0},
+        from_shape="", to_shape="", n_interrupted=3, reprefill_tokens=900,
+        weight_load=[], weight_load_until=None,
+    )
+    store.write(
+        "transition", t=20.0, version=1, reason="publish",
+        to_sleep=["training:0"], to_wake=["rollout:0"], unchanged=[],
+        ready={"training:0": 20.0, "rollout:0": 20.5},
+        from_shape="", to_shape="", n_interrupted=0, reprefill_tokens=0,
+        weight_load=[], weight_load_until=None,
+    )
     store.close()
     return JsonlStore(tmp_path / "logs")
 
@@ -79,10 +92,10 @@ def test_a_colocated_step_splits_both_handovers_into_their_own_phases(tmp_path):
         "phase=train_to_rollout",
     ], "Both handovers must get their own phase rather than being left inside sync."
     by_phase = {seg["bands"][0]: seg["t1"] - seg["t0"] for seg in result["segments"]}
-    assert by_phase["phase=wait"] == 13.0
+    assert by_phase["phase=wait"] == 12.0
     assert by_phase["phase=rollout_to_train"] == 1.0
     assert by_phase["phase=recompute"] == 2.0
-    assert by_phase["phase=train"] == 3.0
+    assert by_phase["phase=train"] == 4.5
     assert by_phase["phase=sync"] == 0.5
     assert by_phase["phase=train_to_rollout"] == 0.5
     assert sum(by_phase.values()) == pytest.approx(window.duration_s)

@@ -23,7 +23,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-from ..telemetry.offline import offline_windows  # noqa: E402
+from ..telemetry.offline import instance_offline_spans, offline_windows, training_windows  # noqa: E402
 from ..telemetry.store import JsonlStore  # noqa: E402
 
 _INSTANCE_PREFIX = "instance/"
@@ -76,7 +76,7 @@ plt.rcParams.update(
 # The training block, in the order the phases actually run. `Simulator._start_training`
 # only sums the durations and never orders them, so the order here is the one a real
 # PSRL run exhibits: log-prob recomputation, then the optimizer step, then the weight push.
-# A colocated step also hands the GPUs over on both ends, which only its `offline` row records.
+# A colocated step also hands the GPUs over on both ends, which its `transition` rows record.
 _TRAIN_PHASES = (
     ("rollout_to_train_time", "switch", _SWITCH),
     ("recompute_time", "recompute", _BLUE_LIGHT),
@@ -154,18 +154,21 @@ class SimPlotter:
         rows = list(self.store.iter("train"))
         rows.sort(key=lambda r: r["start"])
 
-        switches = {w.version: w for w in offline_windows(self.store)}
+        switches = {w.version: w for w in training_windows(self.store)}
         blocks = []
         for row in rows:
             durations = {key: float(row.get(key, 0.0) or 0.0) for key, _, _ in _TRAIN_PHASES}
             window = switches.get(row.get("version"))
+            start, end = row["start"], row["end"]
             if window is not None:
                 durations["rollout_to_train_time"] = window.rollout_to_train_s
                 durations["train_to_rollout_time"] = window.train_to_rollout_s
-            unattributed = (row["end"] - row["start"]) - sum(durations.values())
+                # The train row covers training alone. The block covers the handovers too.
+                start, end = window.take, window.rollout_ready
+            unattributed = (end - start) - sum(durations.values())
             durations["train_time"] += unattributed
 
-            spans, cursor = [], row["start"]
+            spans, cursor = [], start
             for key, label, colour in _TRAIN_PHASES:
                 width = durations[key]
                 if width <= 0.0:
@@ -177,16 +180,23 @@ class SimPlotter:
 
     def _offline_cover_spans(
         self,
+        instance_id: int,
         phase_blocks: list[list[tuple[float, float, str, str]]],
     ) -> list[tuple[float, float, str]]:
-        """`(start, end, colour)` to paint over every instance row, or `[]` when the run was not colocated.
+        """`(start, end, colour)` to paint over this instance's row inside its offline spans.
 
-        A colocated fleet has no GPUs during a step, so its row is covered with the step's own
-        phases rather than left reading as an idle instance.
+        Only the instances training actually took are covered, so a hybrid run leaves the
+        instances that kept serving reading as the busy rows they were.
         """
-        if not offline_windows(self.store):
+        offline = instance_offline_spans(self.store, instance_id)
+        if not offline:
             return []
-        return [(start, end, colour) for spans in phase_blocks for start, end, _, colour in spans]
+        return [
+            (start, end, colour)
+            for spans in phase_blocks
+            for start, end, _, colour in spans
+            if any(start < offline_end and offline_start < end for offline_start, offline_end in offline)
+        ]
 
     def _gateway_rows(self) -> list[dict]:
         return list(self.store.iter("gateway"))
@@ -196,8 +206,8 @@ class SimPlotter:
 
     def _reshape_times(self) -> list[float]:
         """Commit times of every dynamic-parallel fleet reshape, or `[]` when the run never
-        configured one (`reshape` stream missing)."""
-        return [r["t"] for r in self.store.iter("reshape")]
+        configured one (`transition` rows with no reshape reason)."""
+        return [r["t"] for r in self.store.iter("transition") if r.get("reason") == "reshape"]
 
     def _consume_rows(self) -> list[dict]:
         return [r for r in self.store.iter("request") if r.get("event") == "consume"]
@@ -232,7 +242,7 @@ class SimPlotter:
         gateway_rows = self._gateway_rows()
         agent_rows = self._agent_rows()
         reshape_times = self._reshape_times()
-        offline_covers = self._offline_cover_spans(phase_blocks)
+        any_offline = bool(offline_windows(self.store))
 
         n = len(instance_ids)
         heights = load_layout(bool(gateway_rows), bool(agent_rows), n)
@@ -294,7 +304,7 @@ class SimPlotter:
 
         # The phase key goes on the figure rather than inside the band, whose
         # full width is occupied by the blocks it would otherwise cover.
-        fig.suptitle("Instance Load, colocated" if offline_covers else "Instance Load")
+        fig.suptitle("Instance Load, colocated" if any_offline else "Instance Load")
         if drawn_phases:
             fig.legend(
                 handles=[Patch(facecolor=c, label=name) for name, c in drawn_phases.items()],
@@ -313,6 +323,7 @@ class SimPlotter:
         for ax, iid in zip(inst_axes, instance_ids):
             rows = list(self.store.iter(f"instance/{iid}"))
             if rows:
+                offline_covers = self._offline_cover_spans(iid, phase_blocks)
                 ts = [r["t"] for r in rows]
                 running = [r["num_running_reqs"] for r in rows]
                 total = [r["num_running_reqs"] + r["num_waiting_reqs"] for r in rows]

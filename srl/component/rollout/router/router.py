@@ -80,7 +80,7 @@ class Router:
     """Holds unplaced requests and decides where each one goes.
 
     Usage:
-        router = Router(strategy, instances)
+        router = Router(strategy, instances, routable=coordinator.is_routable)
         router.enqueue(reqs, t)
         placed = router.dispatch(t)     # after a committed capacity release
     """
@@ -89,6 +89,8 @@ class Router:
         self,
         strategy: RoutingStrategy,
         instances: list[RolloutBackend],
+        *,
+        routable: Callable[[int], bool],
         gate: AdmissionGate | None = None,
         sort_key: SortKey = SortKey.SMALL_ID,
         enable_group_sticky: bool = False,
@@ -99,13 +101,14 @@ class Router:
     ):
         self.strategy = strategy
         self.instances = instances
-        self.awake: frozenset[int] | None = None
-        """Instance ids eligible for placement right now, or None for all of them.
+        self.routable = routable
+        """Whether an instance may receive work right now.
 
-        `self.instances` must stay dense and positionally indexed by `instance_id`
-        (`_place` calls `self.instances[instance_id]` directly), so a `SlotFleet` with
-        sleeping slots cannot express "not serving" by shrinking this list -- it sets
-        `awake` instead and leaves every slot's instance in place forever.
+        A callable rather than a set the router owns: `self.instances` must stay dense
+        and positionally indexed by `instance_id` (`_place` calls
+        `self.instances[instance_id]` directly), so a fleet with sleeping members cannot
+        express "not serving" by shrinking this list. The one authority on that is the
+        coordinator, and this is the seam it is read through.
         """
         self.gate = gate or AdmissionGate()
         self.cost_model = cost_model
@@ -221,11 +224,8 @@ class Router:
     # --- dispatch --------------------------------------------------------
 
     def _active_instances(self) -> list[RolloutBackend]:
-        """Instances a placement or context build may consider: every instance when `awake`
-        is unset, or only the awake subset when a `SlotFleet` has narrowed it."""
-        if self.awake is None:
-            return self.instances
-        return [inst for inst in self.instances if inst.instance_id in self.awake]
+        """Instances a placement or context build may consider: those the coordinator says serve."""
+        return [inst for inst in self.instances if self.routable(inst.instance_id)]
 
     def _view(self, inst: RolloutBackend) -> InstanceView:
         load = inst.get_load()
@@ -369,7 +369,7 @@ class Router:
             "only happen after an event commits, or the placement could be rolled "
             "back while the router still believes it happened."
         )
-        # A colocated fleet empties `awake` to hand its GPUs to training, and a
+        # A colocated fleet has nothing routable while training holds the GPUs, and a
         # strategy context cannot describe a fleet with no instance in it.
         if not self._active_instances():
             return []
@@ -430,7 +430,7 @@ class Router:
         if callable(pick):
             # The whole layer, so a blocked head cannot hide work another tier could take.
             window = self.queue.candidates_version(version, 1 << 30)
-            return pick(window, [self._view(inst) for inst in self.instances])
+            return pick(window, [self._view(inst) for inst in self._active_instances()])
         rank = getattr(self.strategy, "rank_queued", None)
         if not callable(rank):
             return self.queue.peek_version(version)
@@ -466,7 +466,7 @@ class Router:
         if self.max_waiting_after_preempt is None:
             return []
         reclaimed: list[Request] = []
-        for inst in self.instances:
+        for inst in self._active_instances():
             overflow = inst.n_waiting - self.max_waiting_after_preempt
             if overflow <= 0:
                 continue

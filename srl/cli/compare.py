@@ -17,9 +17,9 @@ Metrics, grouped by what they would implicate:
   utilisation): admission control, the KV denominator, and the workload.
 - **Idle fraction**: the share of wall clock with an instance at zero running
   requests. Time-weighted, not sample-counted, so it reflects the loop rather
-  than the two sides' differing logging cadences. A colocated run's training
-  windows are reported separately as the **offline fraction**, since its
-  instances hold no GPU then.
+  than the two sides' differing logging cadences. Instances whose GPUs training
+  took are reported separately as the **offline fraction**, since they held no
+  GPU then.
 """
 
 from __future__ import annotations
@@ -62,7 +62,13 @@ class Series:
             raise ValueError(f"{label}: no instance streams found.")
 
         train = sorted(store.iter("train"), key=lambda r: r["start"])
-        timeline = offline_timeline(offline_windows(store))
+        windows = offline_windows(store)
+        # Per instance, because the offline measure is instance-seconds: an interval in which
+        # every instance is offline must not be charged once per instance from a fleet-wide sum.
+        offline_by_instance = {
+            iid: offline_timeline([window for window in windows if window.instance_id == iid])
+            for iid in instance_ids
+        }
 
         def phase(key: str) -> float:
             values = [float(r.get(key, 0.0) or 0.0) for r in train]
@@ -88,6 +94,7 @@ class Series:
             rows = list(store.iter(f"instance/{iid}"))
             if not rows:
                 continue
+            timeline = offline_by_instance[iid]
             span = max(span, rows[-1]["t"])
             for current, following in zip(rows, rows[1:]):
                 width = following["t"] - current["t"]

@@ -1,15 +1,20 @@
 """Training-step windows: the interval between one weight publish and the next.
 
 Publish, not train start, is the boundary: under async RL rollout and training overlap, publish
-is the instant rollout sees the new version. `end` is the publish instant on every producer. The
-simulator's own `write_train` always has `t == end == self.t`, and the psrl and verl converters
-write no `t` at all, only `start`/`end`, so windows are cut from `end` alone.
+is the instant rollout sees the new version. The simulator's own `write_train` always has
+`t == end == self.t`, and the psrl and verl converters write no `t` at all, only `start`/`end`,
+so windows are cut from `end` alone.
+
+When the `transition` stream says how long the publish took to hand the GPUs back, the window
+ends there instead: rollout can serve again at that instant, and the next window's wait starts
+from it. A store without transitions keeps the plain publish boundary.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..offline import training_windows as handover_windows
 from ..store import JsonlStore
 
 
@@ -40,10 +45,11 @@ def training_windows(store: JsonlStore, t_start: float = 0.0) -> list[TrainWindo
         list[TrainWindow]: Empty if the run wrote no `train` stream.
     """
     rows = sorted(store.iter("train"), key=lambda r: r["end"])
+    rollout_ready = {window.version: window.rollout_ready for window in handover_windows(store)}
     out = []
     t0 = t_start
     for row in rows:
-        t1 = row["end"]
+        t1 = max(row["end"], rollout_ready.get(row["version"], row["end"]))
         wait_s = max(0.0, row["start"] - t0)
         active_s = max(0.0, t1 - row["start"])
         out.append(

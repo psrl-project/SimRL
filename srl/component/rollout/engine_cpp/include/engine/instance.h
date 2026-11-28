@@ -43,6 +43,7 @@ enum class ComponentKind : int {
   kRolloutInstance = 0,
   kTrainingSystem = 1,
   kAgentProxy = 2,
+  kCoordinator = 3,
 };
 
 struct StepStat {

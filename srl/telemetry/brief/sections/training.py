@@ -1,18 +1,18 @@
 """The training brief section: one window's single train row, expressed as fixed sub-phases
 cut by the same generic engine every other section uses, not a special case.
 
-A colocated step hands the GPUs over on both ends, and its `offline` row records how long each
-handover took. The train row does not carry them, so they get a phase of their own rather than
-being left inside `sync`, which `cut_segments` would otherwise stretch to the window end.
+A colocated step hands the GPUs over on both ends, and its `transition` rows record how long
+each handover took. The train row does not carry them, so they get a phase of their own rather
+than being left inside `sync`, which `cut_segments` would otherwise stretch to the window end.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ...offline import OfflineWindow
+from ...offline import TrainingWindow
 from ...store import JsonlStore
-from ..base import BriefSection, cached_offline_windows, register_brief_section, segment_to_dict
+from ..base import BriefSection, cached_training_windows, register_brief_section, segment_to_dict
 from ..segments import EventList, cut_segments, fixed_bins
 
 if TYPE_CHECKING:
@@ -20,23 +20,36 @@ if TYPE_CHECKING:
 
 
 def _row_ending(store: JsonlStore, window: TrainWindow) -> dict | None:
-    rows = [r for r in store.iter("train") if r["end"] == window.t1]
+    """The train row this window reports, keyed by version rather than by its end instant.
+
+    A window with a handover-out ends after the row, so `end == window.t1` no longer holds.
+    """
+    rows = [r for r in store.iter("train") if r.get("version") == window.version]
     return rows[-1] if rows else None
 
 
-def _handover(store: JsonlStore, version: int) -> OfflineWindow | None:
-    return next((window for window in cached_offline_windows(store) if window.version == version), None)
+def _handover(store: JsonlStore, version: int) -> TrainingWindow | None:
+    return next((window for window in cached_training_windows(store) if window.version == version), None)
 
 
-def _events(row: dict, window: TrainWindow, handover: OfflineWindow | None) -> list[dict]:
+def _events(row: dict, window: TrainWindow, handover: TrainingWindow | None) -> list[dict]:
     recompute = row.get("recompute_time", 0.0)
     train = row.get("train_time", 0.0)
     sync = row.get("sync_time", 0.0)
-    cursor = window.t0 + window.wait_s
+    switch_in = handover.rollout_to_train_s if handover is not None else 0.0
+    switch_out = handover.train_to_rollout_s if handover is not None else 0.0
     events = [{"t": window.t0, "phase": "wait", "tokens": 0, "n_reqs": 0}]
-    if handover is not None:
-        events.append({"t": cursor, "phase": "rollout_to_train", "tokens": 0, "n_reqs": 0})
-        cursor += handover.rollout_to_train_s
+    if switch_in > 0:
+        # The wait ends where the handover into training begins, which is the take.
+        events.append(
+            {
+                "t": max(window.t0, row["start"] - switch_in),
+                "phase": "rollout_to_train",
+                "tokens": 0,
+                "n_reqs": 0,
+            }
+        )
+    cursor = row["start"]
     events.append({"t": cursor, "phase": "recompute", "tokens": 0, "n_reqs": 0})
     cursor += recompute
     events.append(
@@ -45,8 +58,8 @@ def _events(row: dict, window: TrainWindow, handover: OfflineWindow | None) -> l
     cursor += train
     events.append({"t": cursor, "phase": "sync", "tokens": 0, "n_reqs": 0})
     cursor += sync
-    if handover is not None:
-        events.append({"t": cursor, "phase": "train_to_rollout", "tokens": 0, "n_reqs": 0})
+    if switch_out > 0:
+        events.append({"t": row["end"], "phase": "train_to_rollout", "tokens": 0, "n_reqs": 0})
     return events
 
 

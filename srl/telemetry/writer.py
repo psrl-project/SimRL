@@ -5,7 +5,7 @@ It just calls the methods below with the values it already computed. This
 class owns:
 
 - the stream schemas (`instance/*`, the opt-in `instance_detail/*`, `rollout_step`,
-  `train`, `request`, `offline`),
+  `train`, `request`, `transition`, `lifecycle`),
 - the small amount of bookkeeping needed to log *committed* state only (a
   de-dup key per instance, and a flush cursor into
   `RolloutBackend.step_stats`), and
@@ -435,82 +435,85 @@ class SimTelemetry:
             payload["extrapolation_notes"] = extrapolation_notes
         self.store.write("train", **payload)
 
-    # --- dynamic-parallel reshapes ("reshape" stream) --------------------
+    # --- resource lifecycle ("lifecycle" and "transition" streams) -------
 
-    def write_reshape(
+    def write_lifecycle(
         self,
         t: float,
-        table,
-        from_awake: frozenset[int],
-        to_awake: frozenset[int],
-        n_aborted: int,
-        reprefill_tokens: int,
+        resource,
+        state,
+        ready_at: float | None = None,
     ) -> None:
         """
-        Log one committed fleet reshape.
+        Log one resource entering a lifecycle state.
 
         Args:
-            t: Simulation time the reshape committed at.
-            table: The run's `SlotTable`, read only for `describe()` and each slot's TP degree.
-            from_awake: Awake set immediately before this reshape.
-            to_awake: Awake set immediately after.
-            n_aborted: Requests `SlotFleet.reshape` aborted off slots leaving the awake set.
-            reprefill_tokens: Total context those requests must re-prefill, charged by
-                `abort_all` the same way a weight-update rebuild already charges it.
+            t: Simulation time the state change became effective. For a transition that is
+                when it was requested, for a completion the instant it fired.
+            resource: The `ResourceId` that changed.
+            state: Its new `Lifecycle`.
+            ready_at: When the in-flight transition completes, when this row opened one.
         """
-        if self._suppressed("reshape"):
+        if self._suppressed("lifecycle"):
             return
-        self.store.write(
-            "reshape",
-            t=t,
-            from_awake=sorted(from_awake),
-            to_awake=sorted(to_awake),
-            from_shape=table.describe(from_awake),
-            to_shape=table.describe(to_awake),
-            slots_slept=sorted(from_awake - to_awake),
-            slots_woken=sorted(to_awake - from_awake),
-            n_aborted=n_aborted,
-            reprefill_tokens=reprefill_tokens,
-        )
+        payload = {
+            "t": t,
+            "resource": str(resource),
+            "role": resource.role.value,
+            "instance_id": resource.index,
+            "state": state.value,
+        }
+        if ready_at is not None:
+            payload["ready_at"] = ready_at
+        self.store.write("lifecycle", **payload)
 
-    # --- colocated training windows ("offline" stream) -------------------
-
-    def write_offline(
+    def write_transition(
         self,
         t: float,
-        start: float,
-        end: float,
         version: int,
-        rollout_to_train_time: float,
-        train_to_rollout_time: float,
-        n_interrupted: int,
-        reprefill_tokens: int,
+        reason: str,
+        table,
+        transition,
+        ready: dict,
+        n_interrupted: int = 0,
+        reprefill_tokens: int = 0,
+        weight_load=frozenset(),
+        weight_load_until: float | None = None,
     ) -> None:
         """
-        Log one colocated training step, the window every rollout instance spent without its GPUs.
+        Log one applied awake-set change and when each touched resource reaches its target.
 
         Args:
-            t: Simulation time the step published at, equal to `end`.
-            start: When the step took the GPUs, the same instant as its `train` row's `start`.
-            end: When it gave them back and published.
-            version: The version it published, matching its `train` row.
-            rollout_to_train_time: Handover charged at `start`.
-            train_to_rollout_time: Handover charged just before `end`.
-            n_interrupted: Requests cut off at `start` and sent back to the router.
-            reprefill_tokens: Context those requests must compute again after `end`.
+            t: Simulation time the transition was applied at.
+            version: `train_version` at that instant.
+            reason: `training`, `publish` or `reshape`.
+            table: The run's `ResourceTable`, read only for `describe`.
+            transition: The `Transition` applied.
+            ready: Resource -> the instant it reaches its target state.
+            n_interrupted: Requests aborted off the resources going to sleep.
+            reprefill_tokens: Context those requests must compute again.
+            weight_load: Resources paused in place to load the published weights.
+            weight_load_until: When that pause ends, or None when nothing was paused.
         """
-        if self._suppressed("offline"):
+        if self._suppressed("transition"):
             return
+        before = transition.unchanged | transition.to_sleep
+        after = transition.unchanged | transition.to_wake
         self.store.write(
-            "offline",
+            "transition",
             t=t,
-            start=start,
-            end=end,
             version=version,
-            rollout_to_train_time=rollout_to_train_time,
-            train_to_rollout_time=train_to_rollout_time,
+            reason=reason,
+            to_sleep=sorted(str(resource) for resource in transition.to_sleep),
+            to_wake=sorted(str(resource) for resource in transition.to_wake),
+            unchanged=sorted(str(resource) for resource in transition.unchanged),
+            ready={str(resource): when for resource, when in ready.items()},
+            from_shape=table.describe(before),
+            to_shape=table.describe(after),
             n_interrupted=n_interrupted,
             reprefill_tokens=reprefill_tokens,
+            weight_load=sorted(str(resource) for resource in weight_load),
+            weight_load_until=weight_load_until,
         )
 
     # --- staleness inventory ("buffer" stream) ---------------------------
