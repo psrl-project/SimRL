@@ -10,6 +10,13 @@ Remove a bullet when it stops being true.
   a block would add. This replaces an earlier bullet that told the next session to split such a round before `open`.
 - 2026-11-24: A tooling round with `prediction.points: []` makes `judge` skip `prediction_outcome` entirely, so
   `prediction.unchanged` is inert and the contracts are the only thing that binds the default-path claim.
+- 2026-11-26: A `refactor` round judged `supported` still has `gates_ok: false`, because the identical arms
+  fail `treatment_differs` (G4). That is the expected shape, and `judge` only records it as a reason. When
+  the acceptance run must be repeated on a new head, remember that a comment-only edit to an `srl/` file
+  moves the code fingerprint, so the head-side rows must be re-measured before `validated` or it refuses
+  the summary. A plan that names a per-change wall target should not assume the target was measured: this
+  round's KV-journal commit was never attributed a share of the speedup, and one C++ memo was dropped only
+  after a hit-rate measurement showed a near-zero hit rate.
 - 2026-11-26: Main moving while a round is open needs no action. The `base` gate's own text binds only "whenever the
   prediction names points", so a round with `points: []` is unaffected, and `check` refusing merge commits is the unit
   saying so. Merging main in costs a `reset --hard` to undo, because `git revert -m 1` restores the tree but leaves the
