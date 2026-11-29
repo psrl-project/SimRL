@@ -300,10 +300,13 @@ def apply_interrupt(engine: Engine, ix: Interrupt) -> None:
     `abort_all` returns running then waiting, in the order `Router.enqueue` would have received them.
     `Router.dispatch` re-places a layer in `rid` order regardless of that push order
     (`SortKey.SMALL_ID`), so the re-add here uses `rid` order rather than the list `abort_all` handed back.
+
+    The clock resumes at the later of itself and `time + resume_delay`, as `Simulator._publish_weights` does:
+    a straddling step may already have carried it past the resume, and an engine clock never moves backward.
     """
     engine.cut(ix.time)
     aborted = engine.inst.abort_all(requeue=False)
-    engine.inst.t_local = ix.time + ix.resume_delay
+    engine.inst.t_local = max(engine.inst.t_local, ix.time + ix.resume_delay)
     for req in sorted(aborted, key=lambda r: r.rid):
         engine.inst.add_request(req, engine.inst.t_local)
 
@@ -1016,6 +1019,38 @@ class TestInterrupts:
         assert result.finish_times[arrival.key] >= ix.time + ix.resume_delay, (
             "The dead-window arrival finished before the resume instant."
         )
+        assert max(relative_errors(result, engine)) <= STRETCH
+
+    @pytest.mark.parametrize("backend", BACKENDS)
+    def test_resume_does_not_rewind_past_a_straddling_steps_clock(self, backend, cost):
+        """A straddling decode step can already carry the clock past `time + resume_delay`.
+
+        `Simulator._publish_weights` never moves `t_local` backward
+        (`inst.t_local = max(inst.t_local, self.t)`); the drain must not either.
+        """
+        engine = Engine(backend, cost)
+        engine.add(0, 5000, 3000, 0.0)
+        engine.settle()
+        state = engine.state()
+        n_d = len(state.running)
+        ctxsum = sum(r.ctx for r in state.running)
+        first_step = cost.decode_segment_time(n_d, ctxsum, 1)
+        ix = Interrupt(time=state.now + 0.4 * first_step, resume_delay=0.0)
+        result = InstanceForecast(state, interrupts=(ix,)).finish_times()
+
+        # The comparison engine resumes by hand with the Simulator's rule, so the setup
+        # states the straddle itself rather than leaving it to the shared helper.
+        engine.cut(ix.time)
+        assert engine.inst.t_local > ix.time + ix.resume_delay, (
+            "Setup must actually straddle the resume instant, or this test proves nothing."
+        )
+        aborted = engine.inst.abort_all(requeue=False)
+        due = ix.time + ix.resume_delay
+        engine.inst.t_local = max(engine.inst.t_local, due)
+        for req in sorted(aborted, key=lambda r: r.rid):
+            engine.inst.add_request(req, engine.inst.t_local)
+        engine.drain()
+
         assert max(relative_errors(result, engine)) <= STRETCH
 
     def test_reprefill_tokens_pads_zero_when_the_pool_overflows_first(self, cost):

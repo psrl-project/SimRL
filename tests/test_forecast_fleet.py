@@ -83,10 +83,13 @@ class Engine:
             self.inst.commit_last_event()
 
     def apply_interrupt(self, ix: Interrupt) -> None:
-        """Mirror `_Drain._apply_interrupt`: abort at `time`, re-add in `rid` order after the gap."""
+        """Mirror `_Drain._apply_interrupt`: abort at `time`, re-add in `rid` order once the clock reaches the resume.
+
+        The clock resumes at the later of itself and `time + resume_delay`, as `Simulator._publish_weights` does.
+        """
         self.cut(ix.time)
         aborted = self.inst.abort_all(requeue=False)
-        self.inst.t_local = ix.time + ix.resume_delay
+        self.inst.t_local = max(self.inst.t_local, ix.time + ix.resume_delay)
         for req in sorted(aborted, key=lambda r: r.rid):
             self.inst.add_request(req, self.inst.t_local)
 
