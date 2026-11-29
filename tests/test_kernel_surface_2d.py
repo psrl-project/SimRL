@@ -103,3 +103,49 @@ def test_a_degenerate_axis_does_not_count_toward_the_fallback():
     # Splining, not falling back: the two must disagree, and both must be in range.
     assert surface.utility(query) != pytest.approx(reference.utility(query), rel=1e-6)
     assert 0.02 < surface.utility(query) < 0.38
+
+
+class TestOuterGridReuse:
+    """The outer spline grid is built once per orientation, and values do not move."""
+
+    SAMPLES = [
+        ((x, y), x * y * 0.1 + 0.5)
+        for x in (1.0, 2.0, 4.0)
+        for y in (1.0, 3.0, 9.0)
+    ]
+    EXPECTED = {
+        (1.5, 2.0): 0.7889801468186002,
+        (3.0, 5.0): 2.0641338836307144,
+        (0.5, 20.0): 1.4,
+        (2.0, 3.0): 1.1,
+        (4.0, 1.0): 0.9,
+    }
+
+    def _surface(self):
+        from srl.cost.kernel.surface import PchipSurface, UtilitySample
+
+        return PchipSurface([UtilitySample(coords=coords, utility=value) for coords, value in self.SAMPLES])
+
+    def test_values_are_bit_identical_to_the_reference(self):
+        surface = self._surface()
+        for coords, expected in self.EXPECTED.items():
+            assert surface.utility(coords) == expected
+        for coords in self.EXPECTED:
+            assert surface.utility(coords) == surface.utility(coords)
+
+    def test_queries_do_not_build_a_line(self, monkeypatch):
+        import srl.cost.kernel.surface as module
+
+        built = []
+        original = module._Line.__init__
+
+        def counting(self, xs, ys):
+            built.append(1)
+            return original(self, xs, ys)
+
+        monkeypatch.setattr(module._Line, "__init__", counting)
+        surface = self._surface()
+        before = len(built)
+        for _ in range(10):
+            surface.utility((3.0, 5.0))
+        assert len(built) == before, "A query still constructs a _Line"

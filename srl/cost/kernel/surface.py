@@ -92,6 +92,15 @@ class _Line:
         self._ys = [y for _, y in ordered]
         self._slopes = _hermite_slopes(self._xs, self._ys) if len(self._xs) > 1 else None
 
+    @classmethod
+    def from_log_xs(cls, xs_log: list[float], ys: Sequence[float]) -> "_Line":
+        """Build a line whose knots are already sorted and log2-transformed."""
+        line = cls.__new__(cls)
+        line._xs = list(xs_log)
+        line._ys = list(ys)
+        line._slopes = _hermite_slopes(line._xs, line._ys) if len(line._xs) > 1 else None
+        return line
+
     def __call__(self, coord: float) -> float:
         """Return the spline value at `coord`, clamped outside the measured range."""
         if self._slopes is None:
@@ -182,6 +191,7 @@ class _Order:
         self._outer = outer
         self._inner = inner
         self._keys = sorted(lines)
+        self._log2_keys = [math.log2(key) for key in self._keys]
         self._lines = [
             _Line([x for x, _ in lines[key]], [y for _, y in lines[key]]) for key in self._keys
         ]
@@ -189,7 +199,8 @@ class _Order:
     def __call__(self, coords: Sequence[float]) -> float:
         """Return the value at `coords` under this orientation."""
         inner = coords[self._inner]
-        return _Line(self._keys, [line(inner) for line in self._lines])(coords[self._outer])
+        outer_ys = [line(inner) for line in self._lines]
+        return _Line.from_log_xs(self._log2_keys, outer_ys)(coords[self._outer])
 
 
 class PchipSurface:

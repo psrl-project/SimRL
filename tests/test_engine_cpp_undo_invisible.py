@@ -7,6 +7,9 @@ and full state must agree at every step. The comparison runs to completion becau
 slightly wrong restore of held blocks or free-list order leaves the counters correct
 and only surfaces later as a different prefix hit or block. The pools are tight
 enough that one event both allocates and frees the same request.
+
+A separate test covers the one undo that no ordinary event reaches, the bulk reset of
+the prefix hash map that `abort_all` journals.
 """
 
 from __future__ import annotations
@@ -148,3 +151,31 @@ def test_undo_then_replay_is_invisible(kv_blocks, caching, seed):
 
     if kv_blocks <= 160:
         assert preempting_events > 0, "The pool never forced a preemption, so the test misses its target."
+
+
+@pytest.mark.parametrize("kv_blocks", [60, 200])
+def test_undo_restores_a_bulk_hash_reset(kv_blocks):
+    """`abort_all` clears the whole prefix hash map, and undoing it must bring every entry back."""
+    inst = _make(kv_blocks, caching=True, token_budget=1024, max_concurrency=16)
+    _add(inst, _requests(0, kv_blocks, n=10))
+
+    for step in range(2000):
+        if inst.debug_kv_state()["hash_map"]:
+            break
+        assert inst.advance_one_event(version=0) is not None, "The run ended before any block was hashed."
+        inst.commit_last_event()
+    else:
+        pytest.fail("No block was hashed within the step limit.")
+
+    before = _state(inst)
+    assert before["kv"]["hash_map"], "The setup left the hash map empty."
+
+    assert inst.advance_one_event(version=0) is not None, "The run ended before the speculation opened."
+    inst.abort_all()
+    after_abort = inst.debug_kv_state()
+    assert after_abort["hash_map"] == {}, "abort_all left entries in the hash map."
+    for block_id in before["kv"]["hash_map"].values():
+        assert after_abort["blocks"][block_id][1] is None, f"Block {block_id} kept its hash after abort_all."
+
+    inst.undo_last_event()
+    assert _state(inst) == before, "Undo did not restore the hash map and the blocks it indexed."

@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "ankerl/unordered_dense.h"
+
 namespace srl::engine {
 
 struct BlockHash {
@@ -20,12 +22,20 @@ struct BlockHash {
 };
 
 struct BlockHashHasher {
+  // The mixer below spreads every input bit over the output, which is what
+  // `is_avalanching` promises; the map then skips its own extra mixing.
+  using is_avalanching = void;
+
   size_t operator()(const BlockHash& h) const {
-    // FNV-1a inspired mix, simple and effective for 3 small integers.
-    size_t seed = static_cast<size_t>(h.is_shared);
-    seed ^= std::hash<int>{}(h.id) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-    seed ^= std::hash<int>{}(h.index) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-    return seed;
+    uint64_t x = (static_cast<uint64_t>(static_cast<uint32_t>(h.id)) << 32) |
+                 static_cast<uint32_t>(h.index);
+    if (h.is_shared) x ^= 0x9e3779b97f4a7c15ULL;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return static_cast<size_t>(x);
   }
 };
 
@@ -54,5 +64,10 @@ struct KvBlock {
 
   void reset_hash() { block_hash.reset(); }
 };
+
+// The pool's hash -> block map. Entries sit in one dense array, so iteration order
+// is insertion order with erased slots refilled from the back; nothing may depend
+// on it, and `BlockPool::state()` sorts for that reason.
+using BlockHashMap = ankerl::unordered_dense::map<BlockHash, KvBlock*, BlockHashHasher>;
 
 }  // namespace srl::engine

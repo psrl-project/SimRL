@@ -109,9 +109,10 @@ int KvCacheManager::blocks_held(const Request& req) const {
 
 int KvCacheManager::peek_hit_tokens(const Request& req) const {
   if (!enable_caching_) return 0;
+  const int n_blocks = block_count(req, block_size_);
   int n_hit = 0;
-  for (const auto& block_hash : block_hashes(req, block_size_)) {
-    if (pool_.cached_block(block_hash) == nullptr) break;
+  while (n_hit < n_blocks &&
+         pool_.cached_block(block_hash_at(req, block_size_, n_hit)) != nullptr) {
     ++n_hit;
   }
   int tokens = n_hit * block_size_;
@@ -177,10 +178,10 @@ std::pair<std::vector<KvBlock*>, int>
 KvCacheManager::computed_blocks_impl(const Request& req, Recorder& rec) {
   if (!enable_caching_) return {{}, 0};
 
-  auto hashes = block_hashes(req, block_size_);
+  const int n_blocks = block_count(req, block_size_);
   std::vector<KvBlock*> hit;
-  for (const auto& block_hash : hashes) {
-    KvBlock* block = pool_.cached_block(block_hash);
+  for (int j = 0; j < n_blocks; ++j) {
+    KvBlock* block = pool_.cached_block(block_hash_at(req, block_size_, j));
     if (block == nullptr) break;
     hit.push_back(block);
   }
@@ -192,7 +193,7 @@ KvCacheManager::computed_blocks_impl(const Request& req, Recorder& rec) {
         return FieldSnapshot3{this, FieldSnapshot3::Kind::kCounters,
                               0.0, queries, false, hits};
       });
-  queries += static_cast<int>(hashes.size());
+  queries += n_blocks;
   hits += static_cast<int>(hit.size());
 
   int tokens = static_cast<int>(hit.size()) * block_size_;
