@@ -4,6 +4,8 @@
 #include <pybind11/functional.h>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -95,6 +97,34 @@ struct AttentionKeyHash {
   }
 };
 
+// The bit pattern of a double, so a memo key separates values exactly. Two doubles
+// that compare equal but differ in bits, such as 0.0 and -0.0, are different keys.
+uint64_t double_bits(double value) {
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+// The arguments of `decode_segment_time` and `decode_saturated_steps`.
+struct SegmentKey {
+  int64_t n_d;
+  uint64_t ctxsum_bits;
+  int64_t k;
+
+  bool operator==(const SegmentKey& other) const {
+    return n_d == other.n_d && ctxsum_bits == other.ctxsum_bits && k == other.k;
+  }
+};
+
+struct SegmentKeyHash {
+  size_t operator()(const SegmentKey& key) const {
+    size_t seed = std::hash<int64_t>{}(key.n_d);
+    seed ^= std::hash<uint64_t>{}(key.ctxsum_bits) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+    seed ^= std::hash<int64_t>{}(key.k) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+    return seed;
+  }
+};
+
 // Entries are exact, so dropping them only costs recomputation.
 constexpr size_t kMaxTermEntries = size_t{1} << 18;
 
@@ -158,6 +188,8 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
 
   // The segment queries are forwarded too. The C++ defaults rebuild them from
   // `decode_coeffs`, a secant approximation of what the Python model integrates.
+  // `decode_segment_time` and `decode_saturated_steps` are memoised on their exact
+  // arguments, so a repeated query returns the value Python returned for it.
 
   double step_time(double n_tokens, double t2, double ctxsum, int n_reqs,
                    double prefill_ctx, double prefill_work,
@@ -181,8 +213,17 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   }
 
   double decode_segment_time(int n_d, double ctxsum, int k) override {
-    py::gil_scoped_acquire gil;
-    return py_cost_.attr("decode_segment_time")(n_d, ctxsum, k).cast<double>();
+    SegmentKey key{static_cast<int64_t>(n_d), double_bits(ctxsum), static_cast<int64_t>(k)};
+    auto it = segment_memo_.find(key);
+    if (it != segment_memo_.end()) return it->second;
+    double value;
+    {
+      py::gil_scoped_acquire gil;
+      value = py_cost_.attr("decode_segment_time")(n_d, ctxsum, k).cast<double>();
+    }
+    if (segment_memo_.size() >= kMaxTermEntries) segment_memo_.clear();
+    segment_memo_.emplace(key, value);
+    return value;
   }
 
   int decode_steps_within(int n_d, double ctxsum, double budget) override {
@@ -191,8 +232,17 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   }
 
   int decode_saturated_steps(int n_d, double ctxsum, int k) override {
-    py::gil_scoped_acquire gil;
-    return py_cost_.attr("decode_saturated_steps")(n_d, ctxsum, k).cast<int>();
+    SegmentKey key{static_cast<int64_t>(n_d), double_bits(ctxsum), static_cast<int64_t>(k)};
+    auto it = saturated_memo_.find(key);
+    if (it != saturated_memo_.end()) return it->second;
+    int value;
+    {
+      py::gil_scoped_acquire gil;
+      value = py_cost_.attr("decode_saturated_steps")(n_d, ctxsum, k).cast<int>();
+    }
+    if (saturated_memo_.size() >= kMaxTermEntries) saturated_memo_.clear();
+    saturated_memo_.emplace(key, value);
+    return value;
   }
 
  private:
@@ -275,6 +325,8 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
   py::object attention_fn_;
   std::unordered_map<GemmKey, double, GemmKeyHash> gemm_memo_;
   std::unordered_map<AttentionKey, double, AttentionKeyHash> attention_memo_;
+  std::unordered_map<SegmentKey, double, SegmentKeyHash> segment_memo_;
+  std::unordered_map<SegmentKey, int, SegmentKeyHash> saturated_memo_;
 };
 
 namespace {
@@ -695,7 +747,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def(py::init<py::object>(), py::arg("py_cost"))
       .def_property_readonly("term_fast_path",
                              &PyRolloutCostModel::term_fast_path)
-      // Only the wrapped object is state. The two term memos are exact caches that
+      // Only the wrapped object is state. The memos are exact caches that
       // refill on demand, so a rebuilt wrapper differs from the original in speed alone.
       .def(py::pickle(
           [](const PyRolloutCostModel& self) { return self.py_cost(); },

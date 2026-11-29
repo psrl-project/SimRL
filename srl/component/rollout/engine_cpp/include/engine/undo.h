@@ -122,7 +122,7 @@ struct HashAssigned {
 };
 
 struct HashMapEvicted {
-  std::unordered_map<BlockHash, KvBlock*, BlockHashHasher>* map;
+  BlockHashMap* map;
   BlockHash key;
   KvBlock* block;
 
@@ -149,16 +149,16 @@ struct HashMapChanged {
     BlockHash key;
     KvBlock* old_block;  // nullptr = was absent (MISSING)
   };
-  std::unordered_map<BlockHash, KvBlock*, BlockHashHasher>* map;
+  BlockHashMap* map;
   std::vector<Entry> changes;
 
   void restore();
 };
 
-// Bulk restore after reset_hashes.
+// Bulk restore after reset_hashes: the pairs the reset cleared, re-inserted on undo.
 struct HashMapBulkRestore {
   BlockPool* pool;
-  std::unordered_map<BlockHash, KvBlock*, BlockHashHasher> old_map;
+  std::vector<std::pair<BlockHash, KvBlock*>> old_entries;
 
   void restore();
 };

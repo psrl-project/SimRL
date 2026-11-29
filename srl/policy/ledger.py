@@ -42,9 +42,17 @@ class GroupLedger:
 
     def __init__(self) -> None:
         self._groups: dict[int, _Entry] = {}
+        self._revision = 0
+        self._views_revision = -1
+        self._views_cache: tuple[GroupView, ...] = ()
+
+    def _bump(self) -> None:
+        """Invalidate the snapshot cache after a state change."""
+        self._revision += 1
 
     def begin(self, group: list[Request], version: int, now: float) -> None:
         group_id = group[0].group_id
+        self._bump()
         self._groups[group_id] = _Entry(
             members=list(group),
             admit_version=version,
@@ -57,6 +65,7 @@ class GroupLedger:
         Only committed completions reach here, so `start_version` updates from
         committed tokens rather than from segments a speculative event may undo.
         """
+        self._bump()
         entry = self._groups.get(req.group_id)
         if entry is None or entry.status == "done":
             return
@@ -73,6 +82,7 @@ class GroupLedger:
             entry.complete_time = max(member.complete_time for member in entry.members)
 
     def drop(self, group_id: int) -> None:
+        self._bump()
         self._groups.pop(group_id, None)
 
     def peek(self, group_id: int) -> GroupView | None:
@@ -90,4 +100,10 @@ class GroupLedger:
         )
 
     def views(self) -> tuple[GroupView, ...]:
-        return tuple(view for gid in self._groups if (view := self.peek(gid)) is not None)
+        """Return one immutable snapshot per live group, rebuilt only after a mutation."""
+        # NOTE(claude): Every `GroupView` field must come from `_Entry` state that only `begin`, `complete` and
+        # `drop` change. A field read from a live `Request` would go stale, because nothing bumps the revision.
+        if self._views_revision != self._revision:
+            self._views_cache = tuple(view for gid in self._groups if (view := self.peek(gid)) is not None)
+            self._views_revision = self._revision
+        return self._views_cache

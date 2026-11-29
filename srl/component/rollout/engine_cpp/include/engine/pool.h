@@ -14,7 +14,6 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -95,9 +94,7 @@ class BlockPool {
 
   // Read-only views for state comparison in tests and debugging.
   const std::vector<KvBlock>& blocks() const { return blocks_; }
-  const std::unordered_map<BlockHash, KvBlock*, BlockHashHasher>& hash_map() const {
-    return hash_to_block_;
-  }
+  const BlockHashMap& hash_map() const { return hash_to_block_; }
 
   // --- Recorded overloads (speculative / undo-tracked paths) ---
 
@@ -153,7 +150,7 @@ class BlockPool {
   bool enable_caching_;
   std::vector<KvBlock> blocks_;
   FreeBlockList free_;
-  std::unordered_map<BlockHash, KvBlock*, BlockHashHasher> hash_to_block_;
+  BlockHashMap hash_to_block_;
 };
 
 }  // namespace srl::engine
