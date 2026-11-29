@@ -28,3 +28,9 @@ Remove a bullet when it stops being true.
   under a name the contracts do not use, so a `c0` failure can be attributed instead of argued about: if the clean arm
   matches the head arm and `base` differs from both, the difference is the other session's work in progress. Keep the
   dirty arm in the contract rows, and preserve `git status` and the `git diff` md5 as evidence.
+- 2026-11-29: A contract's `base` side runs on root as it stands at validate time, not at `head_at_open`, so a commit
+  landing on main between `check` and validate makes a `default_path` `identical` contract compare two different
+  trees and fail for a reason the change never touched. The way out that the unit accepts is to close the round as
+  `kept`, fork a new workspace from root, cherry-pick the change and run the review half again there: about an hour
+  for a one-line fix. Rebasing the old workspace fails `check`'s scope test and merging main in fails its merge test.
+  An extra `clean` arm on a `git archive` of `head_at_open` is what told the two causes apart.
