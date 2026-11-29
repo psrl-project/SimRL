@@ -279,3 +279,13 @@ Never record result numbers. Remove a bullet when it stops being true.
   assigns `self.t = self.resume_at` before calling `_resume`, so a counter that asks "was the clock already past
   `resume_at` when the resume ran" reads 0 there by construction, while the fixed side reads the real count. Instrument
   the treatment tree and read the control's zero as the bug's signature, not as "nothing happens on base".
+- 2026-11-29: A contract the brief expects to fail may hold, and a pass is not the end. Where a fix changes what a forecast prices, log
+  every `select_context` and the `compare` name the strategy module imported, in both trees, and diff the logs: it shows whether
+  the pricing moved, whether any comparison flipped, and why (a shift applied equally to every option cancels in `compare`).
+  Then sweep a small kv_blocks x max_seqs x staleness grid against root, since one point can sit in an eps-tied region where the
+  change is invisible and a neighbour does not.
+- 2026-11-29: Verifying a `git archive` extraction against `git ls-tree` needs `ls-tree -z` and bytes paths: a non-ASCII filename is
+  quoted in the text form and reads as a false mismatch.
+- 2026-11-29: A forecast-accuracy filter of `n_priced_queued == 0 and n_placed_after == 0` keeps a few percent of the rows, and
+  under hybrid some kept rows price an instance with nothing resident, which gives a gap of exactly zero by construction. Count
+  distinct observations, not instance rows, and say how many survive.

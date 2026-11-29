@@ -34,3 +34,7 @@ Remove a bullet when it stops being true.
   `kept`, fork a new workspace from root, cherry-pick the change and run the review half again there: about an hour
   for a one-line fix. Rebasing the old workspace fails `check`'s scope test and merging main in fails its merge test.
   An extra `clean` arm on a `git archive` of `head_at_open` is what told the two causes apart.
+- 2026-11-29: A `fidelity` round whose flag turns on an inert instrument (an observer that places like the default) cannot
+  satisfy the mandatory `wired` `differs` contract with flag off against flag on, since the instrument is meant to move no
+  measured field. Pair a strategy the instrument's forecast actually steers against the default instead, with both arms
+  pinned to `backend=native`, and bind the instrument's inertness as a separate `other` `identical` contract.
