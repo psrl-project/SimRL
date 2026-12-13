@@ -1,4 +1,4 @@
-"""Kernel-node graph primitives for training latency composition.
+"""Kernel-node graph primitives shared by the training and rollout latency models.
 
 The graph is data: a node carries a query or an explicit duration, a stream and
 the nodes it waits for. The graph has no arithmetic beyond ordering, which keeps
@@ -72,6 +72,24 @@ class Phase(Enum):
 
 
 @dataclass(frozen=True)
+class Unpriced:
+    """A query placeholder for a node that exists in the graph but has no price yet.
+
+    A node that carries it still takes part in coverage and scheduling, so a missing price is
+    reported as a missing price rather than as a missing kernel.
+
+    Args:
+        reason (str): Why no price is available, such as the absent table.
+    """
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not self.reason:
+            raise ValueError("Unpriced reason must be a non-empty string.")
+
+
+@dataclass(frozen=True)
 class KernelNode:
     """One repeated kernel or an aggregate of identical kernels.
 
@@ -88,6 +106,17 @@ class KernelNode:
         scale (float): Fraction of the measured call this node executes, for work a
             parallel degree splits across ranks (ring attention's `1 / cp` share).
             Defaults to 1.0, a full measured call.
+        origins (tuple[str, ...]): The logical operators this physical call covers. A fused
+            kernel lists every source, so coverage can tell a fused call from a missing one.
+            Empty means the node stands for itself.
+        kernels (int): Physical kernels one price covers. A backend that splits one projection
+            into a body and a reduce issues two kernels, and the table price was timed across
+            the whole call, so the pair must not be counted as one kernel in coverage.
+        surcharge_s (float): Seconds this call pays for a cost the kernel table cannot see. A
+            kernel that streams a large weight also evicts whatever the preceding region left
+            dirty in L2, and the write-back lands on its critical path. The charge belongs to
+            this node because this node is the one that pays it, not to the region that
+            dirtied the cache.
 
     Raises:
         ValueError: If the node is ambiguous or internally inconsistent.
@@ -102,47 +131,53 @@ class KernelNode:
     depends_on: tuple[str, ...] = ()
     duration_s: float | None = None
     scale: float = 1.0
+    origins: tuple[str, ...] = ()
+    kernels: int = 1
+    surcharge_s: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("Kernel node name must be non-empty.")
         if not _is_true_int(self.multiplier) or self.multiplier <= 0:
             raise ValueError(
-                f"Kernel node {self.name!r} multiplier must be a positive integer, got "
-                f"{self.multiplier!r}."
+                f"Kernel node {self.name!r} multiplier must be a positive integer, got {self.multiplier!r}."
             )
         if not _is_finite_positive(self.scale):
-            raise ValueError(
-                f"Kernel node {self.name!r} scale must be finite and positive, got "
-                f"{self.scale!r}."
-            )
+            raise ValueError(f"Kernel node {self.name!r} scale must be finite and positive, got {self.scale!r}.")
         if self.query is None and self.duration_s is None:
-            raise ValueError(
-                f"Kernel node {self.name!r} needs a query or an explicit duration."
-            )
+            raise ValueError(f"Kernel node {self.name!r} needs a query or an explicit duration.")
         if self.query is not None and self.duration_s is not None:
-            raise ValueError(
-                f"Kernel node {self.name!r} must not carry both a query and a "
-                f"duration."
-            )
+            raise ValueError(f"Kernel node {self.name!r} must not carry both a query and a duration.")
         if self.duration_s is not None and self.duration_s < 0.0:
+            raise ValueError(f"Kernel node {self.name!r} duration must be non-negative, got {self.duration_s!r}.")
+        if not math.isfinite(self.surcharge_s) or self.surcharge_s < 0.0:
             raise ValueError(
-                f"Kernel node {self.name!r} duration must be non-negative, got "
-                f"{self.duration_s!r}."
+                f"Kernel node {self.name!r} surcharge must be finite and non-negative, got {self.surcharge_s!r}."
             )
         if self.name in self.depends_on:
             raise ValueError(f"Kernel node {self.name!r} depends on itself.")
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError(f"Kernel node {self.name!r} repeats a dependency.")
+        if len(set(self.origins)) != len(self.origins):
+            raise ValueError(f"Kernel node {self.name!r} repeats an origin.")
+        if not _is_true_int(self.kernels) or self.kernels < 1:
+            raise ValueError(
+                f"Kernel node {self.name!r} kernel count must be a positive integer, got {self.kernels!r}."
+            )
 
     @property
     def attribution(self) -> str:
         """Return the family this node's duration is charged to."""
         return self.family or self.name
 
+    @property
+    def claims(self) -> tuple[str, ...]:
+        """Return the logical operators this node prices, itself when it lists none."""
+        return self.origins or (self.name,)
+
 
 @dataclass(frozen=True)
-class TrainingGraph:
+class ExecutionGraph:
     """A validated DAG of kernel nodes with explicit per-stream issue order.
 
     The order of `nodes` is the issue order within each stream, like the order of
@@ -179,14 +214,12 @@ class TrainingGraph:
         counts = Counter(node.name for node in nodes)
         duplicates = sorted(name for name, count in counts.items() if count > 1)
         if duplicates:
-            raise ValueError(f"Training graph node names must be unique, got duplicates: {duplicates}.")
+            raise ValueError(f"Execution graph node names must be unique, got duplicates: {duplicates}.")
         names = set(counts)
         for node in nodes:
             for dependency in node.depends_on:
                 if dependency not in names:
-                    raise ValueError(
-                        f"Training graph node {node.name!r} depends on unknown node {dependency!r}."
-                    )
+                    raise ValueError(f"Execution graph node {node.name!r} depends on unknown node {dependency!r}.")
 
     @staticmethod
     def _with_stream_order(nodes: tuple[KernelNode, ...]) -> tuple[KernelNode, ...]:
@@ -239,5 +272,5 @@ class TrainingGraph:
                     ready.append(dependent)
         if len(ordered) != len(self.nodes):
             remaining = sorted(name for name, degree in indegree.items() if degree > 0)
-            raise ValueError(f"Training graph contains a cycle among: {remaining}.")
+            raise ValueError(f"Execution graph contains a cycle among: {remaining}.")
         return tuple(ordered)

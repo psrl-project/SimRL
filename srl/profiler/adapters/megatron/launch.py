@@ -417,17 +417,32 @@ def build_config(spec: dict[str, Any]) -> ConfigContainer:
     cfg.train.global_batch_size = int(spec["global_batch_size"])
     cfg.train.train_iters = int(spec["train_iters"])
 
+    if spec.get("optimizer_cpu_offload"):
+        cfg.optimizer.optimizer_cpu_offload = True
+        cfg.optimizer.optimizer_offload_fraction = float(spec["optimizer_offload_fraction"])
+        if not 0 < cfg.optimizer.optimizer_offload_fraction <= 1:
+            raise ValueError("Optimizer CPU offload fraction must be in (0, 1].")
+        cfg.optimizer.overlap_cpu_optimizer_d2h_h2d = bool(spec.get("overlap_cpu_optimizer_d2h_h2d", False))
+        cfg.optimizer.use_precision_aware_optimizer = True
+
     if spec["recompute"] == "full":
         cfg.model.recompute_granularity = "full"
         cfg.model.recompute_method = str(spec["recompute_method"])
         cfg.model.recompute_num_layers = int(spec["recompute_num_layers"])
+    elif spec["recompute"] == "selective":
+        cfg.model.recompute_granularity = "selective"
+        cfg.model.recompute_method = None
+        cfg.model.recompute_num_layers = None
     elif spec["recompute"] in {"", "none", "off"}:
         cfg.model.recompute_granularity = None
         cfg.model.recompute_method = None
         cfg.model.recompute_num_layers = None
     else:
         raise ValueError(f"Unsupported recompute mode {spec['recompute']!r}.")
-    cfg.model.recompute_modules = None
+    if spec["recompute"] == "selective" and "recompute_modules" in spec:
+        cfg.model.recompute_modules = list(spec["recompute_modules"])
+    elif spec["recompute"] != "selective":
+        cfg.model.recompute_modules = None
     if spec.get("mtp_num_layers") is not None:
         cfg.model.mtp_num_layers = int(spec["mtp_num_layers"])
 

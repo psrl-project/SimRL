@@ -151,6 +151,12 @@ The two-stage fitted model from `srl-regress rollout --model psrl`. It always ne
 The DistServe form with architecture constants `h` and `m` and coefficients `C1` to `C5`. The YAML
 values are placeholders. Fit real ones with `srl-regress rollout --model distserve`.
 
+### Compiled inference
+
+Select `rollout_cost.name=compiled` and set `rollout_cost.artifact_path` to the program for the
+deployment. Match `rollout_cost.parallelism.tp` and `rollout_cost.parallelism.dp` to its worker
+groups. See {doc}`/development/parametric-inference` for supported layouts and engine constraints.
+
 ### `composed`
 
 ```{literalinclude} ../../srl/config/defaults/rollout_cost/composed.yaml
@@ -198,7 +204,16 @@ memory exceeds it.
 the feature is listed in `extrapolate`. An unknown name in `extrapolate` raises at construction,
 and every permitted exceedance is recorded in the `train` stream's `extrapolation_notes`.
 
-`ComposedTraining` is not selectable through this group. See {doc}`/reference/limitations`.
+### `program`
+
+```{literalinclude} ../../srl/config/defaults/training_cost/program.yaml
+:language: yaml
+```
+
+Set `artifact_path` to a Megatron program or a directory of compatible programs. Match
+`parallelism`, `micro_batch_size`, `activation_recompute` and `optimizer` to the deployment.
+`track_visits` enables calibrated first-use costs. The latency model takes peak memory from
+`peak_memory_bytes`. See {doc}`/training-program` for the input layout and calibration workflow.
 
 ### `fixed`
 

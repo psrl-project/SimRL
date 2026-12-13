@@ -69,6 +69,9 @@ architecture
 kernel-ops
 model-families
 adapters-and-cost-models
+compiled-inference
+parametric-inference
+/training-program
 diagnosis-extensions
 testing
 docs

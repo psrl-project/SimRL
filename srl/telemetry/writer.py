@@ -402,6 +402,7 @@ class SimTelemetry:
         n_pending: int,
         n_dropped_step: int,
         extrapolation_notes: list[str] | None = None,
+        training_ep: int = 1,
     ) -> None:
         if self._suppressed("train"):
             return
@@ -421,6 +422,7 @@ class SimTelemetry:
             training_pp=training_pp,
             training_dp=training_dp,
             training_cp=training_cp,
+            training_ep=training_ep,
             micro_batch_size=micro_batch_size,
             schedule=schedule,
             activation_recompute=activation_recompute,

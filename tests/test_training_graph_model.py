@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+from srl.cost.graph import ExecutionGraph, GraphEvaluator, KernelNode, Phase, Stream
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.graph.evaluator import GraphEvaluator
 from srl.cost.training.graph.model import TrainingGraphLatencyModel
-from srl.cost.training.graph.nodes import KernelNode, Phase, Stream, TrainingGraph
 
 _WORKLOAD = TrainingWorkload(sequence_lengths=(8,), micro_batch_size=1)
 _PARALLELISM = TrainingParallelism()
@@ -21,9 +20,9 @@ class _Builder:
         self,
         workload: TrainingWorkload,
         parallelism: TrainingParallelism,
-    ) -> TrainingGraph:
+    ) -> ExecutionGraph:
         self.calls.append((workload, parallelism))
-        return TrainingGraph(
+        return ExecutionGraph(
             (
                 KernelNode(
                     name="fixed",
@@ -66,8 +65,8 @@ class _OverlapBuilder:
         self,
         workload: TrainingWorkload,
         parallelism: TrainingParallelism,
-    ) -> TrainingGraph:
-        return TrainingGraph(
+    ) -> ExecutionGraph:
+        return ExecutionGraph(
             (
                 KernelNode(name="compute", stream=Stream.COMPUTE, phase=Phase.FORWARD, duration_s=2.0),
                 KernelNode(name="comm", stream=Stream.COMM, phase=Phase.SYNC, duration_s=3.0),

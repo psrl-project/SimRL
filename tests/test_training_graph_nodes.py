@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.cost.training.graph.nodes import KernelNode, Phase, Stream, TrainingGraph
+from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
 
 
 def _node(
@@ -108,12 +108,12 @@ def test_attribution_uses_the_family_when_set():
 
 def test_graph_rejects_duplicate_names():
     with pytest.raises(ValueError, match="must be unique"):
-        TrainingGraph((_node("a"), _node("a")))
+        ExecutionGraph((_node("a"), _node("a")))
 
 
 def test_graph_rejects_an_unknown_dependency():
     with pytest.raises(ValueError, match="depends on unknown node"):
-        TrainingGraph((_node("a", depends_on=("missing",)),))
+        ExecutionGraph((_node("a", depends_on=("missing",)),))
 
 
 def test_graph_rejects_a_cycle():
@@ -122,22 +122,22 @@ def test_graph_rejects_a_cycle():
         _node("b", stream=Stream.COMM, depends_on=("a",)),
     )
     with pytest.raises(ValueError, match="contains a cycle"):
-        TrainingGraph(nodes)
+        ExecutionGraph(nodes)
 
 
 def test_graph_rejects_an_issue_order_that_contradicts_a_dependency():
     with pytest.raises(ValueError, match="contains a cycle"):
-        TrainingGraph((_node("a", depends_on=("b",)), _node("b")))
+        ExecutionGraph((_node("a", depends_on=("b",)), _node("b")))
 
 
 def test_graph_accepts_an_empty_node_tuple():
-    graph = TrainingGraph(())
+    graph = ExecutionGraph(())
     assert graph.nodes == ()
     assert graph.topological_order() == ()
 
 
 def test_graph_chains_each_node_to_the_previous_node_on_its_stream():
-    graph = TrainingGraph(
+    graph = ExecutionGraph(
         (
             _node("a"),
             _node("x", stream=Stream.COMM),
@@ -152,17 +152,17 @@ def test_graph_chains_each_node_to_the_previous_node_on_its_stream():
 
 
 def test_graph_does_not_repeat_an_explicit_same_stream_dependency():
-    graph = TrainingGraph((_node("a"), _node("b", depends_on=("a",))))
+    graph = ExecutionGraph((_node("a"), _node("b", depends_on=("a",))))
     assert graph.nodes[1].depends_on == ("a",)
 
 
 def test_rebuilding_a_graph_from_its_nodes_is_idempotent():
-    graph = TrainingGraph((_node("a"), _node("b"), _node("c", stream=Stream.COMM)))
-    assert TrainingGraph(graph.nodes) == graph
+    graph = ExecutionGraph((_node("a"), _node("b"), _node("c", stream=Stream.COMM)))
+    assert ExecutionGraph(graph.nodes) == graph
 
 
 def test_topological_order_puts_dependencies_first():
-    graph = TrainingGraph(
+    graph = ExecutionGraph(
         (
             _node("c", stream=Stream.COMM, depends_on=("a", "b")),
             _node("a"),

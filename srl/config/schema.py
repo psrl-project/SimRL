@@ -10,7 +10,7 @@ from .policies import PsrlPolicyConfig
 
 @dataclass
 class ParallelismConfig:
-    """Explicit TP, PP, DP, and CP dimensions."""
+    """Parallel degrees. Megatron expert groups overlap with the training mesh."""
 
     tp: int = 1
     pp: int = 1
@@ -23,6 +23,7 @@ class ParallelismConfig:
     # Megatron's own --pipeline-model-parallel-layout does the same thing on the
     # training side. Length must equal pp. See TrainingParallelism.pipeline_layout.
     pipeline_layout: list | None = None
+    ep: int = 1
 
 
 @dataclass
@@ -186,6 +187,7 @@ class TrainingCostConfig:
 
     name: str = "fixed"
     artifact_path: str = ""
+    track_visits: bool = False
     # Composed FSDP: predict from measured kernel tables instead of a fitted artifact.
     kernel_table_root: str = ""
     gpu: str = ""

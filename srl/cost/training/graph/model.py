@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from ...graph import ExecutionGraph, GraphEvaluator, ScheduleResult
 from ..base import TrainingLatencyModel, TrainingParallelism, TrainingWorkload
-from .evaluator import GraphEvaluator
-from .nodes import TrainingGraph
-from .scheduler import ScheduleResult
 
 
 class TrainingGraphBuilder(Protocol):
@@ -17,7 +15,7 @@ class TrainingGraphBuilder(Protocol):
         self,
         workload: TrainingWorkload,
         parallelism: TrainingParallelism,
-    ) -> TrainingGraph:
+    ) -> ExecutionGraph:
         """Return the graph for one step."""
 
 

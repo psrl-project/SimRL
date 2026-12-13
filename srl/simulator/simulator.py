@@ -161,11 +161,14 @@ class Simulator:
             FixedTrainingLatency(1.0),
             FixedTrainingMemory(0),
         )
+        if hasattr(self.training_cost, "for_simulation"):
+            self.training_cost = self.training_cost.for_simulation()
         self.training_parallelism = TrainingParallelism(
             tp=cfg.training_tp,
             pp=cfg.training_pp,
             dp=cfg.training_dp,
             cp=cfg.training_cp,
+            ep=cfg.training_ep,
             pipeline_layout=cfg.training_pipeline_layout,
         )
         self.sync_cost = sync_cost or FixedSyncCost(cfg.sync_time)
@@ -2395,6 +2398,8 @@ class Simulator:
                 interrupted_reprefill_tokens=pending.interrupted_reprefill_tokens,
             )
         )
+        if hasattr(self.training_cost, "commit_step"):
+            self.training_cost.commit_step(estimate)
         # Mirrors the deadline for `SchedulingRuntime.train_state`, which a
         # strategy forecasting the training pipeline reads. Cleared in
         # `_finish_training`.
@@ -2455,6 +2460,7 @@ class Simulator:
             training_pp=self.training_parallelism.pp,
             training_dp=self.training_parallelism.dp,
             training_cp=self.training_parallelism.cp,
+            training_ep=self.training_parallelism.ep,
             micro_batch_size=step.workload.micro_batch_size,
             schedule=step.workload.schedule,
             activation_recompute=step.workload.recompute,

@@ -130,7 +130,7 @@ def build_composed_fsdp_cost(
     Raises:
         ValueError: If `world_size` is not `shard_size * replicate_size`.
     """
-    from ..graph.evaluator import GraphEvaluator
+    from ...graph import GraphEvaluator
 
     if world_size <= 0 or replicate_size <= 0 or world_size % replicate_size:
         raise ValueError(

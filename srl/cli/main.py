@@ -110,8 +110,12 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
         model = _build_composed_rollout(cfg, parallelism)
         model.parallelism = parallelism
         return model
+    if name == "compiled" and not artifact_path:
+        raise ValueError("rollout_cost.artifact_path is required for compiled inference.")
     if artifact_path:
         model = model_type.from_artifact(artifact_path, parallelism)
+        if name == "compiled" and cfg.get("model_path"):
+            model.check_checkpoint(cfg.model_path)
     elif name == "roofline":
         model = UnifiedRoofline(
             F=cfg.get("F", 0.005),
@@ -293,6 +297,15 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
         return LinearTrainingCost(
             cfg.get("time_per_token", 1e-4),
             cfg.get("base_memory_bytes", 0),
+        )
+    if name == "program":
+        from ..cost.training.megatron.program.adapter import ProgramTrainingCost
+
+        if not cfg.get("artifact_path"):
+            raise ValueError("training_cost.artifact_path is required for program.")
+        return ProgramTrainingCost.from_artifact(
+            cfg.artifact_path, build_training_parallelism(cfg), peak_memory_bytes=cfg.get("peak_memory_bytes", 0),
+            track_visits=cfg.get("track_visits", False),
         )
     if name == "composed":
         return _build_composed(cfg)
@@ -582,6 +595,7 @@ def build_training_parallelism(cfg: DictConfig) -> TrainingParallelism:
         pp=value.get("pp", 1),
         dp=value.get("dp", 1),
         cp=value.get("cp", 1),
+        ep=value.get("ep", 1),
         pipeline_layout=tuple(layout) if layout else None,
     )
 
@@ -906,6 +920,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         training_pp=training_parallelism.pp,
         training_dp=training_parallelism.dp,
         training_cp=training_parallelism.cp,
+        training_ep=training_parallelism.ep,
         training_pipeline_layout=training_parallelism.pipeline_layout,
         training_micro_batch_size=training.get("micro_batch_size", 1),
         # None keeps count-based grouping. Set it to the real trainer's
@@ -972,7 +987,8 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         f"telemetry.level={cfg.telemetry.level}."
     )
 
-    backend = os.environ.get("SIMRL_BACKEND", "cpp")
+    default_engine = "native" if getattr(rollout_cost, "python_engine_only", False) else "cpp"
+    backend = os.environ.get("SIMRL_BACKEND", default_engine)
 
     return Simulator(
         rollout_cost=rollout_cost,

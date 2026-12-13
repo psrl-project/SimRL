@@ -13,6 +13,9 @@ from srl.profiler.schema import (
     SequenceStats,
 )
 
+from .checkpoint import CheckpointPolicy
+from .layout import RankLayout
+
 
 class TrainingOutOfDomainError(ValueError):
     """Indicate that a query is outside a fitted training domain."""
@@ -185,6 +188,23 @@ class TrainingWorkload:
     The budget is the per-GPU token limit times the ulysses degree, which is not
     Megatron's `sequence_parallel` flag. The caller passes the product.
     """
+
+    rank_layouts: tuple[RankLayout, ...] = ()
+    checkpoint_policy: CheckpointPolicy | None = None
+    optimizer_placements: tuple[str, ...] = ()
+
+    @classmethod
+    def from_rank_layouts(cls, ranks, micro_batch_size, *, checkpoint_policy=None, optimizer_placements=()):
+        """Build a step from the trainer's collator plan and initialized optimizer placements."""
+        from .optimizer_offload import placement_digest
+
+        ranks = tuple(sorted(ranks, key=lambda r: r.rank))
+        if not ranks:
+            raise ValueError("An observed training plan requires at least one rank.")
+        lengths = tuple(length for m in ranks[0].microbatches for length in m.lengths)
+        return cls(lengths, micro_batch_size, rank_layouts=ranks, checkpoint_policy=checkpoint_policy,
+                   recompute=checkpoint_policy.granularity if checkpoint_policy else "none",
+                   optimizer_placements=tuple(placement_digest(p) for p in optimizer_placements))
 
     def __post_init__(self) -> None:
         if not self.sequence_lengths or any(length <= 0 for length in self.sequence_lengths):

@@ -92,7 +92,7 @@ key list is in {doc}`/reference/configuration`. The example scripts under
 |---|---|---|
 | `policy` | `psrl`, `areal`, `roll`, `slime`, `verl`, `verl_v1`, `skyrl`, `openrlhf`, `dressage`, `nemo_rl`, `trl`, `prime_rl` | typed presets in `srl/config/policies/`, defaults in `srl/config/defaults/policy/` |
 | `rollout_cost` | `roofline` (default), `psrl`, `distserve`, `composed` | `srl/config/defaults/rollout_cost/` |
-| `training_cost` | `fixed` (default), `linear`, `analytical`, `hydraulis`, `fsdp` | `srl/config/defaults/training_cost/` |
+| `training_cost` | `fixed` (default), `linear`, `analytical`, `hydraulis`, `fsdp`, `composed`, `program` | `srl/config/defaults/training_cost/` |
 | `workload` | `uniform` (default), `normal`, `lognormal`, `bimodal`, `powerlaw`, `dapo_trace` | `srl/config/defaults/workload/` |
 
 `sync_cost` and `recompute_cost` are plain blocks in `simulate.yaml`, not groups. The
