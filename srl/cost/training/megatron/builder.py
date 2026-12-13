@@ -24,8 +24,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
+
 from ....profiler.schema import SequenceStats
-from ..graph.nodes import KernelNode, Phase, Stream, TrainingGraph
 from ..microbatch import BatchingMode, MicrobatchPlanner
 from .ops import MegatronTrainingOps
 
@@ -53,7 +54,7 @@ class MegatronGraphBuilder:
         self,
         workload: Any,
         parallelism: Any,
-    ) -> TrainingGraph:
+    ) -> ExecutionGraph:
         """Plan the workload into microbatches and build the graph."""
         microbatches = MicrobatchPlanner(BatchingMode.PAD_TO_MAX).plan(
             workload.sequence_lengths,
@@ -66,7 +67,7 @@ class MegatronGraphBuilder:
         self,
         microbatches: Sequence[SequenceStats],
         parallelism: Any,
-    ) -> TrainingGraph:
+    ) -> ExecutionGraph:
         """Build the graph for an already-planned microbatch sequence.
 
         Args:
@@ -75,7 +76,7 @@ class MegatronGraphBuilder:
                 the ops.
 
         Returns:
-            TrainingGraph: The step's node DAG in per-stream issue order.
+            ExecutionGraph: The step's node DAG in per-stream issue order.
 
         Raises:
             ValueError: If TP or CP disagrees with the ops, if PP is not positive, or if
@@ -265,7 +266,7 @@ class MegatronGraphBuilder:
                         ),
                     )
                 )
-        return TrainingGraph(nodes=tuple(nodes))
+        return ExecutionGraph(nodes=tuple(nodes))
 
     @staticmethod
     def _issue_order(nmb: int, pp: int, stage: int) -> tuple[tuple[str, int], ...]:

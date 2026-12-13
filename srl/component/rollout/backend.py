@@ -309,6 +309,8 @@ def build_rollout_fleet(
     if backend not in BACKENDS:
         raise ValueError(f"Unknown backend {backend!r}. Available: {list(BACKENDS)}.")
     python_only = python_engine_only_components(cfg)
+    if getattr(rollout_cost, "python_engine_only", False):
+        python_only.append(type(rollout_cost).__name__)
     if backend == "cpp" and python_only:
         raise ValueError(
             f"{', '.join(python_only)} need Python request state the C++ engine does not "

@@ -133,7 +133,7 @@ level except `off` and for every converted psrl or verl run.
 | `train_time` | cost-model optimizer-step latency |
 | `sync_time`, `recompute_time` | the other two costs added to the step |
 | `peak_memory_bytes` | predicted peak GPU memory |
-| `training_tp`, `training_pp`, `training_dp`, `training_cp` | the training mesh |
+| `training_tp`, `training_pp`, `training_dp`, `training_cp`, `training_ep` | the training mesh and expert group size |
 | `micro_batch_size`, `schedule`, `activation_recompute` | the workload descriptor priced |
 | `n_inflight`, `n_ready`, `n_pending` | requests generating, finished and ready, finished but waiting for their group, after the step |
 | `n_dropped_step` | requests dropped during this step |

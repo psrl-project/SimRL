@@ -40,6 +40,8 @@ class PythonRolloutInstance:
         eviction=None,
     ):
         self.cost = cost
+        new_history = getattr(cost, "new_step_history", None)
+        self._step_history = new_history(tp) if new_history else None
         self.M = token_budget
         self.kv_blocks = kv_blocks
         self.block_size = block_size
@@ -240,7 +242,7 @@ class PythonRolloutInstance:
         log = UndoLog()
         log.record(
             AttrSnapshot.capture(
-                self, "t_local", "n_preemptions", "_last_decode_blocked"
+                self, "t_local", "n_preemptions", "_last_decode_blocked", "_step_history"
             )
         )
         log.record(
@@ -462,6 +464,9 @@ class PythonRolloutInstance:
         # schedule the WAITING requests" (`vllm/v1/core/sched/scheduler.py`).
         stepped, decode_blocked = self._decode_running_once(version)
         newly_done = [r for r in stepped if r.remaining <= 0]
+        if self._step_history is not None:
+            scheduled = [(r.rid, r.prefilled - 1, r.prompt_len, 1) for r in stepped]
+            n_d = n_decode = len(scheduled)
 
         free = self.free_blocks()
         prefill_hit = 0
@@ -532,6 +537,8 @@ class PythonRolloutInstance:
             extent = req.prefilled + chunk
             prefill_ctx += extent
             prefill_work += chunk * (req.prefilled + chunk / 2)
+            if self._step_history is not None:
+                scheduled.append((req.rid, req.prefilled, req.ctx, chunk))
             req.prefilled += chunk
             prefill_tokens += chunk
             n_prefill_reqs += 1
@@ -543,9 +550,17 @@ class PythonRolloutInstance:
         ctxsum = sum(r.ctx for r in self.running)
         n_tokens = n_decode + prefill_tokens
         n_reqs = n_d + n_prefill_reqs
-        dt = self.cost.step_time(
-            n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, n_prefill_reqs
-        )
+        if self._step_history is not None:
+            if not scheduled:
+                self._last_decode_blocked = decode_blocked
+                if self._deadlocked():
+                    return 0.0, []
+                raise ValueError("No runnable request in a nonempty rollout instance.")
+            dt, next_history = self.cost.scheduled_time(scheduled, self._step_history)
+        else:
+            dt = self.cost.step_time(
+                n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, n_prefill_reqs
+            )
         assert dt > 0, f"Cost model returned non-positive step time: {dt!r}."
         # What this step's prefill added on top of decoding the batch it also
         # decoded: price the same decode batch with no prefill at all -- same
@@ -554,8 +569,13 @@ class PythonRolloutInstance:
         # prefill's marginal cost in this step.
         dt_prefill = 0.0
         if n_prefill_reqs > 0:
-            dt_decode_only = self.cost.step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0)
+            if self._step_history is not None:
+                dt_decode_only, _ = self.cost.scheduled_time(scheduled[:n_decode], self._step_history)
+            else:
+                dt_decode_only = self.cost.step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0)
             dt_prefill = max(0.0, dt - dt_decode_only)
+        if self._step_history is not None:
+            self._step_history = next_history
 
         for req in finished_prefill:
             if not self._can_run_more():
@@ -577,7 +597,7 @@ class PythonRolloutInstance:
                 steps=1,
                 dt=dt,
                 dt_prefill=dt_prefill,
-                phase="mixed",
+                phase="decode" if self._step_history is not None and not prefill_tokens else "mixed",
                 # self.t_local is not yet incremented by the caller at this point.
                 t=self.t_local + dt,
                 n_running_after=len(self.running),
@@ -609,6 +629,12 @@ class PythonRolloutInstance:
             Predicted increase in one decode step's latency, in seconds, never
             negative.
         """
+        if self._step_history is not None:
+            batch = [(r.rid, r.ctx, r.prompt_len, 1) for r in self.running]
+            before, _ = self.cost.scheduled_time(batch, self._step_history)
+            batch.append((req.rid, req.ctx, req.prompt_len, 1))
+            after, _ = self.cost.scheduled_time(batch, self._step_history)
+            return max(0.0, after - before)
         n_d, ctxsum = self._decode_batch()
         before = self.cost.step_time(n_d, 0, ctxsum, n_d) if n_d else 0.0
         after = self.cost.step_time(n_d + 1, 0, ctxsum + req.ctx, n_d + 1)
@@ -687,12 +713,18 @@ class PythonRolloutInstance:
         # Replay the decode pass's block demand, so the gates below see the pool and the
         # blocked flag of this step rather than the previous one.
         decode_blocked = False
+        if self._step_history is not None:
+            scheduled = []
         for r in self.running[:n_decode]:
             if r.prefilled % self.block_size == 0:
                 if free <= 0:
                     decode_blocked = True
+                    if self._step_history is not None:
+                        continue
                 else:
                     free -= 1
+            if self._step_history is not None:
+                scheduled.append((r.rid, r.prefilled, r.prompt_len, 1))
         effective: dict[int, int] = {}  # id(req) -> effective prefilled
         n_prefill_reqs = 0
         admitted_blocks = 0
@@ -752,6 +784,8 @@ class PythonRolloutInstance:
             effective[id(req)] = eff + chunk
             # Mirrors `_engine_step`: the chunk attends over the keys
             # already written for this request as well as its own.
+            if self._step_history is not None:
+                scheduled.append((req.rid, eff, req.ctx, chunk))
             extent = eff + chunk
             prefill_ctx += extent
             prefill_work += chunk * (eff + chunk / 2)
@@ -762,6 +796,8 @@ class PythonRolloutInstance:
 
         ctxsum = sum(r.ctx for r in self.running)
         n_tokens = n_decode + prefill_tokens
+        if self._step_history is not None:
+            return self.cost.scheduled_time(scheduled, self._step_history)[0]
         return self.cost.step_time(
             n_tokens,
             t2,
@@ -974,11 +1010,16 @@ class PythonRolloutInstance:
                 self._recorder = NULL_RECORDER
                 return None, n_committed, last_committed_t, n_stats
             self._open_log()
-            event = (
-                self._iteration_event(version)
-                if self.waiting
-                else self._decode_segment_event(version)
-            )
+            try:
+                event = (
+                    self._iteration_event(version)
+                    if self.waiting or self._step_history is not None
+                    else self._decode_segment_event(version)
+                )
+            except ValueError:
+                if self._step_history is not None:
+                    self.undo_last_event()
+                raise
             if batch_until is None:
                 return event, n_committed, last_committed_t, n_stats
             earliest = (
@@ -1016,11 +1057,11 @@ class PythonRolloutInstance:
         steps = 0
         while self.t_local < t_limit:
             self._promote_ready()
-            if self.waiting:
+            if self.waiting or (self.running and self._step_history is not None):
                 if steps >= max_steps:
                     return done, False
                 steps += 1
-                dt = self._step_time_estimate()
+                dt = self._step_time_estimate() if self._step_history is None else None
                 # Run the step even when it cannot finish before `t_limit`, and
                 # let the clock overshoot. Snapping `t_local` to `t_limit`
                 # instead would consume the interval without executing the work:
@@ -1028,7 +1069,16 @@ class PythonRolloutInstance:
                 # fleet, a step whose estimate exceeded the gap never ran, and
                 # an instance with a full waiting queue could idle for the whole
                 # run while its own clock advanced.
-                _, newly = self._engine_step(version)
+                if dt is None:
+                    self._open_log()
+                    try:
+                        dt, newly = self._engine_step(version)
+                    except ValueError:
+                        self.undo_last_event()
+                        raise
+                    self.commit_last_event()
+                else:
+                    _, newly = self._engine_step(version)
                 self.t_local += dt
                 done.extend(self._retire(newly))
                 if newly:

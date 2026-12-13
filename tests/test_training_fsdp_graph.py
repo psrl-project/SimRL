@@ -19,10 +19,10 @@ from srl.cost.kernel.database import (
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
 from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.cost.training.fsdp.builder import FsdpGraphBuilder
-from srl.cost.training.graph.evaluator import GraphEvaluator
+from srl.cost.graph import GraphEvaluator
 from srl.cost.training.graph.model import TrainingGraphLatencyModel
-from srl.cost.training.graph.nodes import Phase, Stream, TrainingGraph
-from srl.cost.training.graph.scheduler import ScheduleResult
+from srl.cost.graph import Phase, Stream, ExecutionGraph
+from srl.cost.graph import ScheduleResult
 from srl.cost.training.microbatch import BatchingMode, MicrobatchPlanner
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
@@ -654,7 +654,7 @@ class _FixedEvaluator:
     def __init__(self, result: ScheduleResult) -> None:
         self._result = result
 
-    def evaluate(self, graph: TrainingGraph) -> ScheduleResult:
+    def evaluate(self, graph: ExecutionGraph) -> ScheduleResult:
         return self._result
 
 

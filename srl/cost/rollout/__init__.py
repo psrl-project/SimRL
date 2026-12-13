@@ -1,6 +1,7 @@
 """Rollout latency models and workload vocabulary."""
 
 from .base import RolloutCostModel, RolloutWorkload
+from .compiled_model import CompiledInference
 from .composed import ComposedRollout
 from .distserve import DistServe
 from .psrl import PSRLFitted
@@ -11,9 +12,11 @@ ROLLOUT_MODEL_REGISTRY = {
     "psrl": PSRLFitted,
     "distserve": DistServe,
     "composed": ComposedRollout,
+    "compiled": CompiledInference,
 }
 
 __all__ = [
+    "CompiledInference",
     "ComposedRollout",
     "DistServe",
     "LinearLPS",

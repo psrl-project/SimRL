@@ -283,7 +283,7 @@ def test_build_config_rejects_an_unknown_recompute_mode(tmp_path: Path):
     from srl.profiler.adapters.megatron.launch import build_config
 
     spec = build_launch_spec(_config(tmp_path), _candidate(), tmp_path / "run")
-    spec["recompute"] = "selective"
+    spec["recompute"] = "unknown"
     with pytest.raises(ValueError, match="Unsupported recompute mode"):
         build_config(spec)
 

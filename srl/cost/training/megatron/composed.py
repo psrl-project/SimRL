@@ -37,11 +37,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from srl.cost.graph import GraphEvaluator, ScheduleResult
+
 from ....profiler.schema import SequenceStats
 from ..base import TrainingLatencyModel, TrainingParallelism, TrainingWorkload
 from ..framework_calibration import FrameworkCalibration
-from ..graph.evaluator import GraphEvaluator
-from ..graph.scheduler import ScheduleResult
 from .builder import MegatronGraphBuilder
 from .ops import MegatronTrainingOps
 

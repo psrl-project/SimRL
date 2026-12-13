@@ -189,6 +189,7 @@ class SimConfig:
     training_pp: int = 1
     training_dp: int = 1
     training_cp: int = 1
+    training_ep: int = 1
     training_pipeline_layout: tuple[int, ...] | None = None
     """Explicit per-stage transformer-layer counts for training. See
     `TrainingParallelism.pipeline_layout`. None (the default) means every stage

@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import pytest
 
+from srl.cost.graph import GraphEvaluator, Phase, Stream
 from srl.cost.kernel.database import TrainingAttentionQuery
 from srl.cost.training.base import TrainingParallelism
-from srl.cost.training.graph.evaluator import GraphEvaluator
-from srl.cost.training.graph.nodes import Phase, Stream
 from srl.cost.training.megatron.builder import MegatronGraphBuilder
 from srl.cost.training.megatron.ops import MegatronTrainingOps
 from srl.profiler.schema import ModelDescriptor, SequenceStats

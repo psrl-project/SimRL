@@ -1,0 +1,255 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from srl.cost.graph.evidence import digest, read, save
+from srl.cost.rollout.submission_cadence import SubmissionHistory, calibrate, select_non_jit_samples
+from srl.cost.rollout.workload_cost import MissingGraph, MissingPrice, WorkloadPrices, bucket, features, physical_graph
+from srl.profiler.adapters.vllm.workload_calibration import collect_passes, validate_passes
+from srl.profiler.adapters.vllm.workload_capture import admission_plan, batches, parser
+
+
+def test_calibration_can_leave_a_live_decode_round_between_arrivals(tmp_path):
+    path = tmp_path / "waves.json"
+    waves = [[1, 0, 3], [1, 0, 0, 1, 2]]
+    save(path, waves)
+    assert admission_plan(path, 8, 4) == waves
+    for bad in ([[0, 4]], [[4, 0]], [[1, -1, 4]], [[1, False, 3]], [[0]]):
+        save(path, bad)
+        with pytest.raises(ValueError, match="partition"):
+            admission_plan(path, 4, 4)
+
+
+def prices(bank, submission=None):
+    body = dict(
+        bank=bank,
+        prices={pid: [[[1, 1], 4]] for pid in bank["labels"]},
+        domain={"tp": 1},
+    )
+    if submission:
+        body["submission"] = submission
+    return WorkloadPrices(dict(schema="workload.prices.v1", body=body, sha256=digest(body)))
+
+
+def capture(block, symbol="triton_poi_fused_0", owner="fx/0/a", lane=0):
+    x = features(dict(layout=[[0, 1, 1]], dispatch=["NONE", 1]))
+    packet = dict(
+        owner=owner,
+        lane=lane,
+        parents=[],
+        channel=None,
+        launches=[(0, "cudaLaunchKernel")],
+        signatures=[["kernel", symbol, [512 // block, 1, 1], [block, 1, 1]]],
+    )
+    graph, labels, _ = physical_graph(x, [[packet]], {0: {}}, pricing=False, bind_submissions=True)
+    return x, graph, labels
+
+
+def pair(**kw):
+    x, a, first = capture(128)
+    _, b, second = capture(256, **kw)
+    bank = dict(
+        variants={bucket(x): [[[1, 1, 1], "a"], [[1, 1, 1], "b"], [[1, 1, 1], "b"]]},
+        graphs={"a": a, "b": b},
+        labels={**first, **second},
+    )
+    return x, bank
+
+
+def test_retiling_keeps_whole_graph_and_price_identity():
+    x, bank = pair()
+    model = prices(bank)
+    assert len(model.labels) == 2
+    assert model.contract("a") == model.contract("b")
+    graph = model.graphs["b"]
+    key = graph["nodes"][0][1][0][0]
+    model.body["prices"][key][0][1] = 13
+    assert model.estimate(x) == [0.013]
+    assert model.estimate((*x[:-1], 5)) == [0.013]
+    bank["variants"][bucket(x)].reverse()
+    assert model._priced_nodes(x)[0] == graph
+    model.body["prices"].pop(key)
+    model.quote.cache_clear()
+    with pytest.raises(MissingPrice):
+        model.estimate(x)
+
+
+@pytest.mark.parametrize("kw", [dict(symbol="other"), dict(lane=1), dict(owner="fx/0/b")])
+def test_incompatible_implementation_is_not_a_tiling_change(kw):
+    x, bank = pair(**kw)
+    with pytest.raises(MissingGraph, match="ambiguous"):
+        prices(bank).estimate(x)
+
+
+@pytest.mark.parametrize("field", ["release_slots", "ends", "launch_kinds", "expert_transfers"])
+def test_dependencies_remain_part_of_the_contract(field):
+    x, bank = pair()
+    bank["graphs"]["b"][field] = []
+    with pytest.raises(MissingGraph, match="ambiguous"):
+        prices(bank).estimate(x)
+
+
+def record(path, stage, offsets, *, late=False, monitored=True):
+    calls = []
+    for i, t in enumerate(offsets):
+        call = dict(folder=str(i), cycle=i, requests=[dict(prompt_digest="cal")], api="chat")
+        calls.append(call)
+        folder = path / str(i)
+        save(folder / "steps-rank0.json", {"0": dict(layout=[[0, 1, 1]], dispatch=["NONE", 1])})
+        save(folder / "submissions-rank0.json", {"0": [[2, t]]})
+        event = i == 0 and stage == "initial" or i == 1 and late
+        evidence = dict(monitored=monitored, events={"0": [dict(backend="Triton")] if event else []})
+        save(folder / "compilation-rank0.json", evidence)
+    save(
+        path / "workload.json",
+        dict(
+            schema="workload.capture.v1",
+            calls=calls,
+            submission_pass=stage,
+            domain=dict(tp=1),
+            sampled=False,
+            submission_probe=True,
+        ),
+    )
+
+
+def test_paired_lifecycle_never_blends_jit_and_warm_samples(tmp_path):
+    x, bank = pair()
+    initial, primed = tmp_path / "initial", tmp_path / "primed"
+    record(initial, "initial", [1500, 900], late=True)
+    record(primed, "primed", [200, 30])
+    table = calibrate([initial, primed], bank, dict(tp=1))
+    model = prices(bank, table)
+    assert table["price_states"][bucket(x)]["initial_startup"] == "jit_initial_startup"
+    assert table["samples_per_rank"][bucket(x)]["a"] == [1]
+    assert model.estimate(x, regime="initial_startup") == [1.504]
+    assert model.estimate(x, regime="startup") == [0.204]
+    assert model.estimate(x, regime="repeated") == [0.034]
+    with pytest.raises(MissingPrice, match="first_dispatch"):
+        model.estimate(x, regime="first_dispatch")
+    with pytest.raises(MissingPrice, match="engine state"):
+        model.estimate(x)
+    assert SubmissionHistory("warm").advance("a") == "repeated"
+    history = SubmissionHistory("initial")
+    assert [history.advance(k) for k in "aba"] == ["initial_startup", "initial_first_dispatch", "repeated"]
+
+
+def test_non_jit_selection_uses_clean_calibration_without_rescaling(tmp_path):
+    x, bank = pair()
+    a, b = tmp_path / "initial", tmp_path / "primed"
+    record(a, "initial", [100, 20])
+    record(b, "primed", [300, 20])
+    save(tmp_path / "0/steps-rank0.json", read(a / "0/steps-rank0.json"))
+    save(tmp_path / "0/times-rank0.json", {"0": 0.108})
+    clean = dict(domain=dict(tp=1), calls=[dict(folder="0")])
+    table = calibrate([a, b], bank, clean["domain"])
+    assert select_non_jit_samples(prices(bank, table), tmp_path, clean) == {}
+    save(a / "0/compilation-rank0.json", dict(monitored=True, events={"0": []}))
+    table = calibrate([a, b], bank, clean["domain"])
+    table["selection"] = select_non_jit_samples(prices(bank, table), tmp_path, clean)
+    model = prices(bank, table)
+    assert model.estimate(x, regime="startup") == [0.104]
+    assert model.submission_scenarios(x, "startup") == [0.304, 0.104]
+    assert model.estimate(x, regime="repeated") == [0.024]
+
+
+def test_pair_rejects_unmonitored_and_incomplete_runs(tmp_path):
+    _, bank = pair()
+    a, b = tmp_path / "a", tmp_path / "b"
+    record(a, "initial", [100, 20])
+    with pytest.raises(ValueError, match="Pair"):
+        calibrate([a], bank, dict(tp=1))
+    record(b, "primed", [100, 20], monitored=False)
+    with pytest.raises(ValueError, match="active JIT monitor"):
+        calibrate([a, b], bank, dict(tp=1))
+    record(b, "primed", [100, 20])
+    save(b / "1/compilation-rank0.json", dict(monitored=True, events={}))
+    with pytest.raises(ValueError, match="compilation evidence"):
+        calibrate([a, b], bank, dict(tp=1))
+
+
+@pytest.mark.parametrize("experts", [False, True])
+def test_fresh_processes_and_calibration_roles(monkeypatch, tmp_path, experts):
+    runs = []
+
+    def launch(command, *, check, stdout, stderr):
+        args = parser().parse_args(command[3:])
+        runs.append(args.out.name)
+        assert args.greedy and check and stderr is subprocess.STDOUT
+        assert args.sample_kernels + args.sample_routes + bool(args.submission_probe) <= 1
+        data = dict(
+            schema="workload.capture.v1",
+            calls=[dict(api="chat", requests=[dict(prompt_digest="cal")])] * args.rounds,
+            domain=dict(ranks=[dict(has_experts=experts)]),
+            sampled=args.sample_kernels,
+            sampled_routes=args.sample_routes,
+            seed=args.seed,
+            submission_probe=bool(args.submission_probe),
+            submission_pass=args.submission_pass,
+            sampling=dict(temperature=0),
+        )
+        save(args.out / "workload.json", data)
+
+    monkeypatch.setattr(subprocess, "run", launch)
+    root = tmp_path / "prices"
+    args = "--checkpoint ckpt --dataset cal --count 1 --tp 1 --batch-size 1".split()
+    collect_passes(root, Path("probe.so"), args, 2, kernel_runs=2)
+    assert runs == ["initial", "primed", "clean"] + (["routes"] if experts else []) + ["kernels-1", "kernels"]
+    kernels, routes = validate_passes(root)
+    assert kernels == [root / "kernels", root / "kernels-1"]
+    assert routes == ([root / "routes"] if experts else [])
+    path = root / "kernels/workload.json"
+    save(path, dict(read(path), submission_probe=True))
+    with pytest.raises(ValueError, match="instrumentation"):
+        validate_passes(root)
+    runs.clear()
+    collect_passes(tmp_path / "cold", Path("probe.so"), args, 2, startup_only=True)
+    assert runs == ["initial", "primed"]
+
+
+def test_no_prefix_reuse_between_rounds():
+    class Engine:
+        def reset_prefix_cache(self):
+            return False
+
+    args = parser().parse_args("--checkpoint c --dataset d --count 1 --tp 1 --batch-size 1 --out o --rounds 2".split())
+    with pytest.raises(RuntimeError, match="reset"):
+        list(batches(Engine(), ["prompt"], args))
+
+
+def test_replay_fit_preserves_communication_and_non_replay_work():
+    from srl.cost.rollout.replay_pricing import apply_replay, fit_scale, replay_keys
+
+    labels = {
+        "a": [0, "FULL", "compute", "fx/0/a"],
+        "b": [0, "FULL", "comm", "fx/0/b"],
+        "c": [0, "FULL", "compute", "fx/0/c"],
+        "d": [0, "FULL", "logits", "runner/logits"],
+    }
+    graph = dict(
+        nodes=[[[], [[k, [1]]]] for k in labels],
+        release_slots=[[[0, 0]], [[0, 0]], [[1, 1]], [[0, 0]]],
+        launch_kinds=[[1, 2]],
+    )
+    keys = replay_keys(graph, labels)
+    assert keys == {("a", (1,))}
+    fit = fit_scale(lambda factor: 1 + factor * 4, [3, 3, 6])
+    assert fit["center_ms"] == 4
+    assert fit["factor"] == pytest.approx(0.75, abs=1e-5)
+    values = {(k, (1,)): 4 for k in labels}
+    apply_replay(values, keys, fit["factor"])
+    assert list(values.values()) == pytest.approx([3, 4, 4, 4], abs=1e-5)
+    with pytest.raises(ValueError, match="fixed critical path"):
+        fit_scale(lambda factor: 7 + factor, [3, 6])
+
+
+def test_replay_windows_exclude_sampled_and_startup_steps(tmp_path):
+    from srl.cost.rollout.replay_pricing import process_windows
+
+    save(tmp_path / "workload.json", dict(schema="workload.capture.v1", calls=[dict(folder="0")], domain=dict(tp=2)))
+    for r in range(2):
+        steps = {str(i): dict(layout=[[i + 5, 4, 1]], dispatch=["FULL", 1], sample=i == 1) for i in range(3)}
+        save(tmp_path / "0" / f"steps-rank{r}.json", steps)
+        save(tmp_path / "0" / f"times-rank{r}.json", {"0": 50, "1": 80, "2": 2 + r})
+    assert list(process_windows(tmp_path)["FULL/decode/1/1"].values()) == [3]

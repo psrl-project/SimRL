@@ -1,20 +1,13 @@
-"""Kernel-node graph and stream scheduler for training latency."""
+"""Training graph model over the shared kernel-node graph core.
 
-from .evaluator import GraphEvaluator, QueryResolver
+The node, scheduler and evaluator primitives live in `srl.cost.graph`; this package
+keeps only the training-specific adapter that turns a `TrainingWorkload` and a
+`TrainingParallelism` into an `ExecutionGraph` and schedules it.
+"""
+
 from .model import TrainingGraphBuilder, TrainingGraphLatencyModel
-from .nodes import KernelNode, Phase, Stream, TrainingGraph
-from .scheduler import NodeTiming, ScheduleResult, StreamScheduler
 
 __all__ = [
-    "GraphEvaluator",
-    "KernelNode",
-    "NodeTiming",
-    "Phase",
-    "QueryResolver",
-    "ScheduleResult",
-    "Stream",
-    "StreamScheduler",
-    "TrainingGraph",
     "TrainingGraphBuilder",
     "TrainingGraphLatencyModel",
 ]

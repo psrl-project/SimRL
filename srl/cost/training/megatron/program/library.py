@@ -1,0 +1,117 @@
+"""Resolve the observed schedule roles and rectangular widths for one training policy."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from srl.cost.graph.evidence import digest
+
+from .blocks import schedule
+from .layout import StepLayout
+from .runtime import TrainingProgram
+from .width import interpolate_width
+
+
+def _domain(program):
+    axes = {"micro_batch_size", "num_microbatches", "warmup"}
+    environment = ("device", "torch_version", "cuda", "layers", "mesh", "model", "placement")
+    return digest(
+        dict(
+            policy={k: v for k, v in program.config.items() if k not in axes},
+            inventory=[{k: r[k] for k in environment} for r in program.ranks],
+        )
+    )
+
+
+class TrainingLibrary:
+    """Group calibrated widths and schedules. Never mix model, placement or strategy changes."""
+
+    def __init__(self, programs):
+        self.programs = tuple(programs)
+        if not self.programs or (len(self.programs) > 1 and len({_domain(p) for p in self.programs}) != 1):
+            raise ValueError("A training library must cover one deployment strategy and runtime.")
+        self.reference = self.programs[0]
+        self.cache = {}
+        seen = set()
+        for p in self.programs:
+            key = (p.config["micro_batch_size"], p.config["num_microbatches"])
+            if key in seen:
+                raise ValueError("Ambiguous training calibration. Keep one program per width and accumulation count.")
+            seen.add(key)
+
+    @classmethod
+    def load(cls, path: str | Path):
+        """A single file works on its own. A deployment directory contains *.program.json.gz artifacts."""
+        path = Path(path)
+        paths = sorted(path.glob("*.program.json.gz")) if path.is_dir() else [path]
+        return cls(TrainingProgram.load(p) for p in paths)
+
+    def select(self, rows) -> TrainingProgram:
+        """Resolve a workload using a native width first, then a compatible pair of bracketing widths."""
+        if len(self.programs) == 1:
+            return self.reference
+        layout = self.reference.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
+        widths = {len(m["lengths"]) for r in layout.ranks for m in r["microbatches"]}
+        if self.reference.config["packing"] == "thd":
+            # Segments per pack are not the number of physical packed rows.
+            width = self.reference.config["micro_batch_size"]
+            if any(p.config["micro_batch_size"] != width for p in self.programs):
+                raise ValueError("Separate physical packed widths into different training libraries.")
+        elif len(widths) == 1:
+            width = widths.pop()
+        else:
+            raise ValueError("A rectangular training step needs one microbatch width.")
+        key = width, layout.count
+        if key not in self.cache:
+            self.cache[key] = self._choose(*key)
+        return self.cache[key]
+
+    def _choose(self, width, count):
+        keys = {b.key for b in schedule(count)}
+        choices = sorted(
+            self.programs,
+            key=lambda p: (
+                len(keys - p.blocks.keys()),
+                abs(count - p.config["num_microbatches"]),
+                abs(width - p.config["micro_batch_size"]),
+                p.identity,
+            ),
+        )
+        for left in choices:
+            if keys - left.blocks.keys():
+                break
+            if left.config["micro_batch_size"] == width:
+                return left
+        for left in choices:
+            if keys - left.blocks.keys():
+                break
+            if left.config["micro_batch_size"] >= width or "width_sources" in left.data or left.routing:
+                continue
+            for right in choices:
+                if right.config["micro_batch_size"] <= width or "width_sources" in right.data:
+                    continue
+                if dict(left.config, micro_batch_size=right.config["micro_batch_size"]) == right.config:
+                    return interpolate_width(left, right, width)
+        # Let the closest structurally compatible program describe the exact missing roles or geometry.
+        # Its surface checks every width and rank, so no extrapolated estimate can escape.
+        return choices[0]
+
+    def evaluate(self, layouts, *, explain=False, track_visits=False):
+        """Use one seen-shape history per physical program across the prospective workload."""
+        result = []
+        missing = {}
+        histories = {}
+        for rows in layouts:
+            p = self.select(rows)
+            seen = histories.setdefault(p.identity, set(p.data.get("visits", {}).get("warmed", ())))
+            step = p.predict(rows, explain=explain, seen=seen if track_visits else None)
+            result.append(dict(step, program=p.identity))
+            missing.update((gap["id"], gap) for gap in step["unpriced"])
+        if not result:
+            raise ValueError("Expected at least one training step.")
+        return dict(
+            complete=not missing,
+            total_s=None if missing else sum(r["total_s"] for r in result),
+            requests=list(missing.values()),
+            steps=result,
+        )

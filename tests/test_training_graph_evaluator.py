@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from srl.cost.graph import ExecutionGraph, GraphEvaluator, KernelNode, Phase, Stream
 from srl.cost.kernel.database import (
     AttentionQuery,
     CommQuery,
@@ -14,8 +15,6 @@ from srl.cost.kernel.database import (
     OptimizerQuery,
     TrainingAttentionQuery,
 )
-from srl.cost.training.graph.evaluator import GraphEvaluator
-from srl.cost.training.graph.nodes import KernelNode, Phase, Stream, TrainingGraph
 
 
 class _RecordingDatabase:
@@ -83,7 +82,7 @@ def _node(name: str, query: object, *, multiplier: int = 1) -> KernelNode:
 def test_evaluator_multiplies_the_query_cost_by_the_node_multiplier():
     database = _StubDatabase()
     node = _node("gemm", GemmQuery(m=8, n=16, k=32), multiplier=3)
-    result = GraphEvaluator.from_database(database).evaluate(TrainingGraph((node,)))
+    result = GraphEvaluator.from_database(database).evaluate(ExecutionGraph((node,)))
     assert result.total_s == 6.0
     assert database.calls == [GemmQuery(m=8, n=16, k=32)]
 
@@ -96,7 +95,7 @@ def test_evaluator_uses_an_explicit_duration():
         duration_s=2.5,
         multiplier=2,
     )
-    result = GraphEvaluator(lambda query: 0.0).evaluate(TrainingGraph((node,)))
+    result = GraphEvaluator(lambda query: 0.0).evaluate(ExecutionGraph((node,)))
     assert result.total_s == 5.0
 
 
@@ -104,7 +103,7 @@ def test_evaluator_dispatches_a_collective():
     database = _StubDatabase(comm=4.0)
     query = CommQuery(op="all_gather", world_size=8, nodes=1, message_bytes=1024)
     result = GraphEvaluator.from_database(database).evaluate(
-        TrainingGraph((_node("all_gather", query),))
+        ExecutionGraph((_node("all_gather", query),))
     )
     assert result.total_s == 4.0
     assert database.calls == [query]
@@ -167,7 +166,7 @@ def test_evaluator_dispatches_a_collective():
 def test_evaluator_dispatches_each_query_family_to_its_own_method(query, method_name):
     database = _RecordingDatabase()
     result = GraphEvaluator.from_database(database).evaluate(
-        TrainingGraph((_node("kernel", query),))
+        ExecutionGraph((_node("kernel", query),))
     )
     assert result.total_s == 1.0
     assert database.calls == [(method_name, query)]
@@ -176,7 +175,7 @@ def test_evaluator_dispatches_each_query_family_to_its_own_method(query, method_
 def test_evaluator_rejects_an_unsupported_query_type():
     with pytest.raises(TypeError, match="Unsupported kernel query type"):
         GraphEvaluator.from_database(_StubDatabase()).evaluate(
-            TrainingGraph((_node("unknown", object()),))
+            ExecutionGraph((_node("unknown", object()),))
         )
 
 
@@ -185,12 +184,12 @@ def test_evaluator_rejects_an_invalid_resolved_cost(cost):
     database = _StubDatabase(gemm=cost)
     with pytest.raises(ValueError, match="must be finite and non-negative"):
         GraphEvaluator.from_database(database).evaluate(
-            TrainingGraph((_node("gemm", GemmQuery(m=8, n=16, k=32)),))
+            ExecutionGraph((_node("gemm", GemmQuery(m=8, n=16, k=32)),))
         )
 
 
 def test_evaluator_returns_zero_for_an_empty_graph():
-    result = GraphEvaluator(lambda query: 1.0).evaluate(TrainingGraph(()))
+    result = GraphEvaluator(lambda query: 1.0).evaluate(ExecutionGraph(()))
     assert result.total_s == 0.0
     assert result.attribution == {}
     assert result.critical_path == ()

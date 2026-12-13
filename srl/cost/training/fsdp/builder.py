@@ -3,7 +3,7 @@ Compose one pure-FSDP training step as a kernel graph.
 
 Each transformer block is its own unit. Its parameters are all-gathered on the communication stream,
 its kernels run on the compute stream, and its gradients are reduce-scattered back. The builder emits
-nodes in issue order and `TrainingGraph` chains every stream, so overlap between a gather and the
+nodes in issue order and `ExecutionGraph` chains every stream, so overlap between a gather and the
 previous block's compute exists only where a node's dependencies leave it free.
 
 Per microbatch the order is the root gather (first microbatch only), the forward of every block, the
@@ -18,10 +18,10 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
 from srl.cost.kernel.database import CommQuery
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
 from srl.cost.training.fsdp.ops import FsdpTrainingOps
-from srl.cost.training.graph.nodes import KernelNode, Phase, Stream, TrainingGraph
 from srl.cost.training.inventory import dtype_bytes
 from srl.cost.training.microbatch import BatchingMode, MicrobatchPlanner
 from srl.profiler.schema import SequenceStats
@@ -152,7 +152,7 @@ class FsdpGraphBuilder:
         # Full recompute replays the forward once, which adds one phase to every repeated kernel.
         self._replays = 1 if ops.recompute == "full" else 0
 
-    def build(self, workload: TrainingWorkload, parallelism: TrainingParallelism) -> TrainingGraph:
+    def build(self, workload: TrainingWorkload, parallelism: TrainingParallelism) -> ExecutionGraph:
         """
         Plan the critical rank's microbatches and build the step graph.
 
@@ -167,7 +167,7 @@ class FsdpGraphBuilder:
             parallelism (TrainingParallelism): Mesh to build for. Must be pure data parallel.
 
         Returns:
-            TrainingGraph: The validated step graph.
+            ExecutionGraph: The validated step graph.
 
         Raises:
             ValueError: If the mesh is not pure FSDP over `world_size` ranks, the workload's schedule or
@@ -215,7 +215,7 @@ class FsdpGraphBuilder:
         self,
         microbatches: Sequence[SequenceStats],
         parallelism: TrainingParallelism,
-    ) -> TrainingGraph:
+    ) -> ExecutionGraph:
         """
         Build the step graph for an explicit microbatch plan.
 
@@ -224,7 +224,7 @@ class FsdpGraphBuilder:
             parallelism (TrainingParallelism): Mesh to build for. Must be pure data parallel.
 
         Returns:
-            TrainingGraph: The validated step graph.
+            ExecutionGraph: The validated step graph.
 
         Raises:
             ValueError: If the mesh is not pure FSDP over `world_size` ranks, the plan is empty, or THD
@@ -287,7 +287,7 @@ class FsdpGraphBuilder:
                         depends_on=depends_on,
                     )
                 )
-        return TrainingGraph(tuple(nodes))
+        return ExecutionGraph(tuple(nodes))
 
     def _planner_for(self, workload: TrainingWorkload) -> MicrobatchPlanner:
         """Return the planner that groups `workload` into microbatches."""

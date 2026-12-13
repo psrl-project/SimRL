@@ -1,0 +1,17 @@
+# A complete step, including gradient finalization and one optimizer update.
+name: program
+artifact_path: ""
+track_visits: false
+parallelism:
+  tp: 1
+  pp: 1
+  dp: 1
+  cp: 1
+  ep: 1
+micro_batch_size: 1
+schedule: 1f1b
+activation_recompute: none
+optimizer: adam
+# This latency artifact does not predict peak memory.
+gpu_memory_mib: null
+peak_memory_bytes: 0

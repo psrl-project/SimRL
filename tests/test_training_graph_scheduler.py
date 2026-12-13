@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.cost.training.graph.nodes import KernelNode, Phase, Stream, TrainingGraph
-from srl.cost.training.graph.scheduler import StreamScheduler
+from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream, StreamScheduler
 
 
 def _node(
@@ -27,7 +26,7 @@ def _node(
 
 
 def _schedule(nodes: tuple[KernelNode, ...], durations: dict[str, float]):
-    return StreamScheduler().schedule(TrainingGraph(nodes), durations)
+    return StreamScheduler().schedule(ExecutionGraph(nodes), durations)
 
 
 def test_a_single_stream_is_sequential():
@@ -110,7 +109,7 @@ def test_a_blocked_node_holds_back_later_nodes_on_its_stream():
 
 def test_an_issue_order_that_contradicts_a_dependency_is_a_cycle():
     with pytest.raises(ValueError, match="cycle"):
-        TrainingGraph((_node("a", depends_on=("b",)), _node("b")))
+        ExecutionGraph((_node("a", depends_on=("b",)), _node("b")))
 
 
 def test_a_missing_duration_raises():
