@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from srl.cost.graph import ExecutionGraph, GraphEvaluator, KernelNode, Phase, Stream
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.graph.model import TrainingGraphLatencyModel
+from srl.cost.training.fsdp.cost import FsdpGraphLatencyModel
 
 _WORKLOAD = TrainingWorkload(sequence_lengths=(8,), micro_batch_size=1)
 _PARALLELISM = TrainingParallelism()
@@ -35,25 +35,25 @@ class _Builder:
 
 
 def test_predict_returns_the_schedule_total():
-    model = TrainingGraphLatencyModel(_Builder(), GraphEvaluator(lambda query: 0.0))
+    model = FsdpGraphLatencyModel(_Builder(), GraphEvaluator(lambda query: 0.0))
     assert model.predict(_WORKLOAD, _PARALLELISM) == 2.0
 
 
 def test_predict_with_result_exposes_the_breakdown():
-    model = TrainingGraphLatencyModel(_Builder(), GraphEvaluator(lambda query: 0.0))
+    model = FsdpGraphLatencyModel(_Builder(), GraphEvaluator(lambda query: 0.0))
     result = model.predict_with_result(_WORKLOAD, _PARALLELISM)
     assert result.total_s == 2.0
     assert result.attribution == {"fixed": 2.0}
 
 
 def test_decompose_returns_the_attribution():
-    model = TrainingGraphLatencyModel(_Builder(), GraphEvaluator(lambda query: 0.0))
+    model = FsdpGraphLatencyModel(_Builder(), GraphEvaluator(lambda query: 0.0))
     assert model.decompose(_WORKLOAD, _PARALLELISM) == {"fixed": 2.0}
 
 
 def test_the_builder_receives_the_workload_and_parallelism():
     builder = _Builder()
-    model = TrainingGraphLatencyModel(builder, GraphEvaluator(lambda query: 0.0))
+    model = FsdpGraphLatencyModel(builder, GraphEvaluator(lambda query: 0.0))
     model.predict(_WORKLOAD, _PARALLELISM)
     assert builder.calls == [(_WORKLOAD, _PARALLELISM)]
 
@@ -75,12 +75,12 @@ class _OverlapBuilder:
 
 
 def test_predict_is_the_makespan_not_the_raw_sum_of_overlapped_streams():
-    model = TrainingGraphLatencyModel(_OverlapBuilder(), GraphEvaluator(lambda query: 0.0))
+    model = FsdpGraphLatencyModel(_OverlapBuilder(), GraphEvaluator(lambda query: 0.0))
     result = model.predict_with_result(_WORKLOAD, _PARALLELISM)
     assert result.raw_sum_s == 5.0
     assert model.predict(_WORKLOAD, _PARALLELISM) == 3.0
 
 
 def test_decompose_holds_only_the_critical_path_families():
-    model = TrainingGraphLatencyModel(_OverlapBuilder(), GraphEvaluator(lambda query: 0.0))
+    model = FsdpGraphLatencyModel(_OverlapBuilder(), GraphEvaluator(lambda query: 0.0))
     assert model.decompose(_WORKLOAD, _PARALLELISM) == {"comm": 3.0}

@@ -2,7 +2,7 @@ from graphlib import CycleError
 
 import pytest
 
-from srl.cost.rollout.native_replay import bind_replay
+from srl.cost.rollout.program.native_replay import bind_replay
 
 
 def node(name, *parents):

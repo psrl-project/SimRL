@@ -12,7 +12,7 @@ from srl.cost.graph.evidence import digest
 
 from . import interfaces
 from .blocks import schedule, validate_inventory
-from .bound import BoundStep
+from .bound import BoundTrainingStep
 from .fit import SCHEMA
 from .layout import StepLayout
 from .lower import lower_fragment
@@ -118,7 +118,7 @@ class TrainingProgram:
             seen.update(pending)
         return result
 
-    def lower(self, rows, *, first_use=frozenset()) -> BoundStep:
+    def lower(self, rows, *, first_use=frozenset()) -> BoundTrainingStep:
         """Instantiate physical microbatches and all ranks, without profiling the target."""
         layout = self.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
         return self._lower(layout, first_use)
@@ -179,7 +179,7 @@ class TrainingProgram:
             observations.append(prices)
         coverage["methods"] = dict(methods)
         if requests:
-            return BoundStep(self, layout, coverage, tuple(requests.values()), None, None, routing)
+            return BoundTrainingStep(self, layout, coverage, tuple(requests.values()), None, None, routing)
         timeline = self._timeline(layout.count)
         costs, weights = joint_scenarios(observations, self.data.get("trial_weights"))
         coverage["trial_rows"] = self.trials
@@ -188,7 +188,7 @@ class TrainingProgram:
         coverage["step_boundaries_checked"] = True
         if routing:
             coverage["routed_layer_groups"] = sum(len(row[1]) for row in routing.values())
-        return BoundStep(self, layout, coverage, (), timeline, costs, routing, weights)
+        return BoundTrainingStep(self, layout, coverage, (), timeline, costs, routing, weights)
 
     @staticmethod
     def _first(layout, seen):
@@ -203,7 +203,7 @@ class TrainingProgram:
                 pending.add(shape)
         return tuple(sorted(first)), pending
 
-    def next_step(self, rows, seen: set[str]) -> BoundStep:
+    def next_step(self, rows, seen: set[str]) -> BoundTrainingStep:
         """Advance an external shape history only once the step is complete."""
         layout = self.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
         first, pending = self._first(layout, seen)

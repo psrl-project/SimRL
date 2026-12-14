@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 
 from srl.cost.graph.semantic.compiler_fx import compiler_graph, import_compiler_graph
-from srl.cost.rollout.compiled_inference import rank_plan, verify_routing
-from srl.cost.rollout.compiler_window import match_native
+from srl.cost.rollout.program.compiler_window import match_native
+from srl.cost.rollout.program.partitions import rank_plan, verify_routing
 
 
 def test_real_compiler_frontend_keeps_dependencies():

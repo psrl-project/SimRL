@@ -105,7 +105,7 @@ def check_passes(records):
 def calibrate(roots, bank, domain):
     from srl.cost.graph.evidence import read
 
-    from .workload_cost import bucket, features, input_ids, inventory, trajectory
+    from .capture import bucket, features, input_ids, inventory, trajectory
 
     samples = defaultdict(list)
     prompts = set()
@@ -209,11 +209,11 @@ def add_startups(artifact, roots):
     """Fill missing first step releases without replacing steady or operator prices."""
     from srl.cost.graph.evidence import digest
 
-    from .workload_cost import inventory, trajectory
-    from .workload_layout import StepLayout
-    from .workload_program import GraphProgram
+    from .capture import inventory, trajectory
+    from .layout import StepLayout
+    from .runtime import ParameterizedRolloutProgram
 
-    program = GraphProgram(artifact)
+    program = ParameterizedRolloutProgram(artifact)
     domain = program.body["domain"]
     panels = list(program.body["panels"])
     prompts = set(program.body["calibration_prompts"])
@@ -274,7 +274,7 @@ def add_startups(artifact, roots):
 
 def select_non_jit_samples(model, clean_root, clean):
     """Use independent clean calibration to select one complete non-JIT submission sample."""
-    from .workload_cost import bucket, features, rank_times, trajectory
+    from .capture import bucket, features, rank_times, trajectory
 
     submission = model.body["submission"]
     observed = {

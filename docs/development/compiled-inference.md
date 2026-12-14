@@ -5,6 +5,18 @@ The worker observes the FX partitions received by the compiler, resolves their t
 and records native CUDA Graph nodes and edges. Each step keeps its own dispatch mode, rank membership and
 token layout. A multi-stream replay needs the driver DAG to establish which launches can overlap.
 
+Capture uses private compiler hooks in vLLM 0.26.0. The pinned checkout at
+`568afb3a13806beb53bb2e6bd518269357b237c0` reports `0.26.1.dev0+g568afb3a1.d20260818.precompiled`.
+The collector checks the version and hook signatures before loading the model. Each worker checks
+the FX partitions and codegen bindings before saving its inventory. For a new version, validate the
+hooks and run a real capture before widening the supported range. Replaying existing artifacts
+requires no vLLM installation.
+
+The V2 worker records the start immediately after `eplb.prepare_forward` and the end immediately
+after `model.compute_logits`. It preserves the pending batch across the separate sampling call
+and rejects a missing logits boundary. On stock vLLM, nonempty iterations get call-local IDs
+in scheduling order. Deployments that already assign batch IDs keep them.
+
 Install SimRL in the vLLM profiling environment. Build the submission probe once against the CUDA and CUPTI
 libraries available to the workers. The following command uses a CUDA installation with CUPTI
 under `CUDA_HOME/include` and `CUDA_HOME/lib64`. Substitute the paths for your installation.
@@ -18,14 +30,14 @@ PROBE="$PWD/submission_probe.so"
 
 ## Complete inference workloads
 
-The `compiled workload` command accepts an ordered slice of a Parquet or JSONL dataset. A list of messages in the selected column goes through `LLM.chat`. A string goes through `LLM.generate`. Each call runs to its normal finish condition. The capture stores finish reasons, token counts and input digests. It records the scheduler's actual computed, prompt and query token counts, and the resolved CUDA graph mode and padded size on each TP worker. The CUDA event window starts at forward submission and ends after logits. The client wall clock surrounds the whole API call after engine startup.
+The `python -m srl.cost.rollout.program` command accepts an ordered slice of a Parquet or JSONL dataset. A list of messages in the selected column goes through `LLM.chat`. A string goes through `LLM.generate`. Each call runs to its normal finish condition. The capture stores finish reasons, token counts and input digests. It records the scheduler's actual computed, prompt and query token counts, and the resolved CUDA graph mode and padded size on each TP worker. The CUDA event window starts at forward submission and ends after logits. The client wall clock surrounds the whole API call after engine startup.
 
 ### Independent calibration on one deployment
 
 Use the same device set and ordering, checkpoint, compiler options and serving configuration for calibration and evaluation. Supply the CUPTI library built from `srl/profiler/adapters/vllm/submission_probe.cpp`. Use disjoint datasets and keep the target free of kernel, route and submission probes.
 
 ```bash
-workload=(python scripts/estimate_decode_graph.py compiled workload)
+workload=(python -m srl.cost.rollout.program)
 deployment=(--checkpoint "$MODEL" --tp "$TP" --batch-size 1 --max-model-len 12288 --max-num-seqs 4)
 "${workload[@]}" calibrate "${deployment[@]}" --dataset "$CAL" --count 2 --max-tokens 384 \
     --submission-probe "$PROBE" --rounds 2 --kernel-runs 1 --out calibration
@@ -54,16 +66,16 @@ For example, set `CHECKPOINT` and `DATASET` to a local checkpoint and dataset vi
 
 ```bash
 collect() {
-    python scripts/estimate_decode_graph.py compiled workload collect \
+    python -m srl.cost.rollout.program collect \
         --checkpoint "$CHECKPOINT" --dataset "$DATASET" --column prompt \
         --tp 2 --batch-size 4 --max-tokens 10240 "$@"
 }
 collect --start 0 --count 16 --sample-kernels --out kernels
 collect --start 0 --count 16 --out clean
-python scripts/estimate_decode_graph.py compiled workload fit \
+python -m srl.cost.rollout.program fit \
     --kernels kernels --clean clean --out prices.json
 collect --start 16 --count 4 --out holdout
-python scripts/estimate_decode_graph.py compiled workload verify \
+python -m srl.cost.rollout.program verify \
     --artifact prices.json --capture holdout --out results.json
 ```
 
@@ -75,9 +87,9 @@ For a model with routed experts, run one independent routing pass on the same ca
 
 ```bash
 collect --start 0 --count 16 --sample-routes --out routes
-python scripts/estimate_decode_graph.py compiled workload fit \
+python -m srl.cost.rollout.program fit \
     --kernels kernels --routes routes --clean clean --out moe-prices.json
-python scripts/estimate_decode_graph.py compiled workload predict \
+python -m srl.cost.rollout.program predict \
     --artifact moe-prices.json --capture holdout --out prediction.json
 ```
 
@@ -87,17 +99,17 @@ For example, use disjoint dataset slices for the two `collect` groups below. Sel
 
 ```bash
 dp_collect() {
-    python scripts/estimate_decode_graph.py compiled workload collect \
+    python -m srl.cost.rollout.program collect \
         --checkpoint "$CHECKPOINT" --dataset "$DATASET" --column prompt \
         --tp 1 --dp 2 --ep --batch-size 2 "$@"
 }
 dp_collect --start 0 --count 4 --sample-kernels --out dp-kernels
 dp_collect --start 0 --count 4 --sample-routes --out dp-routes
 dp_collect --start 0 --count 4 --out dp-clean
-python scripts/estimate_decode_graph.py compiled workload fit \
+python -m srl.cost.rollout.program fit \
     --kernels dp-kernels --routes dp-routes --clean dp-clean --out dp-prices.json
 dp_collect --start 4 --count 2 --out dp-holdout
-python scripts/estimate_decode_graph.py compiled workload verify \
+python -m srl.cost.rollout.program verify \
     --artifact dp-prices.json --capture dp-holdout --out dp-report.json
 ```
 
@@ -111,12 +123,12 @@ predicted duration. Compute relative errors only for fully priced groups.
 
 A different prompt or KV depth can reuse the same prices. For dense calibration without frozen submission offsets, to supply a physical topology first encountered in a new workload, collect a separate kernel sample run of the same input slice and pass its directory with `--witness`. Dispatch and kernel identities select the graph. Durations for the new graph still come from the frozen prices. The report lists missing graphs, implementations and covered steps. A partial workload has no predicted batch total.
 
-The batch estimate adds a separately fitted amortized wall-clock remainder to the sum of predicted step windows. Calibration computes the remainder from full, unprofiled client calls and their rank-local CUDA events. The estimate is conditional on the observed scheduling trajectory. Output length, arrivals and the timing of an online HTTP service require separate inputs or models. The complete-workload collector targets the vLLM V2 runner with the batch-span hooks used by SimRL. The frozen artifact can also be loaded by the simulator's `compiled` rollout model. For per-rank use, call `distributed_step` with real layouts and the resolved `dispatch=[mode, padded_tokens]`. The compact simulator can infer dispatch for unambiguous scheduling classes previously observed in clean calibration.
+The batch estimate adds a separately fitted amortized wall-clock remainder to the sum of predicted step windows. Calibration computes the remainder from full, unprofiled client calls and their rank-local CUDA events. The estimate is conditional on the observed scheduling trajectory. Output length, arrivals and the timing of an online HTTP service require separate inputs or models. The collector observes the vLLM V2 runner directly. The simulator loads the frozen artifact with `rollout_cost=program`. For per-rank use, call `distributed_step` with real layouts and the resolved `dispatch=[mode, padded_tokens]`. The compact simulator can infer dispatch for unambiguous scheduling classes previously observed in clean calibration.
 
-For a new evaluation slice, the single `compiled workload run` entry handles the clean reference, direct prediction and any necessary structural replay. It profiles only the missing dispatch classes during structural replay. Each collection runs in a fresh process. The default allows two structural passes, and the report retains any remaining gaps. The command below evaluates four requests.
+For a new evaluation slice, the single `python -m srl.cost.rollout.program run` entry handles the clean reference, direct prediction and any necessary structural replay. It profiles only the missing dispatch classes during structural replay. Each collection runs in a fresh process. The default allows two structural passes, and the report retains any remaining gaps. The command below evaluates four requests.
 
 ```bash
-python scripts/estimate_decode_graph.py compiled workload run --artifact prices.json \
+python -m srl.cost.rollout.program run --artifact prices.json \
     --checkpoint "$CHECKPOINT" --dataset "$DATASET" --column prompt \
     --tp 2 --batch-size 4 --max-tokens 10240 --start 16 --count 4 --out evaluation
 ```

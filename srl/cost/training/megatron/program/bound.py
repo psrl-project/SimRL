@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class BoundStep:
+class BoundTrainingStep:
     """One prospective physical step. Missing prices preclude all schedule queries."""
 
     program: TrainingProgram

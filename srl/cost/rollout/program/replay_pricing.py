@@ -6,7 +6,7 @@ from functools import lru_cache
 from statistics import mean, median
 
 from .replica_steps import world_size
-from .submission_cadence import SubmissionHistory
+from .submission import SubmissionHistory
 
 
 def replay_keys(graph, labels):
@@ -38,7 +38,7 @@ def process_windows(root):
     """Use only repeated, unsampled, non-JIT steps from the independent calibration prompts."""
     from srl.cost.graph.evidence import read
 
-    from .workload_cost import bucket, features, inventory, rank_times, trajectory
+    from .capture import bucket, features, inventory, rank_times, trajectory
 
     record = inventory(root)
     domain = record["domain"]
@@ -128,7 +128,7 @@ def independent_windows(roots, domain):
     """Preserve independent clean process medians without joining dissimilar request IDs."""
     from srl.cost.graph.evidence import digest
 
-    from .workload_cost import input_ids, inventory
+    from .capture import input_ids, inventory
 
     runs = defaultdict(list)
     prompts = set()

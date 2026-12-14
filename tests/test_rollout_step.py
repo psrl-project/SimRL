@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from srl.cost.rollout.step import RequestSpan, StepBatch
+from srl.cost.rollout.program.step import RequestSpan, StepBatch
 
 
 def _request(phase: str = "decode") -> RequestSpan:

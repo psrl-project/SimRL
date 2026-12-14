@@ -6,9 +6,12 @@ import sys
 from pathlib import Path
 
 from srl.cost.graph.evidence import digest, read, save
-from srl.cost.rollout.replay_pricing import fit_replay
-from srl.cost.rollout.submission_cadence import SubmissionHistory
-from srl.cost.rollout.workload_cost import WorkloadPrices, bucket, features, freeze, inventory, score, trajectory
+from srl.cost.rollout.program.calibration import freeze
+from srl.cost.rollout.program.capture import bucket, features, inventory, trajectory
+from srl.cost.rollout.program.pricing import WorkloadPrices
+from srl.cost.rollout.program.replay_pricing import fit_replay
+from srl.cost.rollout.program.submission import SubmissionHistory
+from srl.cost.rollout.program.validation import score
 
 from .workload_capture import parser
 
@@ -135,7 +138,7 @@ def main(argv):
     p = argparse.ArgumentParser(
         description=__doc__,
         allow_abbrev=False,
-        epilog="Pass checkpoint, deployment and input options as in compiled workload collect --help.",
+        epilog="See python -m srl.cost.rollout.program collect --help for deployment and input options.",
     )
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--submission-probe", type=Path)

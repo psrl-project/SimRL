@@ -11,10 +11,10 @@ from srl.cost.artifact import ArtifactEntry, CostArtifact, FitMetrics
 from srl.profiler.schema import Parallelism, ProfileRecord
 
 from ._fit import artifact_context, feature_ranges, robust_nonnegative_fit, rollout_groups, split_by_run
-from .base import RolloutCostModel, RolloutWorkload
+from .base import AggregateCostModel, RolloutWorkload
 
 
-class UnifiedRoofline(RolloutCostModel):
+class UnifiedRoofline(AggregateCostModel):
     """Predict ``max(F, W + G*n_tokens + A_p*sum_l2/b + A_d*ctxsum)``."""
 
     model_type = "roofline"

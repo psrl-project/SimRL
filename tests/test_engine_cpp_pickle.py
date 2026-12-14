@@ -800,6 +800,9 @@ _ENGINE_INCLUDE = Path(__file__).resolve().parent.parent / "srl/component/rollou
 _MEMBER_DISPOSITIONS = {
     ("instance.h", "RolloutInstance"): {
         "cost_": "pickled",
+        "aggregate_": "rebuilt",
+        "scheduled_": "rebuilt",
+        "step_history_": "pickled",
         "eviction_": "rebuilt",
         "M_": "pickled",
         "kv_blocks_": "pickled",

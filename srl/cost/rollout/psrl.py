@@ -63,13 +63,13 @@ from ._fit import (
     rollout_groups,
     split_by_run,
 )
-from .base import RolloutCostModel, RolloutWorkload
+from .base import AggregateCostModel, RolloutWorkload
 
 _PREFILL_NAMES = ("prefill_other_b", "prefill_attn_k", "prefill_other_k")
 _DECODE_NAMES = ("decode_other_b", "decode_attn_k", "decode_other_k")
 
 
-class PSRLFitted(RolloutCostModel):
+class PSRLFitted(AggregateCostModel):
     """Price a step as the sum of its prefill and decode components."""
 
     model_type = "psrl"

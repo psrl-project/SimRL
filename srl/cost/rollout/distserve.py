@@ -7,11 +7,11 @@ from pathlib import Path
 from srl.cost.artifact import ArtifactEntry, CostArtifact
 from srl.profiler.schema import Parallelism, ProfileRecord
 
-from .base import RolloutCostModel, RolloutWorkload
+from .base import AggregateCostModel, RolloutWorkload
 from .roofline import UnifiedRoofline
 
 
-class DistServe(RolloutCostModel):
+class DistServe(AggregateCostModel):
     """Apply DistServe Appendix A constants to one model architecture."""
 
     model_type = "distserve"

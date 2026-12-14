@@ -97,7 +97,7 @@ torch-free, and the GPU work lives in `profiler/kernel/runner`.
 Two registries select a model:
 
 - `ROLLOUT_MODEL_REGISTRY` (`srl/cost/rollout/__init__.py`): `roofline`, `psrl`, `distserve`,
-  `composed`.
+  `composed`, `program`.
 - `TRAINING_MODEL_REGISTRY` (`srl/cost/training/__init__.py`): `hydraulis`, `fsdp`.
 
 `srl-regress` dispatches on `--model` or `--latency-model`, and each class owns its fitting
@@ -106,12 +106,19 @@ formula and the artifact it writes. `srl` dispatches on `rollout_cost.name` and
 
 ### The rollout model interface
 
-`RolloutCostModel` (`srl/cost/rollout/base.py`) has two abstract methods:
+All rollout estimators implement `RolloutCostModel.predict(workload)` for standalone queries.
+The simulator selects one of two engine contracts from `srl/cost/rollout/base.py`.
 
-- `predict(workload) -> float` returns a strictly positive latency for one engine iteration.
-- `decode_coeffs(n_d, ctxsum) -> (floor, alpha, beta)` is the closed form for a pure-decode
-  segment. The simulator's decode advance, and any strategy that prices a segment, depend on it.
-  Making it abstract is what prevents a new model from omitting it.
+- `AggregateCostModel` prices scalar summaries with `step_time`. Its `decode_coeffs(n_d, ctxsum)`
+  returns the floor, intercept and slope for a pure-decode segment. Models can override segment methods.
+- `ScheduledCostModel` creates a history for each instance with `new_step_history(tp)`.
+  `scheduled_time(requests, history)` receives ordered rows of
+  `(request_id, computed_tokens, prompt_boundary, query_tokens)` and returns seconds and the
+  successor history. It leaves the input untouched. Pricing a possible admission, pricing the
+  decode-only part of a mixed batch and undoing an event all preserve the previous history.
+  The engine prices each decode iteration separately. Sharing a calibration across instances
+  does not share their histories. A model can specialize numerical evaluation by overriding
+  `cpp_step_pricer()`. Its callable must preserve the rows, prices and successor state of `scheduled_time`.
 
 `RolloutWorkload` describes one iteration with `phase`, `n_tokens`, `sum_l2`, `ctxsum`,
 `request_count` and an optional `prefill_ctx`. A fitted model stores the feature ranges it was
@@ -171,8 +178,8 @@ closed form described in {doc}`/pipeline/simulation/how-it-works/single-instance
 
 ## Adding a rollout cost model
 
-1. Subclass `RolloutCostModel` in `srl/cost/rollout/` and implement `predict` and
-   `decode_coeffs`. Keep both free of `torch`.
+1. Subclass `AggregateCostModel` or `ScheduledCostModel` in `srl/cost/rollout/`.
+   Implement `predict` and the engine methods above. Keep simulation free of `torch`.
 2. Add a YAML file under `srl/config/defaults/rollout_cost/` with the constants it needs, and add a
    field block to `RolloutCostConfig` in `srl/config/schema.py` if the loader must read them.
 3. Add a branch to `build_rollout_cost` in `srl/cli/main.py` and an entry to

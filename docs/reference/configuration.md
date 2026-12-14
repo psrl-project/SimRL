@@ -151,9 +151,13 @@ The two-stage fitted model from `srl-regress rollout --model psrl`. It always ne
 The DistServe form with architecture constants `h` and `m` and coefficients `C1` to `C5`. The YAML
 values are placeholders. Fit real ones with `srl-regress rollout --model distserve`.
 
-### Compiled inference
+### `program`
 
-Select `rollout_cost.name=compiled` and set `rollout_cost.artifact_path` to the program for the
+```{literalinclude} ../../srl/config/defaults/rollout_cost/program.yaml
+:language: yaml
+```
+
+Select `rollout_cost=program` and set `rollout_cost.artifact_path` to the program for the
 deployment. Match `rollout_cost.parallelism.tp` and `rollout_cost.parallelism.dp` to its worker
 groups. See {doc}`/development/parametric-inference` for supported layouts and engine constraints.
 

@@ -15,6 +15,7 @@ pybind11_add_module(_engine_cpp
   src/free_list.cc
   src/pool.cc
   src/kv_manager.cc
+  src/replay.cc
   src/cost_model.cc
   src/instance.cc
   bindings.cc
@@ -27,3 +28,6 @@ target_include_directories(_engine_cpp SYSTEM PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 target_compile_options(_engine_cpp PRIVATE -O2 -Wall -Wextra -Wpedantic)
+
+# Keep each product rounded before summation, as in the Python replay evaluator.
+set_source_files_properties(src/replay.cc PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

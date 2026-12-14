@@ -17,15 +17,58 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from ....profiler.schema import ModelDescriptor, SequenceStats
+from ...graph import GraphEvaluator, ScheduleResult
 from ..base import (
     TrainingCostModel,
+    TrainingLatencyModel,
     TrainingMemoryModel,
     TrainingParallelism,
     TrainingWorkload,
 )
-from ..graph.model import TrainingGraphLatencyModel
 from .builder import FsdpGraphBuilder
 from .memory import analytic_fsdp_memory
+
+
+class FsdpGraphLatencyModel(TrainingLatencyModel):
+    """Predict latency by building and scheduling a kernel graph.
+
+    Args:
+        builder (FsdpGraphBuilder): Emits the graph for a workload.
+        evaluator (GraphEvaluator): Resolves queries and schedules the graph.
+    """
+
+    def __init__(
+        self,
+        builder: FsdpGraphBuilder,
+        evaluator: GraphEvaluator,
+    ) -> None:
+        self._builder = builder
+        self._evaluator = evaluator
+
+    def predict(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> float:
+        """Return the critical-path latency in seconds."""
+        return self.predict_with_result(workload, parallelism).total_s
+
+    def predict_with_result(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> ScheduleResult:
+        """Return the full schedule, including attribution and slack."""
+        graph = self._builder.build(workload, parallelism)
+        return self._evaluator.evaluate(graph)
+
+    def decompose(
+        self,
+        workload: TrainingWorkload,
+        parallelism: TrainingParallelism,
+    ) -> dict[str, float]:
+        """Return critical-path seconds per kernel family."""
+        return dict(self.predict_with_result(workload, parallelism).attribution)
 
 
 class AnalyticFsdpMemory(TrainingMemoryModel):
@@ -130,15 +173,13 @@ def build_composed_fsdp_cost(
     Raises:
         ValueError: If `world_size` is not `shard_size * replicate_size`.
     """
-    from ...graph import GraphEvaluator
-
     if world_size <= 0 or replicate_size <= 0 or world_size % replicate_size:
         raise ValueError(
             f"world_size {world_size!r} must be a positive multiple of replicate_size "
             f"{replicate_size!r}."
         )
     shard_size = world_size // replicate_size
-    latency = TrainingGraphLatencyModel(builder, GraphEvaluator.from_database(database))
+    latency = FsdpGraphLatencyModel(builder, GraphEvaluator.from_database(database))
     memory = AnalyticFsdpMemory(
         model,
         builder=builder,

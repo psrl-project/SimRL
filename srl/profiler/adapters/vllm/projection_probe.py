@@ -11,7 +11,7 @@ from pathlib import Path
 from statistics import median
 
 from srl.cost.graph.evidence import digest, read, save
-from srl.cost.rollout.compiler_window import device_signature, read_trace
+from srl.cost.rollout.program.compiler_window import device_signature, read_trace
 
 
 def _signatures(events, count):

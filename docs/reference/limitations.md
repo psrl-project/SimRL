@@ -44,8 +44,11 @@ GPUs. Simulation and `srl-regress` do not.
 
 - `build_training_cost` in `srl/cli/main.py` builds `fixed`, `analytical`, `linear`, `hydraulis`,
   `fsdp`, `program` and `composed`. The {doc}`/training-program` estimator requires PP=CP=1 and
-  a fixed peak memory value. `name: composed` dispatches on `training_cost.schedule`: `fsdp` selects
-  the FSDP graph model and `1f1b` the Megatron `ComposedTraining`.
+  a fixed peak memory value. It requires the complete layer inventory on every rank. For pipeline
+  or context parallelism, choose `training_cost=composed` with `training_cost.schedule=1f1b`
+  and DP=EP=1. This selects Megatron `ComposedTraining` and models stage handoffs explicitly.
+  Neither estimator covers a combination of PP > 1 with DP > 1 or EP > 1. The `fsdp` schedule
+  selects the FSDP graph model.
 - `recompute_cost.hidden_size`, `vocab_size` and `parameter_count` appear in `simulate.yaml` and are
   never read. The `training_forward` geometry comes from the training artifact or the checkpoint.
 - Only the `policy` group is type-checked against its dataclass. A value of the wrong type in

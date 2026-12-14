@@ -1,0 +1,9 @@
+name: program
+artifact_path: ""
+model_path: ""
+
+parallelism:
+  tp: 1
+  pp: 1
+  dp: 1
+  cp: 1
