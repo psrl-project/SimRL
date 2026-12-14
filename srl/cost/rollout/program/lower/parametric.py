@@ -56,13 +56,8 @@ def _family(rank):
     )
 
 
-def support(target, candidates):
-    """
-    Restrict interpolation to an unpadded, rank-symmetric call with a fixed request mix.
-
-    All changed request lengths must lie on the same line in workload space. Two
-    interior measurements are reserved for structural validation.
-    """
+def _lines(target, candidates):
+    """Group unpadded calls by a common direction through request space."""
     if target.representatives or target.ranks[0].mode not in {"NONE", "PIECEWISE"}:
         return ()
     rank = target.ranks[0]
@@ -82,8 +77,13 @@ def support(target, candidates):
             continue
         key = tuple(Fraction(d, delta) for d in diff)
         lines[key].setdefault(delta, item)
+    return lines.values()
+
+
+def support(target, candidates):
+    """Require three measurements on each side, reserving the two interior points for validation."""
     choices = []
-    for data in lines.values():
+    for data in _lines(target, candidates):
         lower = sorted(k for k in data if k < 0)[-3:]
         upper = sorted(k for k in data if k > 0)[:3]
         if len(lower) == len(upper) == 3:
@@ -91,6 +91,27 @@ def support(target, candidates):
     if not choices:
         return ()
     return min(choices, key=lambda item: item[0])[1]
+
+
+def nearby_prefills(target, candidates):
+    """Require two nearby whole prompts with matching cache state and request cardinality."""
+    rank = target.ranks[0]
+    if rank.phase != "prefill" or any(c or q != p for c, p, q in rank.rows):
+        return ()
+    choices = []
+    for data in _lines(target, candidates):
+        pair = sorted(data, key=lambda d: (abs(d), d))[:2]
+        if len(pair) < 2:
+            continue
+        neighbors = tuple(data[d] for d in pair)
+        # Limit the change for each prompt, even when a large companion hides it in the total.
+        if all(
+            not c and q == p and 4 * max(q, size) <= 5 * min(q, size)
+            for item in neighbors
+            for (c, p, q), (_, _, size) in zip(item.ranks[0].rows, rank.rows, strict=True)
+        ):
+            choices.append((sum(map(abs, pair)), neighbors))
+    return min(choices, key=lambda item: item[0])[1] if choices else ()
 
 
 def skeleton(graph):

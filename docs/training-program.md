@@ -82,6 +82,32 @@ python -m torch.distributed.run --standalone "${binding[@]}" --nproc-per-node "$
 
 Other operations require matching independently measured evidence. Dynamic expert exchanges and asynchronous waits require native workload context. A new checkpoint or strategy can require a new calibration. Expert work is estimated using the independent per-layer prior and optional input token histograms. Dispatch and return are directed matrices of expected token assignments. Timing for these collectives follows calibrated group anchors. Individual future routes and link contention are unknown.
 
+### Estimate beyond a measured length
+
+Strict estimates require coverage on every rank. For exploratory simulation set
+`training_cost.allow_approximation=true`, or use `--allow-approximation` with `estimate` or `inspect`.
+The program still checks the topology, tensor rules, accumulation roles and optimizer placement.
+The option applies only to variable forward and backward blocks without expert routing. Missing
+operator prices, new segment counts on any rank and missing first-use observations remain blocking.
+
+```bash
+python -m "$program" estimate train.program.json.gz test-plan.json --allow-approximation -o preliminary.json
+python -m "$program" extend train.program.json.gz preliminary.json additional-windows -o extended.program.json.gz
+python -m "$program" estimate extended.program.json.gz test-plan.json -o checked.json
+```
+
+For each block, the program groups observations by the number of segments on each rank. It needs
+at least two measured row counts in the matching group. Within twice the observed length range
+and four times the squared-length range, it scales a complete joint observation using the measured
+growth of each operation. The exponent is bounded between zero and one. Attention uses the sum
+of squared segment lengths, other work uses rows and collectives use the rows of their participants.
+The scheduler recomputes dependencies for each trial. These limits constrain how far the estimator
+can extrapolate. They do not bound prediction error.
+
+Inspect `coverage.approximations` for the affected microbatches and anchors. The top-level
+`recommendations` contain the additional boundary requests. Supply independent `policy_windows`
+observations for those requests as `additional-windows` above. Recheck coverage after extending.
+
 ### Refresh CPU optimizer prices
 
 For serial AdamW offload with one CPU bucket per sub-optimizer, run the following before the prediction and
@@ -138,7 +164,17 @@ Run `verify` with disjoint samples at the requested width before measuring the w
 
 ## Simulator and diagnostics
 
-Select `training_cost=program` with `training_cost.artifact_path`, the actual `training_cost.parallelism.{tp,dp,ep,pp,cp}`, `training_cost.micro_batch_size`, `training_cost.activation_recompute` and, optionally, `training_cost.track_visits=true`. For the simulator's length-only THD input, microbatch size is the number of logical examples per packed row. Supply the physical rank layouts for variable pack membership. The length-only MoE path uses the prior. Shape history is isolated per simulation. Only accepted training steps update it. The memory model is fixed separately using `peak_memory_bytes`. Zero means unconfigured.
+Select `training_cost=program` with `training_cost.artifact_path`, the actual `training_cost.parallelism.{tp,dp,ep,pp,cp}`, `training_cost.micro_batch_size`, `training_cost.activation_recompute` and, optionally, `training_cost.track_visits=true`. The length-only MoE path uses the prior. Shape history is isolated per simulation. Only accepted training steps update it. The memory model is fixed separately using `peak_memory_bytes`. Zero means unconfigured.
+
+For length-only THD input, the planner aligns each sequence and packs whole sequences in input order.
+`training_cost.micro_batch_size` caps the logical samples per pack. Setting
+`training_cost.max_tokens_per_microbatch` replaces this cap with a row budget. The deployment's
+`seq_length` always applies. Each pack must divide evenly across TP shards. The planner distributes
+packs across DP replicas, splitting a pack at a sequence boundary when needed to fill a final round.
+It derives the accumulation count from these rounds. A larger count can require a calibrated middle
+role. A single sequence longer than the limit requires a longer-context deployment. The planner
+never truncates it or inserts empty microbatches. Explicit physical collator layouts take precedence.
+BSHD retains its rectangular width and padded maximum across replicas.
 
 ```python
 from pathlib import Path

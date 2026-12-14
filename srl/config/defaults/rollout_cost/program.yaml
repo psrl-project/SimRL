@@ -1,6 +1,7 @@
 name: program
 artifact_path: ""
 model_path: ""
+allow_approximation: false
 
 parallelism:
   tp: 1

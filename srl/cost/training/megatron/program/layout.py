@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import accumulate, pairwise
 from typing import Any
 
 from ...base import TrainingParallelism, TrainingWorkload
@@ -28,6 +29,57 @@ def _positive(values) -> bool:
 
 def _align(size: int, multiple: int) -> int:
     return size + (-size % multiple)
+
+
+def _packed_batches(workload, mesh, config):
+    """Keep sample order and cut only at whole sequences that also close a TP shard."""
+    lengths = workload.sequence_lengths
+    budget = workload.max_tokens_per_microbatch
+    limit = config["seq_length"] if budget is None else min(budget, config["seq_length"])
+    width = workload.micro_batch_size if budget is None else len(lengths)
+    alignment = config.get("alignment", 1)
+    if not _positive((alignment, limit, width)):
+        raise ValueError("THD width, token capacity and alignment must be positive integers.")
+    sizes = [_align(n, alignment) for n in lengths]
+    if max(sizes) > limit:
+        raise ValueError(f"A single aligned sequence needs {max(sizes)} rows but the THD limit is {limit}.")
+    offsets = list(accumulate(sizes, initial=0))
+    edges = [i for i, total in enumerate(offsets) if total % mesh.tp == 0]
+    if edges[-1] != len(lengths):
+        raise ValueError("The packed step cannot be divided into complete TP shards.")
+
+    def rows(a, b):
+        return offsets[edges[b]] - offsets[edges[a]]
+
+    # Greedy cuts give the fewest ordered packs. Split existing packs to fill the last DP round.
+    cuts = [0]
+    for end in range(1, len(edges)):
+        start = cuts[-1]
+        if edges[end] - edges[start] > width or rows(start, end) > limit:
+            cuts.append(end - 1)
+            if edges[end] - edges[end - 1] > width or rows(end - 1, end) > limit:
+                raise ValueError("No TP aligned pack fits the configured width and token budget.")
+    cuts.append(len(edges) - 1)
+    for _ in range((1 - len(cuts)) % mesh.dp):
+        options = [(rows(a, b), i) for i, (a, b) in enumerate(pairwise(cuts)) if b - a > 1]
+        if not options:
+            raise ValueError("Equal DP schedules would require an empty pack or a split sequence.")
+        _, i = max(options)
+        a, b = cuts[i : i + 2]
+        mid = min(range(a + 1, b), key=lambda k: abs(rows(a, k) - rows(k, b)))
+        cuts.insert(i + 1, mid)
+    batches = [[] for _ in range(mesh.dp)]
+    for i, (a, b) in enumerate(pairwise(cuts)):
+        start, end = edges[a], edges[b]
+        batches[i % mesh.dp].append(
+            dict(
+                samples=list(range(start, end)),
+                lengths=list(lengths[start:end]),
+                attention_lengths=sizes[start:end],
+                token_rows=rows(a, b),
+            )
+        )
+    return batches
 
 
 @dataclass(frozen=True)
@@ -174,8 +226,13 @@ class StepLayout:
                     )
                 )
             return cls.bind(rows, config, replicas)
+        if config["packing"] == "thd":
+            batches = _packed_batches(workload, mesh, config)
+            return cls.bind(
+                [dict(rank=r, replica=j, microbatches=batches[j]) for r, j in enumerate(replicas)], config, replicas
+            )
         if workload.max_tokens_per_microbatch:
-            raise ValueError("Token budget packing requires explicit collator layouts.")
+            raise ValueError("Token budget packing requires THD or explicit collator layouts.")
         n = workload.micro_batch_size
         if len(workload.sequence_lengths) % (mesh.dp * n):
             raise ValueError("A partial global microbatch requires explicit collator layouts.")
@@ -184,9 +241,14 @@ class StepLayout:
         for offset in range(0, len(workload.sequence_lengths), mesh.dp * n):
             lengths = workload.sequence_lengths[offset : offset + mesh.dp * n]
             padded = _align(max(lengths), config.get("padding_multiple", alignment))
+            if padded > config["seq_length"]:
+                raise ValueError(
+                    f"A single padded sequence needs {padded} rows but the BSHD limit is {config['seq_length']}. "
+                    "Select a training deployment with a longer context."
+                )
             for j in range(mesh.dp):
                 values = lengths[j * n : (j + 1) * n]
-                physical = [_align(x, alignment) for x in values] if config["packing"] == "thd" else [padded] * n
+                physical = [padded] * n
                 start = offset + j * n
                 batches[j].append(
                     dict(

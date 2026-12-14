@@ -33,9 +33,12 @@ class MissingTrainingPrices(TrainingOutOfDomainError):
 class ProgramLatency(TrainingLatencyModel):
     """Resolve rank layouts directly from an actual simulator workload."""
 
-    def __init__(self, program: TrainingProgram | TrainingLibrary):
+    def __init__(self, program: TrainingProgram | TrainingLibrary, *, allow_approximation=False):
+        if type(allow_approximation) is not bool:
+            raise ValueError("allow_approximation must be a boolean.")
         self.library = program if isinstance(program, TrainingLibrary) else TrainingLibrary([program])
         self.program = self.library.reference
+        self.allow_approximation = allow_approximation
 
     def result(self, workload: TrainingWorkload, parallelism: TrainingParallelism, histories=None) -> dict:
         program = self.program
@@ -50,13 +53,13 @@ class ProgramLatency(TrainingLatencyModel):
             raise TrainingOutOfDomainError(str(exc)) from exc
         additions = ()
         if histories is None:
-            result = program.predict(layout)
+            result = program.predict(layout, allow_approximation=self.allow_approximation)
         else:
             known = set(program.data.get("visits", {}).get("warmed", ()))
             known.update(histories.get(program.identity, ()))
             # A prospective scheduling query must not warm a shape.
             prospect = set(known)
-            result = program.predict(layout, seen=prospect)
+            result = program.predict(layout, seen=prospect, allow_approximation=self.allow_approximation)
             additions = tuple(sorted(prospect.difference(known)))
         if not result["complete"]:
             raise MissingTrainingPrices(result["unpriced"])
@@ -85,7 +88,9 @@ class ProgramTrainingCost(TrainingCostModel):
         self.histories.setdefault(key, set()).update(estimate.diagnostics["new_shapes"])
 
     @classmethod
-    def from_artifact(cls, path, parallelism=None, *, peak_memory_bytes=0, track_visits=False):
+    def from_artifact(
+        cls, path, parallelism=None, *, peak_memory_bytes=0, track_visits=False, allow_approximation=False
+    ):
         library = TrainingLibrary.load(path)
         program = library.reference
         cfg = program.config
@@ -104,7 +109,10 @@ class ProgramTrainingCost(TrainingCostModel):
             extra=model,
         )
         return cls(
-            ProgramLatency(library), FixedTrainingMemory(peak_memory_bytes), descriptor, track_visits=track_visits
+            ProgramLatency(library, allow_approximation=allow_approximation),
+            FixedTrainingMemory(peak_memory_bytes),
+            descriptor,
+            track_visits=track_visits,
         )
 
     def estimate(self, workload, parallelism):
@@ -126,6 +134,12 @@ class ProgramTrainingCost(TrainingCostModel):
             phase_max_rank_s=result["phase_max_rank_s"],
             memory_source="fixed",
         )
+        if estimates := result["coverage"].get("approximations"):
+            diagnostics["extrapolation_notes"] = [
+                f"Microbatch {a['microbatch']} {a['request']['block']} extrapolated from "
+                f"{a['interval']} mean rows (anchor {a['anchor']})."
+                for a in estimates
+            ]
         return TrainingCostEstimate(
             latency_s=result["total_s"],
             peak_memory_bytes=self.memory_model.predict(workload, parallelism),

@@ -24,6 +24,10 @@ def _coordinate(rows):
     return fsum(x[0] for x in rows) / max(1, len(rows))
 
 
+def _segments(geometry):
+    return tuple(row[1] for row in geometry)
+
+
 class PriceSurface:
     """Tabulate per-node seconds at observed anchors of the same physical implementation."""
 
@@ -35,22 +39,29 @@ class PriceSurface:
         if spec["names"] != names:
             raise ValueError(f"Price ownership differs from the native trace for {self.key!r}.")
         self.trials = trials
-        groups = defaultdict(list)
-        self.widths = set()
-        self.evidence = []
+        partitions = defaultdict(list)
         for sample in spec["samples"]:
             geometry = sample["geometry"]
             if bool(geometry) != block.variable or (geometry and len(geometry) != len(fragment.ends)):
                 raise ValueError("A pricing observation has an incompatible physical geometry.")
             if len(sample["seconds"]) != len(names):
                 raise ValueError("Price columns were truncated. Use null to declare a missing operation.")
-            for coord in geometry:
-                self.widths.add(coord[1])
-                self.evidence.append(coord)
-            groups[_coordinate(geometry)].append(sample)
-        self.anchors = sorted(groups)
-        if not groups:
+            partitions[_segments(geometry)].append(sample)
+        # Equal total rows can encode either one long sequence or several shorter ones.
+        self.partitions = {}
+        if len(partitions) > 1:
+            self.partitions = {
+                key: PriceSurface(identity, block, fragment, dict(spec, samples=rows), trials)
+                for key, rows in partitions.items()
+            }
+            return
+        if not partitions:
             raise ValueError(f"No price evidence for {block.key}.")
+        self.segments = next(iter(partitions))
+        groups = defaultdict(list)
+        for sample in spec["samples"]:
+            groups[_coordinate(sample["geometry"])].append(sample)
+        self.anchors = sorted(groups)
         rows = np.asarray([s["geometry"] for s in spec["samples"]], dtype=float)
         self.floor, self.ceiling = rows.min(axis=0), rows.max(axis=0)
         self.data = {}
@@ -60,6 +71,8 @@ class PriceSurface:
             if np.any(values < 0) or np.isinf(values).any():
                 raise ValueError("Invalid native operator durations.")
             self.data[x] = values[np.arange(trials) % len(samples)]
+            # A supplemental sample can fall beyond the resampled joint trial count.
+            self.data[x][:, np.isnan(values).any(axis=0)] = np.nan
             self.geometry[x] = np.asarray([obs["geometry"] for obs in samples], dtype=float).mean(axis=0)
         self.attention = np.array([n.family.startswith(("attention", "core_attn")) for n in self.nodes])
         self.owner = np.array([n.stream.index for n in self.nodes])
@@ -68,27 +81,34 @@ class PriceSurface:
             if slot and len(slot.sources) > 1:
                 self.groups.setdefault(tuple(r for r, _ in slot.sources), []).append(i)
 
+    def matching(self, geometry):
+        """Select one observed vector of segment counts across the physical ranks."""
+        if self.partitions:
+            return self.partitions.get(_segments(geometry))
+        return self if _segments(geometry) == self.segments else None
+
     def covers(self, geometry):
         """A mean can hide out-of-range work on the slowest rank. Check every physical extent too."""
+        panel = self.matching(geometry)
+        if panel is not self:
+            return panel is not None and panel.covers(geometry)
         x = _coordinate(geometry)
         if not self.anchors[0] <= x <= self.anchors[-1]:
             return False
         if not geometry:
             return self.floor.size == 0
         rows = np.asarray(geometry)
-        return bool(
-            rows.shape == self.floor.shape
-            and all(g[1] in self.widths for g in geometry)
-            and np.all(rows >= self.floor)
-            and np.all(rows <= self.ceiling)
-        )
+        return bool(rows.shape == self.floor.shape and np.all(rows >= self.floor) and np.all(rows <= self.ceiling))
 
     def quote(self, geometry):
         """Interpolate only between compatible anchors. Never substitute an unrelated nearest layout."""
+        panel = self.matching(geometry)
+        if panel is None or not panel.covers(geometry):
+            return None, [request(self.identity, "calibration", block=self.key, geometry=geometry)], "absent"
+        if panel is not self:
+            return panel.quote(geometry)
         x = _coordinate(geometry)
         hi = bisect_left(self.anchors, x)
-        if not self.covers(geometry):
-            return None, [request(self.identity, "calibration", block=self.key, geometry=geometry)], "absent"
         upper = self.anchors[hi]
         lower = upper if x == upper else self.anchors[hi - 1]
         missing = []
@@ -101,6 +121,7 @@ class PriceSurface:
                         "collective" if index in self._join_indices() else "operator",
                         block=self.key,
                         anchor=p,
+                        segments=list(self.segments),
                         name=node.name,
                         family=node.family,
                     )
@@ -130,6 +151,38 @@ class PriceSurface:
         mean = a * (1 - alpha) + b * alpha
         scale = np.divide(target_prices, mean, out=np.ones_like(mean), where=mean != 0)
         return (a * scale, b * scale, alpha), [], "joint_interpolation"
+
+    def extrapolate(self, geometry):
+        """Extend a measured trend by at most a factor of two in length, preserving each joint trial."""
+        panel = self.matching(geometry)
+        if panel is None or not geometry or len(panel.anchors) < 2:
+            return None
+        if panel is not self:
+            return panel.extrapolate(geometry)
+        target = np.asarray(geometry, dtype=float)
+        limits = np.array([2, 1, 2, 4])
+        if np.any(target * limits < self.floor) or np.any(target > self.ceiling * limits):
+            return None
+        near = min(self.anchors, key=lambda a: abs(a - _coordinate(geometry)))
+        lo, hi = self.anchors[0], self.anchors[-1]
+        if any(not np.isfinite(self.data[a]).all() for a in (lo, hi, near)):
+            return None
+
+        def work(rows):
+            values = np.where(self.attention, rows[self.owner, 3], rows[self.owner, 0])
+            for group, indices in self.groups.items():
+                values[indices] = rows[list(group), 0].sum()
+            return values
+
+        # Fixed launch overhead gives an elasticity near zero. Bound the response by linear
+        # growth in token rows or attention work, and use the payload of all collective peers.
+        start, end = (self.data[a].mean(axis=0) for a in (lo, hi))
+        growth = work(self.geometry[hi]) / work(self.geometry[lo])
+        usable = (start > 0) & (end > 0) & (growth > 1)
+        elasticity = np.zeros(len(self.nodes))
+        elasticity[usable] = np.clip(np.log(end[usable] / start[usable]) / np.log(growth[usable]), 0, 1)
+        scale = (work(target) / work(self.geometry[near])) ** elasticity
+        return self.data[near] * scale, dict(anchor=near, interval=[lo, hi])
 
     def _join_indices(self):
         return {i for indices in self.groups.values() for i in indices}

@@ -442,6 +442,78 @@ def test_extend_and_ordered_new_shape_cost(tmp_path):
     assert not enriched.evaluate([_layout(18)], track_visits=True)["complete"]
 
 
+def test_extrapolate_supported_lengths_without_hiding_boundary_probes(tmp_path):
+    p = _program(tmp_path)
+    step = _layout(20)
+    forecast = p.evaluate([step, step], allow_approximation=True)
+    assert forecast["complete"] and not forecast["requests"]
+    assert len(forecast["recommendations"]) == 2
+    assert forecast["steps"][0]["coverage"]["methods"]["extrapolated"] == 2
+    assert forecast["steps"][0]["total_s"] == pytest.approx(p.predict(_layout(16))["total_s"] + 0.004)
+    assert not p.predict(step)["complete"], "The approximation must not leak into the strict cache."
+    assert p.predict(_layout(12)) == p.predict(_layout(12), allow_approximation=True)
+    assert not p.evaluate([step], track_visits=True, allow_approximation=True)["complete"]
+    evidence = _clean(tmp_path / "supplement", [(13, 24, 0)])
+    q = add_boundaries(p, forecast["recommendations"], evidence)
+    assert q.predict(step)["complete"]
+    assert not q.evaluate([step], allow_approximation=True)["recommendations"]
+    p.save(tmp_path / "model.json.gz")
+    adapter = ProgramTrainingCost.from_artifact(tmp_path / "model.json.gz", allow_approximation=True)
+    estimate = adapter.for_simulation().estimate(TrainingWorkload((20,), 1), TrainingParallelism())
+    assert estimate.latency_s == pytest.approx(forecast["total_s"] / 2)
+    assert estimate.diagnostics["coverage"]["approximations"][0]["anchor"] == 16
+    assert "single/forward" in estimate.diagnostics["extrapolation_notes"][0]
+
+
+def test_length_approximation_requires_priced_anchors_and_known_schedule(tmp_path):
+    p = _program(tmp_path)
+    for layout in (_layout(40), _layout(2), _layout(10, width=2), _layout(8, count=2)):
+        result = p.predict(layout, allow_approximation=True)
+        assert not result["complete"] and not result["total_s"]
+    data = copy.deepcopy(p.data)
+    data["prices"]["single/forward"]["samples"][0]["seconds"][1] = None
+    assert not TrainingProgram(data).predict(_layout(20), allow_approximation=True)["complete"]
+    assert not TrainingProgram(data).predict(_layout(8), allow_approximation=True)["complete"]
+
+
+def test_equal_physical_rows_do_not_mix_segment_counts(tmp_path):
+    p = _program(tmp_path)
+    block = Block("single/forward", "forward", 0)
+    spec = copy.deepcopy(p.data["prices"][block.key])
+    for sample in list(spec["samples"]):
+        n = sample["geometry"][0][0]
+        spec["samples"].append(dict(geometry=[(n, 2, n // 2, n**2 // 2)], seconds=[5 * t for t in sample["seconds"]]))
+    surface = PriceSurface(p.identity, block, p.fragments[block.key], spec, 2)
+    single = surface.quote([(16, 1, 16, 256)])[0]
+    packed = surface.quote([(16, 2, 8, 128)])[0]
+    assert np.allclose(5 * single, packed)
+    assert np.allclose(surface.extrapolate([(20, 2, 10, 200)])[0], packed * 1.25)
+    assert surface.extrapolate([(24, 3, 8, 192)]) is None
+
+
+def test_probe_fills_only_the_requested_pack_even_at_equal_rows(tmp_path):
+    p = _program(tmp_path)
+    data = copy.deepcopy(p.data)
+    key = "single/forward"
+    samples = data["prices"][key]["samples"]
+    sample = samples[0]
+    n = sample["geometry"][0][0]
+    price = sample["seconds"][2]
+    other = dict(sample, geometry=[(n, 2, n // 2, n**2 // 2)], seconds=list(sample["seconds"]))
+    # Also put an incomplete observation beyond the joint trial count.
+    samples.extend(copy.deepcopy(sample) for _ in range(p.trials))
+    samples[-1]["seconds"][2] = other["seconds"][2] = None
+    samples.append(other)
+    q = TrainingProgram(data)
+    gaps = q.evaluate([_layout(n)])["requests"]
+    assert len(gaps) == 1 and gaps[0]["segments"] == [1]
+    manifest = probe_manifest(q, gaps)
+    probe = manifest["probes"][0]["id"]
+    repaired = fill_probes(q, gaps, dict(manifest=manifest, samples={probe: [[price]]}))
+    assert repaired.predict(_layout(n))["complete"]
+    assert repaired.surfaces[key].quote(other["geometry"])[2] == "missing"
+
+
 def test_cli_refuses_partial_total_and_overwrite(tmp_path):
     _program(tmp_path)
     artifact = tmp_path / "p.json.gz"

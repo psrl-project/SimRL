@@ -92,7 +92,7 @@ class TrainingProgram:
             self.timelines[count] = Timeline(schedule(count), self.fragments)
         return self.timelines[count]
 
-    def predict(self, rows, *, explain=False, seen=None):
+    def predict(self, rows, *, explain=False, seen=None, allow_approximation=False):
         """Reuse only identical physical workloads. The caller owns the optional first visit history."""
         layout = self.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
         first, pending = self._first(layout, seen)
@@ -104,12 +104,12 @@ class TrainingProgram:
             if self.routing
             else ""
         )
-        key = (geometry, route, first)
+        key = (geometry, route, first, allow_approximation)
         if not explain and key in self.cache:
             self.cache.move_to_end(key)
             result = deepcopy(self.cache[key])
         else:
-            result = self._lower(layout, first).estimate(explain=explain)
+            result = self._lower(layout, first, allow_approximation).estimate(explain=explain)
             if result["complete"] and not explain:
                 self.cache[key] = deepcopy(result)
                 if len(self.cache) > 128:
@@ -118,12 +118,12 @@ class TrainingProgram:
             seen.update(pending)
         return result
 
-    def lower(self, rows, *, first_use=frozenset()) -> BoundTrainingStep:
+    def lower(self, rows, *, first_use=frozenset(), allow_approximation=False) -> BoundTrainingStep:
         """Instantiate physical microbatches and all ranks, without profiling the target."""
         layout = self.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
-        return self._lower(layout, first_use)
+        return self._lower(layout, first_use, allow_approximation)
 
-    def _lower(self, layout, first_use):
+    def _lower(self, layout, first_use, allow_approximation):
         requests = {}
         methods = Counter()
         observations = []
@@ -145,7 +145,16 @@ class TrainingProgram:
                 requests[gap["id"]] = gap
                 continue
             geometry = block.geometry(layout)
-            prices, missing, method = self.surfaces[key].quote(geometry)
+            surface = self.surfaces[key]
+            prices, missing, method = surface.quote(geometry)
+            if allow_approximation and method == "absent" and block.variable and not self.routing:
+                estimate = surface.extrapolate(geometry)
+                if estimate is not None:
+                    prices, support = estimate
+                    coverage.setdefault("approximations", []).append(
+                        dict(microbatch=block.index, **support, request=missing[0])
+                    )
+                    missing, method = [], "extrapolated"
             methods[method] += 1
             if missing:
                 requests.update((gap["id"], gap) for gap in missing)
@@ -203,20 +212,22 @@ class TrainingProgram:
                 pending.add(shape)
         return tuple(sorted(first)), pending
 
-    def next_step(self, rows, seen: set[str]) -> BoundTrainingStep:
+    def next_step(self, rows, seen: set[str], *, allow_approximation=False) -> BoundTrainingStep:
         """Advance an external shape history only once the step is complete."""
         layout = self.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
         first, pending = self._first(layout, seen)
-        step = self._lower(layout, first)
+        step = self._lower(layout, first, allow_approximation)
         if not step.requests:
             seen.update(pending)
         return step
 
-    def evaluate(self, layouts, *, explain=False, track_visits=False):
+    def evaluate(self, layouts, *, explain=False, track_visits=False, allow_approximation=False):
         """Reject aggregate timing whenever even a single step is missing."""
         from .library import TrainingLibrary
 
-        report = TrainingLibrary([self]).evaluate(layouts, explain=explain, track_visits=track_visits)
+        report = TrainingLibrary([self]).evaluate(
+            layouts, explain=explain, track_visits=track_visits, allow_approximation=allow_approximation
+        )
         return dict(report, identity=self.identity)
 
     def verify_structure(self, witness: Path):

@@ -78,6 +78,33 @@ collectives outside FX, such as the logits gather, remain in the graph and its c
 score also keeps per-call coverage, per-step rank times and a diagnostic sum of covered work. Never use that
 diagnostic sum as a full prediction.
 
+### Estimate a nearby whole prefill
+
+Strict pricing is the default. For exploratory runs with sparse length coverage, enable
+`rollout_cost.allow_approximation=true` or pass `--allow-approximation` to `plan`, `predict`, `verify` or `run`.
+This requires a parameterized program. Exact plans and validated interpolation take priority.
+
+```bash
+estimate_graph plan --artifact program.json --steps steps.json --allow-approximation --out approximate.json
+```
+
+If there is no six-point interval, the planner can reuse a complete physical plan from two nearby
+uncached, unpadded prefills. Both must have the same request count, query-length direction and
+`NONE` or `PIECEWISE` dispatch. For each prompt the larger length divided by the smaller length must
+be at most 1.25 against **both** examples. The two captures must agree on dependencies, launch identities,
+collectives and submission order. Each price needs a measured coordinate. A missing price, conflicting
+projection probe or failed validation of a six-point interval still blocks the estimate. This option
+does not synthesize expert routing, distributed replicas, mixed steps or replay plans.
+
+The planner binds the requested FX shapes and collective payloads. It retains the nearest plan's
+fixed grids and scales varying grids and their non-logits service times by the row ratio. A backend
+may change its tile or fusion at the new length. Treat `method=approximate` as a provisional estimate,
+even when the plan is complete. The source dispatches and ratio appear in `lowering`. The planner
+deduplicates verification tasks under `recommendations`, separate from blocking tasks under `calibration`.
+For admission checks, `recommendations.admissions` contains the corresponding independent arrival waves.
+To verify a provisional dispatch, collect independent examples at that shape with `--only-dispatch`,
+extend the program and rerun the plan with strict pricing. Never use the forecast request as a probe.
+
 ### Check alternative arrivals before collecting a target workload
 
 For an ordered batch on one replica, supply token lengths after chat formatting. Each new prompt enters in
@@ -169,7 +196,7 @@ passes. Only the designated physical shapes are sampled. A changed TP or compile
 1. `ModelProgram` reads the FX graphs from the backend, the stitching graph and the compact physical interfaces
    of the partitions. It binds the runner token axis through integer shape expressions. Sharded weights already
    have local dimensions. `StepLayout` keeps request boundaries, padding, state slots and rank membership.
-2. An observed layout selects a coherent measured implementation. For an unseen, unpadded NONE or PIECEWISE
+2. An observed layout selects a coherent measured implementation. For strict lowering of an unseen, unpadded NONE or PIECEWISE
    single-replica shape, the lowerer requires a common request mix, aligned variation in query lengths and at
    least three supporting sizes on each side. Auxiliary observations may resolve fused grids. The two nearest
    support points check the grid rule. Independent projection signatures constrain changing multi-launch bundles.

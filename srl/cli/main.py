@@ -113,7 +113,8 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
     if name == "program" and not artifact_path:
         raise ValueError("rollout_cost.artifact_path is required for a rollout program.")
     if artifact_path:
-        model = model_type.from_artifact(artifact_path, parallelism)
+        options = {"allow_approximation": cfg.get("allow_approximation", False)} if name == "program" else {}
+        model = model_type.from_artifact(artifact_path, parallelism, **options)
         if name == "program" and cfg.get("model_path"):
             model.check_checkpoint(cfg.model_path)
     elif name == "roofline":
@@ -306,6 +307,7 @@ def build_training_cost(cfg: DictConfig) -> TrainingCostModel:
         return ProgramTrainingCost.from_artifact(
             cfg.artifact_path, build_training_parallelism(cfg), peak_memory_bytes=cfg.get("peak_memory_bytes", 0),
             track_visits=cfg.get("track_visits", False),
+            allow_approximation=cfg.get("allow_approximation", False),
         )
     if name == "composed":
         return _build_composed(cfg)

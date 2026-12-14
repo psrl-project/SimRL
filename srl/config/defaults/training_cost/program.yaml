@@ -2,6 +2,7 @@
 name: program
 artifact_path: ""
 track_visits: false
+allow_approximation: false
 parallelism:
   tp: 1
   pp: 1
@@ -9,6 +10,7 @@ parallelism:
   cp: 1
   ep: 1
 micro_batch_size: 1
+max_tokens_per_microbatch: null
 schedule: 1f1b
 activation_recompute: none
 optimizer: adam

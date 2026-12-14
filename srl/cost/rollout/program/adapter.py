@@ -30,8 +30,11 @@ def compact(requests):
 class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
     """Common simulator interface for frozen price panels and parameterized graphs."""
 
-    def __init__(self, body):
+    def __init__(self, body, *, allow_approximation=False):
+        if type(allow_approximation) is not bool:
+            raise ValueError("allow_approximation must be a boolean.")
         self.body = body
+        self.allow_approximation = allow_approximation
         domain = body["domain"]
         self.parallelism = Parallelism(tp=domain["tp"], dp=domain.get("dp", 1))
         self.history = SubmissionHistory()
@@ -43,10 +46,10 @@ class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
 
     def __getstate__(self):
         # Cached closures and graph object identities cannot survive a simulator checkpoint.
-        return self.body, self.history, self.parallelism, self.prefill_attention
+        return self.body, self.history, self.parallelism, self.prefill_attention, self.allow_approximation
 
     def __setstate__(self, state):
-        self.body, self.history, self.parallelism, self.prefill_attention = state
+        self.body, self.history, self.parallelism, self.prefill_attention, self.allow_approximation = state
         self._build_runtime()
 
     def new_step_history(self, tp: int) -> SubmissionHistory:
@@ -56,7 +59,7 @@ class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
         return SubmissionHistory()
 
     @staticmethod
-    def from_artifact(path, parallelism=None):
+    def from_artifact(path, parallelism=None, *, allow_approximation=False):
         """Check the program format, integrity and optional physical deployment."""
         from .fit import SCHEMA
         from .pricing import WorkloadPrices
@@ -65,8 +68,10 @@ class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
         artifact = read(path)
         schema = artifact.get("schema")
         if schema == SCHEMA:
-            result = ParameterizedRolloutProgram(artifact)
+            result = ParameterizedRolloutProgram(artifact, allow_approximation=allow_approximation)
         elif schema == "workload.prices.v1":
+            if allow_approximation:
+                raise ValueError("Approximate lowering requires a parameterized rollout program.")
             result = WorkloadPrices(artifact)
         else:
             raise ValueError(f"Unsupported rollout program schema {schema!r}.")

@@ -14,6 +14,7 @@ from .submission import ENGINE_STATES
 
 def run_workload(argv):
     """Replay a real call and automatically capture missing physical topologies."""
+    from .fit import SCHEMA
     from .validation import score
 
     # Each collection needs its own process so that the reference engine releases
@@ -22,6 +23,7 @@ def run_workload(argv):
     outer.add_argument("--artifact", type=Path, required=True)
     outer.add_argument("--out", type=Path, required=True)
     outer.add_argument("--engine-state", choices=("fresh", "initial"), default="fresh")
+    outer.add_argument("--allow-approximation", action="store_true")
     outer.add_argument("--max-structural-passes", type=int, default=2)
     args, rest = outer.parse_known_args(argv)
     if args.max_structural_passes < 0:
@@ -31,16 +33,19 @@ def run_workload(argv):
     if "--sample-kernels" in rest:
         raise ValueError("The workload run command selects kernel sampling automatically.")
     prices = read(args.artifact)
+    options = {}
+    if args.allow_approximation:
+        if prices.get("schema") != SCHEMA:
+            outer.error("Approximate lowering requires a parameterized rollout program.")
+        options["allow_approximation"] = True
     root.mkdir(parents=True, exist_ok=False)
     cmd = [sys.executable, "-m", "srl.profiler.adapters.vllm.workload_capture"]
     subprocess.run([*cmd, *child_args], check=True)
     reference = root / "reference"
-    direct = score(prices, reference, verify=True, engine_state=args.engine_state)
+    direct = score(prices, reference, verify=True, engine_state=args.engine_state, **options)
     save(root / "direct.json", direct)
     result = direct
     witnesses = []
-    from .fit import SCHEMA
-
     frozen = prices.get("schema") == SCHEMA or "submission" in prices["body"] or "experts" in prices["body"]["bank"]
     structural_passes = 0 if frozen else args.max_structural_passes
     for index in range(structural_passes):
@@ -108,6 +113,7 @@ def main(argv):
     inputs.add_argument("--admissions", type=Path, help="Ordered prompt lengths and optional arrival waves.")
     plan.add_argument("--artifact", type=Path, required=True)
     plan.add_argument("--inspect", action="store_true")
+    plan.add_argument("--allow-approximation", action="store_true")
     plan.add_argument("--engine-state", choices=ENGINE_STATES, default="fresh")
     f = cmd.add_parser("fit")
     f.add_argument("--kernels", type=Path, nargs="+", required=True)
@@ -117,6 +123,7 @@ def main(argv):
     for name in ("predict", "verify"):
         s = cmd.add_parser(name)
         s.add_argument("--artifact", type=Path, required=True)
+        s.add_argument("--allow-approximation", action="store_true")
         if name == "predict":
             inputs = s.add_mutually_exclusive_group(required=True)
             inputs.add_argument("--capture", type=Path)
@@ -138,16 +145,19 @@ def main(argv):
     if a.action == "predict" and a.requests:
         if a.witness or a.routing_plan or a.submission_support or a.engine_state != "fresh":
             p.error("Capture options require --capture.")
-        model = RolloutProgram.from_artifact(a.artifact)
+        model = RolloutProgram.from_artifact(a.artifact, allow_approximation=a.allow_approximation)
         ms, ranks = model.distributed_step(read(a.requests), read(a.routes) if a.routes else None)
-        save(a.out, dict(predicted_ms=ms, predicted_rank_ms=ranks))
+        result = dict(predicted_ms=ms, predicted_rank_ms=ranks)
+        if a.allow_approximation:
+            result["approximated"] = sorted(model.history.approximated)
+        save(a.out, result)
         return
     if a.action == "predict" and a.routes:
         p.error("--routes requires --requests.")
     if a.action == "plan":
         from .runtime import ParameterizedRolloutProgram
 
-        program = ParameterizedRolloutProgram(read(a.artifact))
+        program = ParameterizedRolloutProgram(read(a.artifact), allow_approximation=a.allow_approximation)
         if a.admissions:
             result = program.plan_admissions(**read(a.admissions), engine_state=a.engine_state, inspect=a.inspect)
         else:
@@ -171,6 +181,7 @@ def main(argv):
             read(a.artifact), a.capture, a.witness, a.action == "verify",
             read(a.routing_plan) if a.routing_plan else None,
             submission_support=a.submission_support, engine_state=a.engine_state,
+            allow_approximation=a.allow_approximation,
         )
     )
     save(a.out, result)

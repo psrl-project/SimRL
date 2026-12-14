@@ -24,14 +24,20 @@ def score(
     submission_support=False,
     engine_state="fresh",
     prior_dispatches=(),
+    allow_approximation=False,
 ):
     from .coverage import CalibrationQueue
     from .fit import SCHEMA
     from .runtime import ParameterizedRolloutProgram
 
-    program = ParameterizedRolloutProgram(artifact) if artifact["schema"] == SCHEMA else None
+    program = None
+    if artifact["schema"] == SCHEMA:
+        program = ParameterizedRolloutProgram(artifact, allow_approximation=allow_approximation)
+    elif allow_approximation:
+        raise ValueError("Approximate lowering requires a parameterized rollout program.")
     base = program.panels[0] if program else WorkloadPrices(artifact)
     queue = CalibrationQueue(base.body["domain"])
+    recommendations = CalibrationQueue(base.body["domain"])
     generated = {}
     model = base
     target = inventory(root)
@@ -111,10 +117,12 @@ def score(
                 if program:
                     binding = program.bind(layout, width=len(call["requests"]))
                     model = binding.core
-                    if binding.method == "generated":
+                    if binding.method in ("generated", "approximate"):
                         generated[binding.source] = model.body["lowering"]
                         if supplied is not None and base.bank.get("experts"):
                             raise MissingPrice("Explicit route evidence required for generated MoE costs.")
+                    if binding.method == "approximate":
+                        recommendations.recommend(layout, model.body["lowering"])
                     status[binding.method] += 1
                     sources[dispatch][binding.source] += 1
                 if "physical_variants" not in status:
@@ -197,6 +205,7 @@ def score(
                 dispatch_history=sorted(history.seen),
                 calibration=queue.report(),
                 generated=generated,
+                **({"recommendations": recommendations.report()} if allow_approximation else {}),
             )
             if program
             else {}
