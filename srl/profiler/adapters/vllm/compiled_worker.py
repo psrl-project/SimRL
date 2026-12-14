@@ -7,6 +7,8 @@ from vllm.v1.worker.gpu_worker import Worker
 
 from srl.cost.graph.semantic.compiler_fx import compiler_graph
 
+from .compiler_api import compiler_backend, partitions, validate_capture
+
 
 class CompilerCaptureWorker(Worker):
     def __init__(self, *args, **kwargs):
@@ -14,11 +16,11 @@ class CompilerCaptureWorker(Worker):
         from unittest.mock import patch
 
         import torch
-        import vllm.compilation.backends as backends
 
-        self.compiler_graphs = []
         from .native_dag import NativeCaptures
 
+        backends = compiler_backend()
+        self.compiler_graphs = []
         self.native_regions = NativeCaptures()
         self.native_hooks = self.native_regions.install(lambda: self.simrl_profile_active)
         self.simrl_profile_active = False
@@ -32,8 +34,7 @@ class CompilerCaptureWorker(Worker):
             self.compiler_graphs.append(graph)
 
             def marked(code, callables, names, consts=None):
-                graph["stitch"] = compiler_graph(backend.split_gm)
-                graph["pieces"] = {item.submod_name: compiler_graph(item.graph) for item in backend.piecewise_graphs}
+                graph["stitch"], graph["pieces"] = partitions(backend, names)
 
                 def wrapper(name, fn):
                     region = f"fx/{idx}/{name}"
@@ -50,27 +51,37 @@ class CompilerCaptureWorker(Worker):
                     return run
 
                 bound = bind(code, {n: wrapper(n, fn) for n, fn in callables.items()}, names, consts)
-                globals_ = bound.func.__globals__
+                globals_ = getattr(getattr(bound, "func", None), "__globals__", None)
+                if not isinstance(globals_, dict):
+                    raise RuntimeError("Incompatible vLLM compile_execution_fn return value.")
                 for i, name in enumerate(names):
                     symbol = f"__vllm_inlined_submods__{i}"
                     if symbol in globals_:
                         globals_[symbol] = wrapper(name, globals_[symbol])
+                    elif not callable(callables.get(name)):
+                        raise RuntimeError(f"No executable vLLM binding for {name!r}.")
                 return bound
 
             with patch.object(backends, "compile_execution_fn", marked):
                 return original(backend, module, inputs)
 
-        backends.VllmBackend.__call__ = capture
-        super().__init__(*args, **kwargs)
+        self.compiler_hook = patch.object(backends.VllmBackend, "__call__", capture)
+        self.compiler_hook.start()
+        try:
+            super().__init__(*args, **kwargs)
+        except BaseException:
+            self.compiler_hook.stop()
+            self.native_hooks.close()
+            raise
 
     def simrl_save_fx(self, folder):
         import torch
         from vllm.distributed import get_dp_group, get_ep_group, get_tp_group
 
+        self.compiler_hook.stop()
         self.simrl_initialized = True
         rank = torch.distributed.get_rank()
-        if not self.compiler_graphs or any(not g.get("pieces") for g in self.compiler_graphs):
-            raise RuntimeError(f"No compiled FX partitions on rank {rank}.")
+        validate_capture(self.compiler_graphs, rank)
         path = Path(folder)
         (path / f"fx-rank{rank}.json").write_text(json.dumps(self.compiler_graphs))
         (path / f"native-rank{rank}.json").write_text(json.dumps(self.native_regions.manifest()))

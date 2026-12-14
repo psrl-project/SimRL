@@ -21,6 +21,8 @@
 
 namespace py = pybind11;
 
+void bind_replay(py::module_& m);
+
 namespace {
 
 // CPython's `float // float`, step for step (`_float_div_mod` in
@@ -129,6 +131,47 @@ struct SegmentKeyHash {
 constexpr size_t kMaxTermEntries = size_t{1} << 18;
 
 }  // namespace
+
+struct PyStepHistory final : srl::engine::StepHistory {
+  explicit PyStepHistory(py::object state) : value(std::move(state)) {
+    if (value.is_none()) {
+      throw std::invalid_argument("A scheduled cost model must supply per-instance history.");
+    }
+  }
+  py::object value;
+};
+
+py::object history_to_py(const srl::engine::HistoryPtr& history) {
+  if (!history) return py::none();
+  return dynamic_cast<const PyStepHistory&>(*history).value;
+}
+
+// One shared Python program. Each instance owns the immutable input to its next quote.
+class PyScheduledCostModel final : public srl::engine::ScheduledCostModel {
+ public:
+  explicit PyScheduledCostModel(py::object cost)
+      : cost_(std::move(cost)), price_(cost_.attr("cpp_step_pricer")()) {}
+
+  py::object py_cost() const { return cost_; }
+
+  srl::engine::HistoryPtr new_step_history(int tp) const override {
+    py::gil_scoped_acquire gil;
+    return std::make_shared<PyStepHistory>(cost_.attr("new_step_history")(tp));
+  }
+
+  srl::engine::StepQuote scheduled_time(
+      const srl::engine::Schedule& rows,
+      const srl::engine::HistoryPtr& history) const override {
+    py::gil_scoped_acquire gil;
+    auto [seconds, after] = price_(rows, history_to_py(history))
+                                .cast<std::pair<double, py::object>>();
+    return {seconds, std::make_shared<PyStepHistory>(std::move(after))};
+  }
+
+ private:
+  py::object cost_;
+  py::object price_;
+};
 
 // Trampoline: wraps any Python RolloutCostModel so C++ can call it.
 //
@@ -450,6 +493,7 @@ py::dict instance_getstate(const py::object& self_obj) {
   out["t_local"] = st.t_local;
   out["n_preemptions"] = st.n_preemptions;
   out["last_decode_blocked"] = st.last_decode_blocked;
+  if (st.step_history) out["step_history"] = history_to_py(st.step_history);
   // The requests themselves, not copies: the inventory and the router hold the same
   // objects, and pickle's memo only keeps that true if they are saved as objects.
   out["waiting"] = py::cast(st.waiting);
@@ -465,7 +509,7 @@ std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_sets
     const py::dict& state) {
   auto config = py::cast<py::dict>(state["config"]);
   auto inst = std::make_unique<srl::engine::RolloutInstance>(
-      state["cost"].cast<std::shared_ptr<srl::engine::RolloutCostModel>>(),
+      state["cost"].cast<std::shared_ptr<srl::engine::EngineCost>>(),
       config["token_budget"].cast<int>(), config["kv_blocks"].cast<int>(),
       config["block_size"].cast<int>(), config["max_running"].cast<int>(),
       config["max_concurrency"].cast<int>(), config["chunk_cap"].cast<int>(),
@@ -477,6 +521,9 @@ std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_sets
   st.t_local = state["t_local"].cast<double>();
   st.n_preemptions = state["n_preemptions"].cast<int>();
   st.last_decode_blocked = state["last_decode_blocked"].cast<bool>();
+  if (state.contains("step_history")) {
+    st.step_history = std::make_shared<PyStepHistory>(state["step_history"]);
+  }
   st.waiting = state["waiting"].cast<std::vector<srl::engine::RequestPtr>>();
   st.running = state["running"].cast<std::vector<srl::engine::RequestPtr>>();
   st.completed = state["completed"].cast<std::vector<srl::engine::RequestPtr>>();
@@ -491,6 +538,7 @@ std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_sets
 }  // namespace
 
 PYBIND11_MODULE(_engine_cpp, m) {
+  bind_replay(m);
   m.doc() = "C++ rollout engine backend for SimRL";
   m.def("version", &srl::engine::version, "Engine version string");
 
@@ -727,7 +775,19 @@ PYBIND11_MODULE(_engine_cpp, m) {
 
   // --- Cost models ---
 
-  py::class_<srl::engine::RolloutCostModel,
+  py::class_<srl::engine::EngineCost, std::shared_ptr<srl::engine::EngineCost>>(
+      m, "_EngineCost");
+
+  py::class_<PyScheduledCostModel, srl::engine::EngineCost,
+             std::shared_ptr<PyScheduledCostModel>>(m, "PyScheduledCostModel")
+      .def(py::init<py::object>(), py::arg("py_cost"))
+      .def(py::pickle(
+          [](const PyScheduledCostModel& self) { return self.py_cost(); },
+          [](py::object cost) {
+            return std::make_shared<PyScheduledCostModel>(std::move(cost));
+          }));
+
+  py::class_<srl::engine::RolloutCostModel, srl::engine::EngineCost,
              std::shared_ptr<srl::engine::RolloutCostModel>>(
       m, "CppRolloutCostModel")
       .def("step_time", &srl::engine::RolloutCostModel::step_time,
@@ -800,7 +860,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
                              &srl::engine::InstanceLoad::n_active);
 
   py::class_<srl::engine::RolloutInstance>(m, "CppRolloutInstance", py::dynamic_attr())
-      .def(py::init([](std::shared_ptr<srl::engine::RolloutCostModel> cost,
+      .def(py::init([](std::shared_ptr<srl::engine::EngineCost> cost,
                        int token_budget, int kv_blocks, int block_size,
                        int max_concurrency, bool enable_prefix_caching,
                        int instance_id, int tp, int max_running,
@@ -952,6 +1012,10 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def("committed_blocks",
            &srl::engine::RolloutInstance::committed_blocks)
       .def("get_load", &srl::engine::RolloutInstance::get_load)
+      .def_property_readonly("_step_history", [](const srl::engine::RolloutInstance& self) {
+        return history_to_py(self.step_history());
+      })
+      .def("_step_time_estimate", &srl::engine::RolloutInstance::step_time_estimate)
       .def("step_time_delta",
            &srl::engine::RolloutInstance::step_time_delta)
       .def("peek_hit_tokens",

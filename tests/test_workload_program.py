@@ -7,18 +7,28 @@ import pytest
 
 from srl.cost.graph import GraphEvaluator
 from srl.cost.graph.evidence import digest, read, save
-from srl.cost.graph.lower.parametric import grid_rule, periodic_volume, support
-from srl.cost.graph.lower.regions import verify_regions
 from srl.cost.graph.semantic.bind import Binding
 from srl.cost.graph.semantic.fx_shapes import bind_interface, token_dimension
-from srl.cost.rollout.model_program import ModelProgram
-from srl.cost.rollout.replay_pricing import independent_windows
-from srl.cost.rollout.step import RequestSpan, StepBatch
-from srl.cost.rollout.submission_cadence import SubmissionHistory
-from srl.cost.rollout.workload_cost import MissingGraph, MissingPrice, WorkloadPrices, joint_observations, main, score
-from srl.cost.rollout.workload_gaps import CalibrationQueue, NeedCalibration, projection_requests
-from srl.cost.rollout.workload_layout import RankLayout, StepLayout, admission_prefixes
-from srl.cost.rollout.workload_program import GraphProgram, assemble, describe, extend
+from srl.cost.rollout.program.calibration import joint_observations
+from srl.cost.rollout.program.cli import main
+from srl.cost.rollout.program.coverage import (
+    CalibrationQueue,
+    MissingGraph,
+    MissingPrice,
+    NeedCalibration,
+    projection_requests,
+)
+from srl.cost.rollout.program.fit import assemble, describe, extend
+from srl.cost.rollout.program.layout import RankLayout, StepLayout, admission_prefixes
+from srl.cost.rollout.program.lower.parametric import grid_rule, periodic_volume, support
+from srl.cost.rollout.program.lower.regions import verify_regions
+from srl.cost.rollout.program.model import ModelProgram
+from srl.cost.rollout.program.pricing import WorkloadPrices
+from srl.cost.rollout.program.replay_pricing import independent_windows
+from srl.cost.rollout.program.runtime import ParameterizedRolloutProgram
+from srl.cost.rollout.program.step import RequestSpan, StepBatch
+from srl.cost.rollout.program.submission import SubmissionHistory
+from srl.cost.rollout.program.validation import score
 
 OWNER = "fx/0/part"
 
@@ -166,7 +176,7 @@ def test_layout_preserves_prompt_boundaries_slots_padding_and_attention():
 def test_no_graph_no_price_no_total_no_target_witness(tmp_path):
     program, item = fixture()
     artifact = assemble(program, [item])
-    model = GraphProgram(artifact)
+    model = ParameterizedRolloutProgram(artifact)
     good = layout()
     assert model.bind(good, width=4).method == "shared"
     capture(tmp_path, model.body["domain"], good)
@@ -208,24 +218,47 @@ def test_partial_dispatch_reports_only_the_covered_subtotal(tmp_path):
     assert row["covered_gpu_ms"] == call["covered_gpu_ms"] > 0
 
 
+def test_rollout_program_config_binds_both_schemas(tmp_path):
+    from pathlib import Path
+
+    from hydra import compose, initialize_config_dir
+
+    import srl.config
+    from srl.cli.main import build_rollout_cost
+    from srl.cost.rollout import RolloutProgram
+
+    directory = Path(srl.config.__file__).parent / "defaults"
+    with initialize_config_dir(config_dir=str(directory), version_base=None):
+        cfg = compose(config_name="simulate", overrides=["rollout_cost=program", "rollout_cost.parallelism.tp=2"])
+    with pytest.raises(ValueError, match="artifact_path"):
+        build_rollout_cost(cfg.rollout_cost)
+    model, panel = fixture()
+    for artifact in (assemble(model, [panel]), panel["prices"]):
+        path = tmp_path / "program.json.gz"
+        save(path, artifact)
+        cfg.rollout_cost.artifact_path = str(path)
+        cost = build_rollout_cost(cfg.rollout_cost)
+        assert isinstance(cost, RolloutProgram), "The program config must select a rollout program."
+        assert cost.parallelism.tp == 2, "The program must use the selected deployment."
+
+
 @pytest.mark.parametrize("filename", ["program.json", "program.json.gz"])
 def test_simulator_and_cli_use_the_same_frozen_program(tmp_path, filename):
     from types import SimpleNamespace
 
     from srl.cost.rollout import ROLLOUT_MODEL_REGISTRY
-    from srl.cost.rollout.compiled_cli import main as compiled_main
 
     program, item = fixture()
     artifact = assemble(program, [item])
     file = tmp_path / filename
     save(file, artifact)
-    backend = ROLLOUT_MODEL_REGISTRY["compiled"]
+    backend = ROLLOUT_MODEL_REGISTRY["program"]
     model = backend.from_artifact(file, SimpleNamespace(tp=2, dp=1, pp=1, cp=1))
-    assert isinstance(model, GraphProgram)
+    assert isinstance(model, ParameterizedRolloutProgram)
     steps = [dict(layout=[[13, 5, 1], [14, 6, 1]], dispatch=["FULL", 2])]
     inputs, output = tmp_path / "steps.json", tmp_path / "plan.json"
     save(inputs, steps)
-    compiled_main(["workload", "plan", "--artifact", str(file), "--steps", str(inputs), "--out", str(output)])
+    main(["plan", "--artifact", str(file), "--steps", str(inputs), "--out", str(output)])
     result = read(output)
     assert result["completion"] == "Complete"
     assert result["estimated_ms"] == model.plan(steps, engine_state="fresh")["estimated_ms"]
@@ -240,12 +273,12 @@ def test_simulator_and_cli_use_the_same_frozen_program(tmp_path, filename):
 @pytest.mark.parametrize("program", [False, True])
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_frozen_model_restores_rank_prices_and_independent_history(tmp_path, program, checkpoint):
-    from srl.cost.rollout import CompiledInference
+    from srl.cost.rollout import RolloutProgram
 
     model, panel = fixture()
     path = tmp_path / "model.json"
     save(path, assemble(model, [panel]) if program else panel["prices"])
-    original = CompiledInference.from_artifact(path)
+    original = RolloutProgram.from_artifact(path)
     original.prefill_attention = "mean_extent"
     requests = {str(r): [[13, 5, 1], [14, 6, 1]] for r in range(2)}
     expected = original.distributed_step(requests)
@@ -268,7 +301,7 @@ def test_failed_price_publication_keeps_previous_record(tmp_path):
 
 def test_compiled_replay_retains_rank_join_release_and_rollback():
     program, item = fixture()
-    model = GraphProgram(assemble(program, [item]))
+    model = ParameterizedRolloutProgram(assemble(program, [item]))
     for kv in (13, 14, 29, 40, 100):
         bound = model.bind(layout(kv=kv))
         explicit, _, _ = bound.execution_graph("repeated")
@@ -358,7 +391,7 @@ def test_projection_queue_deployment_and_extension(tmp_path):
         extend(artifact, projections=[dict(schema="unknown", body={})])
     artifact["body"]["domain"]["tp"] = 4
     with pytest.raises(ValueError, match="Corrupt"):
-        GraphProgram(artifact)
+        ParameterizedRolloutProgram(artifact)
 
 
 def test_independent_replay_anchors_keep_other_families_fixed(tmp_path):
@@ -387,11 +420,11 @@ def test_independent_replay_anchors_keep_other_families_fixed(tmp_path):
     assert not early["replay"]
     assert early["replay_validation"][layout().dispatch]["decision"] == "insufficient_processes"
     windows = independent_windows(roots, domain)
-    a = GraphProgram(assemble(program, [item], measurements=windows))
+    a = ParameterizedRolloutProgram(assemble(program, [item], measurements=windows))
     assert a.body["panels"][0]["replay"]
     validation = a.body["panels"][0]["replay_validation"][layout().dispatch]
     assert validation["decision"] == "refit" and len(validation["held_out_relative"]) == 3
-    b = GraphProgram(assemble(program, [item]))
+    b = ParameterizedRolloutProgram(assemble(program, [item]))
     for holder in (a, b):
         bound = holder.bind(layout())
         assert bound.estimate("repeated") == pytest.approx(bound.core.estimate(layout().features, regime="repeated"))
@@ -414,7 +447,7 @@ def test_independent_replay_anchors_keep_other_families_fixed(tmp_path):
 
 
 def test_replay_validation_rejects_a_worse_independent_process():
-    from srl.cost.rollout.replay_pricing import _validate_replay
+    from srl.cost.rollout.program.replay_pricing import _validate_replay
 
     clocks = [lambda f: 1 + 3 * f, lambda f: 2 + 4 * f, lambda f: 2 + 6 * f]
     factor, report = _validate_replay(clocks, [4, 6, 10], 1.0)
@@ -430,7 +463,7 @@ def test_replay_validation_rejects_a_worse_independent_process():
 def test_replay_validation_prioritizes_the_worst_independent_process():
     from statistics import mean
 
-    from srl.cost.rollout.replay_pricing import _validate_replay
+    from srl.cost.rollout.program.replay_pricing import _validate_replay
 
     # The frequent mode is exact at the original price, but the faster mode is overestimated.
     windows = [1.0, 0.92, 1.0, 0.92, 1.0, 1.0]
@@ -544,7 +577,7 @@ def test_admissions_cover_ordered_prefixes_without_summing_alternatives(tmp_path
     assert [1, 1, 2] in jobs["waves"] and jobs["minimum_generation_steps"] == 4
     assert jobs["prompt_tokens"] == lengths
     assert set(jobs["dispatches"]) == {v["dispatch"] for v in stages.values() if "tasks" in v}
-    selected = GraphProgram(artifact).plan_admissions(lengths, waves=[[1, 3], [1, 1, 2]])
+    selected = ParameterizedRolloutProgram(artifact).plan_admissions(lengths, waves=[[1, 3], [1, 1, 2]])
     assert len(selected["steps"]) == 4 and selected["paths"] == 2
 
 
@@ -557,11 +590,11 @@ def test_admissions_limit_and_isolated_projections():
             admission_prefixes([3, 4, 5], bad)
     model, panel, probes = independent_interval()
     artifact = assemble(model, [panel])
-    gap = GraphProgram(artifact).plan_admissions([6])
+    gap = ParameterizedRolloutProgram(artifact).plan_admissions([6])
     assert gap["completion"] == "Incomplete"
     assert not gap["calibration"]["admissions"]["waves"]
     assert {task["kind"] for task in gap["calibration"]["tasks"]} == {"projection"}
-    done = GraphProgram(extend(artifact, projections=[probes])).plan_admissions([6])
+    done = ParameterizedRolloutProgram(extend(artifact, projections=[probes])).plan_admissions([6])
     assert done["completion"] == "Complete" and done["steps"][0]["estimated_ms"] == pytest.approx(0.022)
 
 
@@ -580,7 +613,7 @@ def test_decode_rounds_between_arrivals_preserve_history_and_probe_inputs():
     with pytest.raises(ValueError):
         admission_prefixes(lengths, [[1, 3]], max_decode_gap=1)
     model, panel, _ = independent_interval()
-    program = GraphProgram(assemble(model, [panel]))
+    program = ParameterizedRolloutProgram(assemble(model, [panel]))
     report = program.plan_admissions(lengths, max_decode_gap=1)
     assert report["paths"] == 27 and report["estimated_ms"] is None
     waves = [[1, 3], [1, 0, 0, 3]]
@@ -608,7 +641,7 @@ def test_separate_startup_probe_adds_only_missing_releases(tmp_path):
     )
     panel["prices"]["sha256"] = digest(body)
     initial = assemble(model, [panel])
-    report = GraphProgram(initial).plan_admissions([3])
+    report = ParameterizedRolloutProgram(initial).plan_admissions([3])
     job = report["calibration"]["admissions"]
     assert not job["waves"] and job["startups"] == [dict(dispatch=dispatch, waves=[[1]])]
     for stage, delay in (("initial", 200), ("primed", 100)):
@@ -629,7 +662,7 @@ def test_separate_startup_probe_adds_only_missing_releases(tmp_path):
         "extend", "--artifact", str(tmp_path / "original.json"), "--startups", str(tmp_path),
         "--out", str(tmp_path / "merged.json"),
     ])
-    program = GraphProgram(result)
+    program = ParameterizedRolloutProgram(result)
     assert program.body["calibration_prompts"] == ["cal", "cold"]
     assert program.panels[0].body["prices"] == body["prices"]
     assert program.panels[0].body["submission"]["offsets_us"] == body["submission"]["offsets_us"]
@@ -648,13 +681,13 @@ def test_separate_startup_probe_adds_only_missing_releases(tmp_path):
     save(tmp_path / "primed/0/submissions-rank0.json", {"0": [[1, 0], [2, 50]]})
     with pytest.raises(ValueError, match="Launch mismatch"):
         extend(initial, startups=[tmp_path])
-    assert GraphProgram(initial).plan_admissions([3]) == report
+    assert ParameterizedRolloutProgram(initial).plan_admissions([3]) == report
 
 
 def test_unresolved_first_wave_consumes_only_its_own_startup():
     model, panel, _ = independent_interval()
     panel.pop("policy")
-    graph = GraphProgram(assemble(model, [panel]))
+    graph = ParameterizedRolloutProgram(assemble(model, [panel]))
     graph.dispatches["mixed", 2, 5].add(("NONE", 5))
     steps = graph.plan_admissions([6, 4])["steps"]
     assert next(r for r in steps if r["waves"] == [1, 1])["regime"] == "first_dispatch"
@@ -665,11 +698,11 @@ def test_unseen_projection_goes_through_deduplicated_probe_and_frozen_extension(
     model, panel, probes = independent_interval()
     initial = assemble(model, [panel])
     raw = dict(layout=[[0, 6, 6]])
-    gap = GraphProgram(initial).plan([raw, raw])
+    gap = ParameterizedRolloutProgram(initial).plan([raw, raw])
     assert gap["completion"] == "Incomplete"
     assert gap["calibration"]["distinct"] == 3 and gap["calibration"]["requests"] == 6
     updated = extend(initial, projections=[probes])
-    after = GraphProgram(updated)
+    after = ParameterizedRolloutProgram(updated)
     assert not initial["body"]["projections"]
     prediction = after.plan([raw], inspect=True)["steps"][0]
     assert prediction["method"] == "generated"
@@ -687,25 +720,37 @@ def test_unstable_price_never_turns_into_a_partial_total():
     activation = list(body["prices"].values())[1]
     activation[2][1] = 1000.0
     panel["prices"]["sha256"] = digest(body)
-    program = GraphProgram(assemble(model, [panel], projections=[probes]))
+    program = ParameterizedRolloutProgram(assemble(model, [panel], projections=[probes]))
     result = program.plan([dict(layout=[[0, 6, 6]])])
     assert result["completion"] == "Incomplete" and result["estimated_ms"] is None
     assert result["calibration"]["tasks"][0]["kind"] == "price"
 
 
-def test_no_history_mutation_on_unpriced_engine_event():
-    from srl.component.rollout.engine import PythonRolloutInstance, Request
+def _program_fleet(cost, backend):
+    from srl.component.rollout.backend import build_rollout_fleet
+    from srl.simulator import SimConfig
 
+    if backend == "cpp":
+        pytest.importorskip("srl._engine_cpp")
+    cfg = SimConfig(n_instances=2, token_budget=64, kv_blocks=32)
+    engines, request, selected = build_rollout_fleet(cfg, cost, backend)
+    assert selected == backend and all(e.tp == cost.parallelism.tp for e in engines)
+    return engines, request
+
+
+@pytest.mark.parametrize("backend", ["native", "cpp"])
+def test_no_history_mutation_on_unpriced_engine_event(backend):
     model, panel, probes = independent_interval()
-    cost = GraphProgram(assemble(model, [panel], projections=[probes]))
-    engine = PythonRolloutInstance(cost, token_budget=64, kv_blocks=32)
-    req = Request(rid=1, prompt_len=6, target_len=2, v_traj=0)
+    cost = ParameterizedRolloutProgram(assemble(model, [panel], projections=[probes]))
+    (engine, _), request = _program_fleet(cost, backend)
+    req = request(rid=1, prompt_len=6, target_len=2, v_traj=0)
     assert engine.add_request(req, t=0.0)
     event = engine.advance_one_event(0)
     assert event.t == pytest.approx(0.022e-3)
     engine.undo_last_event()
     assert engine.t_local == 0 and not engine._step_history.seen and not req.prefilled
-    assert engine.advance_one_event(0) == event
+    retry = engine.advance_one_event(0)
+    assert (retry.t, retry.kind) == (event.t, event.kind)
     engine.commit_last_event()
     state = engine._step_history.seen.copy()
     with pytest.raises(MissingGraph):
@@ -728,17 +773,17 @@ def _prefill_prices(*, startup):
     return WorkloadPrices(artifact)
 
 
-def test_price_panel_undo_and_sibling_instances_keep_startup():
-    from srl.component.rollout.engine import PythonRolloutInstance, Request
-
+@pytest.mark.parametrize("backend", ["native", "cpp"])
+def test_price_panel_undo_and_sibling_instances_keep_startup(backend):
     cost = _prefill_prices(startup=True)
-    for rid in (1, 2):
-        engine = PythonRolloutInstance(cost, token_budget=16, kv_blocks=32)
-        assert engine.add_request(Request(rid=rid, prompt_len=4, target_len=2, v_traj=0), t=0.0)
+    engines, request = _program_fleet(cost, backend)
+    for rid, engine in enumerate(engines, 1):
+        assert engine.add_request(request(rid=rid, prompt_len=4, target_len=2, v_traj=0), t=0.0)
         event = engine.advance_one_event(0)
         assert event.t == pytest.approx(216e-6)
         engine.undo_last_event()
-        assert engine.advance_one_event(0) == event
+        retry = engine.advance_one_event(0)
+        assert (retry.t, retry.kind) == (event.t, event.kind)
         engine.commit_last_event()
         assert engine._step_history.seen == {"NONE/prefill/4/1"}
         assert not cost.history.seen
@@ -813,11 +858,11 @@ def test_opaque_router_uses_independent_projection_for_a_new_shape():
     model, panel, probes = router_interval()
     step = dict(layout=[[0, 6, 6]])
     before = assemble(model, [panel])
-    missing = GraphProgram(before).plan([step, step])
+    missing = ParameterizedRolloutProgram(before).plan([step, step])
     assert missing["completion"] == "Incomplete"
     assert missing["calibration"]["distinct"] == 7
     assert all(t["shape"][1:] == [12, 24, "bfloat16"] for t in missing["calibration"]["tasks"])
-    program = GraphProgram(extend(before, projections=[probes]))
+    program = ParameterizedRolloutProgram(extend(before, projections=[probes]))
     done = program.plan([step])["steps"][0]
     assert done["lowering"]["prices"] == dict(interpolated=1, router_projection=1)
     assert done["estimated_ms"] == pytest.approx(0.022)
@@ -846,7 +891,7 @@ def test_opaque_router_requires_unique_matrix_and_matched_neighbors(damage):
     else:
         rows[3]["launches"] *= 2
     probes["sha256"] = digest(probes["body"])
-    program = GraphProgram(assemble(model, [panel], projections=[probes]))
+    program = ParameterizedRolloutProgram(assemble(model, [panel], projections=[probes]))
     result = program.plan([dict(layout=[[0, 6, 6]])])
     assert result["completion"] == "Incomplete"
     assert result["calibration"]["tasks"][0]["kind"] == "implementation"

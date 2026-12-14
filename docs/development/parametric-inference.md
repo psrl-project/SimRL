@@ -15,7 +15,7 @@ calibration directory until the program is built. A complete program can be used
 
 ```bash
 estimate_graph() {
-    python scripts/estimate_decode_graph.py compiled workload "$@"
+    python -m srl.cost.rollout.program "$@"
 }
 
 estimate_graph calibrate --checkpoint "$CHECKPOINT" --tp "$TP" \
@@ -181,18 +181,23 @@ passes. Only the designated physical shapes are sampled. A changed TP or compile
    samples while keeping their measured graph and submission times. A relative change of 5% or more in a rank
    completion, with or without submission gates, requests additional calibration. This check covers local
    interpolation only. It cannot detect every change in an unseen compiler decision.
-5. `BoundStep.execution_graph` builds the explicit DAG. Repeated unambiguous FULL decode may contract constant
+5. `BoundRolloutStep.execution_graph` builds the explicit DAG. Repeated unambiguous FULL decode may contract constant
    paths using max-plus arithmetic, retaining attention context and release times as inputs. Explicit routing,
    DP, ambiguous branches and unsupported price axes use the full evaluator. An unknown MoE route is estimated
    from the independent calibration distribution. Generated regions currently support this empirical case only.
 
 ## SimRL integration and verification
 
-Choose `rollout_cost.name=compiled`, `rollout_cost.artifact_path=program.json`, and matching
+Choose `rollout_cost=program`, `rollout_cost.artifact_path=program.json`, and matching
 `rollout_cost.parallelism.tp`. Set `rollout_cost.model_path` to check the deployment's checkpoint digest.
-The CLI selects the native Python engine for both `workload.program.v1` and `workload.prices.v1`. The explicit
-C++ backend cannot pass the required request state and will be rejected. Each engine has its own submission
-history. Lookahead, rollback and missing prices leave the next committed step's startup state intact.
+The CLI defaults to `SIMRL_BACKEND=cpp` for both `workload.program.v1` and `workload.prices.v1`.
+Use `SIMRL_BACKEND=native` to run the Python reference. Both engines bind the same scheduled request rows
+to the same physical graphs and price tables. C++ handles admission, KV allocation, undo and event batching.
+It also evaluates the numeric plans for eligible repeated FULL decode steps. See
+[the backend contracts](../pipeline/simulation/backends.md#cost-models-across-the-boundary).
+It retains discrete decode iterations because context and dispatch may change at each step.
+Each engine has its own submission history. Lookahead, rollback and missing prices leave the next
+committed step's startup state intact.
 Simulator checkpoints retain the calibration and submission history. Restoring a checkpoint rebuilds
 the graph indexes and lookup caches in the new process without reading the original artifact file.
 The simulator reports seconds. Its single-engine path expects one TP replica. Joint DP inputs go through the
@@ -206,7 +211,8 @@ Freeze the prices, predictions and input digests before opening reference clock 
 ```bash
 estimate_graph predict --artifact updated.json --capture holdout-layouts --out predictions.json
 estimate_graph verify --artifact updated.json --capture clean-holdout --out comparison.json
-python -m pytest -q tests/test_workload_program.py tests/test_workload_cost.py tests/test_workload_calibration.py
+python -m pytest -m "" -q tests/test_workload_program.py tests/test_workload_cost.py \
+    tests/test_workload_calibration.py tests/test_engine_cpp_scheduled.py tests/test_vllm_compiler_api.py
 ```
 
 Both commands reject overlapping calibration prompts, staged arrivals, witness traces and instrumented target

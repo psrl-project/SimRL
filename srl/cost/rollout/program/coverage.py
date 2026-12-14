@@ -6,7 +6,15 @@ from collections import Counter
 
 from srl.cost.graph.evidence import digest
 
-from .workload_cost import MissingGraph, MissingPrice
+
+class MissingPrice(ValueError):
+    def __init__(self, *reasons, tasks=()):
+        super().__init__(*reasons)
+        self.tasks = tasks
+
+
+class MissingGraph(MissingPrice):
+    pass
 
 
 class NeedCalibration(MissingGraph):

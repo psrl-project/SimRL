@@ -15,11 +15,13 @@ namespace srl::engine {
 // --- Constructor ---
 
 RolloutInstance::RolloutInstance(
-    std::shared_ptr<RolloutCostModel> cost, int token_budget, int kv_blocks,
+    std::shared_ptr<EngineCost> cost, int token_budget, int kv_blocks,
     int block_size, int max_running, int max_concurrency, int chunk_cap,
     int instance_id, int tp, bool reject_if_kv_full, bool reject_if_waiting,
     bool reject_if_running_full, bool enable_prefix_caching)
     : cost_(std::move(cost)),
+      aggregate_(dynamic_cast<RolloutCostModel*>(cost_.get())),
+      scheduled_(dynamic_cast<ScheduledCostModel*>(cost_.get())),
       M_(token_budget),
       kv_blocks_(kv_blocks),
       block_size_(block_size),
@@ -32,7 +34,16 @@ RolloutInstance::RolloutInstance(
       reject_if_waiting_(reject_if_waiting),
       reject_if_running_full_(reject_if_running_full),
       enable_prefix_caching_(enable_prefix_caching),
-      kv_(kv_blocks, block_size, enable_prefix_caching) {}
+      kv_(kv_blocks, block_size, enable_prefix_caching) {
+  if (scheduled_) {
+    step_history_ = scheduled_->new_step_history(tp_);
+    if (!step_history_) {
+      throw std::invalid_argument("A scheduled cost model must supply per-instance history.");
+    }
+  } else if (!aggregate_) {
+    throw std::invalid_argument("Expected an aggregate or scheduled rollout cost model.");
+  }
+}
 
 // --- Public accessors ---
 
@@ -58,11 +69,30 @@ int RolloutInstance::committed_blocks() const {
   return blocks_for(committed, block_size_);
 }
 
+StepQuote RolloutInstance::quote(const Schedule& rows) const {
+  if (rows.empty()) return {0.0, step_history_};
+  auto result = scheduled_->scheduled_time(rows, step_history_);
+  if (!result.after || !(result.seconds > 0) || !std::isfinite(result.seconds)) {
+    throw std::invalid_argument("Invalid scheduled step time or successor history.");
+  }
+  return result;
+}
+
 double RolloutInstance::step_time_delta(const RequestPtr& req) const {
+  if (scheduled_) {
+    Schedule rows;
+    rows.reserve(running_.size() + 1);
+    for (const auto& r : running_) {
+      rows.emplace_back(r->rid, r->ctx(), r->prompt_len, 1);
+    }
+    double before = quote(rows).seconds;
+    rows.emplace_back(req->rid, req->ctx(), req->prompt_len, 1);
+    return std::max(0.0, quote(rows).seconds - before);
+  }
   auto [n_d, ctxsum] = decode_batch();
   double before =
-      (n_d > 0) ? cost_->step_time(n_d, 0, ctxsum, n_d) : 0.0;
-  double after = cost_->step_time(n_d + 1, 0, ctxsum + req->ctx(), n_d + 1);
+      (n_d > 0) ? aggregate_->step_time(n_d, 0, ctxsum, n_d) : 0.0;
+  double after = aggregate_->step_time(n_d + 1, 0, ctxsum + req->ctx(), n_d + 1);
   return std::max(0.0, after - before);
 }
 
@@ -79,6 +109,10 @@ void RolloutInstance::open_log() {
   log_->record(FieldSnapshot3{
       this, FieldSnapshot3::Kind::kInstanceScalars,
       t_local_, n_preemptions_, last_decode_blocked_, 0});
+
+  if (scheduled_) {
+    log_->record(HistoryRestore{&step_history_, step_history_});
+  }
 
   // Record waiting and running list copies.
   log_->record(VectorRestore{
@@ -115,6 +149,7 @@ InstanceState RolloutInstance::export_state() const {
   out.t_local = t_local_;
   out.n_preemptions = n_preemptions_;
   out.last_decode_blocked = last_decode_blocked_;
+  out.step_history = step_history_;
   out.waiting = waiting_;
   out.running = running_;
   out.completed = completed_;
@@ -133,7 +168,11 @@ void RolloutInstance::restore_state(const InstanceState& state) {
       if (!req) throw std::invalid_argument("Instance state holds a null request.");
     }
   }
+  if (static_cast<bool>(state.step_history) != (scheduled_ != nullptr)) {
+    throw std::invalid_argument("Submission history disagrees with the rollout cost model.");
+  }
   kv_.restore(state.kv);
+  step_history_ = state.step_history;
   t_local_ = state.t_local;
   n_preemptions_ = state.n_preemptions;
   last_decode_blocked_ = state.last_decode_blocked;
@@ -307,6 +346,14 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
   int batch_count = n_in_batch();
 
   auto [stepped, decode_blocked] = decode_running_once(version);
+  Schedule rows;
+  if (scheduled_) {
+    n_d = n_decode = static_cast<int>(stepped.size());
+    rows.reserve(stepped.size() + waiting_.size());
+    for (const auto& r : stepped) {
+      rows.emplace_back(r->rid, r->prefilled - 1, r->prompt_len, 1);
+    }
+  }
   std::vector<RequestPtr> newly_done;
   for (const auto& r : stepped) {
     if (r->remaining() <= 0) newly_done.push_back(r);
@@ -367,6 +414,7 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
     prefill_work +=
         static_cast<double>(chunk) *
         (static_cast<double>(req->prefilled) + static_cast<double>(chunk) / 2.0);
+    if (scheduled_) rows.emplace_back(req->rid, req->prefilled, req->ctx(), chunk);
     req->prefilled += chunk;
     prefill_tokens += chunk;
     n_prefill_reqs += 1;
@@ -381,25 +429,39 @@ std::pair<double, std::vector<RequestPtr>> RolloutInstance::engine_step(
   for (const auto& r : running_) ctxsum += r->ctx();
   int n_tokens = n_decode + prefill_tokens;
   int n_reqs = n_d + n_prefill_reqs;
-  double dt = cost_->step_time(n_tokens, t2, ctxsum, n_reqs, prefill_ctx_sum,
-                               prefill_work, n_prefill_reqs);
-  if (dt <= 0) {
-    throw std::runtime_error("Cost model returned non-positive step time.");
-  }
-  // Marginal cost of this step's prefill: the same decode batch priced with no
-  // prefill at all (no tokens, no extent square sum, which is a prefill
-  // feature). The difference is what the prefill added to this step.
+  double dt;
   double dt_prefill = 0.0;
-  if (n_prefill_reqs > 0) {
-    double dt_decode_only =
-        cost_->step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0);
-    dt_prefill = std::max(0.0, dt - dt_decode_only);
+  bool saturated = false;
+  if (scheduled_) {
+    if (rows.empty()) {
+      last_decode_blocked_ = decode_blocked;
+      if (deadlocked()) return {0.0, {}};
+      throw std::invalid_argument("No runnable request in a nonempty rollout instance.");
+    }
+    auto full = quote(rows);
+    dt = full.seconds;
+    if (n_prefill_reqs > 0) {
+      // Both quotes start at the same history. Only the real step can advance it.
+      rows.resize(n_decode);
+      dt_prefill = std::max(0.0, dt - quote(rows).seconds);
+    }
+    step_history_ = std::move(full.after);
+  } else {
+    dt = aggregate_->step_time(n_tokens, t2, ctxsum, n_reqs, prefill_ctx_sum,
+                               prefill_work, n_prefill_reqs);
+    if (dt <= 0) {
+      throw std::runtime_error("Cost model returned non-positive step time.");
+    }
+    if (n_prefill_reqs > 0) {
+      double decode = aggregate_->step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0);
+      dt_prefill = std::max(0.0, dt - decode);
+    }
+    saturated = aggregate_->saturated(n_tokens, t2, ctxsum, n_reqs);
   }
 
   step_stats_.emplace_back(
-      n_tokens, n_decode, prefill_tokens,
-      cost_->saturated(n_tokens, t2, ctxsum, n_reqs),
-      /*steps=*/1, /*saturated_steps=*/0, dt, "mixed",
+      n_tokens, n_decode, prefill_tokens, saturated, /*steps=*/1,
+      /*saturated_steps=*/0, dt, scheduled_ && !prefill_tokens ? "decode" : "mixed",
       /*t=*/t_local_ + dt, prefill_hit, prefill_tokens, dt_prefill);
 
   for (const auto& req : finished_prefill) {
@@ -472,13 +534,19 @@ double RolloutInstance::step_time_estimate() const {
   // Replay the decode pass's block demand, so the gates below see the pool and the
   // blocked flag of this step rather than the previous one.
   bool decode_blocked = false;
+  Schedule rows;
   for (int i = 0; i < n_decode; ++i) {
     if (running_[i]->prefilled % block_size_ == 0) {
       if (free <= 0) {
         decode_blocked = true;
+        if (scheduled_) continue;
       } else {
         --free;
       }
+    }
+    if (scheduled_) {
+      const auto& r = running_[i];
+      rows.emplace_back(r->rid, r->prefilled, r->prompt_len, 1);
     }
   }
   std::unordered_map<uintptr_t, int> effective;
@@ -533,6 +601,7 @@ double RolloutInstance::step_time_estimate() const {
 
     free -= blocks_for(eff + chunk, block_size_) - have;
     effective[key] = eff + chunk;
+    if (scheduled_) rows.emplace_back(req->rid, eff, req->ctx(), chunk);
     double extent = static_cast<double>(eff + chunk);
     prefill_ctx_sum += extent;
     prefill_work +=
@@ -544,10 +613,11 @@ double RolloutInstance::step_time_estimate() const {
     budget -= chunk;
   }
 
+  if (scheduled_) return quote(rows).seconds;
   double ctxsum = 0;
   for (const auto& r : running_) ctxsum += r->ctx();
   int n_tokens = n_decode + prefill_tokens;
-  return cost_->step_time(n_tokens, t2, ctxsum, n_d + n_prefill_reqs,
+  return aggregate_->step_time(n_tokens, t2, ctxsum, n_d + n_prefill_reqs,
                           prefill_ctx_sum, prefill_work, n_prefill_reqs);
 }
 
@@ -598,9 +668,9 @@ EngineEvent RolloutInstance::decode_segment_event(int version) {
 
   if (k > 0) {
     decode_segment(version, k);
-    double dt = cost_->decode_segment_time(n_d, ctxsum, k);
+    double dt = aggregate_->decode_segment_time(n_d, ctxsum, k);
     t_local_ += dt;
-    int saturated_steps = cost_->decode_saturated_steps(n_d, ctxsum, k);
+    int saturated_steps = aggregate_->decode_saturated_steps(n_d, ctxsum, k);
     step_stats_.emplace_back(
         n_d * k, n_d * k, 0,
         saturated_steps > 0,
@@ -649,8 +719,14 @@ RolloutInstance::IterationBatch RolloutInstance::advance_iterations(
       return out;
     }
     open_log();
-    EngineEvent ev = waiting_.empty() ? decode_segment_event(version)
-                                      : iteration_event(version);
+    EngineEvent ev;
+    try {
+      ev = (scheduled_ || !waiting_.empty()) ? iteration_event(version)
+                                             : decode_segment_event(version);
+    } catch (...) {
+      undo_last_event();
+      throw;
+    }
     if (!has_batch_until) {
       out.pending = std::move(ev);
       return out;
@@ -712,16 +788,30 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
   int steps = 0;
   while (t_local_ < t_limit) {
     promote_ready();
-    if (!waiting_.empty()) {
+    if (!waiting_.empty() || (scheduled_ && !running_.empty())) {
       if (steps >= max_steps) return {std::move(done), false};
       ++steps;
-      double dt = step_time_estimate();
+      double dt = scheduled_ ? 0.0 : step_time_estimate();
       // Run the step even when it cannot finish before `t_limit`, and let the
       // clock overshoot. Snapping `t_local_` to the limit instead consumes the
       // interval without executing the work; with a tool return every fraction
       // of a second aligning the fleet, a step whose estimate exceeded the gap
       // never ran and an instance with a full waiting queue idled for the run.
-      auto [step_dt, newly] = engine_step(version);
+      // Scheduled pricing can reject a layout after KV allocation. Keep that
+      // iteration reversible and use its actual quote exactly once.
+      if (scheduled_) open_log();
+      std::vector<RequestPtr> newly;
+      try {
+        auto step = engine_step(version);
+        newly = std::move(step.second);
+        if (scheduled_) {
+          dt = step.first;
+          commit_last_event();
+        }
+      } catch (...) {
+        if (scheduled_) undo_last_event();
+        throw;
+      }
       t_local_ += dt;
       auto retired = retire(newly);
       done.insert(done.end(), retired.begin(), retired.end());
@@ -750,7 +840,7 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
     bool kv_bound = k_kv.has_value() && *k_kv <= k_done;
     int k_int = kv_bound ? std::max(0, *k_kv - 1) : k_done;
     double budget_time = t_limit - t_local_;
-    int k_budget = cost_->decode_steps_within(n_d, ctxsum, budget_time);
+    int k_budget = aggregate_->decode_steps_within(n_d, ctxsum, budget_time);
 
     int k = std::min(k_int, k_budget);
     if (k < k_int) {
@@ -761,9 +851,9 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
     }
     if (k > 0) {
       decode_segment(version, k);
-      double dt = cost_->decode_segment_time(n_d, ctxsum, k);
+      double dt = aggregate_->decode_segment_time(n_d, ctxsum, k);
       t_local_ += dt;
-      int saturated_steps = cost_->decode_saturated_steps(n_d, ctxsum, k);
+      int saturated_steps = aggregate_->decode_saturated_steps(n_d, ctxsum, k);
       step_stats_.emplace_back(
           n_d * k, n_d * k, 0,
           saturated_steps > 0,

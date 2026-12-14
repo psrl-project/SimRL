@@ -80,15 +80,12 @@ class WorkloadWorker(CompilerCaptureWorker):
     def simrl_workload_start(self, folder, sample, dispatch_filter=None, submission_probe=None):
         import torch
         import vllm.v1.worker.gpu.model_runner as runner_module
-        from vllm.v1.metrics.batch_span import batch_span_timer
 
-        from srl.cost.rollout.workload_cost import bucket, features
+        from srl.cost.rollout.program.capture import bucket, features
 
         runner = self.model_runner
-        timer = batch_span_timer()
         execute = runner.execute_model
         dispatch = runner_module.dispatch_cg_and_sync_dp
-        start, end = timer.record_start, timer.record_end
         self.work_dir = Path(folder)
         self.events = {}
         self.steps = {}
@@ -110,7 +107,6 @@ class WorkloadWorker(CompilerCaptureWorker):
             self.jit_observer = self._observe_compilation()
 
         joint = self.parallel_config.data_parallel_size > 1
-        original_batches = {}
         self.dummy_bid = None
 
         def observe_execute(scheduler_output, *args, **kwargs):
@@ -125,14 +121,14 @@ class WorkloadWorker(CompilerCaptureWorker):
                 computed[req.req_id] = req.num_computed_tokens
             dummy = bool(kwargs.get("dummy_run"))
             if scheduler_output.num_scheduled_tokens:
-                source_bid = scheduler_output.batch_id
+                # Stock vLLM has no global batch ID. All TP peers observe the same
+                # ordered nonempty steps, so a call-local ordinal is sufficient.
+                source_bid = getattr(scheduler_output, "batch_id", len(self.steps))
                 bid = len(self.steps) if joint else source_bid
                 if dummy:
                     if not joint:
                         raise ValueError("Unexpected dummy forward outside a joint DP step.")
                     self.dummy_bid = bid
-                else:
-                    original_batches[source_bid] = bid
                 if bid < 0 or bid in self.steps:
                     raise ValueError("Invalid real scheduler batch ID.")
                 self.active_bid = bid
@@ -149,7 +145,7 @@ class WorkloadWorker(CompilerCaptureWorker):
             try:
                 result = execute(scheduler_output, *args, **kwargs)
                 if dummy:
-                    finish(self.dummy_bid, dummy=True)
+                    finish(self.dummy_bid)
                 return result
             finally:
                 self.active_bid = self.dummy_bid = None
@@ -178,8 +174,7 @@ class WorkloadWorker(CompilerCaptureWorker):
                         step["joint_anchor"] = gather(local, get_dp_group().cpu_group)
             return desc, tokens
 
-        def begin(source_bid, *, dummy=False):
-            bid = source_bid if dummy else original_batches[source_bid]
+        def begin(bid):
             step = self.steps[bid]
             mode, padded = step["dispatch"]
             layout = step["layout"]
@@ -215,11 +210,8 @@ class WorkloadWorker(CompilerCaptureWorker):
                 self.compile_bid = bid
                 self.compile_events[bid] = []
                 self.submission_probe.begin()
-            if not dummy:
-                return start(source_bid)
 
-        def finish(source_bid, *, dummy=False):
-            bid = source_bid if dummy else original_batches[source_bid]
+        def finish(bid):
             if self.submission_probe:
                 self.submission_probe.end()
                 self.compile_bid = None
@@ -233,7 +225,6 @@ class WorkloadWorker(CompilerCaptureWorker):
                 self.simrl_profile_end(path)
             else:
                 after.record(stream)
-            result = None if dummy else end(source_bid)
             if bid in self.route_steps or (self.has_experts and self.steps[bid]["sample"]):
                 tokens = self.steps[bid]["dispatch"][1]
                 buf = runner.input_buffers.input_ids[:tokens]
@@ -243,14 +234,19 @@ class WorkloadWorker(CompilerCaptureWorker):
                 self.route_steps[bid] = self.route_observer.snapshot()
             if self.submission_probe:
                 self.submissions[bid] = self.submission_probe.read()
-            return result
 
+        from .compiler_api import observe_forward_logits
+
+        def active_batch():
+            return self.active_bid if self.dummy_bid is None else None
+
+        observe_forward_logits(self.capture_stack, runner, active_batch, begin, finish)
         if joint:
             pre_forward = runner.kv_connector.pre_forward
 
             def before_forward(*args, **kwargs):
                 if self.dummy_bid is not None:
-                    begin(self.dummy_bid, dummy=True)
+                    begin(self.dummy_bid)
                 return pre_forward(*args, **kwargs)
 
             self.capture_stack.enter_context(patch.object(runner.kv_connector, "pre_forward", before_forward))
@@ -258,8 +254,6 @@ class WorkloadWorker(CompilerCaptureWorker):
         for obj, name, fn in [
             (runner, "execute_model", observe_execute),
             (runner_module, "dispatch_cg_and_sync_dp", observe_dispatch),
-            (timer, "record_start", begin),
-            (timer, "record_end", finish),
         ]:
             self.capture_stack.enter_context(patch.object(obj, name, fn))
 

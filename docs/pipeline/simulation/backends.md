@@ -120,9 +120,24 @@ Two cautions about replacing the file:
 
 ## Cost models across the boundary
 
-The C++ engine prices every step through a cost model. The simulator wraps whatever Python
-`RolloutCostModel` it was given in `PyWrappedCostModel` (`_make_cpp_cost`). The wrapper is a
-trampoline: each of `step_time`, `decode_segment_time`, `decode_steps_within`,
+The simulator chooses a pricing interface in `_make_cpp_cost` when building a fleet.
+
+**Request schedules.** `PyScheduledCostModel` passes one array of ordered request rows and the current
+instance history to the callable returned by `cpp_step_pricer()`. It defaults to `scheduled_time`.
+C++ schedules each iteration, including pure decode. The program returns a price and a successor history. The actual step and a hypothetical decode batch
+start from the same snapshot. Only the actual step advances the history. The undo journal restores
+that snapshot together with the KV blocks, request counters and statistics. A settled checkpoint
+saves the history of each instance and one shared calibration.
+
+**Repeated decode.** The rollout program binds the same physical graph on both engines. For repeated
+single replica FULL decode with one implementation and fixed routing coordinates, Python contracts
+constant paths into a replay schedule. The C++ engine caches the numeric plan, finds the nearest
+attention samples and evaluates the rank clocks. Python selects the interpolation weights on both
+engines. A tie at the cutoff uses the original operator lookup. First dispatches, explicit routes and
+unsupported replay shapes use the full graph evaluator. A missing price still prevents a total.
+
+**Aggregate models.** `PyWrappedCostModel` forwards scalar queries to Python.
+Each of `step_time`, `decode_segment_time`, `decode_steps_within`,
 `decode_saturated_steps`, `decode_coeffs` and `saturated` calls the Python object's method of
 the same name. Forwarding all of them matters. A model such as `ComposedRollout` integrates a
 decode segment numerically on a lattice by default, while the C++ defaults rebuild each segment

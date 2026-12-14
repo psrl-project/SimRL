@@ -6,10 +6,10 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from srl.cost.graph.evidence import digest
-from srl.cost.graph.lower.regions import verify_regions
 from srl.cost.graph.semantic.fx_shapes import bind_interface
+from srl.cost.rollout.program.lower.regions import verify_regions
 
-from .compiled_inference import structures
+from .partitions import structures
 from .replica_steps import world_size
 
 

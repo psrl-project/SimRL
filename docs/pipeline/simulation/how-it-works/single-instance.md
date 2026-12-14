@@ -30,14 +30,16 @@ what is left of the token budget on the head of `waiting`, admitting requests an
 in chunks. The token budget (`rollout.token_budget`) is the most tokens one iteration may
 process, so a prompt longer than the budget takes several iterations. Decode goes first, as in
 vLLM, so a full pool stops admitting new work instead of evicting a request it admitted a moment
-ago. The whole batch is priced once, by `RolloutCostModel.step_time`.
+ago. Aggregate models price the batch with `step_time`. Scheduled models pass the actual
+request rows to `scheduled_time` together with the history of this instance.
 
-**Nothing is waiting.** Every running request only decodes, so the instance jumps.
+**Nothing is waiting.** A scheduled model continues to price individual iterations, including
+changes in context, dispatch mode and submission history. With an aggregate model the instance jumps.
 `_decode_segment_event` advances all of them by `k` tokens in one call and prices the `k` steps
 together. The code calls this a decode segment. The sections below cover how the steps are
 priced and how `k` is chosen.
 
-The test is whether `waiting` is empty, not whether anything in it can be admitted. A queue the
+For aggregate models the test is whether `waiting` is empty, not whether anything in it can be admitted. A queue the
 pool will not admit from therefore keeps the instance on single iterations. Jumping instead would
 barely change this one instance, but it would coarsen the events the fleet is aligned on and so
 change how instances interleave. Event granularity is part of the timing model, not only a speed
@@ -74,7 +76,7 @@ event, which is why it has no entry in the queue. One `speculate()` call can als
 ## How a jump is priced
 
 `step_time` prices one iteration from the shape of its batch. A jump is priced by three other
-methods of `RolloutCostModel` (`srl/cost/rollout/base.py`). Each takes the number of running
+methods of `AggregateCostModel` (`srl/cost/rollout/base.py`). Each takes the number of running
 requests `n_d` and their total context `ctxsum` at the start of the jump. Every request gains a
 token per step, so step `i` sees a context `n_d * i` tokens deeper than the start.
 

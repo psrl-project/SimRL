@@ -6,7 +6,9 @@ accounting, and preemption.
 
 from __future__ import annotations
 
-from ....cost.rollout import RolloutCostModel, advance
+import math
+
+from ....cost.rollout import RolloutCostModel, ScheduledCostModel, ScheduledRequest, advance
 from .event import ComponentKind, EngineEvent, EventKind
 from .kv import KvBlock, KvCacheManager
 from .request import ReqStatus, Request
@@ -40,8 +42,11 @@ class PythonRolloutInstance:
         eviction=None,
     ):
         self.cost = cost
-        new_history = getattr(cost, "new_step_history", None)
-        self._step_history = new_history(tp) if new_history else None
+        self._step_history = None
+        if isinstance(cost, ScheduledCostModel):
+            self._step_history = cost.new_step_history(tp)
+            if self._step_history is None:
+                raise ValueError("A scheduled cost model must supply per-instance history.")
         self.M = token_budget
         self.kv_blocks = kv_blocks
         self.block_size = block_size
@@ -426,6 +431,15 @@ class PythonRolloutInstance:
             chunk -= self.block_size
         return max(0, chunk)
 
+    def _quote(self, rows: list[ScheduledRequest]):
+        """Quote an iteration without installing the successor until the entire step succeeds."""
+        if not rows:
+            return 0.0, self._step_history
+        seconds, after = self.cost.scheduled_time(rows, self._step_history)
+        if after is None or not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("Invalid scheduled step time or successor history.")
+        return seconds, after
+
     def _engine_step(self, version: int):
         """Run one engine iteration: decode the running batch, then prefill.
 
@@ -556,7 +570,7 @@ class PythonRolloutInstance:
                 if self._deadlocked():
                     return 0.0, []
                 raise ValueError("No runnable request in a nonempty rollout instance.")
-            dt, next_history = self.cost.scheduled_time(scheduled, self._step_history)
+            dt, next_history = self._quote(scheduled)
         else:
             dt = self.cost.step_time(
                 n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, n_prefill_reqs
@@ -570,7 +584,7 @@ class PythonRolloutInstance:
         dt_prefill = 0.0
         if n_prefill_reqs > 0:
             if self._step_history is not None:
-                dt_decode_only, _ = self.cost.scheduled_time(scheduled[:n_decode], self._step_history)
+                dt_decode_only, _ = self._quote(scheduled[:n_decode])
             else:
                 dt_decode_only = self.cost.step_time(n_decode, 0.0, ctxsum, n_d, 0.0, 0.0, 0)
             dt_prefill = max(0.0, dt - dt_decode_only)
@@ -631,9 +645,9 @@ class PythonRolloutInstance:
         """
         if self._step_history is not None:
             batch = [(r.rid, r.ctx, r.prompt_len, 1) for r in self.running]
-            before, _ = self.cost.scheduled_time(batch, self._step_history)
+            before, _ = self._quote(batch)
             batch.append((req.rid, req.ctx, req.prompt_len, 1))
-            after, _ = self.cost.scheduled_time(batch, self._step_history)
+            after, _ = self._quote(batch)
             return max(0.0, after - before)
         n_d, ctxsum = self._decode_batch()
         before = self.cost.step_time(n_d, 0, ctxsum, n_d) if n_d else 0.0
@@ -797,7 +811,7 @@ class PythonRolloutInstance:
         ctxsum = sum(r.ctx for r in self.running)
         n_tokens = n_decode + prefill_tokens
         if self._step_history is not None:
-            return self.cost.scheduled_time(scheduled, self._step_history)[0]
+            return self._quote(scheduled)[0]
         return self.cost.step_time(
             n_tokens,
             t2,
@@ -1016,7 +1030,7 @@ class PythonRolloutInstance:
                     if self.waiting or self._step_history is not None
                     else self._decode_segment_event(version)
                 )
-            except ValueError:
+            except Exception:
                 if self._step_history is not None:
                     self.undo_last_event()
                 raise
@@ -1073,7 +1087,7 @@ class PythonRolloutInstance:
                     self._open_log()
                     try:
                         dt, newly = self._engine_step(version)
-                    except ValueError:
+                    except Exception:
                         self.undo_last_event()
                         raise
                     self.commit_last_event()

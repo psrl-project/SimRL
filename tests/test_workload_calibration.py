@@ -4,8 +4,11 @@ from pathlib import Path
 import pytest
 
 from srl.cost.graph.evidence import digest, read, save
-from srl.cost.rollout.submission_cadence import SubmissionHistory, calibrate, select_non_jit_samples
-from srl.cost.rollout.workload_cost import MissingGraph, MissingPrice, WorkloadPrices, bucket, features, physical_graph
+from srl.cost.rollout.program.capture import bucket, features
+from srl.cost.rollout.program.coverage import MissingGraph, MissingPrice
+from srl.cost.rollout.program.lower.physical import physical_graph
+from srl.cost.rollout.program.pricing import WorkloadPrices
+from srl.cost.rollout.program.submission import SubmissionHistory, calibrate, select_non_jit_samples
 from srl.profiler.adapters.vllm.workload_calibration import collect_passes, validate_passes
 from srl.profiler.adapters.vllm.workload_capture import admission_plan, batches, parser
 
@@ -219,7 +222,7 @@ def test_no_prefix_reuse_between_rounds():
 
 
 def test_replay_fit_preserves_communication_and_non_replay_work():
-    from srl.cost.rollout.replay_pricing import apply_replay, fit_scale, replay_keys
+    from srl.cost.rollout.program.replay_pricing import apply_replay, fit_scale, replay_keys
 
     labels = {
         "a": [0, "FULL", "compute", "fx/0/a"],
@@ -245,7 +248,7 @@ def test_replay_fit_preserves_communication_and_non_replay_work():
 
 
 def test_replay_windows_exclude_sampled_and_startup_steps(tmp_path):
-    from srl.cost.rollout.replay_pricing import process_windows
+    from srl.cost.rollout.program.replay_pricing import process_windows
 
     save(tmp_path / "workload.json", dict(schema="workload.capture.v1", calls=[dict(folder="0")], domain=dict(tp=2)))
     for r in range(2):

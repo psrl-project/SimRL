@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from srl.cost.graph import ExecutionGraph, GraphEvaluator, Phase, ScheduleResult, Stream
 from srl.cost.kernel.database import (
     CommQuery,
     ElementwiseQuery,
@@ -17,12 +18,9 @@ from srl.cost.kernel.database import (
     OptimizerQuery,
 )
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.cost.training.fsdp.builder import FsdpGraphBuilder
-from srl.cost.graph import GraphEvaluator
-from srl.cost.training.graph.model import TrainingGraphLatencyModel
-from srl.cost.graph import Phase, Stream, ExecutionGraph
-from srl.cost.graph import ScheduleResult
+from srl.cost.training.fsdp.cost import FsdpGraphLatencyModel
+from srl.cost.training.fsdp.ops import FsdpTrainingOps
 from srl.cost.training.microbatch import BatchingMode, MicrobatchPlanner
 from srl.profiler.schema import ModelDescriptor, SequenceStats
 
@@ -658,8 +656,8 @@ class _FixedEvaluator:
         return self._result
 
 
-def _latency_model(world_size: int = 1, **builder_kwargs) -> TrainingGraphLatencyModel:
-    return TrainingGraphLatencyModel(
+def _latency_model(world_size: int = 1, **builder_kwargs) -> FsdpGraphLatencyModel:
+    return FsdpGraphLatencyModel(
         FsdpGraphBuilder(_OPS, world_size=world_size, **builder_kwargs),
         GraphEvaluator.from_database(_StubDatabase()),
     )
@@ -697,7 +695,7 @@ def test_decompose_returns_a_copy_of_the_schedule_attribution():
     graph = FsdpGraphBuilder(_OPS, world_size=1).build(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
     fixed = GraphEvaluator.from_database(_StubDatabase()).evaluate(graph)
     original = dict(fixed.attribution)
-    model = TrainingGraphLatencyModel(FsdpGraphBuilder(_OPS, world_size=1), _FixedEvaluator(fixed))
+    model = FsdpGraphLatencyModel(FsdpGraphBuilder(_OPS, world_size=1), _FixedEvaluator(fixed))
     first = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)
     first["gemm_fwd"] = -1.0
     second = model.decompose(_SMOKE_WORKLOAD, _SMOKE_PARALLELISM_DP1)

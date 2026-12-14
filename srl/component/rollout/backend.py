@@ -259,11 +259,14 @@ def _make_cpp_cost(py_cost: RolloutCostModel):
     """
     Wrap a Python cost model so the C++ engine can call it.
 
-    Every model goes through the same trampoline into the Python object. A model that
-    publishes `cpp_term_spec` is served from C++-side term memos and is called only on a miss.
+    Select the request schedule or scalar interface once per fleet. Aggregate
+    models that publish `cpp_term_spec` only cross into Python on a cache miss.
     """
-    from srl._engine_cpp import PyWrappedCostModel
+    from srl._engine_cpp import PyScheduledCostModel, PyWrappedCostModel
+    from srl.cost.rollout import ScheduledCostModel
 
+    if isinstance(py_cost, ScheduledCostModel):
+        return PyScheduledCostModel(py_cost)
     return PyWrappedCostModel(py_cost)
 
 
@@ -309,8 +312,6 @@ def build_rollout_fleet(
     if backend not in BACKENDS:
         raise ValueError(f"Unknown backend {backend!r}. Available: {list(BACKENDS)}.")
     python_only = python_engine_only_components(cfg)
-    if getattr(rollout_cost, "python_engine_only", False):
-        python_only.append(type(rollout_cost).__name__)
     if backend == "cpp" and python_only:
         raise ValueError(
             f"{', '.join(python_only)} need Python request state the C++ engine does not "

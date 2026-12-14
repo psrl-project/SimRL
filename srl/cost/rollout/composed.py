@@ -145,7 +145,7 @@ from typing import TYPE_CHECKING
 from srl.profiler.schema import Parallelism
 
 from . import advance
-from .base import RolloutCostModel, RolloutWorkload
+from .base import AggregateCostModel, RolloutWorkload
 from .segment import DEFAULT_STRIDE, LatticeIntegrator
 
 # The collective table a pure decode step reads. The `vllm_graph` backend holds timings
@@ -228,7 +228,7 @@ class _ClosedFormHandle(_SegmentHandle):
         return advance.steps_within(self._F, self._alpha, self._beta, budget)
 
 
-class ComposedRollout(RolloutCostModel):
+class ComposedRollout(AggregateCostModel):
     """Sum measured kernel latencies to price a rollout step."""
 
     model_type = "composed"

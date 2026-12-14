@@ -1,6 +1,6 @@
 import pytest
 
-from srl.cost.rollout.submission_cadence import SubmissionHistory
+from srl.cost.rollout.program.submission import SubmissionHistory
 
 
 def test_history_is_engine_local_and_observable_before_forward():
@@ -48,7 +48,8 @@ def test_route_prior_holds_out_whole_steps_and_conserves_expert_assignments():
 
 
 def test_submission_scenarios_respect_independent_rank_pairing():
-    from srl.cost.rollout.workload_cost import WorkloadPrices, bucket
+    from srl.cost.rollout.program.capture import bucket
+    from srl.cost.rollout.program.pricing import WorkloadPrices
 
     x = ("NONE", "prefill", 2, 2, 2, 4, 1)
     graph = {
@@ -95,7 +96,7 @@ def test_independent_windows_follow_schedule_and_restore_collectives(tmp_path, m
     import torch.distributed as dist
 
     from srl.cost.graph.evidence import read
-    from srl.cost.training.megatron.program.windows import validate_sample
+    from srl.cost.training.megatron.program.blocks import validate_sample
     from srl.profiler.adapters.megatron import window_capture
 
     class Stamp:

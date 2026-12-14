@@ -12,11 +12,10 @@ from srl.cost.graph.evidence import digest
 
 from ..route_prior import RoutePrior
 from . import interfaces
-from .blocks import schedule, validate_inventory
+from .blocks import schedule, validate_inventory, validate_sample
 from .layout import StepLayout
 from .lower import lower_fragment
 from .record import axis_rules, check_environment, inventory, normalize, read, steps
-from .windows import validate_sample
 
 SCHEMA = "megatron.program.v1"
 

@@ -110,6 +110,7 @@ struct InstanceState {
   double t_local = 0.0;
   int n_preemptions = 0;
   bool last_decode_blocked = false;
+  HistoryPtr step_history;
   std::vector<RequestPtr> waiting;
   std::vector<RequestPtr> running;
   std::vector<RequestPtr> completed;
@@ -119,7 +120,7 @@ struct InstanceState {
 
 class RolloutInstance {
  public:
-  RolloutInstance(std::shared_ptr<RolloutCostModel> cost, int token_budget,
+  RolloutInstance(std::shared_ptr<EngineCost> cost, int token_budget,
                 int kv_blocks, int block_size = 16,
                 int max_running = -1,
                 int max_concurrency = -1,
@@ -140,6 +141,8 @@ class RolloutInstance {
   int free_blocks() const { return kv_.num_free_blocks(); }
   int committed_blocks() const;
   double step_time_delta(const RequestPtr& req) const;
+  double step_time_estimate() const;
+  const HistoryPtr& step_history() const { return step_history_; }
 
   // Expose the Python-side attribute names.
   double t_local() const { return t_local_; }
@@ -162,7 +165,7 @@ class RolloutInstance {
   bool reject_if_waiting() const { return reject_if_waiting_; }
   bool reject_if_running_full() const { return reject_if_running_full_; }
   bool enable_prefix_caching() const { return enable_prefix_caching_; }
-  const std::shared_ptr<RolloutCostModel>& cost() const { return cost_; }
+  const std::shared_ptr<EngineCost>& cost() const { return cost_; }
   int n_preemptions() const { return n_preemptions_; }
   int kv_queries() const { return kv_.queries; }
   int kv_hits() const { return kv_.hits; }
@@ -260,7 +263,6 @@ class RolloutInstance {
   std::pair<double, std::vector<RequestPtr>> engine_step(int version);
   std::pair<int, double> decode_batch() const;
   std::optional<int> kv_exhaustion_steps() const;
-  double step_time_estimate() const;
   EngineEvent iteration_event(int version);
   void decode_segment(int version, int k);
   EngineEvent decode_segment_event(int version);
@@ -272,10 +274,16 @@ class RolloutInstance {
   RequestPtr pick_victim(const std::vector<RequestPtr>& victims) const;
   void release(const RequestPtr& req, bool keep_tokens);
   void open_log();
+  StepQuote quote(const Schedule& rows) const;
 
   // --- Fields ---
 
-  std::shared_ptr<RolloutCostModel> cost_;
+  // Resolve the pricing contract once. The shared model owns neither the
+  // instance history nor the history captured in its undo journal.
+  std::shared_ptr<EngineCost> cost_;
+  RolloutCostModel* const aggregate_;
+  ScheduledCostModel* const scheduled_;
+  HistoryPtr step_history_;
   EvictionFn eviction_;
   int M_;  // token_budget
   int kv_blocks_;

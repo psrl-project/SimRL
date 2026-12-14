@@ -110,11 +110,11 @@ def build_rollout_cost(cfg: DictConfig) -> RolloutCostModel:
         model = _build_composed_rollout(cfg, parallelism)
         model.parallelism = parallelism
         return model
-    if name == "compiled" and not artifact_path:
-        raise ValueError("rollout_cost.artifact_path is required for compiled inference.")
+    if name == "program" and not artifact_path:
+        raise ValueError("rollout_cost.artifact_path is required for a rollout program.")
     if artifact_path:
         model = model_type.from_artifact(artifact_path, parallelism)
-        if name == "compiled" and cfg.get("model_path"):
+        if name == "program" and cfg.get("model_path"):
             model.check_checkpoint(cfg.model_path)
     elif name == "roofline":
         model = UnifiedRoofline(
@@ -987,8 +987,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         f"telemetry.level={cfg.telemetry.level}."
     )
 
-    default_engine = "native" if getattr(rollout_cost, "python_engine_only", False) else "cpp"
-    backend = os.environ.get("SIMRL_BACKEND", default_engine)
+    backend = os.environ.get("SIMRL_BACKEND", "cpp")
 
     return Simulator(
         rollout_cost=rollout_cost,

@@ -10,7 +10,7 @@ from itertools import islice
 from pathlib import Path
 
 from srl.cost.graph.evidence import digest
-from srl.cost.rollout.workload_layout import valid_arrivals
+from srl.cost.rollout.program.layout import valid_arrivals
 
 
 def write(path, obj):
@@ -137,6 +137,9 @@ def collect(argv):
     import torch
     import vllm
 
+    from .compiler_api import compiler_backend
+
+    compiler_backend()
     config_options = engine_options(a)
     previous = os.environ.get("SIMRL_CALIBRATION_WAVES")
     if a.waves:

@@ -2,8 +2,9 @@ from copy import deepcopy
 
 import pytest
 
-from srl.cost.rollout.replica_steps import joint_step, report_rounds
-from srl.cost.rollout.workload_cost import axes, bucket, features
+from srl.cost.rollout.program.capture import bucket, features
+from srl.cost.rollout.program.lower.physical import axes
+from srl.cost.rollout.program.replica_steps import joint_step, report_rounds
 from srl.profiler.adapters.vllm.workload_routes import source_rows
 
 

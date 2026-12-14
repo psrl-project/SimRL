@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from .replica_steps import dispatch_key
 
@@ -26,10 +27,13 @@ def _arrival(paths, clock):
     return value
 
 
-def _weights(context, scale, points):
-    from .workload_cost import distance
+def _neighbors(context, scale, points):
+    from .pricing import distance
 
-    order = sorted((distance(context + scale, dims), j) for j, dims in enumerate(points))
+    return sorted((distance(context + scale, dims), j) for j, dims in enumerate(points))
+
+
+def _weights(order):
     if order[0][0] == 0:
         if len(order) > 1 and order[1][0] == 0:
             return None
@@ -50,10 +54,26 @@ class ReplaySchedule:
     exits: tuple
     surfaces: tuple
 
-    def evaluate(self, quote, x):
-        clock = [0.0]
+    @cached_property
+    def _cpp_plan(self):
+        from srl._engine_cpp import _ReplayPlan
+
+        instructions = [
+            (paths, index, prices, factor, submitted)
+            for paths, _, index, prices, factor, submitted in self.instructions
+        ]
+        return _ReplayPlan(instructions, self.exits, self.surfaces)
+
+    def evaluate(self, quote, x, *, cpp_replay=False):
         context = (x[2], x[4], x[5], x[6])
-        stencils = [_weights(context, scale, points) for scale, points in self.surfaces]
+        if cpp_replay:
+            orders = self._cpp_plan.nearest(context, 5)
+        else:
+            orders = (_neighbors(context, scale, points) for scale, points in self.surfaces)
+        stencils = [_weights(order) for order in orders]
+        if cpp_replay and None not in stencils:
+            return self._cpp_plan.evaluate(stencils)
+        clock = [0.0]
         for paths, pid, index, prices, factor, submitted in self.instructions:
             weights = stencils[index]
             if weights is None:
@@ -124,7 +144,7 @@ class RepeatedReplay:
             if d.startswith("FULL/decode/") and len({key for _, key in rows}) == 1
         }
 
-    def estimate(self, x):
+    def estimate(self, x, *, cpp_replay=False):
         dispatch = dispatch_key(x)
         if len(x) != 7 or dispatch not in self.supported or x[4:] in self.variable_routes.get(dispatch, ()):
             return None
@@ -132,4 +152,4 @@ class RepeatedReplay:
         if key not in self.schedules:
             self.schedules[key] = _compile(self.model, x)
         schedule = self.schedules[key]
-        return None if schedule is None else schedule.evaluate(self.model.quote, x)
+        return None if schedule is None else schedule.evaluate(self.model.quote, x, cpp_replay=cpp_replay)

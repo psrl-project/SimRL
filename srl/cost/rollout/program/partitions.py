@@ -13,6 +13,8 @@ def structures(root, ranks, *, workers=None):
     definitions = {}
     for r in ranks:
         graphs = read(root / f"fx-rank{r}.json")
+        if not graphs or any(not g.get("pieces") for g in graphs):
+            raise ValueError(f"Missing compiler partitions on rank {r}.")
         if workers is not None and digest(program_identity(graphs)) != workers[r]["fx"]:
             raise ValueError(f"Compiler graph for rank {r} changed since calibration.")
         result = {}
@@ -20,8 +22,9 @@ def structures(root, ranks, *, workers=None):
             axis = token_dimension(graph["nodes"]) if workers is not None else None
             import_compiler_graph(graph["nodes"])
             stitch = import_compiler_graph(graph["stitch"])
-            calls = {n["target"]: n["name"] for n in graph["stitch"] if n["op"] == "call_module"}
-            if set(calls) != set(graph["pieces"]):
+            modules = [n for n in graph["stitch"] if n["op"] == "call_module"]
+            calls = {n["target"]: n["name"] for n in modules}
+            if len(calls) != len(modules) or set(calls) != set(graph["pieces"]):
                 raise ValueError("Compiler partition inventory disagrees with the stitching graph.")
             deps = stitch.data_dependencies()
 

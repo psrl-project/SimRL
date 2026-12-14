@@ -7,10 +7,12 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "engine/block.h"
+#include "engine/cost_model.h"
 #include "engine/request.h"
 
 namespace srl::engine {
@@ -42,6 +44,13 @@ struct FieldSnapshot3 {
   int i1;
 
   void restore();
+};
+
+struct HistoryRestore {
+  HistoryPtr* target;
+  HistoryPtr before;
+
+  void restore() { *target = std::move(before); }
 };
 
 // Restores waiting/running lists to their pre-event state (shallow copy).
@@ -198,6 +207,7 @@ struct CachedCountsRestore {
 
 using UndoEntry = std::variant<
     FieldSnapshot3,
+    HistoryRestore,
     VectorRestore,
     VectorTruncate,
     RequestSnapshot,

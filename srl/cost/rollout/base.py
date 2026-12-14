@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Generic, TypeAlias, TypeVar
 
 from . import advance
 
@@ -87,7 +89,11 @@ class RolloutWorkload:
 
 
 class RolloutCostModel(ABC):
-    """Predict one rollout step and expose pure-decode closed-form terms."""
+    """Shared workload queries for diagnostics, plotting and standalone pricing.
+
+    Engines select the aggregate or scheduled contract once per instance. A
+    standalone scalar query cannot advance an instance's submission history.
+    """
 
     # Default for a model built outside `build_rollout_cost`, which applies the
     # configured value to every model it returns.
@@ -147,13 +153,17 @@ class RolloutCostModel(ABC):
             )
         )
 
-    @abstractmethod
-    def decode_coeffs(self, n_d: int, ctxsum) -> tuple:
-        """Return floor, intercept, and slope for a pure-decode segment."""
-
     def saturated(self, n_tokens, t2, ctxsum, n_reqs=0) -> bool:
         """Return whether the workload is above a fitted low-load floor."""
         return False
+
+
+class AggregateCostModel(RolloutCostModel):
+    """Engines pass aggregate scalars to step_time and may skip whole decode segments."""
+
+    @abstractmethod
+    def decode_coeffs(self, n_d: int, ctxsum) -> tuple:
+        """Return floor, intercept, and slope for a pure-decode segment."""
 
     def decode_segment_time(self, n_d: int, ctxsum: float, k: int) -> float:
         """Return the wall-clock seconds of k decode steps over a fixed batch."""
@@ -169,3 +179,28 @@ class RolloutCostModel(ABC):
         """Return how many of k steps run above the low-load floor."""
         floor, alpha, beta = self.decode_coeffs(n_d, ctxsum)
         return k - advance.crossing_step(floor, alpha, beta, k_cap=k)
+
+
+# (request id, computed tokens, prompt boundary, query tokens), in scheduler order.
+ScheduledRequest: TypeAlias = tuple[int, int, int, int]
+History = TypeVar("History")
+
+
+class ScheduledCostModel(RolloutCostModel, Generic[History]):
+    """Price one discrete iteration from its request rows and an instance-local history."""
+
+    @abstractmethod
+    def new_step_history(self, tp: int) -> History:
+        """Create independent non-null state for one engine with the given deployment."""
+
+    @abstractmethod
+    def scheduled_time(self, requests: Sequence[ScheduledRequest], history: History) -> tuple[float, History]:
+        """Return seconds and successor state without modifying the input, even on failure.
+
+        An empty schedule costs zero. Only an executed iteration installs the
+        successor. Lookahead and counterfactual prices discard it.
+        """
+
+    def cpp_step_pricer(self) -> Callable[[Sequence[ScheduledRequest], History], tuple[float, History]]:
+        """Bind the same quote contract once for a fleet of C++ instances."""
+        return self.scheduled_time

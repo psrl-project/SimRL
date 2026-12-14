@@ -3,8 +3,12 @@ from types import SimpleNamespace
 import pytest
 
 from srl.cost.graph.evidence import digest, save
-from srl.cost.rollout.compiled_model import CompiledInference
-from srl.cost.rollout.workload_cost import MissingPrice, WorkloadPrices, features, physical_graph, score
+from srl.cost.rollout.program.adapter import RolloutProgram
+from srl.cost.rollout.program.capture import features
+from srl.cost.rollout.program.coverage import MissingPrice
+from srl.cost.rollout.program.lower.physical import physical_graph
+from srl.cost.rollout.program.pricing import WorkloadPrices
+from srl.cost.rollout.program.validation import score
 
 
 def price_artifact():
@@ -61,27 +65,25 @@ def test_workload_pricing_via_simulator(tmp_path):
     artifact = price_artifact()
     dest = tmp_path / "prices.json"
     save(dest, artifact)
-    model = CompiledInference.from_artifact(dest, SimpleNamespace(tp=2, dp=1, pp=1, cp=1))
+    model = RolloutProgram.from_artifact(dest, SimpleNamespace(tp=2, dp=1, pp=1, cp=1))
     layout = [[11, 5, 1], [15, 7, 1]]
     ms, ranks = model.distributed_step({"0": layout, "1": layout})
     assert 0.1 < ms < 0.14 and len(ranks) == 2 and 0.0001 < model.step_time(2, 0, 28, 2) < 0.00014
     with pytest.raises(MissingPrice):
         model.distributed_step({"0": layout, "1": layout}, dispatch=["NONE", 2])
     with pytest.raises(ValueError, match="different deployment"):
-        CompiledInference.from_artifact(dest, SimpleNamespace(tp=4, dp=1, pp=1, cp=1))
+        RolloutProgram.from_artifact(dest, SimpleNamespace(tp=4, dp=1, pp=1, cp=1))
 
 
-def test_compiled_fleet_uses_artifact_tp_and_discrete_lookahead(tmp_path):
+def test_program_fleet_uses_artifact_tp_and_discrete_lookahead(tmp_path):
     from srl.component.rollout.backend import build_rollout_fleet
     from srl.simulator import SimConfig
 
     dest = tmp_path / "prices.json"
     save(dest, price_artifact())
-    model = CompiledInference.from_artifact(dest)
-    engines, _, backend = build_rollout_fleet(SimConfig(n_instances=2), model, "auto")
+    model = RolloutProgram.from_artifact(dest)
+    engines, _, backend = build_rollout_fleet(SimConfig(n_instances=2), model, "native")
     assert backend == "native" and [e.tp for e in engines] == [2, 2]
-    with pytest.raises(ValueError, match="Python request state"):
-        build_rollout_fleet(SimConfig(), model, "cpp")
     assert model.decode_steps_within(2, 28, 1e-6) == 0
     assert model.decode_segment_time(2, 28, 2) > 0
     assert not model.history.seen
@@ -122,7 +124,7 @@ def test_real_kv_work_from_mixed_layout_and_unknown_node_prices():
 
 def test_common_cli_loads_workload_prices(tmp_path):
     from srl.cost.graph.evidence import read
-    from srl.cost.rollout.compiled_cli import main
+    from srl.cost.rollout.program.cli import main
 
     prices, requests, out = [tmp_path / p for p in ("prices.json", "requests.json", "out.json")]
     save(prices, price_artifact())
@@ -133,7 +135,7 @@ def test_common_cli_loads_workload_prices(tmp_path):
 
 @pytest.mark.parametrize("required", [0, 1, 2, 3])
 def test_automatic_workload_run_collects_structure_only_when_needed(monkeypatch, tmp_path, required):
-    from srl.cost.rollout import compiled_cli, workload_cost
+    from srl.cost.rollout.program import cli, validation
 
     invocations = []
 
@@ -153,12 +155,12 @@ def test_automatic_workload_run_collects_structure_only_when_needed(monkeypatch,
             ]
         }
 
-    monkeypatch.setattr(compiled_cli.subprocess, "run", run_child)
-    monkeypatch.setattr(workload_cost, "score", evaluate)
+    monkeypatch.setattr(cli.subprocess, "run", run_child)
+    monkeypatch.setattr(validation, "score", evaluate)
     path = tmp_path / "prices.json"
     save(path, price_artifact())
     out = tmp_path / "audit"
-    result = compiled_cli.run_workload(
+    result = cli.run_workload(
         [
             "--artifact",
             str(path),
@@ -203,7 +205,7 @@ def test_same_binary_in_two_projections_keeps_separate_prices():
 
 def test_submission_schedule_joins_all_ranks_and_shares_replay():
     from srl.cost.graph.evaluator import GraphEvaluator
-    from srl.cost.rollout.submission_cadence import rank_binding
+    from srl.cost.rollout.program.submission import rank_binding
 
     graph = {
         "nodes": [[[], [["a", [1]]]], [[0], [["c", [1]], ["d", [1]]]], [[1], [["b", [1]]]]],
@@ -235,7 +237,7 @@ def test_submission_schedule_joins_all_ranks_and_shares_replay():
 
 
 def test_submission_calibration_matches_replay_and_rejects_changed_launches(tmp_path):
-    from srl.cost.rollout.submission_cadence import calibrate
+    from srl.cost.rollout.program.submission import calibrate
 
     domain = {"tp": 1}
     save(
@@ -301,7 +303,7 @@ def test_routed_whole_workload_splits_experts_and_preserves_collective_price():
 
 
 def test_nearest_expert_price_preserves_multiplicity_and_equidistant_profiles():
-    from srl.cost.rollout.workload_experts import nearest_price
+    from srl.cost.rollout.program.routing import nearest_price
 
     groups = {(2, 0): [7, 9, 11], (0, 2): [100], (4, 4): [200]}
     assert nearest_price((2, 0), groups) == 9

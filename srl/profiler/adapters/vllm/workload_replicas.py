@@ -51,6 +51,9 @@ def collect_replicas(a, argv):
     import vllm
     from vllm.distributed import get_world_group
 
+    from .compiler_api import compiler_backend
+
+    compiler_backend()
     data = prompts(a.dataset, a.column, a.start, a.count)
     root = a.out.resolve()
     rank = int(os.environ["RANK"])

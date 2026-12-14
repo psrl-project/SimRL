@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -32,9 +33,36 @@ std::pair<int, int> next_completion(const std::vector<int>& remaining);
 
 // --- Cost model interface ---
 
-class RolloutCostModel {
+class EngineCost {
  public:
-  virtual ~RolloutCostModel() = default;
+  virtual ~EngineCost() = default;
+};
+
+// Request id, computed tokens, prompt boundary and query tokens in scheduler order.
+using ScheduledRequest = std::tuple<int, int, int, int>;
+using Schedule = std::vector<ScheduledRequest>;
+
+// Only the pricing adapter knows the contents. Instances and undo entries hold
+// immutable snapshots, with one successor for each accepted schedule.
+struct StepHistory {
+  virtual ~StepHistory() = default;
+};
+using HistoryPtr = std::shared_ptr<const StepHistory>;
+
+struct StepQuote {
+  double seconds;
+  HistoryPtr after;
+};
+
+class ScheduledCostModel : public EngineCost {
+ public:
+  virtual HistoryPtr new_step_history(int tp) const = 0;
+  virtual StepQuote scheduled_time(const Schedule& rows,
+                                   const HistoryPtr& history) const = 0;
+};
+
+class RolloutCostModel : public EngineCost {
+ public:
 
   // Predict strictly positive wall-clock latency in seconds.
   //

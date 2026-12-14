@@ -6,10 +6,22 @@ from statistics import median
 
 from srl.cost.graph.evidence import digest, read
 
-from .compiled_inference import verify_routing
-from .compiled_model import distance as route_distance
-from .compiled_model import expert_work
+from .partitions import verify_routing
 from .replica_steps import world_size
+
+
+def expert_work(routes, layer, rank, replicas):
+    owners = routes[rank][layer]["local"]
+    values = [routes[r][layer]["counts"] for r in replicas]
+    return tuple(sum(v[e] for v in values) for e in owners)
+
+
+def route_distance(a, b):
+    return (
+        abs(sum(a) - sum(b)),
+        sum(abs(x - y) for x, y in zip(sorted(a), sorted(b), strict=True)),
+        sum(abs(x - y) for x, y in zip(a, b, strict=True)),
+    )
 
 
 def validate(routes, domain):
@@ -31,7 +43,7 @@ def validate(routes, domain):
 
 
 def index_routes(roots, domain):
-    from .workload_cost import features, inventory, trajectory
+    from .capture import features, inventory, trajectory
 
     observations = defaultdict(dict)
     tp = world_size(domain)

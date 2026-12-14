@@ -1,12 +1,14 @@
 """Load a calibrated workload and integrate discrete steps with the simulator."""
 
+import math
 from abc import abstractmethod
+from collections.abc import Sequence
 
 from srl.cost.graph.evidence import read
 from srl.profiler.schema import Parallelism
 
-from .base import RolloutCostModel, RolloutWorkload
-from .submission_cadence import SubmissionHistory
+from ..base import RolloutWorkload, ScheduledCostModel, ScheduledRequest
+from .submission import SubmissionHistory
 
 
 def compact(requests):
@@ -25,24 +27,8 @@ def compact(requests):
     )
 
 
-def expert_work(routes, layer, rank, replicas):
-    owners = routes[rank][layer]["local"]
-    values = [routes[r][layer]["counts"] for r in replicas]
-    return tuple(sum(v[e] for v in values) for e in owners)
-
-
-def distance(a, b):
-    return (
-        abs(sum(a) - sum(b)),
-        sum(abs(x - y) for x, y in zip(sorted(a), sorted(b), strict=True)),
-        sum(abs(x - y) for x, y in zip(a, b, strict=True)),
-    )
-
-
-class CompiledInference(RolloutCostModel):
+class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
     """Common simulator interface for frozen price panels and parameterized graphs."""
-
-    python_engine_only = True
 
     def __init__(self, body):
         self.body = body
@@ -63,7 +49,7 @@ class CompiledInference(RolloutCostModel):
         self.body, self.history, self.parallelism, self.prefill_attention = state
         self._build_runtime()
 
-    def new_step_history(self, tp):
+    def new_step_history(self, tp: int) -> SubmissionHistory:
         domain = self.body["domain"]
         if tp != domain["tp"] or domain.get("dp", 1) != 1:
             raise ValueError("One simulator engine needs a matching single-replica TP program.")
@@ -72,17 +58,18 @@ class CompiledInference(RolloutCostModel):
     @staticmethod
     def from_artifact(path, parallelism=None):
         """Check the program format, integrity and optional physical deployment."""
-        from .workload_cost import WorkloadPrices
-        from .workload_program import SCHEMA, GraphProgram
+        from .fit import SCHEMA
+        from .pricing import WorkloadPrices
+        from .runtime import ParameterizedRolloutProgram
 
         artifact = read(path)
         schema = artifact.get("schema")
         if schema == SCHEMA:
-            result = GraphProgram(artifact)
+            result = ParameterizedRolloutProgram(artifact)
         elif schema == "workload.prices.v1":
             result = WorkloadPrices(artifact)
         else:
-            raise ValueError(f"Unsupported compiled inference schema {schema!r}.")
+            raise ValueError(f"Unsupported rollout program schema {schema!r}.")
         domain = result.body["domain"]
         if parallelism is not None and (domain["tp"], domain.get("dp", 1), 1, 1) != (
             parallelism.tp,
@@ -95,8 +82,24 @@ class CompiledInference(RolloutCostModel):
             result.parallelism = parallelism
         return result
 
-    def decode_coeffs(self, n_d, ctxsum):
-        raise ValueError("Use discrete calibrated decode steps.")
+    def scheduled_time(
+        self, requests: Sequence[ScheduledRequest], history: SubmissionHistory
+    ) -> tuple[float, SubmissionHistory]:
+        return self._quote_schedule(self._scheduled_seconds, requests, history)
+
+    @staticmethod
+    def _quote_schedule(price_step, requests, history):
+        if not requests:
+            return 0.0, history
+        after = history.copy()
+        seconds = price_step(requests, after)
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"Invalid scheduled step time {seconds!r}.")
+        return seconds, after
+
+    @abstractmethod
+    def _scheduled_seconds(self, requests: Sequence[ScheduledRequest], history: SubmissionHistory) -> float:
+        """Price a nonempty schedule, updating only this quote's private history."""
 
     def decode_segment_time(self, n_d, ctxsum, k):
         history = self.history.copy()
