@@ -93,18 +93,24 @@ class TrainingLibrary:
                 if dict(left.config, micro_batch_size=right.config["micro_batch_size"]) == right.config:
                     return interpolate_width(left, right, width)
         # Let the closest structurally compatible program describe the exact missing roles or geometry.
-        # Its surface checks every width and rank, so no extrapolated estimate can escape.
+        # The selected surface still checks the segment counts on every rank.
         return choices[0]
 
-    def evaluate(self, layouts, *, explain=False, track_visits=False):
+    def evaluate(self, layouts, *, explain=False, track_visits=False, allow_approximation=False):
         """Use one seen-shape history per physical program across the prospective workload."""
         result = []
         missing = {}
+        suggested = {}
         histories = {}
         for rows in layouts:
             p = self.select(rows)
             seen = histories.setdefault(p.identity, set(p.data.get("visits", {}).get("warmed", ())))
-            step = p.predict(rows, explain=explain, seen=seen if track_visits else None)
+            step = p.predict(
+                rows, explain=explain, seen=seen if track_visits else None, allow_approximation=allow_approximation
+            )
+            for item in step["coverage"].get("approximations", ()):
+                query = item["request"]
+                suggested[query["id"]] = query
             result.append(dict(step, program=p.identity))
             missing.update((gap["id"], gap) for gap in step["unpriced"])
         if not result:
@@ -113,5 +119,6 @@ class TrainingLibrary:
             complete=not missing,
             total_s=None if missing else sum(r["total_s"] for r in result),
             requests=list(missing.values()),
+            **({"recommendations": list(suggested.values())} if allow_approximation else {}),
             steps=result,
         )

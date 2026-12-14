@@ -12,6 +12,7 @@ from srl.cost.rollout.program.lower.launch_groups import compatible, region_plan
 from srl.cost.rollout.program.lower.parametric import (
     differing_regions,
     grid_rule,
+    nearby_prefills,
     periodic_volume,
     skeleton,
     support,
@@ -101,11 +102,11 @@ def _cadence(anchors, layout, graph_key):
     )
 
 
-def _owner_slots(anchor):
+def _owner_slots(graph, labels):
     result = defaultdict(dict)
-    for i, (_, cells) in enumerate(anchor.graph["nodes"]):
+    for i, (_, cells) in enumerate(graph["nodes"]):
         for j, (pid, scale) in enumerate(cells):
-            label = anchor.model.labels[pid]
+            label = labels[pid]
             result[label[0], label[3]][tuple(label[6])] = ((i, j), label[4], scale)
     return result
 
@@ -156,7 +157,7 @@ def _projection_map(program, layout, anchors):
     }
     if missing:
         raise NeedCalibration("isolated projection for " + layout.dispatch, projection_requests(missing))
-    positions = [_owner_slots(a) for a in nearby]
+    positions = [_owner_slots(a.graph, a.model.labels) for a in nearby]
     assignments = [{}, {}]
     for side, (specs, packets) in enumerate(zip(known, positions, strict=True)):
         matches = defaultdict(list)
@@ -288,7 +289,7 @@ def _router_projection(program, anchors, layout, frames, positions, name, label)
         raise ValueError("unsupported multi-issue router")
     for i, (a, frame, probe) in enumerate(zip(anchors, frames, probes[1:], strict=True)):
         if i not in positions:
-            positions[i] = _owner_slots(a)
+            positions[i] = _owner_slots(a.graph, a.model.labels)
         hits = _match(positions[i][rank, owner], probe["launches"])
         if hits != [tuple(frame.slots[name])]:
             raise ValueError("isolated router does not uniquely match its physical slot")
@@ -438,6 +439,23 @@ def _lower(program, layout, anchors):
     if unresolved:
         raise NeedCalibration("unresolved physical regions for " + layout.dispatch, list(unresolved.values()))
     graph = dict(template.graph, nodes=nodes)
+    validation = _validation(anchors, held_out)
+    if any(max(v["max_relative"], v["max_device_relative"]) >= 0.05 for v in validation):
+        raise NeedCalibration(
+            "Unstable local price interval for " + layout.dispatch,
+            [request("price", reason="failed joint price holdout", validation=validation)],
+        )
+    evidence = dict(
+        price_validation=validation,
+        withheld=[a.layout.dispatch for a in anchors[2:4]],
+        prices=dict(counts),
+        mapped_projection_packets=len(assigned),
+    )
+    return _publish(program, layout, anchors, choices, graph, labels, prices, evidence)
+
+
+def _publish(program, layout, anchors, choices, graph, labels, prices, evidence):
+    size = layout.ranks[0].padded
     coverage = verify_regions(graph, labels, program.program.ranks)
     channels = program.program.channels(layout, graph, labels)
     for anchor in anchors:
@@ -454,23 +472,13 @@ def _lower(program, layout, anchors):
         variants={layout.dispatch: [[list(layout.features[4:]), key]]},
     )
     submission = _cadence([anchors[i] for i in choices], layout, key)
-    validation = _validation(anchors, held_out)
-    if any(max(v["max_relative"], v["max_device_relative"]) >= 0.05 for v in validation):
-        raise NeedCalibration(
-            "Unstable local price interval for " + layout.dispatch,
-            [request("price", reason="failed joint price holdout", validation=validation)],
-        )
-    evidence = dict(
-        price_validation=validation,
+    evidence.update(
         submission_states=submission["calibration_states"],
         payload_bytes=dict(Counter(str(c["bytes"]) for c in channels)),
         dispatches=[a.layout.dispatch for a in anchors],
-        withheld=[a.layout.dispatch for a in anchors[2:4]],
         sources=list(dict.fromkeys(a.source for a in anchors)),
-        prices=dict(counts),
         coverage=coverage,
         graph=key,
-        mapped_projection_packets=len(assigned),
         launch_support=[anchors[i].layout.dispatch for i in choices],
         expert_policy="empirical" if anchors[0].model.bank.get("experts") else None,
     )
@@ -484,8 +492,74 @@ def _lower(program, layout, anchors):
     return WorkloadPrices(dict(schema="workload.prices.v1", body=body, sha256=digest(body)))
 
 
-def lower(program, layout, width):
+def _observed_price(anchor, pid, grid):
+    """A second interpolation inside a sparse anchor would hide missing measurements."""
+    rank, _, kind = anchor.model.labels[pid][:3]
+    coord = axes(kind, anchor.layout.features, rank) + tuple(grid)
+    if not any(tuple(x) == coord for x, _ in anchor.model.body["prices"].get(pid, ())):
+        raise MissingPrice(
+            f"Missing sparse anchor price for {pid}.",
+            tasks=[request("operator", rank=rank, family=kind, identity=pid, coordinates=coord)],
+        )
+    value = anchor.values[pid, tuple(grid)]
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("Invalid sparse prefill observation.")
+    return value
+
+
+def _approximate(program, layout, anchors):
+    """Reuse one entire observed plan, preserving barriers, fused packets and submission edges."""
+    near, other = anchors
+    if any(a.model.bank.get("experts") for a in anchors) or skeleton(near.graph) != skeleton(other.graph):
+        raise ValueError("A sparse prefill needs matching nonrouted dependencies across ranks.")
+    size = layout.ranks[0].padded
+    ratio = size / near.size
+    nodes, labels, prices = [], {}, {}
+    for (parents, packets), (_, peers) in zip(near.graph["nodes"], other.graph["nodes"], strict=True):
+        cells = []
+        for (pid, grid), (peer, alternate) in zip(packets, peers, strict=True):
+            label = near.model.labels[pid]
+            if pid != peer or label != other.model.labels[peer] or pid in labels:
+                raise ValueError("Sparse prefill anchors disagree on implementation or launch ownership.")
+            if any((v - w) * (near.size - other.size) < 0 for v, w in zip(grid, alternate, strict=True)):
+                raise ValueError("Nonmonotone launch volume across prefill anchors.")
+            # Keep fixed grids intact. Varying grids are estimates, not verified tile rules.
+            scale = [
+                v if v == w else (v * size + near.size - 1) // near.size for v, w in zip(grid, alternate, strict=True)
+            ]
+            duration = _observed_price(near, pid, grid)
+            _observed_price(other, peer, alternate)
+            if grid != alternate and label[2] not in ("logits", "comm-logits"):
+                duration *= ratio
+            cells.append([pid, scale])
+            labels[pid] = label
+            prices[pid] = [[list(axes(label[2], layout.features, label[0])) + scale, duration]]
+        nodes.append([parents, cells])
+    graph = dict(near.graph, nodes=nodes)
+    if program.projections:
+        slots = _owner_slots(graph, labels)
+        for (rank, owner, _), shape in program.program.projections(layout).items():
+            measured = program.projections.get((rank, shape))
+            if measured and not _match(slots[rank, owner], measured["launches"]):
+                raise NeedCalibration(
+                    "An isolated projection contradicts the sparse prefill implementation.",
+                    [request("implementation", rank=rank, owner=owner, shape=shape)],
+                )
+    evidence = dict(
+        approximate=True,
+        template=near.layout.dispatch,
+        row_ratio=ratio,
+        prices=dict(approximate=len(prices)),
+        recommendation=request("implementation", reason="verify sparse prefill implementation and prices"),
+    )
+    return _publish(program, layout, anchors, (0, 1), graph, labels, prices, evidence)
+
+
+def lower(program, layout, width, *, allow_approximation=False):
     candidates = support(layout, program.descriptors.values())
+    approximate = not candidates and allow_approximation
+    if approximate:
+        candidates = nearby_prefills(layout, program.descriptors.values())
     if not candidates:
         raise NeedCalibration(
             "physical implementation for " + layout.dispatch,
@@ -497,4 +571,4 @@ def lower(program, layout, width):
         model = program.panels[idx]
         graph, values = model._priced_nodes(other.features)
         anchors.append(Anchor(other, model, graph, values, program.source(idx)))
-    return _lower(program, layout, anchors)
+    return _approximate(program, layout, anchors) if approximate else _lower(program, layout, anchors)

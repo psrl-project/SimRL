@@ -50,10 +50,12 @@ class SubmissionHistory:
             raise ValueError(f"Unknown engine state {engine_state!r}.")
         self.engine_state = engine_state
         self.seen = set()
+        self.approximated = frozenset()
 
     def copy(self):
         result = SubmissionHistory(self.engine_state)
         result.seen = self.seen.copy()
+        result.approximated = self.approximated
         return result
 
     def advance(self, dispatch):

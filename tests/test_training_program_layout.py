@@ -40,6 +40,45 @@ def test_explicit_layout_and_role():
         StepLayout.from_workload(replace(work, recompute="selective"), mesh, cfg, (0, 0, 1, 1))
 
 
+def test_packing_accounts_for_alignment_and_keeps_the_last_partial_group():
+    cfg, _, _ = _case("thd")
+    work = TrainingWorkload((113, 137, 76, 94, 241), 2)
+    rows = StepLayout.from_workload(work, TrainingParallelism(tp=2), dict(cfg, dp=1), (0, 0))
+    assert rows.count == 4
+    assert [m["samples"] for m in rows.ranks[0]["microbatches"]] == [[0], [1, 2], [3], [4]]
+    assert [m["token_rows"] for m in rows.ranks[0]["microbatches"]] == [120, 224, 96, 248]
+    assert rows.ranks[0]["microbatches"] == rows.ranks[1]["microbatches"]
+
+
+def test_token_budget_replaces_width_and_splits_only_at_complete_sequences():
+    cfg, mesh, _ = _case("thd")
+    work = TrainingWorkload((39, 32, 43, 24, 40), 1, max_tokens_per_microbatch=80)
+    layout = StepLayout.from_workload(work, mesh, cfg, (0, 1, 0, 1))
+    assert layout.count == 2
+    packs = [m for i in range(layout.count) for m in layout.column(i)[:2]]
+    assert [s for m in packs for s in m["samples"]] == list(range(5))
+    assert all(0 < m["token_rows"] <= 80 for m in packs)
+    assert sum(m["token_rows"] for m in packs) == 184
+    assert layout.column(0)[:2] == layout.column(0)[2:]
+    with pytest.raises(ValueError, match="single aligned sequence"):
+        StepLayout.from_workload(replace(work, max_tokens_per_microbatch=45), mesh, cfg, (0, 1, 0, 1))
+    with pytest.raises(ValueError, match="empty pack"):
+        StepLayout.from_workload(TrainingWorkload((8, 8, 8), 1), mesh, cfg, (0, 1, 0, 1))
+
+
+def test_repacking_never_relaxes_context_or_tp_divisibility():
+    cfg, mesh, _ = _case("thd")
+    work = TrainingWorkload((257, 50, 64, 125), 2, max_tokens_per_microbatch=500)
+    with pytest.raises(ValueError, match="THD limit"):
+        StepLayout.from_workload(work, mesh, cfg, (0, 0, 1, 1))
+    with pytest.raises(ValueError, match="longer context"):
+        StepLayout.from_workload(
+            replace(work, max_tokens_per_microbatch=None), mesh, dict(cfg, packing="bshd"), (0, 0, 1, 1)
+        )
+    with pytest.raises(ValueError, match="TP aligned"):
+        StepLayout.from_workload(TrainingWorkload((7, 5, 3, 7), 1), mesh, dict(cfg, alignment=1), (0, 0, 1, 1))
+
+
 @pytest.mark.parametrize("damage", ["peer", "duplicate", "count", "overflow", "histogram", "alignment", "truncation"])
 def test_reject_invalid_physical_plan(damage):
     config, mesh, workload = _case("thd")

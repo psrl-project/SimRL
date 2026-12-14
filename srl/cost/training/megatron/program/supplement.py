@@ -14,7 +14,7 @@ from srl.cost.graph import StreamScheduler
 
 from .blocks import schedule
 from .fit import _clean_samples, _duration, _owners
-from .pricing import _coordinate, request
+from .pricing import _coordinate, _segments, request
 from .record import check_environment, check_optimizer_host, shapes_for
 
 
@@ -29,10 +29,9 @@ def add_boundaries(program, requests: list[dict], directory: Path):
         key = query["block"]
         if key not in keys or query["identity"] != program.identity:
             raise ValueError("Invalid requested training block or identity.")
-        surface = program.surfaces[key]
-        if any(g[1] not in surface.widths for g in query["geometry"]):
+        if program.surfaces[key].matching(query["geometry"]) is None:
             raise ValueError("A new physical width requires matching structural evidence.")
-        needed.add(key)
+        needed.add((key, _segments(query["geometry"])))
     if not needed:
         raise ValueError("The request contains no new boundary prices.")
     data = copy.deepcopy(program.data)
@@ -45,11 +44,12 @@ def add_boundaries(program, requests: list[dict], directory: Path):
             raise ValueError("Supplemental measurements reused previous calibration examples.")
         for index, block in enumerate(blocks):
             key = block.key
-            if key not in needed:
-                continue
             geometry = block.geometry(layout)
-            surface = program.surfaces[key]
-            if any(g[1] not in surface.widths for g in geometry):
+            scope = (key, _segments(geometry))
+            if scope not in needed:
+                continue
+            surface = program.surfaces[key].matching(geometry)
+            if surface is None:
                 raise ValueError("Physical width changed during boundary calibration.")
             x = _coordinate(geometry)
             if surface.covers(geometry):
@@ -70,12 +70,16 @@ def add_boundaries(program, requests: list[dict], directory: Path):
                 distribution_anchor=near,
             )
             data["prices"][key]["samples"].append(sample)
-            affected.add(key)
+            affected.add(scope)
             used.update(owners)
     if needed != affected:
         raise ValueError("No new observations for a requested boundary.")
     data["samples"] = sorted(program.samples | used)
     return type(program)(data)
+
+
+def _matches(row, query):
+    return _coordinate(row["geometry"]) == query["anchor"] and _segments(row["geometry"]) == tuple(query["segments"])
 
 
 def probe_manifest(program, gaps):
@@ -86,13 +90,13 @@ def probe_manifest(program, gaps):
         if gap["identity"] != program.identity or gap["kind"] not in ("collective", "operator"):
             raise ValueError("An independent price probe requires a matching missing operation.")
         key = gap["block"]
-        anchor = gap["anchor"]
         description = program.data["prices"][key]
         index = description["names"].index(gap["name"])
         slot = program.fragments[key].slots[index]
         if slot is None:
             raise ValueError("A dependency marker does not need a price.")
-        samples = [row for row in description["samples"] if _coordinate(row["geometry"]) == anchor]
+        scope = dict(anchor=gap["anchor"], segments=gap["segments"])
+        samples = [row for row in description["samples"] if _matches(row, gap)]
         if not samples or not any(row["seconds"][index] is None for row in samples):
             raise ValueError("The requested operation already has a price or the anchor is absent.")
         spec = program.blocks[key]
@@ -107,9 +111,9 @@ def probe_manifest(program, gaps):
                 raise ValueError("The requested point spans incompatible tensor extents.")
             item = request(program.identity, "collective", call=call, shape=shapes[0])
         else:
-            item = request(program.identity, "operator", block=key, name=gap["name"], anchor=anchor, rank=r)
+            item = request(program.identity, "operator", block=key, name=gap["name"], rank=r, **scope)
         specs[item["id"]] = item
-        consumers[item["id"]].append(dict(block=key, index=index, anchor=anchor))
+        consumers[item["id"]].append(dict(block=key, index=index, **scope))
     first = program.ranks[0]
     return dict(
         identity=program.identity,
@@ -136,7 +140,7 @@ def fill_probes(program, gaps, evidence):
         for item in manifest["consumers"][probe["id"]]:
             j = 0
             for row in data["prices"][item["block"]]["samples"]:
-                if _coordinate(row["geometry"]) != item["anchor"] or row["seconds"][item["index"]] is not None:
+                if not _matches(row, item) or row["seconds"][item["index"]] is not None:
                     continue
                 row["seconds"][item["index"]] = float(np.min(trials[j % len(trials)]))
                 j += 1

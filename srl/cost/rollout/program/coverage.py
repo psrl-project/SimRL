@@ -95,6 +95,10 @@ class CalibrationQueue:
                     entry["tasks"].append(key)
         return sorted(set(ids))
 
+    def recommend(self, layout, evidence):
+        """Deduplicate optional verification tasks without suppressing a complete estimate."""
+        return self.add(layout, NeedCalibration(layout.dispatch, [evidence["recommendation"]]))
+
     def report(self):
         return dict(
             deployment=self.domain,
@@ -104,7 +108,7 @@ class CalibrationQueue:
             tasks=[dict(id=key, uses=self.counts[key], **self.tasks[key]) for key in sorted(self.tasks)],
         )
 
-    def admission_plan(self, prompt_tokens, steps):
+    def admission_plan(self, prompt_tokens, steps, *, field="tasks"):
         """Cover unresolved arrival prefixes with full calls, leaving isolated GEMMs to the probe."""
         pending = set()
         dispatches = set()
@@ -114,7 +118,7 @@ class CalibrationQueue:
             path = tuple(step["waves"])
             if sum(path) == len(prompt_tokens):
                 paths.append(path)
-            kinds = {self.tasks[key]["kind"] for key in step.get("tasks", ())}
+            kinds = {self.tasks[key]["kind"] for key in step.get(field, ())}
             if (
                 kinds == {"submission"}
                 and step.get("regime") in ("startup", "initial_startup")

@@ -51,6 +51,7 @@ def _parser():
     ):
         p = command(name, description, "layouts", writes=False)
         p.add_argument("--track-visits", action="store_true", help="Charge calibrated first visits in input order.")
+        p.add_argument("--allow-approximation", action="store_true", help="Allow bounded length extrapolation.")
         if name == "estimate":
             p.add_argument(
                 "--explain", action="store_true", help="Also check a representative path with StreamScheduler."
@@ -81,7 +82,10 @@ def _inspect(library, layouts, args):
             continue
         p = library.select(rows)
         history = histories.setdefault(p.identity, set(p.data.get("visits", {}).get("warmed", ())))
-        step = p.next_step(rows, history) if args.track_visits else p.lower(rows)
+        if args.track_visits:
+            step = p.next_step(rows, history, allow_approximation=args.allow_approximation)
+        else:
+            step = p.lower(rows, allow_approximation=args.allow_approximation)
         if step.requests:
             return dict(complete=False, total_s=None, step=i, requests=list(step.requests))
         if i == args.step:
@@ -106,7 +110,9 @@ def execute(args):
         layouts = read(args.layouts)
         if action == "inspect":
             return _inspect(library, layouts, args)
-        return library.evaluate(layouts, explain=args.explain, track_visits=args.track_visits)
+        return library.evaluate(
+            layouts, explain=args.explain, track_visits=args.track_visits, allow_approximation=args.allow_approximation
+        )
     p = TrainingProgram.load(args.program)
     if action == "verify":
         checks = p.verify_structure(args.witness)
@@ -117,9 +123,10 @@ def execute(args):
         return price_offload(p, [read(path) for path in args.evidence])
     if action == "width":
         return interpolate_width(p, TrainingProgram.load(args.upper), args.width)
-    gaps = read(args.report)["requests"]
+    report = read(args.report)
+    gaps = report["requests"]
     if action == "extend":
-        return add_boundaries(p, gaps, args.windows)
+        return add_boundaries(p, [*gaps, *report.get("recommendations", [])], args.windows)
     if action == "probes":
         return probe_manifest(p, gaps)
     return fill_probes(p, gaps, read(args.evidence))

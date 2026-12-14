@@ -21,16 +21,16 @@ from .submission import SubmissionHistory
 class ParameterizedRolloutProgram(RolloutProgram):
     """One inference program with independently scoped measurements for each deployment."""
 
-    def __init__(self, artifact):
+    def __init__(self, artifact, *, allow_approximation=False):
         if artifact["schema"] != SCHEMA or digest(artifact["body"]) != artifact["sha256"]:
             raise ValueError("Corrupt graph program.")
-        super().__init__(artifact["body"])
+        super().__init__(artifact["body"], allow_approximation=allow_approximation)
 
     def _build_runtime(self):
         body = self.body
         self.program = ModelProgram(body["fx"])
         self.projections = index_projections(body["domain"], body["projections"])
-        self._lower = lru_cache(maxsize=32)(lambda item, width: lower(self, item, width))
+        self._lower = lru_cache(maxsize=32)(partial(lower, self, allow_approximation=self.allow_approximation))
         self.panels = []
         self.index = defaultdict(list)
         self.dispatches = defaultdict(set)
@@ -69,6 +69,8 @@ class ParameterizedRolloutProgram(RolloutProgram):
         # The engine already supplied a private successor for this quote.
         bound = self.bind(layout)
         times = bound.estimate(history.advance(layout.dispatch), cpp_replay=cpp_replay)
+        if bound.method == "approximate":
+            history.approximated |= {layout.dispatch}
         return max(times) * 1e-3
 
     def source(self, index):
@@ -95,12 +97,14 @@ class ParameterizedRolloutProgram(RolloutProgram):
                 raise
             except ValueError as exc:
                 raise NeedCalibration(str(exc), [request("implementation", reason=str(exc))]) from exc
-            return BoundRolloutStep(core, layout.features, core.body["lowering"]["graph"], "generated")
+            evidence = core.body["lowering"]
+            method = "approximate" if evidence.get("approximate") else "generated"
+            return BoundRolloutStep(core, layout.features, evidence["graph"], method)
         index = self.choose(indices, width)
         method = "exact" if width is None or width in self.body["panels"][index]["widths"] else "shared"
         return BoundRolloutStep(self.panels[index], layout.features, self.source(index), method, self.replays[index])
 
-    def _plan_step(self, item, history, queue, inspect, width=None):
+    def _plan_step(self, item, history, queue, recommendations, inspect, width=None):
         domain = self.body["domain"]
         if domain.get("dp", 1) > 1:
             item = joint_step(item["ranks"], domain)
@@ -128,6 +132,8 @@ class ParameterizedRolloutProgram(RolloutProgram):
                 result["channels"] = self.program.channels(layout, graph, bound.core.labels)
             times = bound.estimate(state)
             result.update(ranks_ms=times, estimated_ms=max(times), **bound.evidence(state))
+            if bound.method == "approximate":
+                result["recommendations"] = recommendations.recommend(layout, result["lowering"])
         except MissingPrice as exc:
             result.update(estimated_ms=None, reasons=list(exc.args), tasks=queue.add(layout, exc))
         return result
@@ -138,10 +144,12 @@ class ParameterizedRolloutProgram(RolloutProgram):
             raise ValueError("Supply at least one scheduled step.")
         queue = CalibrationQueue(self.body["domain"])
         history = SubmissionHistory(engine_state)
-        output = [self._plan_step(item, history, queue, inspect) for item in steps]
+        recommendations = CalibrationQueue(self.body["domain"])
+        output = [self._plan_step(item, history, queue, recommendations, inspect) for item in steps]
         return dict(
             completion="Incomplete" if queue.tasks else "Complete",
             calibration=queue.report(),
+            **({"recommendations": recommendations.report()} if self.allow_approximation else {}),
             steps=output,
             estimated_ms=None if queue.tasks else sum(row["estimated_ms"] for row in output),
         )
@@ -154,15 +162,16 @@ class ParameterizedRolloutProgram(RolloutProgram):
             raise ValueError("Supply joint scheduler steps for multiple replicas.")
         prefixes = admission_prefixes(prompt_tokens, waves, max_decode_gap=max_decode_gap, max_prefixes=max_prefixes)
         queue = CalibrationQueue(self.body["domain"])
+        recommendations = CalibrationQueue(self.body["domain"])
         histories = {(): SubmissionHistory(engine_state)}
         output = []
         for path, rows in prefixes.items():
             history = histories[path[:-1]].copy()
             item = dict(layout=rows)
-            result = self._plan_step(item, history, queue, inspect, width=len(prompt_tokens))
+            result = self._plan_step(item, history, queue, recommendations, inspect, width=len(prompt_tokens))
             histories[path] = history
             output.append(dict(waves=list(path), **result))
-        return dict(
+        report = dict(
             completion="Incomplete" if queue.tasks else "Complete",
             scope="whole_prompt_admissions",
             max_decode_gap=max_decode_gap if waves is None else None,
@@ -171,6 +180,12 @@ class ParameterizedRolloutProgram(RolloutProgram):
             steps=output,
             estimated_ms=None,
         )
+        if self.allow_approximation:
+            report["recommendations"] = dict(
+                recommendations.report(),
+                admissions=recommendations.admission_plan(prompt_tokens, output, field="recommendations"),
+            )
+        return report
 
     def resolve_rows(self, rank):
         policy = self.body["policy"]
@@ -189,13 +204,15 @@ class ParameterizedRolloutProgram(RolloutProgram):
 
     def predict_layout(self, layout, *, width=None, history=None, routes=None):
         bound = self.bind(layout, width=width)
-        if routes is not None and bound.method == "generated":
+        if routes is not None and bound.method in ("generated", "approximate"):
             raise MissingPrice("Generated regions support only empirical expert routing.")
         current = history or self.history
         trial = current.copy()
         state = trial.advance(layout.dispatch)
         values = bound.estimate(state, routes)
         current.seen = trial.seen
+        if bound.method == "approximate":
+            current.approximated |= {layout.dispatch}
         return values
 
     def distributed_step(self, requests, routes=None, *, deployment=None, dispatch=None, history=None, width=None):

@@ -724,6 +724,95 @@ def test_unstable_price_never_turns_into_a_partial_total():
     result = program.plan([dict(layout=[[0, 6, 6]])])
     assert result["completion"] == "Incomplete" and result["estimated_ms"] is None
     assert result["calibration"]["tasks"][0]["kind"] == "price"
+    relaxed = ParameterizedRolloutProgram(assemble(model, [panel], projections=[probes]), allow_approximation=True)
+    assert relaxed.plan([dict(layout=[[0, 6, 6]])])["estimated_ms"] is None
+
+
+def test_sparse_prefill_keeps_prices_distinct_from_verified_lowering(tmp_path):
+    model, panel, _ = independent_interval()
+    raw = assemble(model, [panel])
+    step = dict(layout=[[0, 10, 10]])
+    assert ParameterizedRolloutProgram(raw).plan([step])["estimated_ms"] is None
+    program = ParameterizedRolloutProgram(raw, allow_approximation=True)
+    report = program.plan([step, step], inspect=True)
+    assert report["completion"] == "Complete" and report["calibration"]["distinct"] == 0
+    assert report["recommendations"]["distinct"] == 1 and report["recommendations"]["requests"] == 2
+    first = report["steps"][0]
+    assert first["method"] == "approximate" and first["priced_slots"] == first["nodes"] == 2
+    arrivals = program.plan_admissions([10])
+    assert not arrivals["calibration"]["admissions"]["waves"]
+    assert arrivals["recommendations"]["admissions"]["waves"] == [[1]]
+    assert first["lowering"]["dispatches"] == ["NONE/prefill/9/1", "NONE/prefill/8/1"]
+    assert first["ranks"][0]["regions"][OWNER]["projections"]["y"][0] == 10
+    assert report["estimated_ms"] == pytest.approx(2 * (13 + 18) * 10 / 9 / 1000)
+    assert pickle.loads(pickle.dumps(program)).plan([step, step], inspect=True) == report
+    for rows in ([[0, 12, 12]], [[2, 12, 10]], [[0, 6, 6]], [[0, 3, 3], [0, 7, 7]]):
+        assert program.plan([dict(layout=rows)])["estimated_ms"] is None
+    assert program.plan([dict(step, dispatch=["FULL", 10])])["estimated_ms"] is None
+    assert program.plan([dict(layout=[[0, 9, 9]])])["steps"][0]["method"] == "exact"
+    save(tmp_path / "artifact.json", raw)
+    save(tmp_path / "steps.json", [step])
+    main(
+        [
+            "plan",
+            "--artifact",
+            str(tmp_path / "artifact.json"),
+            "--steps",
+            str(tmp_path / "steps.json"),
+            "--allow-approximation",
+            "--out",
+            str(tmp_path / "result.json"),
+        ]
+    )
+    assert read(tmp_path / "result.json")["steps"][0]["method"] == "approximate"
+
+
+def test_approximation_is_a_scoring_option_only_for_programs(tmp_path, monkeypatch):
+    from srl.cost.rollout.program import cli, validation
+
+    calls = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, check: calls.append(cmd))
+    monkeypatch.setattr(validation, "score", lambda model, source, **options: options)
+    model, panel, _ = independent_interval()
+    save(tmp_path / "prices.json", panel["prices"])
+    save(tmp_path / "program.json", assemble(model, [panel]))
+    options = ["--out", str(tmp_path / "audit"), "--allow-approximation"]
+    with pytest.raises(SystemExit):
+        cli.run_workload(["--artifact", str(tmp_path / "prices.json"), *options])
+    assert not calls
+    report = cli.run_workload(["--artifact", str(tmp_path / "program.json"), *options])
+    assert report["allow_approximation"] and len(calls) == 1
+    assert "--allow-approximation" not in calls[0]
+
+
+@pytest.mark.parametrize("damage", ["implementation", "price", "coordinate", "cadence", "edge", "probe"])
+def test_sparse_prefill_refuses_partial_or_conflicting_evidence(damage):
+    model, panel, _ = independent_interval()
+    cost = ParameterizedRolloutProgram(assemble(model, [panel]), allow_approximation=True)
+    source = cost.panels[0]
+    key = source.bank["variants"]["NONE/prefill/8/1"][0][1]
+    graph = source.graphs[key]
+    pid = graph["nodes"][0][1][0][0]
+    if damage == "price":
+        del source.body["prices"][pid]
+    elif damage == "coordinate":
+        source.body["prices"][pid] = [v for v in source.body["prices"][pid] if v[0][0] != 8]
+    elif damage == "probe":
+        cost.projections[0, (10, 16, 8, "bfloat16")] = {"launches": [[["kernel", "new_tile", [32]], 10]]}
+    elif damage == "cadence":
+        del source.body["submission"]["offsets_us"]["NONE/prefill/8/1"]
+    elif damage == "edge":
+        graph["nodes"][1][0] = []
+    else:
+        label = deepcopy(source.labels[pid])
+        label[4][0][1] = "different_tile"
+        replacement = digest(label)[:24]
+        source.labels[replacement] = label
+        source.body["prices"][replacement] = source.body["prices"][pid]
+        graph["nodes"][0][1][0][0] = replacement
+    result = cost.plan([dict(layout=[[0, 10, 10]])])
+    assert result["completion"] == "Incomplete" and result["estimated_ms"] is None
+    assert result["calibration"]["distinct"] and not result["recommendations"]["distinct"]
 
 
 def _program_fleet(cost, backend):
@@ -736,6 +825,21 @@ def _program_fleet(cost, backend):
     engines, request, selected = build_rollout_fleet(cfg, cost, backend)
     assert selected == backend and all(e.tp == cost.parallelism.tp for e in engines)
     return engines, request
+
+
+@pytest.mark.parametrize("backend", ["native", "cpp"])
+def test_sparse_rollout_undo_keeps_approximations_local(backend):
+    model, panel, _ = independent_interval()
+    cost = ParameterizedRolloutProgram(assemble(model, [panel]), allow_approximation=True)
+    (engine, sibling), request = _program_fleet(pickle.loads(pickle.dumps(cost)), backend)
+    assert engine.add_request(request(rid=1, prompt_len=10, target_len=2, v_traj=0), t=0.0)
+    value = engine.advance_one_event(0).t
+    assert engine._step_history.approximated == {"NONE/prefill/10/1"}
+    engine.undo_last_event()
+    assert not engine._step_history.approximated and not sibling._step_history.approximated
+    assert engine.advance_one_event(0).t == value
+    engine.commit_last_event()
+    assert engine._step_history.approximated and not sibling._step_history.approximated
 
 
 @pytest.mark.parametrize("backend", ["native", "cpp"])
