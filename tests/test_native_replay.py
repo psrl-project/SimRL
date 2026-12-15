@@ -37,8 +37,16 @@ def test_indistinguishable_parallel_siblings_share_one_join():
     assert edges == {0: set(), 1: {0}, 2: {0}, 3: {1, 2}}
 
 
-def test_driver_copy_kernel_keeps_captured_copy_dependencies():
+@pytest.mark.parametrize("kernel", ["memcpy32_post", "memcpy128"])
+def test_driver_copy_kernel_keeps_captured_copy_dependencies(kernel):
     captured = [node("write"), dict(signature=["gpu_memcpy"], owner="fx/copy", parents=[0]), node("use", 1)]
-    owners, edges = bind_replay(dict(nodes=captured), events("write", "memcpy32_post", "use"), None)
+    owners, edges = bind_replay(dict(nodes=captured), events("write", kernel, "use"), None)
     assert owners[1] == "fx/copy"
     assert edges == {0: set(), 1: {0}, 2: {1}}
+    captured[1]["owner"] = None
+    owners, _ = bind_replay(dict(nodes=captured), events("write", kernel, "use"), None)
+    assert owners[1] == "runner/graph_output_copy"
+    with pytest.raises(ValueError, match="0 ready nodes"):
+        bind_replay(dict(nodes=captured), events("write", "memcpy128_unrecognized", "use"), None)
+    with pytest.raises(ValueError, match="0 ready nodes"):
+        bind_replay(dict(nodes=captured), events(kernel, "write", "use"), None)

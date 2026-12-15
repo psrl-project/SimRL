@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 
 from srl.cost.graph.evidence import digest, read
-from srl.cost.graph.semantic.compiler_fx import import_compiler_graph, program_identity
-from srl.cost.graph.semantic.fx_shapes import region_interface, token_dimension
+
+from .custom_ops import import_rollout_graph
+from .interfaces import program_identity, region_interface, token_dimension
 
 
 def structures(root, ranks, *, workers=None):
@@ -20,8 +21,8 @@ def structures(root, ranks, *, workers=None):
         result = {}
         for i, graph in enumerate(graphs):
             axis = token_dimension(graph["nodes"]) if workers is not None else None
-            import_compiler_graph(graph["nodes"])
-            stitch = import_compiler_graph(graph["stitch"])
+            import_rollout_graph(graph["nodes"])
+            stitch = import_rollout_graph(graph["stitch"])
             modules = [n for n in graph["stitch"] if n["op"] == "call_module"]
             calls = {n["target"]: n["name"] for n in modules}
             if len(calls) != len(modules) or set(calls) != set(graph["pieces"]):
@@ -35,7 +36,7 @@ def structures(root, ranks, *, workers=None):
 
             names = {v: f"fx/{i}/{k}" for k, v in calls.items()}
             for k, rows in graph["pieces"].items():
-                piece = import_compiler_graph(rows)
+                piece = import_rollout_graph(rows)
                 parents = {names[u] for dep in deps[calls[k]] for u in upstream(dep)}
                 expert_modules = {
                     n["module"][-1]

@@ -27,7 +27,7 @@ class WorkloadWorker(CompilerCaptureWorker):
         import torch
         from vllm.distributed import get_tp_group
 
-        from srl.cost.graph.semantic.compiler_fx import program_identity
+        from srl.cost.rollout.program.interfaces import program_identity
 
         self.has_experts = self.simrl_save_fx(folder)
         self.simrl_observe_groups()

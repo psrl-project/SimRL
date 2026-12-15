@@ -1,6 +1,10 @@
-"""Persistent state carried across opaque compiler operations."""
+"""Resolve vLLM state changes that are implicit in the FX graph."""
 
+import re
 from dataclasses import dataclass
+
+from srl.cost.graph.semantic import StateRef
+from srl.cost.graph.semantic.compiler_fx import import_compiler_graph
 
 
 @dataclass(frozen=True)
@@ -45,3 +49,26 @@ GDN_CUSTOM_OPS: dict[str, CustomOpRule] = {
         states=("conv",),
     ),
 }
+
+
+def _resolve_op(row):
+    name = row["name"]
+    short = row["target"].split("::")[-1].rsplit(".", 1)[-1]
+    module = "/".join(row.get("module", ()))
+    layer_match = re.search(r"(?:layers|blocks)\.(\d+)", module)
+    logical_layer = int(layer_match[1]) if layer_match else 0
+    implicit_reads, implicit_writes = [], []
+    rule = GDN_CUSTOM_OPS.get("vllm::" + short) or GDN_CUSTOM_OPS.get(short)
+    if rule:
+        implicit_reads = implicit_writes = [StateRef(logical_layer, k) for k in rule.states]
+    elif short == "unified_kv_cache_update":
+        implicit_writes = [StateRef(logical_layer, "kv")]
+    elif short == "unified_attention_with_output":
+        implicit_reads = [StateRef(logical_layer, "kv")]
+    if (implicit_reads or implicit_writes) and not layer_match:
+        raise ValueError(f"Cannot resolve the state owner of {name!r} in {module!r}.")
+    return rule.family if rule else row["target"], implicit_reads, implicit_writes
+
+
+def import_rollout_graph(rows):
+    return import_compiler_graph(rows, resolve_op=_resolve_op)

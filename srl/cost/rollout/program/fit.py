@@ -6,7 +6,7 @@ from srl.cost.graph.evidence import digest, read
 
 from .capture import input_ids, inventory, trajectory
 from .layout import RankLayout, StepLayout
-from .lower.bind import index_projections
+from .lower.projections import index_projections
 from .model import ModelProgram
 from .pricing import WorkloadPrices
 from .replay_pricing import independent_windows, refine_replay

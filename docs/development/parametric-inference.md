@@ -24,10 +24,32 @@ estimate_graph calibrate --checkpoint "$CHECKPOINT" --tp "$TP" \
 estimate_graph build --calibration cal-4 --out program.json
 ```
 
+Use the same `--max-num-batched-tokens` for `calibrate` and `collect` when the serving engine
+has a per-step token limit. Leave it unset for the vLLM default. A single client batch can span
+several prefill chunks, mixed steps and a shrinking decode tail. Price the scheduled rows at
+each step, including partially processed prompts.
+
 Pass multiple directories to `--calibration` to index different layouts of one deployment. The order breaks ties
 when several panels contain the same layout. An observed client width can prefer a matching panel among compatible
 candidates. Each step still needs its own layout, dispatch and complete set of prices. Every panel must agree on
 the checkpoint, workers, rank mapping, precision, compiler, backend, expert coverage and submission lifecycle.
+
+For a non-routed prefill or mixed step, the two probes can both stall on first use of a new
+dispatch in a running process. Calibration may select a complete repeated launch sequence if
+both first-use estimates exceed the independent clean measurement and every eligible repeat
+from both probes is closer. This requires identical request layouts and the same physical
+implementation. The artifact records the candidate durations and selected state. No launch
+offsets are fitted to the test run.
+
+JIT callbacks identify compilation but do not establish its uninstrumented latency. On the
+first use of a prefill or mixed shape **after** startup, both probes can report JIT while even
+their last launch on each rank falls outside that rank's entire clean calibration window.
+In this case a repeated joint record is eligible only for the same feature vector and graph.
+Both processes must provide at least two repeats, with no late compilation. Every repeat
+must agree with the independent clean window on every rank to within 5%. This requires
+at least three calibration rounds. The observed `submission` and the actual
+`selected_submission` are both visible in the plan. Raw JIT observations are retained.
+The explicit initial process, process startup and decode keep their original timing rules.
 
 Optionally pass independent clean runs to `build --replays RUN_A RUN_B RUN_C`. The same request files can be used
 in fresh calibration processes. Use disjoint prompts for evaluation. The fitter selects repeated FULL decode
@@ -97,9 +119,21 @@ projection probe or failed validation of a six-point interval still blocks the e
 does not synthesize expert routing, distributed replicas, mixed steps or replay plans.
 
 The planner binds the requested FX shapes and collective payloads. It retains the nearest plan's
-fixed grids and scales varying grids and their non-logits service times by the row ratio. A backend
-may change its tile or fusion at the new length. Treat `method=approximate` as a provisional estimate,
-even when the plan is complete. The source dispatches and ratio appear in `lowering`. The planner
+fixed grids and scales varying grids and their non-logits service times by the row ratio.
+
+If the individual prompt lengths change in different directions, the same opt-in flag can
+use three smaller and three larger total token counts. This requires whole, uncached,
+unpadded prompts, one replica, one output per request, no routed experts, and a common
+physical schedule. Request counts and dispatch modes must match. The 1.25 limit applies
+to every pair of corresponding sorted lengths and to the total causal attention work.
+Sorting is confined to this comparison. The scheduler and the FX binding retain their original
+order. The six observations must pass the usual launch, projection and price checks.
+Interpolation uses total rows as a proxy for the cost at the new length distribution.
+`lowering.attention_pairs` and `lowering.support_pairs` expose the difference.
+
+A backend may change its tile or fusion at the new length. Treat `method=approximate` as a
+provisional estimate even when the plan is complete. The source dispatches appear in `lowering`.
+The planner
 deduplicates verification tasks under `recommendations`, separate from blocking tasks under `calibration`.
 For admission checks, `recommendations.admissions` contains the corresponding independent arrival waves.
 To verify a provisional dispatch, collect independent examples at that shape with `--only-dispatch`,
@@ -191,6 +225,66 @@ instead. Never use the input being scored as a source of device activities, cloc
 The scoped path still starts vLLM for clean, initial submission, primed submission, kernel and optional route
 passes. Only the designated physical shapes are sampled. A changed TP or compiler domain needs a separate build.
 
+## Reusing a schedule across shapes
+
+`graph` identifies a physical binding including launch grids. `topology` identifies the
+dependency order used for scheduling. The same order can serve several physical bindings
+in a deployment. Changing the grid, implementation name or price does not by itself
+change the order. A different visible stream edge, rank, collective, owner, exit,
+replay boundary or submission slot requires another order.
+
+A recognized split-K operation and its private reduction within one replay can
+occupy one operator slot. The same applies to a private workspace clear and the
+following logits matrix product on one stream. A second consumer, an intermediate
+exit or a shared release prevents the corresponding contraction. The binding
+retains the internal launch evidence. For a serial group, a ready input at time
+`t` produces output at `max(t + service, earliest)`. Here `earliest` is the
+completion time with ready inputs at zero and all the original host releases.
+This keeps the effect of a late second launch. Unrecognized sequences keep their
+individual slots. A new binding must still pass implementation and timing checks.
+
+Use the backend descriptors captured during calibration to select a dispatch.
+An unmatched entry in a complete table selects `NONE`. Without such a table, the
+program requires a unique observed decision. Replicated deployments need a joint
+decision, including idle ranks. To inventory observed single-replica FULL decode
+widths and plan additional probes, run
+
+```bash
+python -m srl.cost.rollout.program decode-coverage --artifact program.json --widths 64 80 96 128 --out widths.json
+```
+
+The inventory distinguishes active logits rows from padded forward rows. It lists
+candidate probes for unknown widths and ambiguous dependency orders. Run a full
+workload plan to verify the actual KV price surface, dispatch and startup coverage.
+See {doc}`execution-catalog` for offline publication and CPU searches.
+
+The planner validates request slots before caching a generated binding without request
+IDs. It still checks the actual layout, dispatch, FX interfaces, implementation and price
+support. During decode, KV growth can change the attention price without changing
+the scheduled order. For an unseen prompt shape, the planner reuses the verified
+alignment of its supporting observations and binds the target grids and payloads again.
+Request count alone cannot select a template. A client batch that arrives in waves can
+also contain a partial prefill, mixed steps and a short decode tail. Each needs coverage.
+A shared schedule never supplies missing prices, dispatch or startup evidence.
+
+For single-replica, non-routed FULL decode with one token and one output per
+request, the active width can change within a padded replay bucket. At least
+four measured widths in a single panel must bracket the target. The two interior
+checks must pass, the dependencies and launch positions must agree, and the
+captured launches must keep their grids. Only a verified row-linear runner
+grid can resize. Attention still uses the current KV lengths. Each generated
+binding can use the same repeated-replay evaluator as a directly observed step.
+
+If a separately issued output projection changes kernel, its isolated launches
+must match all supporting widths and the requested width must have a measured
+price. A unique rank-local FX embedding matrix can suggest probe dimensions.
+The probes must confirm the shape hypothesis against every supporting launch.
+For a prefill GEMM or output projection, match the entire launch sequence,
+including any preceding memset, and charge setup only once.
+Ambiguous ownership, a new sequence or a missing price
+produces a calibration task. This procedure does not capture a new CUDA Graph
+and does not imply coverage for the corresponding prefill or mixed batch.
+
 ## Internal contracts
 
 1. `ModelProgram` reads the FX graphs from the backend, the stitching graph and the compact physical interfaces
@@ -238,7 +332,7 @@ Freeze the prices, predictions and input digests before opening reference clock 
 ```bash
 estimate_graph predict --artifact updated.json --capture holdout-layouts --out predictions.json
 estimate_graph verify --artifact updated.json --capture clean-holdout --out comparison.json
-python -m pytest -m "" -q tests/test_workload_program.py tests/test_workload_cost.py \
+python -m pytest -m "" -q tests/test_workload_program*.py tests/test_workload_cost.py \
     tests/test_workload_calibration.py tests/test_engine_cpp_scheduled.py tests/test_vllm_compiler_api.py
 ```
 

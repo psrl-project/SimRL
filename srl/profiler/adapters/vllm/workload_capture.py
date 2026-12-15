@@ -61,6 +61,7 @@ def parser():
     p.add_argument("--chat-template-kwargs", type=json.loads, default={})
     p.add_argument("--max-model-len", type=int)
     p.add_argument("--max-num-seqs", type=int)
+    p.add_argument("--max-num-batched-tokens", type=int, help="vLLM scheduler token budget per step.")
     p.add_argument("--out", required=True, type=Path)
     return p
 
@@ -78,7 +79,8 @@ def admission_plan(path, count, limit):
 
 
 def engine_options(args):
-    return {k: getattr(args, k) for k in ("max_model_len", "max_num_seqs") if getattr(args, k) is not None}
+    keys = ("max_model_len", "max_num_seqs", "max_num_batched_tokens")
+    return {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
 
 
 def sampling_params(model, args, vllm):

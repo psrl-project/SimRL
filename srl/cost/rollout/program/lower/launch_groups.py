@@ -43,8 +43,11 @@ def region_plan(graph, labels, bundles):
             if pos not in bundles:
                 continue
             first, last = graph["release_slots"][i][j]
-            if len(cells) != 1 or first < 0 or first != last or kinds[rank][first] != 2 or label[5] is not None:
+            if len(cells) != 1 or first < 0 or first != last or label[5] is not None:
                 raise ValueError("A projection cannot cross a rendezvous, replay or copy.")
+            signatures = [sig[0] for sig in label[4]]
+            if (kinds[rank][first], signatures) not in ((2, ["kernel"]), (4, ["gpu_memset"])):
+                raise ValueError("Projection activity and CUDA submission kind disagree.")
             compressed[rank][first] = bundles[pos]
         members.append(participants)
 
@@ -64,6 +67,15 @@ def region_plan(graph, labels, bundles):
             logical = (*identity, index)
             slots.setdefault(logical, []).append(pos)
             slot_of[pos] = logical
+
+    # Some GEMMs clear a workspace before launching. Validate the entire lane-local
+    # bundle and keep both physical operations in the selected schedule.
+    for positions in slots.values():
+        if positions[0] not in bundles:
+            continue
+        tags = [labels[graph["nodes"][i][1][j][0]][4][0][0] for i, j in positions]
+        if tags[-1] != "kernel" or "gpu_memset" in tags[1:]:
+            raise ValueError("A projection setup must precede its kernel.")
 
     issues = []
     issued = []

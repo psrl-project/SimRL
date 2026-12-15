@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .bind import Binding
+from srl.cost.graph.semantic.bind import Binding
 
 _ITEM_BYTES = {
     "bool": 1,
@@ -21,6 +21,19 @@ _ITEM_BYTES = {
     "int64": 8,
     "float64": 8,
 }
+
+
+def program_identity(programs):
+    """Describe the same FX owners across processes, independent of symbolic variable spelling."""
+    graphs = [
+        [(n["op"], n["target"], n["inputs"], n["writes"], n["module"]) for n in g["nodes"]]
+        for g in programs
+    ]
+    partitions = [
+        [(name, [(n["op"], n["target"], n["inputs"]) for n in rows]) for name, rows in g["pieces"].items()]
+        for g in programs
+    ]
+    return [graphs, partitions]
 
 
 def token_dimension(rows):

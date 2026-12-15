@@ -4,7 +4,6 @@ import math
 from abc import abstractmethod
 from collections.abc import Sequence
 
-from srl.cost.graph.evidence import read
 from srl.profiler.schema import Parallelism
 
 from ..base import RolloutWorkload, ScheduledCostModel, ScheduledRequest
@@ -44,6 +43,13 @@ class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
     def _build_runtime(self):
         """Bind process-local indexes and caches to this copy of the calibration."""
 
+    def for_simulation(self):
+        """Share prepared pricing data and give the simulator independent submission history."""
+        instance = type(self).__new__(type(self))
+        instance.__dict__.update(vars(self))
+        instance.history = SubmissionHistory()
+        return instance
+
     def __getstate__(self):
         # Cached closures and graph object identities cannot survive a simulator checkpoint.
         return self.body, self.history, self.parallelism, self.prefill_attention, self.allow_approximation
@@ -61,6 +67,8 @@ class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
     @staticmethod
     def from_artifact(path, parallelism=None, *, allow_approximation=False):
         """Check the program format, integrity and optional physical deployment."""
+        from srl.cost.graph.evidence import read
+
         from .fit import SCHEMA
         from .pricing import WorkloadPrices
         from .runtime import ParameterizedRolloutProgram

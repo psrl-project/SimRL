@@ -107,6 +107,9 @@ def main(argv):
         build.add_argument("--projections", type=Path, nargs="+", default=[])
         build.add_argument("--replays", type=Path, nargs="+", default=[])
         build.add_argument("--startups", type=Path, nargs="+", default=[], help="Independent initial/primed pairs.")
+    coverage = cmd.add_parser("decode-coverage")
+    coverage.add_argument("--artifact", type=Path, required=True)
+    coverage.add_argument("--widths", type=int, nargs="+")
     plan = cmd.add_parser("plan")
     inputs = plan.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--steps", type=Path)
@@ -154,6 +157,12 @@ def main(argv):
         return
     if a.action == "predict" and a.routes:
         p.error("--routes requires --requests.")
+    if a.action == "decode-coverage":
+        from .runtime import ParameterizedRolloutProgram
+
+        result = ParameterizedRolloutProgram(read(a.artifact)).decode_coverage(a.widths)
+        save(a.out, result)
+        return result
     if a.action == "plan":
         from .runtime import ParameterizedRolloutProgram
 

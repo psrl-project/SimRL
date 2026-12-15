@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import operator
-import re
 
-from .custom_ops import GDN_CUSTOM_OPS
 from .model_graph import ModelGraph, OpNode, StateRef, TensorRef
 
 
@@ -71,20 +69,7 @@ def compiler_graph(module):
     return rows
 
 
-def program_identity(programs):
-    """Describe the same FX owners across processes, independent of symbolic variable spelling."""
-    graphs = [
-        [(n["op"], n["target"], n["inputs"], n["writes"], n["module"]) for n in g["nodes"]]
-        for g in programs
-    ]
-    partitions = [
-        [(name, [(n["op"], n["target"], n["inputs"]) for n in rows]) for name, rows in g["pieces"].items()]
-        for g in programs
-    ]
-    return [graphs, partitions]
-
-
-def import_compiler_graph(rows):
+def import_compiler_graph(rows, *, resolve_op=None):
     """Build a semantic graph and reject references outside the recorded program."""
     ops = []
     known = set()
@@ -95,24 +80,11 @@ def import_compiler_graph(rows):
             raise ValueError(f"Invalid FX producer or mutation at {name!r}.")
         known.add(name)
         value = row["value"] if isinstance(row["value"], dict) else {}
-        short = row["target"].split("::")[-1].rsplit(".", 1)[-1]
-        module = "/".join(row.get("module", ()))
-        layer_match = re.search(r"(?:layers|blocks)\.(\d+)", module)
-        logical_layer = int(layer_match[1]) if layer_match else 0
-        implicit_reads, implicit_writes = [], []
-        rule = GDN_CUSTOM_OPS.get("vllm::" + short)
-        if rule:
-            implicit_reads = implicit_writes = [StateRef(logical_layer, k) for k in rule.states]
-        elif short == "unified_kv_cache_update":
-            implicit_writes = [StateRef(logical_layer, "kv")]
-        elif short == "unified_attention_with_output":
-            implicit_reads = [StateRef(logical_layer, "kv")]
-        if (implicit_reads or implicit_writes) and not layer_match:
-            raise ValueError(f"Cannot resolve the state owner of {name!r} in {module!r}.")
+        family, implicit_reads, implicit_writes = resolve_op(row) if resolve_op else (row["target"], [], [])
         ops.append(
             OpNode(
                 name,
-                rule.family if rule else row["target"],
+                family,
                 tuple(TensorRef(i) for i in row["inputs"]),
                 state_reads=tuple([StateRef(0, i) for i in row["inputs"] if i in mutable] + implicit_reads),
                 state_writes=tuple([StateRef(0, i) for i in dict.fromkeys(row["writes"])] + implicit_writes),
