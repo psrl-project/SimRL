@@ -57,6 +57,7 @@ tensorflow/my_graph/*
 **/logs/
 **/log/
 **/*log*/
+!srl/cost/catalog/
 **/models/
 **/data/
 # The GPU specs YAML is a small static config file (not a dataset) that must ship
