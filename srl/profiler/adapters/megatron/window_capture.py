@@ -9,16 +9,23 @@ from .capture_hooks import CaptureHooks, _event
 class StepWindowCapture(CaptureHooks):
     """Bind the complete callback timeline including work after the optimizer."""
 
-    def __init__(self, output, rank):
+    def __init__(self, output, rank, *, pipeline=False):
         super().__init__(output, rank)
         self.rows = []
-        self._post_update_collectives()
+        self._collectives(pipeline)
+        if pipeline:
+            self.watch_pipeline()
 
-    def _post_update_collectives(self):
+    def _collectives(self, pipeline):
         import inspect
         from functools import wraps
 
         import torch.distributed as dist
+
+        if pipeline:
+            from megatron.core import parallel_state as ps
+
+            local = set(dist.get_process_group_ranks(ps.get_tensor_and_data_parallel_group()))
 
         def register(name):
             op = getattr(dist, name)
@@ -26,17 +33,17 @@ class StepWindowCapture(CaptureHooks):
 
             @wraps(op)
             def capture(*args, **kwargs):
-                if not self.active or not self.after_update:
+                if not self.active or not (self.after_update or (pipeline and self.label in ("sync", "optimizer"))):
                     return op(*args, **kwargs)
                 call = signature.bind(*args, **kwargs)
                 group = call.arguments.get("group")
                 members = (
                     dist.get_process_group_ranks(group) if group is not None else list(range(dist.get_world_size()))
                 )
-                if len(members) == 1:
+                if len(members) == 1 or (not self.after_update and local.issuperset(members)):
                     return op(*args, **kwargs)
                 if call.arguments.get("async_op", False):
-                    raise ValueError("Post-update asynchronous communication needs an explicit completion edge.")
+                    raise ValueError("Asynchronous synchronization needs an explicit completion edge.")
                 tensor = call.arguments.get("tensor")
                 shape = list(tensor.shape) if tensor is not None else None
                 label = {
@@ -49,7 +56,7 @@ class StepWindowCapture(CaptureHooks):
                 }
                 start = _event()
                 value = op(*args, **kwargs)
-                self.spans.append(("sync", -1, name, start, _event(), label))
+                self.spans.append((self.label, -1, name, start, _event(), label))
                 return value
 
             self._patch(dist, name, capture)
@@ -85,12 +92,16 @@ class StepWindowCapture(CaptureHooks):
             "send",
             "recv",
         ):
+            # P2POp checks isend/irecv by identity. Observe the enclosing batched call instead.
+            if pipeline and name in ("isend", "irecv"):
+                continue
             if hasattr(dist, name):
                 guard(name)
 
     def begin(self, index, layout):
         self.after_update = False
         self.active = True
+        self.exchanges = []
         self.plan = layout
         self.spans = []
         self.origin = _event()
@@ -152,6 +163,8 @@ class StepWindowCapture(CaptureHooks):
         self.rows.append(
             {"layout": self.plan, "windows": events, "routes": [{} for _ in range(self.micro_indices["forward"])]}
         )
+        if self.exchanges:
+            self.rows[-1]["pipeline"] = self.exchanges
         path = Path(self.output) / f"windows-{self.rank}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
@@ -162,6 +175,7 @@ class StepWindowCapture(CaptureHooks):
                     "layers": [],
                     "steps": self.rows,
                     "post_update_binding": 1,
+                    "pipeline_binding": 1,
                 }
             )
         )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 
 from srl.cost.graph.evidence import digest
@@ -12,13 +14,14 @@ from .runtime import TrainingProgram
 from .width import interpolate_width
 
 
-def _domain(program):
+def deployment_identity(program):
     axes = {"micro_batch_size", "num_microbatches", "warmup"}
     environment = ("device", "torch_version", "cuda", "layers", "mesh", "model", "placement")
     return digest(
         dict(
             policy={k: v for k, v in program.config.items() if k not in axes},
             inventory=[{k: r[k] for k in environment} for r in program.ranks],
+            links=program.pipeline.links if program.pipeline else None,
         )
     )
 
@@ -28,16 +31,35 @@ class TrainingLibrary:
 
     def __init__(self, programs):
         self.programs = tuple(programs)
-        if not self.programs or (len(self.programs) > 1 and len({_domain(p) for p in self.programs}) != 1):
+        if not self.programs or (len(self.programs) > 1 and len({deployment_identity(p) for p in self.programs}) != 1):
             raise ValueError("A training library must cover one deployment strategy and runtime.")
         self.reference = self.programs[0]
-        self.cache = {}
+        self.cache = OrderedDict()
+        self._width = lru_cache(maxsize=16)(interpolate_width)
+        self._schedules = {}
         seen = set()
         for p in self.programs:
             key = (p.config["micro_batch_size"], p.config["num_microbatches"])
             if key in seen:
                 raise ValueError("Ambiguous training calibration. Keep one program per width and accumulation count.")
             seen.add(key)
+            self._share_schedule(p)
+
+    def __getstate__(self):
+        return self.programs
+
+    def __setstate__(self, programs):
+        self.__init__(programs)
+
+    def _share_schedule(self, program):
+        """Share only immutable orders, leaving shape bindings, histories and prices local."""
+        plans, timelines, schedules = self._schedules.setdefault(
+            program.topology, (program.plans, program.timelines, program.schedules)
+        )
+        program.schedules = schedules
+        for count, timeline in program.timelines.items():
+            timelines.setdefault(count, timeline)
+        program.plans, program.timelines = plans, timelines
 
     @classmethod
     def load(cls, path: str | Path):
@@ -51,6 +73,11 @@ class TrainingLibrary:
         if len(self.programs) == 1:
             return self.reference
         layout = self.reference.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
+        return self.select_bound(layout)
+
+    def select_bound(self, layout):
+        if len(self.programs) == 1:
+            return self.reference
         widths = {len(m["lengths"]) for r in layout.ranks for m in r["microbatches"]}
         if self.reference.config["packing"] == "thd":
             # Segments per pack are not the number of physical packed rows.
@@ -64,6 +91,10 @@ class TrainingLibrary:
         key = width, layout.count
         if key not in self.cache:
             self.cache[key] = self._choose(*key)
+            self._share_schedule(self.cache[key])
+            if len(self.cache) > 32:
+                self.cache.popitem(last=False)
+        self.cache.move_to_end(key)
         return self.cache[key]
 
     def _choose(self, width, count):
@@ -91,7 +122,7 @@ class TrainingLibrary:
                 if right.config["micro_batch_size"] <= width or "width_sources" in right.data:
                     continue
                 if dict(left.config, micro_batch_size=right.config["micro_batch_size"]) == right.config:
-                    return interpolate_width(left, right, width)
+                    return self._width(left, right, width)
         # Let the closest structurally compatible program describe the exact missing roles or geometry.
         # The selected surface still checks the segment counts on every rank.
         return choices[0]

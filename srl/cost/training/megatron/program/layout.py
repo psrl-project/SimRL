@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from itertools import accumulate, pairwise
 from typing import Any
 
+from srl.cost.graph.semantic.bind import align
+
 from ...base import TrainingParallelism, TrainingWorkload
 from ...checkpoint import CheckpointPolicy
 from ...layout import MicrobatchLayout
@@ -27,10 +29,6 @@ def _positive(values) -> bool:
     return all(type(v) is int and v > 0 for v in values)
 
 
-def _align(size: int, multiple: int) -> int:
-    return size + (-size % multiple)
-
-
 def _packed_batches(workload, mesh, config):
     """Keep sample order and cut only at whole sequences that also close a TP shard."""
     lengths = workload.sequence_lengths
@@ -40,7 +38,7 @@ def _packed_batches(workload, mesh, config):
     alignment = config.get("alignment", 1)
     if not _positive((alignment, limit, width)):
         raise ValueError("THD width, token capacity and alignment must be positive integers.")
-    sizes = [_align(n, alignment) for n in lengths]
+    sizes = [align(n, alignment) for n in lengths]
     if max(sizes) > limit:
         raise ValueError(f"A single aligned sequence needs {max(sizes)} rows but the THD limit is {limit}.")
     offsets = list(accumulate(sizes, initial=0))
@@ -98,18 +96,18 @@ class StepLayout:
     @classmethod
     def bind(cls, rows, config: dict, replicas: tuple[int, ...]) -> StepLayout:
         """Validate physical ownership and normalize records from either collator."""
-        tp, dp = config["tp"], config["dp"]
+        tp, dp, pp = config["tp"], config["dp"], config.get("pp", 1)
         packing = config["packing"]
         alignment = config.get("alignment", 1)
         if (
             packing not in ("thd", "bshd")
-            or not _positive((tp, dp, alignment))
-            or config.get("pp", 1) != 1
+            or not _positive((tp, dp, pp, alignment))
+            or config.get("vpp", 1) not in (1, None)
             or config.get("cp", 1) != 1
-            or len(rows) != tp * dp
-            or Counter(replicas) != Counter(dict.fromkeys(range(dp), tp))
+            or len(rows) != tp * dp * pp
+            or Counter(replicas) != Counter(dict.fromkeys(range(dp), tp * pp))
         ):
-            raise ValueError("Training layouts require a complete single stage mesh and a known packing policy.")
+            raise ValueError("Training layouts require a complete noninterleaved mesh and a known packing policy.")
         by_replica = {}
         result = []
         counts = set()
@@ -125,7 +123,7 @@ class StepLayout:
                     raise ValueError("Each segment and token allocation requires a positive integer.")
                 MicrobatchLayout(lengths, physical, tokens)
                 expected = (
-                    tuple(_align(x, alignment) for x in lengths) if packing == "thd" else (physical[0],) * len(lengths)
+                    tuple(align(x, alignment) for x in lengths) if packing == "thd" else (physical[0],) * len(lengths)
                 )
                 if (
                     physical != expected
@@ -174,10 +172,10 @@ class StepLayout:
             for group in groups:
                 if any(len(s["ids"]) <= 1 or len(s["mask"]) != len(s["ids"]) for s in group):
                     raise ValueError("Supervised tokens and loss masks differ.")
-            padded = _align(max(len(s["ids"]) - 1 for group in groups for s in group), multiple)
+            padded = align(max(len(s["ids"]) - 1 for group in groups for s in group), multiple)
             for j, group in enumerate(groups):
                 lengths = [len(s["ids"]) - 1 for s in group]
-                physical = [_align(x, alignment) for x in lengths] if packed else [padded] * width
+                physical = [align(x, alignment) for x in lengths] if packed else [padded] * width
                 batches[j].append(
                     dict(
                         samples=[s["id"] for s in group],
@@ -192,7 +190,13 @@ class StepLayout:
 
     @classmethod
     def from_workload(
-        cls, workload: TrainingWorkload, mesh: TrainingParallelism, config: dict, replicas: tuple[int, ...]
+        cls,
+        workload: TrainingWorkload,
+        mesh: TrainingParallelism,
+        config: dict,
+        replicas: tuple[int, ...],
+        *,
+        ranks: list[dict] | None = None,
     ) -> StepLayout:
         """Use explicit physical rows if supplied, otherwise bind the simulator's actual selected lengths."""
         if (
@@ -205,6 +209,10 @@ class StepLayout:
             )
         ):
             raise ValueError("The requested training strategy does not match the program.")
+        if mesh.pipeline_layout is not None and ranks is not None:
+            partition = {d["mesh"].get("stage", 0): len(d["layers"]) for d in ranks}
+            if tuple(partition[i] for i in range(mesh.pp)) != tuple(mesh.pipeline_layout):
+                raise ValueError("The requested pipeline partition differs from the deployed stages.")
         if workload.checkpoint_policy and workload.checkpoint_policy != CheckpointPolicy(
             config.get("recompute", "none"),
             config.get("recompute_method"),
@@ -214,8 +222,13 @@ class StepLayout:
             raise ValueError("The requested checkpoint regions do not match the calibrated training program.")
         if workload.rank_layouts:
             rows = []
-            for row, replica in zip(workload.rank_layouts, replicas, strict=True):
-                if row.pp_rank != 0 or row.tp_rank != replicas[: row.rank].count(replica):
+            if mesh.pp > 1 and not ranks:
+                raise ValueError("Explicit pipeline coordinates require the deployed process groups.")
+            for r, (row, replica) in enumerate(zip(workload.rank_layouts, replicas, strict=True)):
+                physical = ranks[r]["mesh"] if ranks else {}
+                stage = physical.get("stage", 0)
+                lane = physical["tp"].index(r) if physical else replicas[:r].count(replica)
+                if row.rank != r or row.pp_rank != stage or row.tp_rank != lane:
                     raise ValueError("The explicit training layout has an invalid parallel coordinate.")
                 rows.append(
                     dict(
@@ -240,7 +253,7 @@ class StepLayout:
         batches: list[list[dict[str, Any]]] = [[] for _ in range(mesh.dp)]
         for offset in range(0, len(workload.sequence_lengths), mesh.dp * n):
             lengths = workload.sequence_lengths[offset : offset + mesh.dp * n]
-            padded = _align(max(lengths), config.get("padding_multiple", alignment))
+            padded = align(max(lengths), config.get("padding_multiple", alignment))
             if padded > config["seq_length"]:
                 raise ValueError(
                     f"A single padded sequence needs {padded} rows but the BSHD limit is {config['seq_length']}. "

@@ -39,12 +39,9 @@ class ProgramCapture(DecoderCapture):
         self._bind_wait()
         self.owned = set()
         chunk = context.model[0]
-        (root,) = [
-            m
-            for m in chunk.modules()
-            if "output_layer" in m._modules
-            and isinstance(getattr(m._modules.get("decoder"), "layers", None), torch.nn.ModuleList)
-        ]
+        root = self.decoder_owner
+        if deployment.get("pp", 1) > 1:
+            self.watch_pipeline()
         for i, layer in enumerate(root.decoder.layers):
             self._module(layer.self_attention, i, "attention")
             self._module(layer.mlp, i, "mlp")
@@ -57,8 +54,9 @@ class ProgramCapture(DecoderCapture):
                 self._module(module, -1, "embedding")
             if name.endswith("decoder.final_layernorm"):
                 self._module(module, -1, "final_norm")
-        self._module(root.output_layer, -1, "projection")
-        self._method(root, "compute_language_model_loss", "loss")
+        if self.mesh.get("post_process", True):
+            self._module(root.output_layer, -1, "projection")
+            self._method(root, "compute_language_model_loss", "loss")
         self._method(schedules, "forward_step_calc_loss", "reduce_loss")
         self._method(chunk, "zero_grad_buffer", "zero_buffer")
         self._method(context.optimizer, "zero_grad", "zero_optimizer")
@@ -240,6 +238,7 @@ class ProgramCapture(DecoderCapture):
         self.active = index >= self.warmup
         if not self.active:
             return
+        self.exchanges = []
         self.index = index - self.warmup
         self.plan = layout
         self.routes = {}
@@ -292,6 +291,8 @@ class ProgramCapture(DecoderCapture):
             interfaces=self.interfaces,
             offload=self.opt.sample() if self.opt else {},
         )
+        if self.exchanges:
+            result["pipeline"] = self.exchanges
         file = self.output / f"rank-{self.rank}-step-{self.index}.json.gz"
         with gzip.open(file, "wt", compresslevel=2) as stream:
             json.dump(result, stream, separators=(",", ":"), allow_nan=False)

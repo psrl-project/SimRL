@@ -6,6 +6,7 @@ import gzip
 import json
 from collections import Counter, OrderedDict, defaultdict
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 from srl.cost.graph.evidence import digest
@@ -13,39 +14,73 @@ from srl.cost.graph.evidence import digest
 from . import interfaces
 from .blocks import schedule, validate_inventory
 from .bound import BoundTrainingStep
-from .fit import SCHEMA
+from .calibration import add_visit, shape_key
+from .fit import SCHEMA, structure_identity
 from .layout import StepLayout
-from .lower import lower_fragment
-from .pricing import PriceSurface, joint_scenarios, request
+from .lower import Fragment, lower_fragment
+from .pipeline import Pipeline
+from .pipeline.pricing import PipelinePrices
+from .ports import TransferCache
+from .pricing import PriceSurface, joint_panels, request
 from .record import inventory, normalize, read, shapes_for, steps
 from .routing import Routing
+from .schedule import ExecutionSchedule
 from .supplement import validate_offload_prices
 from .timeline import Timeline
-from .visits import add_visit, shape_key
 
 
 class TrainingProgram:
     """Stateless prediction with reusable topology and independent joint price columns."""
 
-    def __init__(self, data: dict):
+    def __init__(
+        self,
+        data: dict,
+        *,
+        template: TrainingProgram | None = None,
+        fragments: dict[str, Fragment] | None = None,
+    ):
         self.config = data["deployment"]
         self.ranks = data["ranks"]
         self.replicas = validate_inventory(self.ranks, self.config)
-        self.identity = digest(dict(blocks=data["blocks"], ranks=self.ranks, deployment=self.config))
+        if ("pipeline" in data) != (self.config.get("pp", 1) > 1):
+            raise ValueError("Deployment and pipeline inventory disagree.")
+        self.identity = structure_identity(data)
         if data["schema"] != SCHEMA or data["identity"] != self.identity:
             raise ValueError("Invalid training program schema or structure fingerprint.")
         self.data = data
         self.blocks = data["blocks"]
+        # Physical extents and price columns are bound by the owning program. Only
+        # rank ownership, local issue order and compiler origins determine the DAG.
+        runtime_axes = ("micro_batch_size", "num_microbatches", "warmup")
+        self.topology = digest(
+            dict(
+                policy={k: v for k, v in self.config.items() if k not in runtime_axes},
+                lines={key: spec["lines"] for key, spec in self.blocks.items()},
+                owners=[(r["mesh"], r["layers"], r["placement"], r.get("compiler")) for r in self.ranks],
+                links=data.get("pipeline", {}).get("links"),
+            )
+        )
         self.samples = frozenset(data["samples"])
         if data.get("pricing") != "joint":
             raise ValueError("Unknown training price aggregation policy.")
         self.routing = Routing(data) if "route_prior" in data else None
-        if bool(self.routing) != any("experts" in row for row in self.ranks[0]["layers"]):
+        if bool(self.routing) != any("experts" in row for rank in self.ranks for row in rank["layers"]):
             raise ValueError("Routed training requires an independently calibrated expert distribution.")
         self.trials = len(data["prices"]["begin"]["samples"])
-        self.fragments = {}
+        if template is not None:
+            if fragments is not None or template.topology != self.topology:
+                raise ValueError("A symbolic width requires a compatible measured operator order.")
+            fragments = template.fragments
+        if fragments is not None and set(fragments) != set(self.blocks):
+            raise ValueError("A stored training graph must cover exactly the deployed roles.")
+        self.fragments = {} if fragments is None else fragments.copy()
+        self.tensor_sites = lru_cache(maxsize=512)(self._check_tensors)
         self.surfaces = {}
-        self.timelines = {}
+        self.timelines = OrderedDict()
+        self.schedules = OrderedDict()
+        self.plans = OrderedDict()
+        self.transfers = TransferCache()
+        self.pipeline = PipelinePrices(data["pipeline"], self.ranks, self.trials) if "pipeline" in data else None
         self.cache = OrderedDict()
         self.experts = {}
         if not self.trials:
@@ -53,20 +88,27 @@ class TrainingProgram:
         validate_offload_prices(data, self.trials)
         for block in schedule(self.config["num_microbatches"]):
             key = block.key
-            if key in self.fragments:
+            if key in self.surfaces:
                 continue
             spec = self.blocks[key]
             if "interfaces" not in spec or (block.variable and not spec["interfaces"]):
                 raise ValueError(f"Missing module tensor rules in {key!r}.")
-            graph = lower_fragment(block, spec["lines"], self.ranks)
-            self.fragments[key] = graph
+            if key not in self.fragments:
+                self.fragments[key] = lower_fragment(block, spec["lines"], self.ranks)
+            graph = self.fragments[key]
             self.surfaces[key] = PriceSurface(self.identity, block, graph, data["prices"][key], self.trials)
             targets = defaultdict(list)
             for i, (node, slot) in enumerate(zip(graph.graph.nodes, graph.slots, strict=True)):
                 if node.family in ("experts", "experts_grad"):
                     r, index = slot.sources[0]
                     targets[r, spec["lines"][r][index]["layer"]].append(i)
-            self.experts[key] = targets
+            self.experts[key] = Routing.targets(targets)
+
+    def __getstate__(self):
+        return self.data
+
+    def __setstate__(self, data):
+        self.__init__(data)
 
     @classmethod
     def load(cls, path: Path | str):
@@ -87,14 +129,54 @@ class TrainingProgram:
     def bind(self, rows) -> StepLayout:
         return StepLayout.bind(rows, self.config, self.replicas)
 
+    def _check_tensors(self, key, geometry):
+        spec = self.blocks[key]
+        shapes_for(spec["axes"], geometry)
+        return len(interfaces.materialize(spec, geometry))
+
+    def _plan(self, count):
+        if not self.pipeline:
+            return None
+        if count not in self.plans:
+            self.plans[count] = Pipeline(self.ranks, count)
+            if len(self.plans) > 32:
+                self.plans.popitem(last=False)
+        self.plans.move_to_end(count)
+        return self.plans[count]
+
+    def _schedule(self, count):
+        if count not in self.schedules:
+            self.schedules[count] = ExecutionSchedule(schedule(count), self.fragments, self._plan(count))
+            if len(self.schedules) > 32:
+                self.schedules.popitem(last=False)
+        self.schedules.move_to_end(count)
+        return self.schedules[count]
+
     def _timeline(self, count):
         if count not in self.timelines:
-            self.timelines[count] = Timeline(schedule(count), self.fragments)
+            self.timelines[count] = Timeline(schedule(count), self.fragments, self._plan(count))
+            if len(self.timelines) > 2:
+                self.timelines.popitem(last=False)
+        self.timelines.move_to_end(count)
         return self.timelines[count]
+
+    def cache_info(self):
+        """Expose topology, schedule and numeric cache reuse separately."""
+        return dict(
+            roles=len(self.fragments),
+            schedules=len(self.schedules),
+            expanded=len(self.timelines),
+            results=len(self.cache),
+            bindings=self.tensor_sites.cache_info()._asdict(),
+            transfers=self.transfers.info(),
+        )
 
     def predict(self, rows, *, explain=False, seen=None, allow_approximation=False):
         """Reuse only identical physical workloads. The caller owns the optional first visit history."""
         layout = self.bind(rows.ranks if isinstance(rows, StepLayout) else rows)
+        return self._predict_bound(layout, explain=explain, seen=seen, allow_approximation=allow_approximation)
+
+    def _predict_bound(self, layout, *, explain=False, seen=None, allow_approximation=False):
         first, pending = self._first(layout, seen)
         # Step identity and unpadded sample IDs have no influence once the attention
         # geometry and, for routers, the histogram have been bound.
@@ -130,6 +212,8 @@ class TrainingProgram:
         routing = {}
         coverage = dict(
             scope="native_intervals",
+            topology=self.topology,
+            schedule_id=digest(["1f1b" if self.pipeline else "sequential", self.topology, layout.count]),
             rank_count=len(self.ranks),
             microbatches=layout.count,
             layers_per_rank=len(self.ranks[0]["layers"]),
@@ -146,7 +230,7 @@ class TrainingProgram:
                 continue
             geometry = block.geometry(layout)
             surface = self.surfaces[key]
-            prices, missing, method = surface.quote(geometry)
+            prices, missing, method = surface.quote(geometry, micro=block.index)
             if allow_approximation and method == "absent" and block.variable and not self.routing:
                 estimate = surface.extrapolate(geometry)
                 if estimate is not None:
@@ -159,8 +243,7 @@ class TrainingProgram:
             if missing:
                 requests.update((gap["id"], gap) for gap in missing)
                 continue
-            shapes_for(self.blocks[key]["axes"], geometry)
-            coverage["tensor_interfaces"] += len(interfaces.materialize(self.blocks[key], geometry))
+            coverage["tensor_interfaces"] += self.tensor_sites(key, tuple(geometry))
             if block.variable and block.index in first_use:
                 shape = shape_key(layout.column(block.index))
                 evidence = self.data.get("visits", {}).get("premiums", {}).get(shape)
@@ -186,18 +269,34 @@ class TrainingProgram:
                 else:
                     prices = self.routing.adjust(prices, self.experts[key], costs)
             observations.append(prices)
+        if self.pipeline:
+            plan = self._plan(layout.count)
+            columns, gaps, link_methods = self.pipeline.quote(self.identity, plan, layout)
+            requests.update(gaps)
+            observations.extend(columns)
+            depths = [len(r["layers"]) for r in self.ranks]
+            coverage.update(
+                layers_per_rank=depths,
+                stages=plan.stages,
+                schedule="1f1b",
+                transactions=len(plan.exchanges),
+                priced_transactions=len(columns),
+                link_methods=link_methods,
+                messages=sum(int(op.forward is not None) + int(op.backward is not None) for op in plan.exchanges),
+            )
         coverage["methods"] = dict(methods)
         if requests:
             return BoundTrainingStep(self, layout, coverage, tuple(requests.values()), None, None, routing)
-        timeline = self._timeline(layout.count)
-        costs, weights = joint_scenarios(observations, self.data.get("trial_weights"))
+        calls = self._schedule(layout.count)
+        panels, weights = joint_panels(observations, self.data.get("trial_weights"))
         coverage["trial_rows"] = self.trials
-        coverage["joint_scenarios"] = len(costs)
+        coverage["joint_scenarios"] = len(panels[0])
+        coverage["port_clocks"] = calls.clock_count
         coverage["pricing"] = "joint"
         coverage["step_boundaries_checked"] = True
         if routing:
             coverage["routed_layer_groups"] = sum(len(row[1]) for row in routing.values())
-        return BoundTrainingStep(self, layout, coverage, (), timeline, costs, routing, weights)
+        return BoundTrainingStep(self, layout, coverage, (), calls, panels, routing, weights)
 
     @staticmethod
     def _first(layout, seen):
@@ -256,6 +355,14 @@ class TrainingProgram:
                     digest([block.key, spec["lines"], shapes_for(spec["axes"], block.geometry(layout))])
                 )
                 observed.append(digest([block.key, template, dims]))
+            if self.pipeline:
+                for op in self._plan(layout.count).exchanges:
+                    spec = self.pipeline.describe(op, layout)
+                    row = batch[op.left]["links"][op.name]
+                    expected.append(digest([op.name, spec["tensors"], spec["implementation"]]))
+                    observed.append(digest([op.name, [row["forward"], row["backward"]], row["implementation"]]))
+                if observed != expected:
+                    raise ValueError("Different pipeline tensor or transport in the structural witness.")
             checks.append(
                 dict(
                     expected=digest(expected),

@@ -14,6 +14,22 @@ def _read(path):
     return json.loads(Path(path).read_text())
 
 
+def _intermediate_batch(batch: dict) -> tuple:
+    """Pass the local token geometry to positional encoders without enabling a stage-local loss."""
+    return (
+        batch["tokens"],
+        None,
+        None,
+        batch.get("attention_mask"),
+        batch["position_ids"],
+        batch.get("cu_seqlens"),
+        batch.get("cu_seqlens_argmin"),
+        batch.get("max_seqlen"),
+        batch.get("cu_seqlens_unpadded"),
+        batch.get("cu_seqlens_unpadded_argmin"),
+    )
+
+
 def run(deployment, data, plans, output, mode, *, program=None):
     import torch
 
@@ -33,7 +49,10 @@ def run(deployment, data, plans, output, mode, *, program=None):
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
     output.mkdir(parents=True, exist_ok=True)
     tp, dp = deployment["tp"], deployment["dp"]
-    if int(os.environ["WORLD_SIZE"]) != tp * dp:
+    pp = deployment.get("pp", 1)
+    if deployment.get("cp", 1) != 1 or deployment.get("vpp", 1) not in (None, 1):
+        raise ValueError("Calibration requires CP=1 and noninterleaved pipeline stages.")
+    if int(os.environ["WORLD_SIZE"]) != tp * pp * dp:
         raise ValueError("The training launcher world size differs from its calibration plan.")
     checkpoint = _read(Path(deployment["checkpoint"]) / "config.json")
     text = checkpoint.get("text_config", checkpoint)
@@ -47,7 +66,7 @@ def run(deployment, data, plans, output, mode, *, program=None):
             run_dir=str(output),
             recipe=deployment["recipe"],
             model_path=deployment["checkpoint"],
-            parallelism=dict(tp=tp, pp=1, cp=1, ep=deployment["ep"], world_size=tp * dp),
+            parallelism=dict(tp=tp, pp=pp, cp=1, ep=deployment["ep"], world_size=tp * pp * dp),
             micro_batch_size=micro_size,
             global_batch_size=dp * micro_size * micro_count,
             num_microbatches=micro_count,
@@ -76,6 +95,17 @@ def run(deployment, data, plans, output, mode, *, program=None):
             mtp_num_layers=0,
         )
     )
+    if pp > 1:
+        cfg.model.variable_seq_lengths = deployment.get("variable_seq_lengths", True)
+        if cfg.model.variable_seq_lengths:
+            # Megatron rejects the allgather dispatcher with varying lengths, even on dense recipes.
+            cfg.model.moe_token_dispatcher_type = "alltoall"
+        elif any(
+            micro["token_rows"] != deployment["seq_length"] * micro_size
+            for row in local_layouts
+            for micro in row["microbatches"]
+        ):
+            raise ValueError("Static pipeline buffers require a fixed physical sequence length.")
     if deployment.get("optimizer_state_dtype"):
         moment_dtype = {"bfloat16": torch.bfloat16, "float32": torch.float32}[deployment["optimizer_state_dtype"]]
         cfg.optimizer.use_precision_aware_optimizer = True
@@ -142,6 +172,10 @@ def run(deployment, data, plans, output, mode, *, program=None):
                     torch_version=torch.__version__,
                     rank=rank,
                 )
+                if pp > 1:
+                    from .capture_hooks import pipeline_device
+
+                    environment["pipeline_device"] = pipeline_device()
                 if deployment.get("optimizer_cpu_offload"):
                     from .optimizer_probe import optimizer_host, optimizer_placement
 
@@ -171,7 +205,7 @@ def run(deployment, data, plans, output, mode, *, program=None):
             elif mode == "policy_windows":
                 from .window_capture import StepWindowCapture
 
-                self.probe = StepWindowCapture(output, rank)
+                self.probe = StepWindowCapture(output, rank, pipeline=pp > 1)
                 self.cleanup.callback(self.probe.close)
             self.wrap(context.optimizer, "step", "optimizer")
 
@@ -207,6 +241,18 @@ def run(deployment, data, plans, output, mode, *, program=None):
         callback = Timing(cleanup)
         cleanup.callback(setattr, gpt_step, "get_batch_from_iterator", gpt_step.get_batch_from_iterator)
         gpt_step.get_batch_from_iterator = get_batch
+        if pp > 2:
+            original_batch = gpt_step.get_batch
+
+            @wraps(original_batch)
+            def pipeline_batch(*args, **kwargs):
+                if parallel_state.is_pipeline_first_stage() or parallel_state.is_pipeline_last_stage():
+                    return original_batch(*args, **kwargs)
+                # Bridge skips its data iterator here. Each rank already owns the same replica's inputs.
+                return _intermediate_batch(get_batch())
+
+            cleanup.callback(setattr, gpt_step, "get_batch", original_batch)
+            gpt_step.get_batch = pipeline_batch
         if deployment["packing"] == "thd":
             from megatron.core.packed_seq_params import PackedSeqParams
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from srl.cost.graph.evidence import digest, read
+from srl.cost.graph.semantic.bind import exact_div
 from srl.cost.graph.semantic.compiler_fx import import_compiler_graph
 
 from .blocks import validate_collectives, validate_inventory, validate_record
 from .layout import StepLayout
+from .pipeline.capture import align_pipeline
 from .width import singleton_signature
 
 
@@ -37,6 +39,8 @@ def check_environment(folder: Path, ranks: list[dict]) -> None:
         row = read(folder / f"program-environment-{r}.json")
         if any(row[k] != desc[k] for k in ("deployment", "device", "cuda", "torch_version", "rank")):
             raise ValueError("Different training deployment, hardware or runtime in independent calibration.")
+        if desc["deployment"].get("pp", 1) > 1 and row.get("pipeline_device") != desc["mesh"]["pipeline_device"]:
+            raise ValueError("The placement of a pipeline participant changed during calibration.")
         if desc["placement"]:
             check_optimizer_host(desc, row.get("optimizer_host"))
 
@@ -100,6 +104,7 @@ def steps(folder: Path, ranks: list[dict]):
         layout = StepLayout.bind([row["layout"] for row in batch], cfg, replicas)
         if layout.count != cfg["num_microbatches"]:
             raise ValueError("The native schedule length differs from its deployment.")
+        align_pipeline(batch, ranks, layout)
         for row, rank in zip(batch, ranks, strict=True):
             validate_record(row, rank, layout)
         yield layout, batch
@@ -217,10 +222,7 @@ def shapes_for(rules, geometry):
         dims = []
         for dimension in ruleset:
             if isinstance(dimension, list):
-                value, remainder = divmod(geometry[r][0] * dimension[0], dimension[1])
-                if remainder:
-                    raise ValueError("A collective extent is not integral for the target microbatch.")
-                dimension = value
+                dimension = exact_div(geometry[r][0] * dimension[0], dimension[1])
             dims.append(dimension)
         result[key] = dims
     return result

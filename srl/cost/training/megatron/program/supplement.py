@@ -13,17 +13,25 @@ import numpy as np
 from srl.cost.graph import StreamScheduler
 
 from .blocks import schedule
-from .fit import _clean_samples, _duration, _owners
+from .calibration import clean_samples, sample_owners, window_seconds
+from .pipeline import pricing as pipeline_prices
 from .pricing import _coordinate, _segments, request
 from .record import check_environment, check_optimizer_host, shapes_for
 
 
 def add_boundaries(program, requests: list[dict], directory: Path):
-    """Extend only requested forward or backward anchors from an independent timing run."""
+    """Extend requested compute or P2P anchors from an independent timing run."""
     check_environment(directory, program.ranks)
     keys = {b.key for b in schedule(program.config["num_microbatches"]) if b.variable}
     needed = set()
+    links = {}
     for query in requests:
+        if query["kind"] == "pipeline":
+            if not program.pipeline or query["identity"] != program.identity:
+                raise ValueError("Invalid requested pipeline deployment.")
+            links[query["id"]] = query
+            needed.add(query["id"])
+            continue
         if query["kind"] != "calibration":
             continue
         key = query["block"]
@@ -38,10 +46,24 @@ def add_boundaries(program, requests: list[dict], directory: Path):
     affected = set()
     used = set()
     blocks = schedule(program.config["num_microbatches"])
-    for j, (layout, rows) in enumerate(_clean_samples(directory, program.config, program.replicas)):
-        owners = _owners(layout)
+    plan = program._plan(program.config["num_microbatches"])
+    for j, (layout, rows) in enumerate(clean_samples(directory, program.config, program.replicas, program.ranks)):
+        owners = sample_owners(layout)
         if owners & program.samples:
             raise ValueError("Supplemental measurements reused previous calibration examples.")
+        if plan:
+            if pipeline_prices.contract(plan, rows) != program.pipeline.links:
+                raise ValueError("Supplemental measurements changed the pipeline transport.")
+            for op, sample in zip(plan.exchanges, pipeline_prices.observe(plan, rows, j), strict=True):
+                spec = program.pipeline.describe(op, layout)
+                query = program.pipeline.gap(program.identity, op, spec)
+                if query != links.get(query["id"]):
+                    continue
+                if program.pipeline._lookup(op, spec)[0] is not None:
+                    raise ValueError("A supplemental pipeline price would replace an existing observation.")
+                data["pipeline"]["samples"].append(dict(sample, source="supplement"))
+                affected.add(query["id"])
+                used.update(owners)
         for index, block in enumerate(blocks):
             key = block.key
             geometry = block.geometry(layout)
@@ -56,19 +78,31 @@ def add_boundaries(program, requests: list[dict], directory: Path):
                 continue
             shapes_for(program.blocks[key]["axes"], geometry)
             near = min(surface.anchors, key=lambda size: abs(size - x))
-            vector = surface.data[near][j % program.trials]
-            graph = program.fragments[key].graph
+            vector = surface.table.lookup(near, position=block.index)[j % program.trials]
+            fragment = program.fragments[key]
+            graph = fragment.graph
             current = StreamScheduler().schedule(graph, {n.name: v for n, v in zip(graph.nodes, vector, strict=True)})
-            elapsed = max(_duration(row["windows"][index]) for row in rows)
-            if not math.isfinite(elapsed) or elapsed <= 0 or current.total_s <= 0:
-                raise ValueError("Invalid supplemental duration.")
+            windows = [row["windows"][index] for row in rows]
+            if plan:
+                spec = program.blocks[key]
+                profile = pipeline_prices.StageProfile(
+                    fragment, spec["lines"], spec["axes"], plan.stages, vector, current
+                )
+                values = profile.price(windows)
+            else:
+                elapsed = max(window_seconds(window) for window in windows)
+                if not math.isfinite(elapsed) or elapsed <= 0 or current.total_s <= 0:
+                    raise ValueError("Invalid supplemental duration.")
+                values = vector * (elapsed / current.total_s)
             sample = dict(
                 step=j,
                 geometry=geometry,
-                seconds=(vector * (elapsed / current.total_s)).tolist(),
+                seconds=values.tolist(),
                 source="supplement",
                 distribution_anchor=near,
             )
+            if plan:
+                sample["micro"] = block.index
             data["prices"][key]["samples"].append(sample)
             affected.add(scope)
             used.update(owners)

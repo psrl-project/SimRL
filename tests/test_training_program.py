@@ -8,9 +8,10 @@ import numpy as np
 import pytest
 
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.megatron.program.__main__ import main
 from srl.cost.training.megatron.program.adapter import MissingTrainingPrices, ProgramTrainingCost
 from srl.cost.training.megatron.program.blocks import Block, schedule, validate_collectives
+from srl.cost.training.megatron.program.calibration import first_visits
+from srl.cost.training.megatron.program.cli import main
 from srl.cost.training.megatron.program.fit import compile_program
 from srl.cost.training.megatron.program.library import TrainingLibrary
 from srl.cost.training.megatron.program.lower import lower_fragment
@@ -25,7 +26,6 @@ from srl.cost.training.megatron.program.supplement import (
     validate_offload_probes,
 )
 from srl.cost.training.megatron.program.timeline import Timeline
-from srl.cost.training.megatron.program.visits import first_visits
 from srl.cost.training.megatron.program.width import interpolate_width
 
 
@@ -357,6 +357,17 @@ def test_width_and_dynamic_accumulation(tmp_path):
         TrainingLibrary([a, a])
 
 
+def test_width_binding_is_shared_across_compatible_microbatch_counts(tmp_path):
+    bank = TrainingLibrary([_program(tmp_path / str(w), w, 3) for w in (2, 4)])
+    rows = [_layout(size, width=3, count=n) for size, n in ((8, 2), (12, 3), (16, 5))]
+    bound = [bank.select(row) for row in rows]
+    assert bound[0] is bound[1] is bound[2]
+    result = bank.evaluate(rows)
+    assert result["complete"]
+    assert len({item["coverage"]["schedule_id"] for item in result["steps"]}) == 3
+    assert not bound[0].timelines
+
+
 def _compiled_width(root, width, change=None):
     _program(root, width)
     capture = root / "compiler"
@@ -393,11 +404,13 @@ def test_singleton_width_preserves_dynamic_compiler_origins(tmp_path):
     hi = _compiled_width(tmp_path / "four", 4)
     assert lo.ranks[0]["compiler"] != hi.ranks[0]["compiler"]
     result = TrainingLibrary([lo, hi]).select(_layout(12, width=2))
+    assert all(result.fragments[k] is v for k, v in hi.fragments.items())
     assert result.ranks[0]["compiler"] == hi.ranks[0]["compiler"]
     assert result.ranks[0]["compiler_graphs"] == hi.ranks[0]["compiler_graphs"]
     assert result.lower(_layout(12, width=2)).estimate()["total_s"] == pytest.approx(_expected(12, 2))
     native = _program(tmp_path / "native_only", 4)
     fallback = interpolate_width(lo, native, 2)
+    assert all(fallback.fragments[k] is v for k, v in native.fragments.items())
     assert not {"compiler", "compiler_graphs", "singleton_fx"} & fallback.ranks[0].keys()
     assert fallback.evaluate([_layout(12, width=2)])["complete"]
     assert "compiler" in lo.ranks[0]

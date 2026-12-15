@@ -10,37 +10,24 @@ import numpy as np
 from srl.cost.graph import StreamScheduler
 from srl.cost.graph.evidence import digest
 
-from ..route_prior import RoutePrior
 from . import interfaces
-from .blocks import schedule, validate_inventory, validate_sample
-from .layout import StepLayout
+from .blocks import schedule, validate_inventory
+from .calibration import clean_samples, sample_owners, window_seconds
 from .lower import lower_fragment
-from .record import axis_rules, check_environment, inventory, normalize, read, steps
+from .pipeline import Pipeline
+from .pipeline import pricing as pipeline_prices
+from .record import axis_rules, check_environment, inventory, normalize, steps
+from .routing import RoutePrior
 
 SCHEMA = "megatron.program.v1"
 
 
-def _clean_samples(path: Path, config: dict, replicas: tuple[int, ...]):
-    records = [read(path / f"windows-{r}.json") for r in range(len(replicas))]
-    if len(list(path.glob("windows-*.json"))) != len(replicas) or any(
-        row["rank"] != r or not row.get("post_update_binding") for r, row in enumerate(records)
-    ):
-        raise ValueError("Incomplete clean timing inventory.")
-    skip = config["warmup"]
-    for rows in zip(*(record["steps"][skip:] for record in records), strict=True):
-        layout = StepLayout.bind([r["layout"] for r in rows], config, replicas)
-        if layout.count != config["num_microbatches"]:
-            raise ValueError("Independent intervals have the wrong accumulation count.")
-        validate_sample(rows, len(replicas), layout.count)
-        yield layout, rows
-
-
-def _duration(w):
-    return 0.001 * (w["local_ms"] + sum(part["local_ms"] + part["collective_ms"] for part in w["pieces"]))
-
-
-def _owners(layout):
-    return {s for rank in layout.ranks for mb in rank["microbatches"] for s in mb["samples"]}
+def structure_identity(data: dict) -> str:
+    """Fingerprint the graph and its transport contract, independent of timing samples."""
+    fields = {k: data[k] for k in ("blocks", "ranks", "deployment")}
+    if data["deployment"].get("pp", 1) > 1:
+        fields["links"] = data["pipeline"]["links"]
+    return digest(fields)
 
 
 def _coord(geometry):
@@ -70,7 +57,7 @@ def _finish_prices(fragment, template, shape_rules, rows):
     return fragment.prices(lines, [])
 
 
-def _fit_block(key, fragment, detailed, clean):
+def _fit_block(key, fragment, detailed, clean, *, pipeline=None):
     """Remove hook overhead using a second pass with only nonoverlapping phase boundaries."""
     names = [n.name for n in fragment.graph.nodes]
     steady = defaultdict(list)
@@ -81,6 +68,10 @@ def _fit_block(key, fragment, detailed, clean):
         sample = StreamScheduler().schedule(graph, dict(zip(names, durations, strict=True)))
         if sample.total_s <= 0:
             raise ValueError(f"Empty calibration interval for {key!r}.")
+        if pipeline and key != "finish":
+            profile = pipeline_prices.StageProfile(fragment, *pipeline, durations, sample)
+            steady[_coord(geometry)].append(profile)
+            continue
         ends = {n.name: n.finish_s for n in sample.timings}
         rank_s = np.array([ends[name] for name in fragment.ends])
         if np.any(rank_s <= 0):
@@ -89,11 +80,15 @@ def _fit_block(key, fragment, detailed, clean):
         steady[_coord(geometry)].append((durations / sample.total_s, rank_s / sample.total_s))
     visits = defaultdict(int)
     prices = []
-    for step, geometry, times in clean:
+    for step, geometry, times, micro in clean:
         anchor = min(steady, key=lambda p: abs(p - _coord(geometry)))
         profiles = steady[anchor]
-        profile, rank_share = profiles[visits[anchor] % len(profiles)]
+        source = profiles[visits[anchor] % len(profiles)]
         visits[anchor] += 1
+        if pipeline and key != "finish":
+            prices.append(dict(step=step, geometry=geometry, seconds=source.price(times).tolist(), micro=micro))
+            continue
+        profile, rank_share = source
         if np.any(times < 0) or not np.isfinite(times).all() or max(times) <= 0:
             raise ValueError("Invalid clean calibration interval.")
         if key == "finish":
@@ -121,6 +116,9 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
     cfg = ranks[0]["deployment"]
     replicas = validate_inventory(ranks, cfg)
     blocks = schedule(cfg["num_microbatches"])
+    plan = Pipeline(ranks, cfg["num_microbatches"]) if cfg.get("pp", 1) > 1 else None
+    links = None
+    exchanges = []
     descriptions = {}
     fragments = {}
     axes = defaultdict(list)
@@ -130,9 +128,14 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
     prior_samples = []
     ids = set()
     tokens = []
-    routed = any("experts" in layer for layer in ranks[0]["layers"])
+    routed = any("experts" in layer for rank in ranks for layer in rank["layers"])
     for layout, batch in steps(native, ranks):
-        ids.update(_owners(layout))
+        if plan:
+            observed = pipeline_prices.contract(plan, batch)
+            if links is not None and links != observed:
+                raise ValueError("The native pipeline transport changed within one program.")
+            links = observed
+        ids.update(sample_owners(layout))
         if routed:
             prior_samples.append([dict(layout=row["layout"], routes=row["routes"]) for row in batch])
         for j, block in enumerate(blocks):
@@ -152,15 +155,20 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
             detailed[key].append((geometry, prices))
     rules = {key: axis_rules(values) for key, values in axes.items()}
     timing_ids = set()
-    for index, (layout, rows) in enumerate(_clean_samples(windows, cfg, replicas)):
-        timing_ids.update(_owners(layout))
+    for index, (layout, rows) in enumerate(clean_samples(windows, cfg, replicas, ranks)):
+        if plan:
+            if pipeline_prices.contract(plan, rows) != links:
+                raise ValueError("The clean pipeline transport differs from the native implementation.")
+            exchanges.extend(pipeline_prices.observe(plan, rows, index))
+        timing_ids.update(sample_owners(layout))
         for j, block in enumerate(blocks):
-            times = (
-                _finish_prices(fragments["finish"], descriptions["finish"], rules["finish"], rows)
-                if block.key == "finish"
-                else np.asarray([_duration(r["windows"][j]) for r in rows])
-            )
-            clean[block.key].append((index, block.geometry(layout), times))
+            if block.key == "finish":
+                times = _finish_prices(fragments["finish"], descriptions["finish"], rules["finish"], rows)
+            elif plan:
+                times = [row["windows"][j] for row in rows]
+            else:
+                times = np.asarray([window_seconds(r["windows"][j]) for r in rows])
+            clean[block.key].append((index, block.geometry(layout), times, block.index))
     if not timing_ids or ids & timing_ids:
         raise ValueError("The structure and timing calibrations require distinct input samples.")
     program = dict(
@@ -174,11 +182,14 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
         blocks={},
         prices={},
     )
+    if plan:
+        program["pipeline"] = dict(links=links, samples=exchanges)
     if routed:
         program["route_prior"] = RoutePrior(dict(ranks=ranks, steps=prior_samples)).freeze()
     for key, fragment in fragments.items():
         program["blocks"][key] = dict(lines=descriptions[key], axes=rules[key])
         program["blocks"][key]["interfaces"] = interfaces.derive(details[key], descriptions[key])
-        program["prices"][key] = _fit_block(key, fragment, detailed[key], clean[key])
-    program["identity"] = digest(dict(blocks=program["blocks"], ranks=ranks, deployment=cfg))
+        state = (descriptions[key], rules[key], plan.stages) if plan else None
+        program["prices"][key] = _fit_block(key, fragment, detailed[key], clean[key], pipeline=state)
+    program["identity"] = structure_identity(program)
     return program

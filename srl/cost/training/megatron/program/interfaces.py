@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from fractions import Fraction
 
+from srl.cost.graph.semantic.bind import exact_div
+
 
 def observations(batch, ordinal, block):
     """Read input, output and gradient geometry without inspecting the corresponding durations."""
@@ -126,10 +128,7 @@ def materialize(spec, geometry, loads=None):
                 size = geometry[r][0]
             else:
                 raise ValueError("Unknown physical tensor axis.")
-            n, rem = divmod(size * num, den)
-            if rem:
-                raise ValueError("A predicted module tensor has a fractional extent.")
-            dims.append(n)
+            dims.append(exact_div(size * num, den))
         bound[key] = [dtype, dims]
     return bound
 

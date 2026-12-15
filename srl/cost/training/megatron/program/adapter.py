@@ -43,8 +43,10 @@ class ProgramLatency(TrainingLatencyModel):
     def result(self, workload: TrainingWorkload, parallelism: TrainingParallelism, histories=None) -> dict:
         program = self.program
         try:
-            layout = StepLayout.from_workload(workload, parallelism, program.config, program.replicas)
-            program = self.library.select(layout)
+            layout = StepLayout.from_workload(
+                workload, parallelism, program.config, program.replicas, ranks=program.ranks
+            )
+            program = self.library.select_bound(layout)
             if workload.optimizer_placements and workload.optimizer_placements != tuple(
                 placement_digest(r["placement"]) for r in program.ranks
             ):
@@ -53,13 +55,13 @@ class ProgramLatency(TrainingLatencyModel):
             raise TrainingOutOfDomainError(str(exc)) from exc
         additions = ()
         if histories is None:
-            result = program.predict(layout, allow_approximation=self.allow_approximation)
+            result = program._predict_bound(layout, allow_approximation=self.allow_approximation)
         else:
             known = set(program.data.get("visits", {}).get("warmed", ()))
             known.update(histories.get(program.identity, ()))
             # A prospective scheduling query must not warm a shape.
             prospect = set(known)
-            result = program.predict(layout, seen=prospect, allow_approximation=self.allow_approximation)
+            result = program._predict_bound(layout, seen=prospect, allow_approximation=self.allow_approximation)
             additions = tuple(sorted(prospect.difference(known)))
         if not result["complete"]:
             raise MissingTrainingPrices(result["unpriced"])
@@ -91,7 +93,7 @@ class ProgramTrainingCost(TrainingCostModel):
     def from_artifact(
         cls, path, parallelism=None, *, peak_memory_bytes=0, track_visits=False, allow_approximation=False
     ):
-        library = TrainingLibrary.load(path)
+        library = path if isinstance(path, TrainingLibrary) else TrainingLibrary.load(path)
         program = library.reference
         cfg = program.config
         model = program.ranks[0]["model"]
@@ -134,6 +136,8 @@ class ProgramTrainingCost(TrainingCostModel):
             phase_max_rank_s=result["phase_max_rank_s"],
             memory_source="fixed",
         )
+        if "pipeline" in result:
+            diagnostics["pipeline"] = result["pipeline"]
         if estimates := result["coverage"].get("approximations"):
             diagnostics["extrapolation_notes"] = [
                 f"Microbatch {a['microbatch']} {a['request']['block']} extrapolated from "
