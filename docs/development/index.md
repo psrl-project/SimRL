@@ -72,6 +72,7 @@ adapters-and-cost-models
 compiled-inference
 parametric-inference
 /training-program
+execution-catalog
 diagnosis-extensions
 testing
 docs
