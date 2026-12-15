@@ -3,20 +3,22 @@
 import hashlib
 import math
 from collections import Counter, defaultdict
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from statistics import mean
 
+from srl.cost.graph.cost_table import OperatorCostTable
 from srl.cost.graph.evidence import digest
 
 from .adapter import RolloutProgram
 from .capture import bucket, features
 from .coverage import MissingGraph, MissingPrice
 from .lower.physical import axes, implementation_contract
+from .lower.topology import ScheduleTemplates
 from .replay_pricing import apply_replay, replay_keys
 from .replica_steps import joint_step, world_size
 from .routing import compatible_routes, local_load, nearest_price, route_distance
-from .submission import price_state
+from .submission import representative_submission, submission_choice
 
 
 def distance(a, b):
@@ -36,6 +38,7 @@ class WorkloadPrices(RolloutProgram):
         self.graphs = dict(self.bank["graphs"])
         self.graph_keys = {id(graph): key for key, graph in self.graphs.items()}
         self.labels = dict(self.bank["labels"])
+        self.tables = {}
         self.contract = lru_cache(maxsize=None)(lambda key: implementation_contract(self.graphs[key], self.labels))
         self.replay_keys = lru_cache(maxsize=None)(lambda key: replay_keys(self.graphs[key], self.labels))
         self.quote = lru_cache(maxsize=131072)(self._quote)
@@ -171,15 +174,12 @@ class WorkloadPrices(RolloutProgram):
                 raise MissingPrice("engine state for " + bucket(x))
             if regime == "repeated" and x[1] not in ("prefill", "mixed"):
                 return table[key]
-        regime = price_state(submission, bucket(x), regime)
-        decision = submission.get("selection", {}).get(bucket(x), {}).get(key)
-        if decision and decision["state"] == regime:
+        regime, decision = submission_choice(submission, bucket(x), key, regime, x)
+        if decision:
             regime = decision["choice"]
         scenarios = submission.get("regimes_us", {}).get(bucket(x), {}).get(key, {}).get(regime, [])
         if scenarios:
-            # Rank timings in one sample share the same process and launch history.
-            ordered = sorted(scenarios, key=lambda rows: max(row[-1] for row in rows))
-            return ordered[(len(ordered)-1)//2]
+            return representative_submission(scenarios)
         if submission.get("lifecycle") == "paired":
             raise MissingPrice(f"submission cadence for {bucket(x)} in {regime}")
         return table[key]
@@ -191,12 +191,11 @@ class WorkloadPrices(RolloutProgram):
             return []
         graph, values = self._priced_nodes(x, None, routes)
         key = self.graph_keys.get(id(graph))
-        regime = price_state(self.body["submission"], bucket(x), regime)
-        decision = self.body["submission"].get("selection", {}).get(bucket(x), {}).get(key)
-        states = decision["candidates_ms"] if decision and decision["state"] == regime else [regime]
-        instructions = tuple(self._schedule_nodes(graph, values, releases=True))
+        regime, decision = submission_choice(self.body["submission"], bucket(x), key, regime, x)
+        states = decision["candidates_ms"] if decision else [regime]
+        plan = self.schedule_template(graph)
         return [
-            max(self._run_schedule(instructions, graph["ends"], offsets))
+            max(plan.run(graph, values, offsets))
             for state in states
             for offsets in regimes.get(key, {}).get(state, ())
         ]
@@ -273,38 +272,66 @@ class WorkloadPrices(RolloutProgram):
         exits = {r: [completions[i] for i in end] for r, end in enumerate(graph["ends"])}
         return ExecutionGraph(tuple(nodes)), dict(entries), exits
 
+    def prepare(self, x, regime):
+        """Freeze one independently priced operator vector for an immutable search snapshot."""
+        coordinate = (tuple(x), regime)
+        if coordinate not in self.prepared:
+            graph, values = self._priced_nodes(x)
+            offsets = self._submission_offsets(x, graph, regime)
+            plan = self.schedule_template(graph)
+            if plan.identity not in self.tables:
+                self.tables[plan.identity] = OperatorCostTable(
+                    range(len(plan.groups)), 1, unit="us", topology=plan.identity
+                )
+            prices = tuple(plan.times(graph, values, offsets))
+            table = self.tables[plan.identity]
+            row = table.add(coordinate, [[v.service for v in prices]], earliest=[[v.earliest for v in prices]])
+            if row.missing:
+                raise MissingPrice("Incomplete operator panel.")
+            self.prepared[coordinate] = plan, self.graph_keys[id(graph)], len(values)
+        return self.prepared[coordinate]
+
     def estimate(self, x, witness=None, routes=None, *, regime=None):
+        if witness is None and routes is None:
+            coordinate = (tuple(x), regime)
+            if prepared := self.prepared.get(coordinate):
+                plan, _, _ = prepared
+                return self.tables[plan.identity][coordinate].finish_ms(plan.order)
         graph, values = self._priced_nodes(x, witness, routes)
         offsets = self._submission_offsets(x, graph, regime)
         return self._scheduled_ranks(graph, values, offsets)
 
     def _scheduled_ranks(self, graph, values, offsets):
-        instructions = self._schedule_nodes(graph, values, releases=offsets is not None)
-        return self._run_schedule(instructions, graph["ends"], offsets)
+        return self.schedule_template(graph).run(graph, values, offsets)
 
-    def _schedule_nodes(self, graph, values, *, releases):
-        """Resolve fixed prices and release slots once for all joint submission samples."""
-        for i, (parents, prices) in enumerate(graph["nodes"]):
-            slots = ()
-            if releases:
-                slots = tuple(
-                    (self.labels[pid][0], first, last)
-                    for (pid, _), (first, last) in zip(prices, graph["release_slots"][i], strict=True)
-                    if first >= 0
-                )
-            yield parents, min(values[k, tuple(scale)] for k, scale in prices), slots
+    @cached_property
+    def prepared(self):
+        return {}
 
-    @staticmethod
-    def _run_schedule(instructions, ends, offsets):
-        times = []
-        for parents, duration, slots in instructions:
-            ready = times[parents[0]] if len(parents) == 1 else max((times[p] for p in parents), default=0)
-            submitted = 0
-            for rank, first, last in slots:
-                ready = max(ready, offsets[rank][first])
-                submitted = max(submitted, offsets[rank][last])
-            times.append(max(submitted, ready + duration))
-        return [max(times[i] for i in end) / 1000 for end in ends]
+    @cached_property
+    def templates(self):
+        """Standalone price panels own a registry unless a program supplies a shared one."""
+        return ScheduleTemplates()
+
+    @cached_property
+    def _orders(self):
+        return {}
+
+    def install_template(self, key, template):
+        """Attach a precompiled physical binding to a calibrated graph."""
+        if key in self._orders or key not in self.graphs:
+            raise ValueError("Unknown or repeated inference graph binding.")
+        if sorted(i for group in template.groups for i in group) != list(range(len(self.graphs[key]["nodes"]))):
+            raise ValueError("The schedule must consume every physical operation exactly once.")
+        if len(template.groups) != len(template.order.parents):
+            raise ValueError("Mismatched operator and implementation widths.")
+        self._orders[key] = template
+
+    def schedule_template(self, graph):
+        key = self.graph_keys[id(graph)]
+        if key not in self._orders:
+            self._orders[key] = self.templates.resolve(graph, self.labels)
+        return self._orders[key]
 
     def check_checkpoint(self, checkpoint):
         if (

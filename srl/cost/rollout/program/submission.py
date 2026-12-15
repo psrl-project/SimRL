@@ -83,6 +83,15 @@ def price_state(submission, dispatch, state):
     return submission.get("price_states", {}).get(dispatch, {}).get(state, state)
 
 
+def submission_choice(submission, dispatch, key, state, features):
+    """Return the observed regime and any applicable independent calibration decision."""
+    observed = price_state(submission, dispatch, state)
+    decision = submission.get("selection", {}).get(dispatch, {}).get(key)
+    if decision and decision["state"] == observed and tuple(decision.get("features", features)) == tuple(features):
+        return observed, decision
+    return observed, None
+
+
 def check_passes(records):
     phases = [record.get("submission_pass") for record in records]
     if not any(phases):
@@ -105,7 +114,7 @@ def check_passes(records):
 
 
 def calibrate(roots, bank, domain):
-    from srl.cost.graph.evidence import read
+    from srl.cost.graph.evidence import digest, read
 
     from .capture import bucket, features, input_ids, inventory, trajectory
 
@@ -169,6 +178,7 @@ def calibrate(roots, bank, domain):
                                 bid=bid,
                                 dispatch=dispatch,
                                 features=list(x),
+                                layout_hash=digest(step["layout"]) if "layout" in step else None,
                                 state=state,
                                 price_state=observed,
                                 monitored=[row["monitored"] for row in jit],
@@ -274,16 +284,30 @@ def add_startups(artifact, roots):
     return dict(artifact, body=body, sha256=digest(body))
 
 
+def representative_submission(scenarios):
+    """Choose a complete joint launch record without mixing observations across ranks."""
+    ordered = sorted(scenarios, key=lambda rows: max(row[-1] for row in rows))
+    return ordered[(len(ordered) - 1) // 2]
+
+
 def select_non_jit_samples(model, clean_root, clean):
-    """Use independent clean calibration to select one complete non-JIT submission sample."""
+    """Use clean calibration to select a complete launch sequence. Keep raw JIT evidence intact."""
+    from srl.cost.graph.evidence import digest
+
     from .capture import bucket, features, rank_times, trajectory
 
     submission = model.body["submission"]
     observed = {
-        (row["state"], tuple(row["features"]))
+        (row["price_state"], tuple(row["features"]))
         for row in submission["compilation"]
-        if row["price_state"] == row["state"] and row["state"] != "repeated"
+        if row["state"] != "repeated"
     }
+    repeats = defaultdict(list)
+    layouts = defaultdict(set)
+    for row in submission["compilation"]:
+        layouts[row["dispatch"]].add(row["layout_hash"])
+        if row["state"] == "repeated":
+            repeats[row["dispatch"]].append(row)
     history = SubmissionHistory()
     selected = {}
     for call in clean["calls"]:
@@ -294,21 +318,69 @@ def select_non_jit_samples(model, clean_root, clean):
             x = features(step)
             dispatch = bucket(x)
             state = history.advance(dispatch)
-            initial = f"initial_{state}"
-            if x[1] not in ("prefill", "mixed") or (state, x) not in observed or (initial, x) not in observed:
+            pair = (state, f"initial_{state}")
+            regimes = tuple(price_state(submission, dispatch, s) for s in pair)
+            jit = regimes != pair
+            if x[1] not in ("prefill", "mixed") or any((s, x) not in observed for s in regimes):
+                continue
+            if jit and regimes != ("jit_first_dispatch", "jit_initial_first_dispatch"):
                 continue
             graph, values = model._priced_nodes(x)
             key = model.graph_keys[id(graph)]
             samples = submission["regimes_us"][dispatch].get(key, {})
-            if any(len(samples.get(k, ())) != 1 for k in (state, initial)):
+            if any(len(samples.get(k, ())) != 1 for k in regimes):
                 continue
-            measured_ms = max(r[bid] for r in ranks)
-            candidates = {k: max(model._scheduled_ranks(graph, values, samples[k][0])) for k in (state, initial)}
+            measured = [r[bid] for r in ranks]
+            measured_ms = max(measured)
+            candidates = {k: max(model._scheduled_ranks(graph, values, samples[k][0])) for k in regimes}
+            rows = repeats[dispatch]
+            joint = samples.get("repeated", ())
+            if (
+                state == "first_dispatch"
+                and "layout" in step
+                and (jit or not model.bank.get("experts"))
+                and layouts[dispatch] == {digest(step["layout"])}
+                and min(candidates.values()) > measured_ms
+                and len(rows) == len(joint)
+                and {r["stage"] for r in rows} == {"initial", "primed"}
+                and all(tuple(r["features"]) == x for r in rows)
+                and all(r["price_state"] == "repeated" for r in rows)
+            ):
+                margin = min(candidates.values()) - measured_ms
+                estimates = [model._scheduled_ranks(graph, values, stamps) for stamps in joint]
+                if jit and not _incompatible_jit_probes(rows, samples, regimes, measured, estimates):
+                    continue
+                times = [max(v) for v in estimates]
+                if all(abs(t - measured_ms) < margin for t in times):
+                    candidates["repeated"] = times[joint.index(representative_submission(joint))]
+            if jit and "repeated" not in candidates:
+                continue
             choice = min(candidates, key=lambda k: abs(candidates[k] - measured_ms))
             selected.setdefault(dispatch, {})[key] = dict(
-                state=state,
+                state=regimes[0],
                 choice=choice,
                 measured_ms=measured_ms,
                 candidates_ms=candidates,
+                **(dict(features=list(x), reason="jit_probe_exceeds_clean_window") if jit else {}),
             )
     return selected
+
+
+def _incompatible_jit_probes(rows, samples, regimes, measured, estimates):
+    """Reject a first-use cadence only when neither probe fits the clean calibration window."""
+    # A JIT callback proves that compilation occurred, but its latency under instrumentation
+    # may be very different. Require two stable repeats in each process and agreement per rank.
+    counts = Counter(row["stage"] for row in rows)
+    return (
+        min(counts["initial"], counts["primed"]) >= 2
+        and all(
+            offsets[-1] > elapsed * 1000
+            for regime in regimes
+            for offsets, elapsed in zip(samples[regime][0], measured, strict=True)
+        )
+        and all(
+            elapsed > 0 and abs(duration / elapsed - 1) < 0.05
+            for trial in estimates
+            for duration, elapsed in zip(trial, measured, strict=True)
+        )
+    )

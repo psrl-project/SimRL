@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from .pricing import WorkloadPrices
 from .replay_schedule import RepeatedReplay
 from .replica_steps import dispatch_key as graph_dispatch
-from .submission import price_state
+from .submission import submission_choice
 
 
 @dataclass(frozen=True)
@@ -19,20 +19,38 @@ class BoundRolloutStep:
     replay: RepeatedReplay | None = None
 
     def evidence(self, regime, routes=None):
-        graph, values = self.core._priced_nodes(self.x, routes=routes)
-        key = self.core.graph_keys[id(graph)]
+        prepared = self.core.prepared.get((tuple(self.x), regime)) if routes is None else None
+        if prepared:
+            plan, key, priced = prepared
+            graph = self.core.graphs[key]
+        else:
+            graph, values = self.core._priced_nodes(self.x, routes=routes)
+            key = self.core.graph_keys[id(graph)]
+            plan = self.core.schedule_template(graph)
+            priced = len(values)
         dispatch = graph_dispatch(self.x)
         price_book = self.core.body
+        observed, decision = submission_choice(price_book.get("submission", {}), dispatch, key, regime, self.x)
         return dict(
             graph=key,
+            topology=plan.identity,
+            operators=len(plan.groups),
+            internal_nodes=len(graph["nodes"]) - len(plan.groups),
+            guard={
+                "exact": "observed_layout",
+                "shared": "observed_layout",
+                "generated": "validated_interval",
+                "approximate": "opt_in_estimate",
+            }[self.method],
             source=self.source,
             method=self.method,
             nodes=len(graph["nodes"]),
             participants=len(graph["ends"]),
-            priced_slots=len(values),
+            priced_slots=priced,
             collectives=sum(len(prices) > 1 for _, prices in graph["nodes"]),
             replay=price_book.get("replay", {}).get(dispatch, {}).get(key),
-            submission=price_state(price_book.get("submission", {}), dispatch, regime),
+            submission=observed,
+            selected_submission=decision["choice"] if decision else observed,
             lowering=price_book.get("lowering"),
         )
 

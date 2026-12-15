@@ -16,6 +16,23 @@ from functools import lru_cache
 from .model_graph import ModelGraph
 
 
+def exact_div(size: int, partitions: int) -> int:
+    """Reject fractional extents even when a rounded shape would have a price."""
+    if type(size) is not int or type(partitions) is not int or size < 0 or partitions <= 0:
+        raise ValueError("A shard requires a nonnegative extent and a positive integer divisor.")
+    value, remainder = divmod(size, partitions)
+    if remainder:
+        raise ValueError(f"Extent {size!r} is not integral after division by {partitions!r}.")
+    return value
+
+
+def align(size: int, multiple: int) -> int:
+    """Pad an integral extent to the next supported allocation."""
+    if type(size) is not int or type(multiple) is not int or size < 0 or multiple <= 0:
+        raise ValueError("Invalid extent or alignment.")
+    return size + (-size % multiple)
+
+
 @dataclass(frozen=True)
 class Binding:
     """A mapping from symbolic dimension names to concrete values.
@@ -78,6 +95,18 @@ def _evaluate(node, dims):
         return dims[node.id]
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 2 and not node.keywords:
+        size, factor = (_evaluate(arg, dims) for arg in node.args)
+        if size < 0 or factor < 1:
+            raise ValueError("Invalid operand in a shape expression.")
+        if node.func.id in ("exact_div", "shard"):
+            return exact_div(size, factor)
+        if node.func.id == "gather":
+            return size * factor
+        if node.func.id == "align":
+            return align(size, factor)
+        if node.func.id == "ceil_div":
+            return (size + factor - 1) // factor
     if isinstance(node, ast.BinOp):
         left = _evaluate(node.left, dims)
         right = _evaluate(node.right, dims)

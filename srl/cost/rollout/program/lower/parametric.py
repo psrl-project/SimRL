@@ -93,6 +93,43 @@ def support(target, candidates):
     return min(choices, key=lambda item: item[0])[1]
 
 
+def prefill_interval(target, candidates):
+    """Bracket total rows when the distribution of whole prompts changes on several axes."""
+    rank = target.ranks[0]
+    if target.representatives or rank.mode not in {"NONE", "PIECEWISE"}:
+        return ()
+
+    def lengths(row):
+        if row.tokens != row.padded or row.logit_rows != len(row.rows) or any(c or p != q for c, p, q in row.rows):
+            return ()
+        return sorted(q for _, _, q in row.rows)
+
+    expected = lengths(rank)
+    if not expected:
+        return ()
+    work = rank.features()[5]
+    nearest = {}
+    for item in candidates:
+        row = item.ranks[0]
+        if item.representatives or row.mode != rank.mode or len(row.rows) != len(expected):
+            continue
+        delta = row.padded - rank.padded
+        if not delta or not (other := lengths(row)):
+            continue
+        # Apply the sparse-prefill bound to the length distribution and causal attention work.
+        pairs = row.features()[5]
+        if 4 * max(work, pairs) > 5 * min(work, pairs):
+            continue
+        if any(4 * max(a, b) > 5 * min(a, b) for a, b in zip(expected, other, strict=True)):
+            continue
+        distance = sum(abs(a - b) for a, b in zip(expected, other, strict=True))
+        if delta not in nearest or distance < nearest[delta][0]:
+            nearest[delta] = (distance, item)
+    lower = sorted(k for k in nearest if k < 0)[-3:]
+    upper = sorted(k for k in nearest if k > 0)[:3]
+    return tuple(nearest[k][1] for k in lower + upper) if len(lower) == len(upper) == 3 else ()
+
+
 def nearby_prefills(target, candidates):
     """Require two nearby whole prompts with matching cache state and request cardinality."""
     rank = target.ranks[0]

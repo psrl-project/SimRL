@@ -1,6 +1,6 @@
 """Bind scheduled requests to calibrated physical regions."""
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from functools import lru_cache, partial
 
 from srl.cost.graph.evidence import digest
@@ -9,8 +9,12 @@ from .adapter import RolloutProgram, compact
 from .bound import BoundRolloutStep
 from .coverage import CalibrationQueue, MissingGraph, MissingPrice, NeedCalibration, request
 from .fit import SCHEMA, restore
+from .guards import DispatchGuards
 from .layout import RankLayout, StepLayout, admission_prefixes
-from .lower.bind import index_projections, lower
+from .lower.bind import lower, observed
+from .lower.projections import index_projections, prepare_interval
+from .lower.replay import single_token
+from .lower.topology import ScheduleTemplates
 from .model import ModelProgram
 from .pricing import WorkloadPrices
 from .replay_schedule import RepeatedReplay
@@ -28,12 +32,19 @@ class ParameterizedRolloutProgram(RolloutProgram):
 
     def _build_runtime(self):
         body = self.body
+        if body["domain"].get("pp", 1) != 1:
+            raise ValueError("Pipeline schedules are supported only for Megatron training.")
         self.program = ModelProgram(body["fx"])
         self.projections = index_projections(body["domain"], body["projections"])
         self._lower = lru_cache(maxsize=32)(partial(lower, self, allow_approximation=self.allow_approximation))
+        self.observed = lru_cache(maxsize=32)(partial(observed, self))
+        self.interval = lru_cache(maxsize=8)(partial(prepare_interval, self))
+        self.templates = ScheduleTemplates()
+        self.rebound = OrderedDict()
         self.panels = []
         self.index = defaultdict(list)
-        self.dispatches = defaultdict(set)
+        self.guards = DispatchGuards(body["policy"], world_size(body["domain"]))
+        self.dispatches = self.guards.observed
         self.descriptors = {}
         for i, item in enumerate(body["panels"]):
             model = WorkloadPrices(item["prices"])
@@ -42,6 +53,7 @@ class ParameterizedRolloutProgram(RolloutProgram):
                 model.body = dict(model.body, replay=replay)
             if model.body["domain"] != body["domain"]:
                 raise ValueError("Mismatched deployment in graph program.")
+            model.templates = self.templates
             self.panels.append(model)
             for guard in item["guards"]:
                 layout = restore(guard)
@@ -49,11 +61,70 @@ class ParameterizedRolloutProgram(RolloutProgram):
                     raise ValueError("Layout points to an incompatible physical graph.")
                 self.index[layout.signature].append(i)
                 self.descriptors[layout.signature] = layout
-                mode, phase, padded, n, actual = layout.features[:5]
-                self.dispatches[phase, n, actual].add((mode, padded))
+                self.guards.register(layout)
         self.replays = [RepeatedReplay(model) for model in self.panels]
         if not self.index:
             raise ValueError("Unbound program.")
+
+    def preload(self):
+        """Compile the observed operators, clock regimes and replay schedules without a target request."""
+        gaps = CalibrationQueue(self.body["domain"])
+        for index, item in enumerate(self.body["panels"]):
+            model = self.panels[index]
+            for graph in model.graphs.values():
+                model.schedule_template(graph)
+            for record in item["guards"]:
+                layout = restore(record)
+                self.guards.check(layout)
+                self.program.bind(layout)
+                x = layout.features
+                # Only load actual calibration coordinates. A repeated decode
+                # with another context keeps its dynamic attention lookup.
+                states = {"repeated"}
+                submission = model.body.get("submission", {})
+                if submission.get("lifecycle") == "paired":
+                    states.update(submission.get("price_states", {}).get(layout.dispatch, {}))
+                for state in sorted(states):
+                    try:
+                        model.prepare(x, state)
+                        if state == "repeated" and single_token(layout):
+                            self.replays[index].estimate(x)
+                    except MissingPrice as exc:
+                        gaps.add(layout, exc)
+        return dict(
+            topologies=len(self.templates.orders),
+            bindings=len(self.templates.bindings),
+            prepared=sum(len(p.prepared) for p in self.panels),
+            calibration=gaps.report(),
+        )
+
+    def decode_coverage(self, widths=None):
+        """Plan finite one-token decode probes. No sequence or target timing is synthesized."""
+        if self.body["domain"].get("dp", 1) != 1:
+            raise ValueError("Distributed replicas require a joint request layout.")
+        buckets = self.guards.decode_buckets()
+        known = defaultdict(set)
+        for index, item in enumerate(self.body["panels"]):
+            model = self.panels[index]
+            for record in item["guards"]:
+                layout = restore(record)
+                if single_token(layout):
+                    for _, key in model.bank["variants"][layout.dispatch]:
+                        plan = model.schedule_template(model.graphs[key])
+                        known[layout.ranks[0].tokens, layout.ranks[0].padded].add(plan.identity)
+        tasks = []
+        covered = []
+        for n in sorted(set(buckets if widths is None else widths)):
+            if type(n) is not int or n < 1:
+                raise ValueError("A decode width must be a positive integer.")
+            mode, padded = buckets.get(n, (None, None))
+            variants = known.get((n, padded), ()) if mode == "FULL" else ()
+            if len(variants) == 1:
+                covered.append(dict(active=n, padded=padded, topology=next(iter(variants))))
+                continue
+            kind = "dispatch" if not mode else "dependency" if len(variants) > 1 else "operator"
+            tasks.append(request(kind, active=n, mode=mode, padded=padded, logits=n))
+        return dict(scope="observed_full_decode", covered=covered, tasks=tasks)
 
     def cpp_step_pricer(self):
         price_step = partial(self._scheduled_seconds, cpp_replay=True)
@@ -85,21 +156,36 @@ class ParameterizedRolloutProgram(RolloutProgram):
     def bind(self, layout: StepLayout, *, width=None):
         if len(layout.ranks) != world_size(self.body["domain"]):
             raise ValueError("Layout does not cover the deployment.")
+        self.guards.check(layout)
         try:
             self.program.bind(layout)
         except ValueError as exc:
             raise NeedCalibration(str(exc), [request("semantics", reason=str(exc))]) from exc
-        indices = self.index.get(layout.signature)
+        key = layout.signature
+        indices = self.index.get(key)
         if not indices:
+            replay = None
             try:
-                core = self._lower(layout, width)
+                if single_token(layout):
+                    # A padded replay has a full KV price surface. Cache its schedule, never a context's time.
+                    cache_key = (key, width)
+                    if cache_key not in self.rebound:
+                        core = self._lower(layout.geometry(), width)
+                        self.rebound[cache_key] = RepeatedReplay(core)
+                        if len(self.rebound) > 32:
+                            self.rebound.popitem(last=False)
+                    self.rebound.move_to_end(cache_key)
+                    replay = self.rebound[cache_key]
+                    core = replay.model
+                else:
+                    core = self._lower(layout.geometry(), width)
             except MissingPrice:
                 raise
             except ValueError as exc:
                 raise NeedCalibration(str(exc), [request("implementation", reason=str(exc))]) from exc
             evidence = core.body["lowering"]
             method = "approximate" if evidence.get("approximate") else "generated"
-            return BoundRolloutStep(core, layout.features, evidence["graph"], method)
+            return BoundRolloutStep(core, layout.features, evidence["graph"], method, replay)
         index = self.choose(indices, width)
         method = "exact" if width is None or width in self.body["panels"][index]["widths"] else "shared"
         return BoundRolloutStep(self.panels[index], layout.features, self.source(index), method, self.replays[index])
@@ -188,19 +274,10 @@ class ParameterizedRolloutProgram(RolloutProgram):
         return report
 
     def resolve_rows(self, rank):
-        policy = self.body["policy"]
-        if policy is None:
-            return self.resolve(rank.phase, len(rank.rows), rank.tokens)
-        decisions = {rank.dispatch(table) for table in policy}
-        if len(decisions) != 1:
-            raise MissingGraph("Backend participants disagree on dispatch.")
-        return decisions.pop()
+        return self.guards.resolve(rank)
 
     def resolve(self, phase, n, tokens):
-        choices = self.dispatches.get((phase, n, tokens), set())
-        if len(choices) != 1:
-            raise MissingGraph(f"Supply the backend dispatch for {phase}/{n}/{tokens}.")
-        return next(iter(choices))
+        return self.guards.known(phase, n, tokens)
 
     def predict_layout(self, layout, *, width=None, history=None, routes=None):
         bound = self.bind(layout, width=width)

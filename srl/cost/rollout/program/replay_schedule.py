@@ -95,19 +95,21 @@ def _compile(model, x):
     dynamic = []
     surfaces = {}
     outputs = []
-    for i, (parents, cells) in enumerate(graph["nodes"]):
+    plan = model.schedule_template(graph)
+    times = plan.times(graph, values, offsets)
+    for parents, group, price in zip(plan.order.parents, plan.groups, times, strict=True):
+        cells = graph["nodes"][group[-1]][1]
         submitted = release = 0.0
         if offsets is not None:
-            for (pid, _), (first, last) in zip(cells, graph["release_slots"][i], strict=True):
-                if first >= 0:
-                    stamps = offsets[model.labels[pid][0]]
-                    release = max(release, stamps[first])
-                    submitted = max(submitted, stamps[last])
-        ready = _join(outputs, parents, release)
+            for rank, first, last in plan.releases[group[-1]]:
+                release = max(release, offsets[rank][first])
+                submitted = max(submitted, offsets[rank][last])
+        ready = _join(outputs, parents)
         variable = any(model.labels[pid][2] == "attention" for pid, _ in cells)
         if variable:
-            if len(cells) != 1:
+            if len(cells) != 1 or len(group) != 1:
                 return None
+            ready[0] = max(ready[0], release)
             pid, grid = cells[0]
             if pid in model.bank.get("experts", {}).get("prices", {}):
                 return None
@@ -120,11 +122,10 @@ def _compile(model, x):
             dynamic.append((tuple(ready.items()), pid, index, prices, factor, submitted))
             outputs.append({len(dynamic): 0.0})
         else:
-            duration = min(values[pid, tuple(scale)] for pid, scale in cells)
-            end = {source: shift + duration for source, shift in ready.items()}
-            end[0] = max(end[0], submitted)
+            end = {source: shift + price.service for source, shift in ready.items()}
+            end[0] = max(end[0], price.earliest)
             outputs.append(end)
-    exits = tuple(tuple(_join(outputs, indices).items()) for indices in graph["ends"])
+    exits = tuple(tuple(_join(outputs, indices).items()) for indices in plan.order.exits)
     return ReplaySchedule(tuple(dynamic), exits, tuple(surfaces))
 
 

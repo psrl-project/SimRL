@@ -6,9 +6,9 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from srl.cost.graph.evidence import digest
-from srl.cost.graph.semantic.fx_shapes import bind_interface
 from srl.cost.rollout.program.lower.regions import verify_regions
 
+from .interfaces import bind_interface
 from .partitions import structures
 from .replica_steps import world_size
 
@@ -107,6 +107,29 @@ class ModelProgram:
         if consumed != Counter({key: len(group) for key, group in indexed.items()}):
             raise ValueError("A compiler collective has no physical rendezvous.")
         return result
+
+    def vocabulary_candidate(self, rank: int, padded: int) -> tuple[int, int, str] | None:
+        """Propose a local output probe from one FX embedding. Only measured launches can confirm it."""
+        candidates = set()
+        for owner, info in self.ranks[rank].items():
+            for name, op in info["operators"]:
+                if op != "embedding":
+                    continue
+                tensors = self.bound(rank, padded)[owner].tensors
+                outputs = tensors.get(name, ())
+                if len(outputs) != 1 or len(outputs[0][1]) != 2 or outputs[0][1][0] != padded:
+                    continue
+                dtype, (_, hidden) = outputs[0]
+                if dtype not in {"bfloat16", "float16", "float32"}:
+                    continue
+                interface = info["interface"]
+                for arg in info["tensor_edges"].get(name, ()):
+                    if arg not in interface["inputs"]:
+                        continue
+                    for kind, shape in interface["tensors"].get(arg, ()):
+                        if kind == dtype and len(shape) == 2 and shape[1] == str(hidden) and shape[0].isdecimal():
+                            candidates.add((int(shape[0]), hidden, dtype))
+        return candidates.pop() if len(candidates) == 1 else None
 
     def router_operand(self, rank, owner, layer, padded):
         """Identify a candidate hidden-state matrix for an opaque MoE call, without guessing its backend."""

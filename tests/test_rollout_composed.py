@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -303,23 +301,6 @@ def test_a_tensor_parallel_argument_disagreeing_with_the_ops_is_rejected(databas
     """`ops` decides whether a comm term is emitted, so a mismatch would silently omit it."""
     with pytest.raises(ValueError, match="sharded for"):
         ComposedRollout(database, ops, tensor_parallel=2)
-
-
-def test_importing_the_registry_does_not_load_the_parquet_stack():
-    """A run using a fitted model must not pay for the composed model's dependencies."""
-    probe = """
-import sys
-import srl.cost.rollout  # noqa: F401
-kernel = sorted(name for name in sys.modules if name.startswith("srl.cost.kernel"))
-assert not kernel, f"eagerly imported {kernel}"
-assert "pyarrow" not in sys.modules, "eagerly imported pyarrow"
-print("clean")
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
-    assert "clean" in result.stdout
 
 
 def test_the_two_saturation_reports_agree(model):

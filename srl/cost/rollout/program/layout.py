@@ -1,10 +1,11 @@
 """Preserve request geometry until the selected physical regions have been bound."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 
 from srl.cost.graph.semantic.bind import Binding
 
+from .guards import dispatch
 from .replica_steps import dispatch_key, joint_features
 
 
@@ -157,14 +158,7 @@ class RankLayout:
             raise ValueError("Resolve idle padding jointly with the other replicas.")
         queries = {q for _, _, q in self.rows}
         uniform = next(iter(queries)) if len(queries) == 1 else None
-        for mode, padded, capacity, expected in candidates.get(str(self.tokens), ()):
-            if (
-                padded >= self.tokens
-                and (capacity is None or capacity >= len(self.rows))
-                and (expected is None or expected == uniform)
-            ):
-                return mode, padded
-        return "NONE", self.tokens
+        return dispatch(candidates, self.tokens, len(self.rows), uniform)
 
     def binding(self):
         return Binding(
@@ -238,6 +232,12 @@ class StepLayout:
     @property
     def dispatch(self):
         return dispatch_key(self.features)
+
+    def geometry(self):
+        """Remove sequence identity only after validating the original state bindings."""
+        if not any(r.slots for r in self.ranks):
+            return self
+        return StepLayout(tuple(replace(r, slots=()) for r in self.ranks), self.representatives)
 
     @property
     def signature(self):

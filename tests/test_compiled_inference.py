@@ -4,6 +4,7 @@ import pytest
 
 from srl.cost.graph.semantic.compiler_fx import compiler_graph, import_compiler_graph
 from srl.cost.rollout.program.compiler_window import match_native
+from srl.cost.rollout.program.custom_ops import import_rollout_graph
 from srl.cost.rollout.program.partitions import rank_plan, verify_routing
 
 
@@ -37,11 +38,27 @@ def test_state_import_and_invalid_producer():
         row("attn", "vllm::unified_attention_with_output", ["x"]),
         row("out", "output", ["g", "attn"], "output"),
     ]
-    graph = import_compiler_graph(rows)
+    assert not import_compiler_graph(rows).ops[1].state_writes
+    graph = import_rollout_graph(rows)
     assert {(v.layer, v.kind) for v in graph.ops[1].state_writes} == {(7, "conv"), (7, "recurrent")}
     assert "kv" in graph.state_dependencies()["attn"]
     with pytest.raises(ValueError, match="producer"):
-        import_compiler_graph([dict(rows[0], inputs=["missing"]), *rows[1:]])
+        import_rollout_graph([dict(rows[0], inputs=["missing"]), *rows[1:]])
+
+
+@pytest.mark.parametrize(
+    ("target", "state"),
+    [("causal_conv1d_update", "conv"), ("fused_recurrent_gated_delta_rule_packed_decode", "recurrent")],
+)
+def test_opaque_rollout_state_requires_a_layer_owner(target, state):
+    op = dict(name="op", target=target, op="call_function", module=["blocks.3"], inputs=[], writes=[], value={})
+    output = dict(op, name="output", target="output", op="output", inputs=["op"])
+    assert not import_compiler_graph([op, output]).ops[0].state_reads
+    node = import_rollout_graph([op, output]).ops[0]
+    assert node.state_reads == node.state_writes
+    assert [(ref.layer, ref.kind) for ref in node.state_reads] == [(3, state)]
+    with pytest.raises(ValueError, match="state owner"):
+        import_rollout_graph([dict(op, module=[]), output])
 
 
 def test_native_replay_geometry_and_provenance():

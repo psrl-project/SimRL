@@ -29,11 +29,16 @@ def device_signature(category, name, args):
     return (category, name, args.get("bytes", 0))
 
 
+def driver_copy(event):
+    """Recognize observed driver implementations of a captured device copy, keeping the priced signature."""
+    return event["cat"] == "kernel" and event["name"] in {"memcpy32_post", "memcpy128"}
+
+
 def match_native(rows, native):
     """Locate a captured compiler partition by its actual native launches, including geometry."""
     actual = [
         ("gpu_memcpy",)
-        if e["cat"] == "kernel" and e["name"] == "memcpy32_post"
+        if driver_copy(e)
         else device_signature(e["cat"], e["name"], e["args"])
         if e["cat"] == "kernel"
         else (e["cat"],)
@@ -60,9 +65,7 @@ def match_native(rows, native):
             tail = actual[cursor:]
             tail_events = rows[cursor:]
             if len(tail_events) <= 1 and all(
-                (e["cat"] == "gpu_memcpy" and "DtoD" in e["name"])
-                or (e["cat"] == "kernel" and e["name"] == "memcpy32_post")
-                for e in tail_events
+                (e["cat"] == "gpu_memcpy" and "DtoD" in e["name"]) or driver_copy(e) for e in tail_events
             ):
                 solutions.add(
                     (tuple(owners + ["runner/graph_output_copy"] * len(tail)), tuple(name for name, _ in sequence))

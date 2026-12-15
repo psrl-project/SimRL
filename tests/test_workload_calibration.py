@@ -6,11 +6,13 @@ import pytest
 from srl.cost.graph.evidence import digest, read, save
 from srl.cost.rollout.program.capture import bucket, features
 from srl.cost.rollout.program.coverage import MissingGraph, MissingPrice
+from srl.cost.rollout.program.layout import StepLayout
+from srl.cost.rollout.program.lower.bind import Anchor, _cadence
 from srl.cost.rollout.program.lower.physical import physical_graph
 from srl.cost.rollout.program.pricing import WorkloadPrices
 from srl.cost.rollout.program.submission import SubmissionHistory, calibrate, select_non_jit_samples
 from srl.profiler.adapters.vllm.workload_calibration import collect_passes, validate_passes
-from srl.profiler.adapters.vllm.workload_capture import admission_plan, batches, parser
+from srl.profiler.adapters.vllm.workload_capture import admission_plan, batches, engine_options, parser
 
 
 def test_calibration_can_leave_a_live_decode_round_between_arrivals(tmp_path):
@@ -157,6 +159,75 @@ def test_non_jit_selection_uses_clean_calibration_without_rescaling(tmp_path):
     assert model.estimate(x, regime="repeated") == [0.024]
 
 
+@pytest.mark.parametrize(
+    ("condition", "expected"),
+    [("matching", 0.024), ("outlier", 0.104), ("different_layout", 0.104), ("late_jit", 0.104)],
+)
+def test_first_use_probe_stall_requires_consistent_joint_evidence(tmp_path, condition, expected):
+    x, bank = pair()
+    bank["scope"] = [bucket(x)]
+    a, b = tmp_path / "initial", tmp_path / "primed"
+    record(a, "initial", [100, 200 if condition == "outlier" else 20], late=condition == "late_jit")
+    record(b, "primed", [110, 22])
+    for root in (a, b):
+        folder = root / "0"
+        first = dict(layout=[[0, 2, 2]], dispatch=["NONE", 2])
+        save(folder / "steps-rank0.json", {"-1": first, **read(folder / "steps-rank0.json")})
+        save(folder / "submissions-rank0.json", {"-1": [[2, 5]], **read(folder / "submissions-rank0.json")})
+        save(folder / "compilation-rank0.json", dict(monitored=True, events={"-1": [], "0": []}))
+    save(tmp_path / "0/steps-rank0.json", read(a / "0/steps-rank0.json"))
+    save(tmp_path / "0/times-rank0.json", {"-1": 0.03, "0": 0.035})
+    clean = dict(domain=dict(tp=1), calls=[dict(folder="0")])
+    table = calibrate([a, b], bank, clean["domain"])
+    if condition == "different_layout":
+        table["compilation"][-1]["layout_hash"] = digest([[1, 2, 1]])
+    table["selection"] = select_non_jit_samples(prices(bank, table), tmp_path, clean)
+    model = prices(bank, table)
+    assert model.estimate(x, regime="first_dispatch") == [expected]
+    assert model.estimate(x, regime="initial_first_dispatch") == [0.104]
+
+
+@pytest.mark.parametrize("condition", ["consistent", "cold", "late", "short", "mixed", "noisy", "layout"])
+def test_jit_first_use_needs_two_incompatible_probes_and_stable_repeats(tmp_path, condition):
+    x, bank = pair()
+    bank["scope"] = [bucket(x)]
+    a, b = tmp_path / "initial", tmp_path / "primed"
+    for root, stage, first_us in ((a, "initial", 100), (b, "primed", 110)):
+        repeats = [20] if condition == "short" else [20, 20]
+        if condition == "noisy" and root == b:
+            repeats[-1] = 30
+        record(root, stage, [first_us, *repeats], late=condition == "late" and root == a)
+        folder = root / "0"
+        earlier = dict(layout=[[0, 2, 2]], dispatch=["NONE", 2])
+        save(folder / "steps-rank0.json", {"-1": earlier, **read(folder / "steps-rank0.json")})
+        save(folder / "submissions-rank0.json", {"-1": [[2, 5]], **read(folder / "submissions-rank0.json")})
+        jit = [] if condition == "mixed" and root == a else [dict(backend="Triton")]
+        save(folder / "compilation-rank0.json", dict(monitored=True, events={"-1": [], "0": jit}))
+    save(tmp_path / "0/steps-rank0.json", read(a / "0/steps-rank0.json"))
+    save(tmp_path / "0/times-rank0.json", {"-1": 0.03, "0": 0.105 if condition == "cold" else 0.0243})
+    clean = dict(domain=dict(tp=1), calls=[dict(folder="0")])
+    table = calibrate([a, b], bank, clean["domain"])
+    if condition == "layout":
+        table["compilation"][-1]["layout_hash"] = digest([[1, 2, 1]])
+    table["selection"] = select_non_jit_samples(prices(bank, table), tmp_path, clean)
+    model = prices(bank, table)
+    assert model.estimate(x, regime="first_dispatch") == [0.024 if condition == "consistent" else 0.114]
+    assert model.estimate(x, regime="initial_first_dispatch") == [0.104]
+    assert model.estimate((*x[:-1], 5), regime="first_dispatch") == [0.114]
+    assert table["price_states"][bucket(x)]["first_dispatch"] == "jit_first_dispatch"
+    if condition == "consistent":
+        assert sorted(model.submission_scenarios(x, "first_dispatch")) == [0.024] * 4 + [0.104, 0.114]
+        layout = StepLayout.from_step(read(a / "0/steps-rank0.json")["0"])
+        graph, values = model._priced_nodes(x)
+        anchors = [Anchor(layout, model, graph, values, source) for source in ("left", "right")]
+        cadence = _cadence(anchors, layout, "generated")
+        assert cadence["calibration_states"]["first_dispatch"] == {"jit_first_dispatch": 2}
+        offsets = cadence["regimes_us"][bucket(x)]["generated"]
+        assert offsets["first_dispatch"] == offsets["repeated"]
+    else:
+        assert not table["selection"]
+
+
 def test_pair_rejects_unmonitored_and_incomplete_runs(tmp_path):
     _, bank = pair()
     a, b = tmp_path / "a", tmp_path / "b"
@@ -178,6 +249,7 @@ def test_fresh_processes_and_calibration_roles(monkeypatch, tmp_path, experts):
 
     def launch(command, *, check, stdout, stderr):
         args = parser().parse_args(command[3:])
+        assert engine_options(args) == {"max_num_batched_tokens": 4096}
         runs.append(args.out.name)
         assert args.greedy and check and stderr is subprocess.STDOUT
         assert args.sample_kernels + args.sample_routes + bool(args.submission_probe) <= 1
@@ -196,7 +268,7 @@ def test_fresh_processes_and_calibration_roles(monkeypatch, tmp_path, experts):
 
     monkeypatch.setattr(subprocess, "run", launch)
     root = tmp_path / "prices"
-    args = "--checkpoint ckpt --dataset cal --count 1 --tp 1 --batch-size 1".split()
+    args = "--checkpoint ckpt --dataset cal --count 1 --tp 1 --batch-size 1 --max-num-batched-tokens 4096".split()
     collect_passes(root, Path("probe.so"), args, 2, kernel_runs=2)
     assert runs == ["initial", "primed", "clean"] + (["routes"] if experts else []) + ["kernels-1", "kernels"]
     kernels, routes = validate_passes(root)

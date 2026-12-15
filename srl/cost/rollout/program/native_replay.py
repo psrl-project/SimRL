@@ -5,7 +5,7 @@ from graphlib import TopologicalSorter
 
 
 def bind_replay(manifest, events, enclosing, collectives=None):
-    from .compiler_window import demangle, device_signature
+    from .compiler_window import demangle, device_signature, driver_copy
 
     def key(sig):
         if sig[0] != "kernel":
@@ -36,7 +36,7 @@ def bind_replay(manifest, events, enclosing, collectives=None):
     for index, event in events:
         sig = key(device_signature(event["cat"], event["name"], event["args"]))
         choices = set(ready[sig])
-        if event["cat"] == "kernel" and event["name"] == "memcpy32_post":
+        if driver_copy(event):
             # The CUDA driver can lower a captured device copy to its copy kernel.
             choices.update(ready[("gpu_memcpy",)])
         if len(choices) > 1 and "ts" in event:
@@ -72,7 +72,9 @@ def bind_replay(manifest, events, enclosing, collectives=None):
             event_ends[i] = event["ts"] + event["dur"]
         owner = enclosing or nodes[i]["owner"]
         if owner is None:
-            if event["cat"] == "gpu_memcpy" and "DtoD" in event["name"] or event["name"] == "memcpy32_post":
+            if nodes[i]["signature"][0] == "gpu_memcpy" and (
+                (event["cat"] == "gpu_memcpy" and "DtoD" in event["name"]) or driver_copy(event)
+            ):
                 owner = "runner/graph_output_copy"
             else:
                 raise ValueError(f"Unowned native device activity {event['name'][:120]}.")
