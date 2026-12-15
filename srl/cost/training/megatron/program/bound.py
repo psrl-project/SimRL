@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,6 +13,7 @@ from srl.cost.graph import CompletionEvent, ExecutionGraph, GraphEvaluator, Step
 from .interfaces import materialize
 from .layout import StepLayout
 from .record import shapes_for
+from .schedule import ExecutionSchedule
 from .timeline import Timeline
 
 if TYPE_CHECKING:
@@ -26,16 +28,31 @@ class BoundTrainingStep:
     layout: StepLayout
     coverage: dict
     requests: tuple[dict, ...]
-    timeline: Timeline | None
-    costs: np.ndarray | None
+    calls: ExecutionSchedule | None
+    panels: tuple[np.ndarray, ...] | None
     routing: dict
     weights: np.ndarray | None = None
+
+    @cached_property
+    def timeline(self) -> Timeline | None:
+        """Materialize the reference DAG only for inspection or critical path attribution."""
+        return None if self.requests else self.program._timeline(self.layout.count)
+
+    @cached_property
+    def costs(self) -> np.ndarray | None:
+        if self.requests:
+            return None
+        costs = np.concatenate(self.panels, axis=1)
+        return costs[:, self.timeline.permutation] if self.timeline.plan else costs
 
     def estimate(self, *, explain=False) -> dict:
         """Evaluate each simultaneous trial first, then average its critical path."""
         if self.requests:
             return dict(complete=False, total_s=None, coverage=self.coverage, unpriced=list(self.requests))
-        result = self.timeline.run(self.costs, weights=self.weights, explain=explain)
+        if explain:
+            result = self.timeline.run(self.costs, weights=self.weights, explain=True)
+        else:
+            result = self.calls.run(self.panels, self.program.transfers, self.weights)
         return dict(complete=True, coverage=self.coverage, unpriced=[], **result)
 
     def reprice(self, factors: dict[str, float]) -> dict:
@@ -75,6 +92,8 @@ class BoundTrainingStep:
                 continue
             label = f"{block.phase}/{block.index}" if block.index >= 0 else block.phase
             events.append(CompletionEvent(label, max(ends[graph.nodes[i].name] for i in indices), window))
+        if self.timeline.plan:
+            events.sort(key=lambda ev: ev.at_s)
         events.append(CompletionEvent("training_done", result.total_s, window))
         return StepEstimate(
             instance_id=instance_id,
@@ -142,7 +161,8 @@ class BoundTrainingStep:
             shape = shapes_for(spec["axes"], geometry)
             tensors = materialize(spec, geometry)
             for slot in self.program.fragments[key].slots:
-                n = graph.nodes[cursor]
+                pos = self.timeline.canonical[cursor] if self.timeline.plan else cursor
+                n = graph.nodes[pos]
                 cursor += 1
                 t = times[n.name]
                 row = dict(
@@ -188,6 +208,8 @@ class BoundTrainingStep:
                     if slot.offload:
                         row["shard"] = slot.offload
                 nodes.append(row)
+        if self.timeline.plan:
+            self._pipeline_nodes(nodes, times, critical)
         batches = []
         for k in range(self.layout.count):
             batches.append(
@@ -220,3 +242,47 @@ class BoundTrainingStep:
             events={ev.kind: ev.at_s for ev in estimate.events},
             nodes=nodes,
         )
+
+    def _pipeline_nodes(self, nodes, times, critical):
+        """Expose both arrivals and both message IDs, even for one duplex transaction."""
+        for row in nodes:
+            desc = self.program.ranks[row["rank"]]
+            row["stage"] = desc["mesh"]["stage"]
+            if row.get("layer", -1) >= 0:
+                row["global_layer"] = desc["layers"][row["layer"]]["global_index"]
+        graph = self.timeline.graph
+        for op, index, parents in self.timeline.links:
+            positions = [self.timeline.boundaries[op, r] for r in op.members] + [index]
+            for pos in positions:
+                node = graph.nodes[pos]
+                t = times[node.name]
+                row = dict(
+                    name=node.name,
+                    rank=node.stream.index,
+                    stream=node.stream.kind,
+                    stage=self.timeline.plan.stages[node.stream.index],
+                    family=node.family,
+                    phase=node.phase.value,
+                    block="pipeline",
+                    forward=op.forward,
+                    backward=op.backward,
+                    parents=node.depends_on,
+                    start_s=t.start_s,
+                    end_s=t.finish_s,
+                    duration_s=t.duration_s,
+                    slack_s=t.slack_s,
+                    critical=node.name in critical,
+                    origins=node.origins,
+                    marker=False,
+                )
+                if pos == index:
+                    row.update(self.program.pipeline.describe(op, self.layout))
+                    row["arrivals"] = []
+                    for peer, source in zip(op.members, parents, strict=True):
+                        name = graph.nodes[source].name
+                        ready = times[name].finish_s
+                        row["arrivals"].append(
+                            dict(rank=peer, source=name, arrival_s=ready, blocked_s=t.start_s - ready)
+                        )
+                nodes.append(row)
+        nodes.sort(key=lambda item: item["start_s"])

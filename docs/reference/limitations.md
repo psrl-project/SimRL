@@ -43,11 +43,13 @@ GPUs. Simulation and `srl-regress` do not.
 ## Configuration
 
 - `build_training_cost` in `srl/cli/main.py` builds `fixed`, `analytical`, `linear`, `hydraulis`,
-  `fsdp`, `program` and `composed`. The {doc}`/training-program` estimator requires PP=CP=1 and
-  a fixed peak memory value. It requires the complete layer inventory on every rank. For pipeline
-  or context parallelism, choose `training_cost=composed` with `training_cost.schedule=1f1b`
-  and DP=EP=1. This selects Megatron `ComposedTraining` and models stage handoffs explicitly.
-  Neither estimator covers a combination of PP > 1 with DP > 1 or EP > 1. The `fsdp` schedule
+  `fsdp`, `program` and `composed`. The {doc}`/training-program` estimator supports CP=1 and
+  non-interleaved 1F1B with measured stage ownership and blocking adjacent-rank transfers.
+  TP, DP and EP groups must be local to each stage. It requires a fixed peak memory value.
+  It rejects missing stage coverage, unpaired transfers, asynchronous pipeline exchanges
+  and virtual stages. The deployment must also work in the selected Megatron recipe.
+  For context parallelism use `training_cost=composed`, `training_cost.schedule=1f1b`
+  and DP=EP=1. The `fsdp` schedule
   selects the FSDP graph model.
 - `recompute_cost.hidden_size`, `vocab_size` and `parameter_count` appear in `simulate.yaml` and are
   never read. The `training_forward` geometry comes from the training artifact or the checkpoint.
@@ -252,8 +254,10 @@ Not implemented, with the condition that would justify building each:
   own batch axis, not a THD row reused as a proxy. Without the framework calibration the cells
   score 4.14% (9B) and 9.17% (4B); with it they score 3.93% and 0.71%. An earlier 4B campaign
   read 17.1% because its mesh included GPU5, which is up to 21% slower at 16k tokens.
-- A Qwen3.5 cell with a middle pipeline stage (`pp > 2`) is not supported: Bridge's batch
-  placement returns an empty batch there, and the VL text model needs `input_ids` to derive mrope.
+- The composed calibration runner cannot run a Qwen3.5 cell with a middle pipeline stage
+  (`pp > 2`). Bridge returns an empty batch there, and the VL text model needs `input_ids`
+  for mRoPE. The separate `program` calibration adapter supplies the local microbatch on
+  intermediate stages. The latter was tested on Qwen3.5-4B with four BSHD stages.
 - The framework calibration is a per-(model, framework build) measurement from two traces of one
   step, not a table property: it must be re-derived when either changes, and the
   gated-delta-net kernels are excluded because the `gdn_scan` table prices them separately. The 4B PP=2

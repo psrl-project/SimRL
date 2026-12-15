@@ -1,4 +1,4 @@
-"""Measure a new shape's first-use premium from a disjoint ordered panel."""
+"""Read clean timing windows and estimate first-visit corrections for training shapes."""
 
 from __future__ import annotations
 
@@ -8,9 +8,37 @@ from statistics import median
 
 from srl.cost.graph.evidence import digest
 
-from .blocks import schedule
-from .fit import _clean_samples, _duration, _owners
+from .blocks import schedule, validate_sample
+from .layout import StepLayout
+from .pipeline.capture import align_pipeline
 from .record import check_environment, read
+
+
+def clean_samples(path: Path, config: dict, replicas: tuple[int, ...], ranks):
+    records = [read(path / f"windows-{r}.json") for r in range(len(replicas))]
+    if len(list(path.glob("windows-*.json"))) != len(replicas) or any(
+        row["rank"] != r
+        or not row.get("post_update_binding")
+        or (config.get("pp", 1) > 1 and row.get("pipeline_binding") != 1)
+        for r, row in enumerate(records)
+    ):
+        raise ValueError("Incomplete clean timing inventory.")
+    skip = config["warmup"]
+    for rows in zip(*(record["steps"][skip:] for record in records), strict=True):
+        layout = StepLayout.bind([r["layout"] for r in rows], config, replicas)
+        if layout.count != config["num_microbatches"]:
+            raise ValueError("Independent intervals have the wrong accumulation count.")
+        align_pipeline(rows, ranks, layout)
+        validate_sample(rows, len(replicas), layout.count, pipeline=config.get("pp", 1) > 1)
+        yield layout, rows
+
+
+def window_seconds(w):
+    return 0.001 * (w["local_ms"] + sum(part["local_ms"] + part["collective_ms"] for part in w["pieces"]))
+
+
+def sample_owners(layout):
+    return {s for rank in layout.ranks for mb in rank["microbatches"] for s in mb["samples"]}
 
 
 def shape_key(micros):
@@ -31,8 +59,8 @@ def first_visits(program, timing: Path):
     first = {}
     durations = defaultdict(list)
     used = set()
-    for layout, rows in _clean_samples(timing, config, program.replicas):
-        owners = _owners(layout)
+    for layout, rows in clean_samples(timing, config, program.replicas, program.ranks):
+        owners = sample_owners(layout)
         if owners & (program.samples | used):
             raise ValueError("First-use calibration must use separate examples.")
         used.update(owners)
@@ -45,7 +73,7 @@ def first_visits(program, timing: Path):
             key = shape, block.phase
             first.setdefault(key, block.key)
             if first[key] == block.key:
-                durations[key].append(max(_duration(row["windows"][j]) for row in rows))
+                durations[key].append(max(window_seconds(row["windows"][j]) for row in rows))
     premiums = defaultdict(dict)
     for key, values in durations.items():
         if len(values) < 3:

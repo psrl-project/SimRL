@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 
 from ...checkpoint import CheckpointPolicy
 from .layout import StepLayout, role
@@ -36,8 +37,11 @@ class Block:
         ]
 
 
+@lru_cache(maxsize=64)
 def schedule(count: int) -> tuple[Block, ...]:
-    """Generate the actual alternating schedule, with one update after the final gradient."""
+    """Name the canonical price panels independently of the issue order on each stage."""
+    if type(count) is not int or count < 1:
+        raise ValueError("A schedule requires a positive microbatch count.")
     result = [Block("begin", "sync")]
     for index in range(count):
         position = role(index, count)
@@ -56,7 +60,7 @@ def validate_order(windows: list[dict], count: int) -> None:
         raise ValueError("Missing, repeated or reordered microbatch, update or step boundary.")
 
 
-def validate_sample(sample: list[dict], world: int, count: int) -> None:
+def validate_sample(sample: list[dict], world: int, count: int, *, pipeline=False) -> None:
     """Check rank alignment, phase prices and ownership of post-update collectives."""
     if len(sample) != world:
         raise ValueError("Missing aligned physical rank in the window prices.")
@@ -67,9 +71,13 @@ def validate_sample(sample: list[dict], world: int, count: int) -> None:
             x = window["local_ms"]
             if not math.isfinite(x) or x < 0 or (window["phase"] != "sync" and x == 0):
                 raise ValueError("Invalid native phase price.")
-            if window["pieces"] and i != len(windows) - 1:
+            if (
+                window["pieces"]
+                and i != len(windows) - 1
+                and not (pipeline and window["phase"] in ("sync", "optimizer"))
+            ):
                 raise ValueError("An inner collective would be double-counted in the outer graph.")
-        for call in windows[-1]["pieces"]:
+        for call in (c for w in windows for c in w["pieces"]):
             members = call["members"]
             if (
                 not call.get("op")
@@ -81,6 +89,55 @@ def validate_sample(sample: list[dict], world: int, count: int) -> None:
                 raise ValueError("Invalid post-update collective or price.")
 
 
+def _validate_stages(ranks: list[dict], pp: int, depth: int) -> None:
+    """Check stage ownership, including unequal partitions and noncontiguous process groups."""
+    ownership = {}
+    devices = set()
+    for r, row in enumerate(ranks):
+        mesh = row["mesh"]
+        group = mesh.get("pp", [])
+        stage = mesh.get("stage")
+        device = mesh.get("pipeline_device") or {}
+        placement = (device.get("host"), device.get("gpu"))
+        if not placement[0] or placement[1] in (None, "") or placement in devices:
+            raise ValueError("Every physical pipeline rank requires a distinct host and GPU binding.")
+        devices.add(placement)
+        if (
+            type(stage) is not int
+            or not 0 <= stage < pp
+            or len(group) != pp
+            or len(set(group)) != pp
+            or group[stage] != r
+            or mesh.get("pre_process") is not (stage == 0)
+            or mesh.get("post_process") is not (stage == pp - 1)
+            or type(mesh.get("tied")) is not bool
+            or type(mesh.get("sequence_parallel")) is not bool
+        ):
+            raise ValueError(f"Invalid pipeline group or stage boundaries for rank {r}.")
+        lane = mesh["tp"].index(r)
+        for i, peer in enumerate(group):
+            if type(peer) is not int or peer not in range(len(ranks)):
+                raise ValueError("Pipeline partner outside the training mesh.")
+            other = ranks[peer]["mesh"]
+            if (
+                other.get("stage") != i
+                or other.get("pp") != group
+                or other["tp"].index(peer) != lane
+                or any(other.get(k) != mesh[k] for k in ("replica", "tied", "sequence_parallel"))
+            ):
+                raise ValueError("Inconsistent pipeline partners, replicas or tensor lanes.")
+        for axis in ("tp", "dp", "ep"):
+            if any(p not in range(len(ranks)) or ranks[p]["mesh"].get("stage") != stage for p in mesh[axis]):
+                raise ValueError(f"{axis} communication crosses a pipeline boundary.")
+        if any(ranks[p]["mesh"]["tp"].index(p) != lane for p in mesh["dp"]):
+            raise ValueError("Inconsistent tensor lanes across data parallel replicas.")
+        layers = tuple((t.get("global_index"), t["attention"], t["mlp"]) for t in row["layers"])
+        if not layers or ownership.setdefault(stage, layers) != layers:
+            raise ValueError("Pipeline peers disagree on the local transformer stack.")
+    if [layer[0] for i in range(pp) for layer in ownership[i]] != list(range(depth)):
+        raise ValueError("Pipeline stages must cover the global transformer stack exactly once in model order.")
+
+
 def validate_inventory(ranks: list[dict], config: dict) -> tuple[int, ...]:
     """Check independent model, process group, layer and expert inventories."""
     CheckpointPolicy(
@@ -89,19 +146,22 @@ def validate_inventory(ranks: list[dict], config: dict) -> tuple[int, ...]:
         config.get("recompute_num_layers"),
         tuple(config.get("recompute_modules", ())),
     )
-    size = config["tp"] * config["dp"]
-    if config.get("pp", 1) != 1 or config.get("cp", 1) != 1:
-        raise ValueError("Only single-stage TP/DP/EP programs are supported.")
+    pp = config.get("pp", 1)
+    if type(pp) is not int or pp < 1 or config.get("vpp", 1) not in (1, None) or config.get("cp", 1) != 1:
+        raise ValueError("Training programs require a noninterleaved pipeline and CP=1.")
+    size = config["tp"] * config["dp"] * pp
     if not ranks or len(ranks) != size:
         raise ValueError("Incomplete rank inventory.")
     reference = ranks[0]
     depth = reference["model"]["num_hidden_layers"]
+    if pp > 1:
+        _validate_stages(ranks, pp, depth)
     for r, rank in enumerate(ranks):
         if (
             rank["rank"] != r
             or rank["deployment"] != config
             or any(rank[k] != reference[k] for k in ("model", "device", "torch_version", "cuda"))
-            or len(rank["layers"]) != depth
+            or (pp == 1 and len(rank["layers"]) != depth)
             or not depth
             or bool(rank["placement"]) != bool(config.get("optimizer_cpu_offload"))
         ):
@@ -124,7 +184,9 @@ def validate_inventory(ranks: list[dict], config: dict) -> tuple[int, ...]:
                     raise ValueError(f"Expert partition is incomplete at layer {i}.")
     replicas = tuple(row["mesh"]["replica"] for row in ranks)
     for r, row in enumerate(ranks):
-        if {p for p in range(size) if replicas[p] == replicas[r]} != set(row["mesh"]["tp"]) or {
+        stage = row["mesh"].get("stage", 0)
+        peers = {p for p, peer in enumerate(ranks) if peer["mesh"].get("stage", 0) == stage}
+        if {p for p in peers if replicas[p] == replicas[r]} != set(row["mesh"]["tp"]) or {
             replicas[p] for p in row["mesh"]["dp"]
         } != set(range(config["dp"])):
             raise ValueError("Replica ownership differs from the tensor and data parallel groups.")
@@ -158,9 +220,16 @@ def validate_record(row: dict, rank: dict, layout: StepLayout) -> None:
             continue
         tags = {(v["op"], v["layer"]) for v in chunks if "collective" not in v}
         suffix = "" if phase == "forward" else "_grad"
-        outer = ["embedding", "final_norm", "projection", "loss"]
-        if phase == "forward":
-            outer.append("reduce_loss")
+        first = rank["mesh"].get("pre_process", True)
+        last = rank["mesh"].get("post_process", True)
+        outer = ["embedding"] if first else []
+        if last:
+            outer.extend(("final_norm", "projection", "loss"))
+            if phase == "forward":
+                outer.append("reduce_loss")
+        for name in ("embedding", "final_norm", "projection", "loss"):
+            if name not in outer and (name + suffix, -1) in tags:
+                raise ValueError(f"Unexpected {name} on a pipeline stage without that module.")
         required = {(s + suffix, -1) for s in outer}
         for layer in layers:
             i = layer["index"]
@@ -186,6 +255,18 @@ def validate_record(row: dict, rank: dict, layout: StepLayout) -> None:
                 }
                 if not expected or expected != {i for name, i in replay if name == "core_attn"}:
                     raise ValueError("Incomplete selective attention replay.")
+    mesh = rank["mesh"]
+    if config.get("pp", 1) > 1 and mesh["tied"] and (mesh["pre_process"] or mesh["post_process"]):
+        endpoints = {mesh["pp"][0], mesh["pp"][-1]}
+        if not any(
+            tag["op"] == "finalize_gradients"
+            and call.get("op") == "all_reduce"
+            and set(call["members"]) == endpoints
+            and not call["asynchronous"]
+            for tag in row["windows"][-3]["chunks"]
+            for call in (tag.get("collective", {}),)
+        ):
+            raise ValueError("Tied pipeline embeddings require a gradient reduction between the outer stages.")
     labels = {v["op"] for w in row["windows"] for v in w["chunks"]}
     if not {"zero_optimizer", "zero_buffer", "finalize_gradients", "optimizer_update"} <= labels:
         raise ValueError("Missing zeroing, gradient finalization or optimizer update.")

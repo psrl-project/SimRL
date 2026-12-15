@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from functools import cached_property
 
 import numpy as np
 
@@ -11,6 +12,7 @@ from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
 
 from ...optimizer_offload import OptimizerPlacementCost
 from .blocks import Block, validate_collectives
+from .ports import FragmentPorts
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,10 @@ class Fragment:
     graph: ExecutionGraph
     slots: tuple[PriceSlot | None, ...]
     ends: tuple[str, ...]
+
+    @cached_property
+    def ports(self):
+        return FragmentPorts(self.graph, self.ends)
 
     def prices(self, lines: list[list[dict]], shards: list[dict]) -> np.ndarray:
         """Remove rendezvous waiting before replaying dependencies in the simulator."""
@@ -191,3 +197,71 @@ def assemble(blocks: tuple[Block, ...], fragments: dict[str, Fragment]):
         previous = tuple(prefix + k for k in fragment.ends)
         endpoints.append(previous)
     return ExecutionGraph(tuple(nodes)), endpoints
+
+
+def assemble_pipeline(blocks, fragments, plan):
+    """Permute aligned price columns into physical stream order and join both peers exactly once."""
+    from .pipeline import Exchange
+
+    columns = {}
+    by_rank = defaultdict(list)
+    ends = []
+    for j, block in enumerate(blocks):
+        fragment = fragments[block.key]
+        prefix = f"{j}/{block.key}/"
+        for node in fragment.graph.nodes:
+            columns[prefix + node.name] = len(columns)
+            by_rank[j, node.stream.index].append(node)
+        ends.append(tuple(prefix + key for key in fragment.ends))
+    for op in plan.exchanges:
+        for r in op.members:
+            columns[f"{op.name}/r{r}"] = len(columns)
+        columns[op.name] = len(columns)
+
+    issued = []
+    entries = [[None for _ in plan.orders] for _ in blocks]
+    arrivals = defaultdict(dict)
+    for r in range(len(plan.orders)):
+        previous = ()
+        for action in plan.sequence(r):
+            if isinstance(action, Exchange):
+                # A stage's very first receive follows zeroing and precedes the local input envelope.
+                after = r == action.right and action.forward == 0
+                name = f"{action.name}/r{r}"
+                issued.append(
+                    KernelNode(
+                        name,
+                        Stream("compute", r),
+                        Phase.SYNC,
+                        family="pp_boundary",
+                        depends_on=(action.name,) if after else previous,
+                        query=action,
+                    )
+                )
+                arrivals[action][r] = previous[0] if after else name
+                previous = (name if after else action.name,)
+                continue
+            j = plan.positions[action]
+            prefix = f"{j}/{blocks[j].key}/"
+            entries[j][r] = previous[0] if previous else None
+            for node in by_rank[j, r]:
+                parents = tuple(prefix + k for k in node.depends_on) or previous
+                issued.append(replace(node, name=prefix + node.name, depends_on=parents))
+            previous = (ends[j][r],)
+    for op in plan.exchanges:
+        issued.append(
+            KernelNode(
+                op.name,
+                Stream(f"pipeline/{op.left}/{op.right}", op.left),
+                Phase.SYNC,
+                family=op.family,
+                depends_on=tuple(arrivals[op][r] for r in op.members),
+                query=op,
+                origins=("megatron.core.pipeline_parallel.p2p_communication.P2PCommunicator",),
+            )
+        )
+    graph = ExecutionGraph(tuple(issued))
+    permutation = [columns[n.name] for n in graph.nodes]
+    if len(permutation) != len(columns):
+        raise ValueError("The pipeline schedule did not consume all price columns.")
+    return graph, ends, entries, permutation

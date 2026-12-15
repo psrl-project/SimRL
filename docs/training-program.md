@@ -1,10 +1,10 @@
 # Prospective Megatron training graphs
 
-Use the program for decoder training on one pipeline stage with CP=1. It supports tensor, data and expert groups, rectangular BSHD batches, single-row THD packs, gradient accumulation, explicit checkpoint regions and measured optimizer placement. The model, Megatron recipe, process groups, observed implementation and machine are part of the calibration. A CPU host with the SimRL dependencies can use the artifact without a checkpoint or GPUs.
+Use the program for decoder training with one stage or a non-interleaved Megatron 1F1B pipeline and CP=1. It supports tensor, data and expert groups, rectangular BSHD batches, single-row THD packs, gradient accumulation, explicit checkpoint regions and measured optimizer placement. The model, Megatron recipe, process groups, observed implementation and machine are part of the calibration. A CPU host with the SimRL dependencies can use the artifact without a checkpoint or GPUs.
 
 ## Input and measurement contract
 
-Use the same deployment JSON that the Megatron `mixed_runtime` adapter accepts. Include `checkpoint`, the dataset-independent `recipe`, `seq_length`, `precision`, `gpu`, `optimizer`, `tp`, `dp`, `ep`, `warmup`, `packing`, `alignment`, `padding_multiple`, `micro_batch_size`, `num_microbatches` and `recompute`. Use the deployed checkpoint policy and CPU placement fields when enabled. `tp * dp` is the number of ranks. EP groups can span that mesh. Do not multiply by EP again.
+Use the same deployment JSON that the Megatron `mixed_runtime` adapter accepts. Include `checkpoint`, the dataset-independent `recipe`, `seq_length`, `precision`, `gpu`, `optimizer`, `tp`, `dp`, `ep`, `pp`, `warmup`, `packing`, `alignment`, `padding_multiple`, `micro_batch_size`, `num_microbatches` and `recompute`. Use the deployed checkpoint policy and CPU placement fields when enabled. The world size is `tp * dp * pp`. The default is `pp=1`. EP groups stay within a stage. Do not multiply by EP again.
 
 The batch file holds `pad` and `steps[step][data replica][microbatch][sample]`. Each sample supplies its unique `id`, token `ids` and a same-length supervision `mask`. The label shift removes one input token. The plan retains the unpadded lengths, physical attention lengths, total token rows, sample ownership and input histogram. It contains no predicted-step activations or measured durations. BSHD uses the padded maximum across replicas for that microbatch. THD aligns each packed sequence independently. Pass the actual replica ID for each rank using `plan --replicas` if TP is not contiguous. Preserve the actual collator layout for variable pack sizes.
 
@@ -24,7 +24,7 @@ the batch scheduler already provides the assignment or the target job uses unres
 set -euo pipefail
 program=srl.cost.training.megatron.program
 adapter=srl.profiler.adapters.megatron.mixed_runtime
-world=$(python -c 'import json; p=json.load(open("deployment.json")); print(p["tp"] * p["dp"])')
+world=$(python -c 'import json; p=json.load(open("deployment.json")); print(p["tp"] * p["dp"] * p.get("pp", 1))')
 binding=()
 for part in warm structure times witness test; do
     python -m "$program" plan deployment.json "$part.json" -o "$part-plan.json"
@@ -58,9 +58,80 @@ The structure captures partition the observed issuing intervals at module, gradi
 
 Clean records normalize the independent native profiles per schedule block. Retain the vectors measured together, solve the path for each joint scenario and then average. Blocking collectives join their participants once. Nonblocking work has a submission, a zero-duration rendezvous and a priced wait tail. Optimizer shards retain copies, host updates, GPU work and their readiness dependencies. Each trial has coherent rank times. Across shapes the interpolation couples compatible scenarios by their quantile and retains the measured per-block weights. An upper or lower model-wide correction is never inferred from a target observation.
 
+## Pipeline stages and step timing
+
+For TP=2, DP=1, PP=2 use four ranks. With contiguous TP lanes the default replica map
+is `0 0 0 0`. Both stages must see the same examples in the same microbatch order.
+The adapter reads the actual TP, DP, EP and PP groups, global layer indices, tied embeddings,
+and first and last stage ownership from the initialized model. Uneven layer counts are supported
+when the recipe exposes the partition. Each stage must own at least one decoder layer.
+The calibration adapter consumes the same replica-local input on intermediate stages
+to retain token IDs for positional encoders and the packed sequence boundaries.
+These stages receive their hidden states over the pipeline and do not compute the loss.
+The adapter uses variable sequence lengths by default for PP and sets the all-to-all token
+dispatcher for that mode. Static transfers require full-length buffers. Changing the
+dispatcher, placement, schedule, checkpoint policy or offload placement requires compatible evidence.
+
+For four microbatches the two stages issue the following local computations.
+
+```text
+stage 0   F0 F1 B0 F2 B1 F3 B2 B3
+stage 1   F0 B0 F1 B1 F2 B2 F3 B3
+```
+
+Each forward activation and each gradient has one matching peer. A duplex exchange can
+carry two different microbatch IDs. The plan binds its tensor shapes after packing and
+sequence sharding. The two endpoints must agree on the implementation, direction, dtype,
+shape and byte count. The graph joins the two arrivals once. It uses the shorter concurrent
+blocking interval as an estimate of shared service, including any transport handshake.
+The graph schedules arrival skew explicitly. This approximation assumes a blocking
+rendezvous and can include host launch overhead. A cross-stage gradient collective
+similarly separates local intervals from the shared operation.
+
+`inspect` reports arrivals and exposed waits for a selected joint scenario. The estimate
+reports expected per-rank F/B time, link service, peer wait, drain and completion skew.
+`pipeline.bubble_fraction` averages peer waits plus drain over ranks, relative to the
+elapsed pipeline window. Gradient finalization can overlap drain. These diagnostics
+are already reflected in the dependency schedule. Adding them to the step would count
+time twice. The sums under `critical_s` each partition the total by a different attribute.
+Phase maxima can originate on different ranks and need not sum to elapsed time.
+
 ## Reuse and missing coverage
 
-An artifact directory may contain several `*.program.json.gz` files from one compatible deployment. Include one measured file per width and accumulation count. Prefer a matching width. Interpolation requires compatible rectangular, non-routed layouts from two bracketing widths. A three-or-more microbatch capture with first, middle and last roles can expand to a different accumulation count using those roles. A single-microbatch schedule needs its own single role. The optimizer runs once after the last gradient.
+A directory may contain several `*.program.json.gz` files from one deployment.
+Keep at most one file per measured width and accumulation count. Prefer an exact
+width. Interpolation requires compatible non-routed rectangular layouts on both
+sides. Checkpoint policy, rank placement, transport and the signatures of the
+observed launches must remain compatible.
+
+A capture with three or more microbatches can supply the first, middle and last
+forward and backward fragments and the synchronization following each invocation.
+A two-microbatch capture cannot establish the middle role. One microbatch has
+its own single role. An iteration begins once and runs its optimizer once after
+the last gradient. Supply a separate capture for a missing role or exchange.
+
+`coverage.topology` identifies the fragment inventory, ownership, policy, compiler
+origins and transport contract. It excludes the target microbatch count and
+bound dimensions. `coverage.schedule_id` includes the selected order and count.
+With four stages, one data replica and a microbatch width of two, a global
+batch change from 80 to 128 replaces 40 invocations of each phase with 64.
+The same local fragments can serve both plans if all required roles and prices
+are present. BSHD or THD geometry, payload shapes and observed activation
+replays are checked separately for each workload.
+
+The standard evaluator uses a clock per visible exit, including the last event
+on each local stream. Every output takes the latest reachable input time plus
+the corresponding internal path delay. Keep simultaneous rank samples together
+through all exchanges and take the weighted mean after scheduling. Numeric
+transfers are cached by fragment and the complete ordered panel of prices.
+`TrainingProgram.cache_info()` reports this cache separately from the plan and
+result caches. The regular path does not expand the step. Request
+`step.estimate(explain=True)`, `step.inspect()` or `step.reprice(...)` to build
+the reference DAG on demand. Regrouping floating-point sums can change their
+least significant bits. Compare clocks in seconds with an absolute tolerance.
+
+See {doc}`development/execution-catalog` to publish role inventories for several
+deployments and compare plans without loading the training framework.
 
 The standalone estimate returns exit status 3 and a JSON report with `total_s=null` and deduplicated `requests` when any price is missing. Invalid input or inconsistent evidence is a validation error. An output path must be new. Work on the individual source artifact identified by the report when extending a directory.
 
@@ -68,6 +139,7 @@ The standalone estimate returns exit status 3 and a JSON report with `total_s=nu
 | --- | --- |
 | Known operation, missing price | Run `probes PROGRAM REPORT -o manifest.json`, collect the matching samples and run `fill PROGRAM REPORT evidence.json -o repaired.program.json.gz`. |
 | New length outside the supported region | Run a separate `policy_windows` calibration at the required boundaries, then `extend PROGRAM REPORT WINDOWS -o extended.program.json.gz`. This updates requested roles only. Re-evaluate and verify the resulting shape rules with separate native samples. |
+| Missing pipeline link price | Check the `pipeline` request for both endpoints and both tensor descriptors. Run independent `policy_windows` with the matching physical transfers, then use `extend`. Unequal duplex lengths require a matching pair. A single sequence axis can interpolate inside observed variable-length anchors. |
 | Different launch order, process group, kernel strategy or missing role | Collect the missing structural and clean evidence. Keep incompatible programs in different deployment directories. |
 | First-use cost | Collect a disjoint ordered timing panel with first visits and repeats. Run `visits PROGRAM WINDOWS -o cold.program.json.gz` and request `--track-visits`. This is optional. A single observed startup penalty can be noisy. |
 | Optimizer copy or CPU update prices | Run a concurrent shard probe under the original host placement. A changed placement requires a matching deployment calibration. |

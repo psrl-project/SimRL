@@ -14,6 +14,12 @@ from torch.utils._pytree import tree_leaves
 from srl.cost.graph.semantic.compiler_fx import compiler_graph
 
 
+def pipeline_device():
+    import socket
+
+    return dict(host=socket.gethostname(), gpu=str(torch.cuda.get_device_properties(torch.cuda.current_device()).uuid))
+
+
 def _edge(value):
     return next((v for v in tree_leaves(value) if isinstance(v, torch.Tensor) and v.requires_grad), None)
 
@@ -36,6 +42,56 @@ class CaptureHooks:
         self.rank = rank
         self.cleanup = ExitStack()
         self.active = False
+        self.exchanges = []
+
+    def watch_pipeline(self):
+        """Observe the blocking transaction, including both directions and any shape negotiation."""
+        from megatron.core.pipeline_parallel.p2p_communication import P2PCommunicator
+
+        communicate = P2PCommunicator._communicate
+
+        def payload(tensor):
+            if tensor is None:
+                return None
+            return dict(
+                shape=list(tensor.shape), dtype=str(tensor.dtype), bytes=tensor.numel() * tensor.element_size()
+            )
+
+        @wraps(communicate)
+        def observed(link, **kwargs):
+            if not self.active:
+                return communicate(link, **kwargs)
+            if not kwargs.get("wait_on_reqs", True):
+                raise ValueError("An asynchronous pipeline operation needs an explicit completion edge.")
+            self.phase("pipeline")
+            result = communicate(link, **kwargs)
+            self.phase("sync")
+            activation, gradient, handles = result
+            if handles:
+                raise ValueError("Unobserved pending pipeline communication.")
+            sending = kwargs["tensor_send_next"] is not None
+            if (sending or kwargs["recv_next"]) == (kwargs["recv_prev"] or kwargs["tensor_send_prev"] is not None):
+                raise ValueError("Expected exactly one pipeline neighbor per blocking transaction.")
+            downstream = sending or kwargs["recv_next"]
+            config = link.config
+            self.exchanges.append(
+                dict(
+                    peer=link.next_rank if downstream else link.prev_rank,
+                    downstream=downstream,
+                    forward=payload(kwargs["tensor_send_next"] if downstream else activation),
+                    backward=payload(gradient if downstream else kwargs["tensor_send_prev"]),
+                    implementation=dict(
+                        backend=str(dist.get_backend(link.pp_group)),
+                        batched=config.batch_p2p_comm,
+                        sync=config.batch_p2p_sync,
+                        variable=config.variable_seq_lengths,
+                        ring=config.use_ring_exchange_p2p,
+                    ),
+                )
+            )
+            return result
+
+        self._patch(P2PCommunicator, "_communicate", observed)
 
     def _patch(self, owner, name, value):
         own = name in vars(owner)
@@ -57,8 +113,8 @@ class DecoderCapture(CaptureHooks):
     def __init__(self, context, output, rank, *, compile_regions=False):
         from megatron.core import parallel_state as ps
 
-        if len(context.model) != 1 or ps.get_pipeline_model_parallel_world_size() != 1:
-            raise ValueError("Decoder capture requires a single pipeline stage.")
+        if len(context.model) != 1 or ps.get_virtual_pipeline_model_parallel_world_size() is not None:
+            raise ValueError("Decoder capture requires one noninterleaved chunk per stage.")
         super().__init__(output, rank)
         self.layout = []
         self.compiler = {}
@@ -69,12 +125,13 @@ class DecoderCapture(CaptureHooks):
         owners = [
             module
             for _, module in modules
-            if "output_layer" in module._modules
+            if callable(getattr(module, "compute_language_model_loss", None))
             and isinstance(getattr(module._modules.get("decoder"), "layers", None), torch.nn.ModuleList)
         ]
         if len(owners) != 1:
-            raise ValueError("Expected one decoder owning the vocabulary output projection.")
-        stack = owners[0].decoder.layers
+            raise ValueError("Expected one local language decoder stack.")
+        self.decoder_owner = owners[0]
+        stack = self.decoder_owner.decoder.layers
         self.mesh = {
             k: dist.get_process_group_ranks(group)
             for k, group in (
@@ -84,10 +141,24 @@ class DecoderCapture(CaptureHooks):
             )
         }
         self.mesh["replica"] = ps.get_data_parallel_rank()
+        pp = ps.get_pipeline_model_parallel_world_size()
+        if pp > 1:
+            group = ps.get_pipeline_model_parallel_group()
+            self.mesh.update(
+                pp=dist.get_process_group_ranks(group),
+                pipeline_device=pipeline_device(),
+                stage=ps.get_pipeline_model_parallel_rank(),
+                pre_process=bool(self.decoder_owner.pre_process),
+                post_process=bool(self.decoder_owner.post_process),
+                tied=bool(getattr(self.decoder_owner, "share_embeddings_and_output_weights", False)),
+                sequence_parallel=bool(self.decoder_owner.config.sequence_parallel),
+            )
         for i, layer in enumerate(stack):
             attn = layer.self_attention
             mlp = layer.mlp
             row = dict(index=i, attention=_kind(attn), mlp=_kind(mlp))
+            if pp > 1:
+                row["global_index"] = layer.layer_number - 1
             routed = hasattr(mlp, "router") and hasattr(mlp, "experts")
             if routed:
                 row.update(
