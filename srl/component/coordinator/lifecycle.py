@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .table import ResourceId
+from .table import Role
 
 
 class Lifecycle(str, Enum):
@@ -47,9 +47,9 @@ class Transition:
     pool: a resource in it keeps its clocks, its KV and its readiness untouched.
     """
 
-    to_sleep: frozenset[ResourceId] = frozenset()
-    to_wake: frozenset[ResourceId] = frozenset()
-    unchanged: frozenset[ResourceId] = frozenset()
+    to_sleep: frozenset[Role] = frozenset()
+    to_wake: frozenset[Role] = frozenset()
+    unchanged: frozenset[Role] = frozenset()
 
     def __post_init__(self) -> None:
         overlap = self.to_sleep & self.to_wake
@@ -67,6 +67,6 @@ class Transition:
         return not self.to_sleep and not self.to_wake
 
     @property
-    def touched(self) -> frozenset[ResourceId]:
+    def touched(self) -> frozenset[Role]:
         """Every resource this transition changes."""
         return self.to_sleep | self.to_wake

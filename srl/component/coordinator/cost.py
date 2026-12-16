@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .table import Role
+from .table import RoleKind
 
 
 @dataclass(frozen=True)
@@ -30,10 +30,10 @@ class LifecycleCost:
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be a finite non-negative number, got {value!r}.")
 
-    def sleep_s(self, role: Role) -> float:
-        """Seconds `role` spends in `Lifecycle.SLEEPING`."""
-        return self.rollout_sleep_s if role is Role.ROLLOUT else self.training_sleep_s
+    def sleep_s(self, kind: RoleKind) -> float:
+        """Seconds a tenant of `kind` spends in `Lifecycle.SLEEPING`."""
+        return self.rollout_sleep_s if kind is RoleKind.ROLLOUT else self.training_sleep_s
 
-    def wake_s(self, role: Role) -> float:
-        """Seconds `role` spends in `Lifecycle.WAKING`, before any weight load."""
-        return self.rollout_wake_s if role is Role.ROLLOUT else self.training_wake_s
+    def wake_s(self, kind: RoleKind) -> float:
+        """Seconds a tenant of `kind` spends in `Lifecycle.WAKING`, before any weight load."""
+        return self.rollout_wake_s if kind is RoleKind.ROLLOUT else self.training_wake_s
