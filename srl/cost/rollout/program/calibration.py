@@ -6,9 +6,11 @@ from statistics import median
 
 from srl.cost.graph.evidence import digest, read
 
-from .capture import bucket, features, input_ids, inventory, measured, trajectory
+from .capture import bucket, features, input_ids, inventory, measured, trajectory, wall_time_ms
 from .compiler_window import WindowReader, read_trace
+from .lower.bank import BankBuilder
 from .lower.physical import axes, physical_graph
+from .lower.semantics import RankSemantics
 from .partitions import rank_plan, structures
 from .pricing import WorkloadPrices
 from .replica_steps import world_size
@@ -23,7 +25,7 @@ def observe(root, consume, route_index=None):
         raise ValueError("A physical graph witness requires kernel samples.")
     tp = world_size(record["domain"])
     rejected = []
-    defs = structures(root, list(range(tp)))
+    defs = {r: RankSemantics(rows) for r, rows in structures(root, range(tp)).items()}
     groups = [read(root / f"groups-rank{r}.json") for r in range(tp)]
     native = [read(root / f"native-rank{r}.json") for r in range(tp)]
     for call in record["calls"]:
@@ -39,7 +41,7 @@ def observe(root, consume, route_index=None):
             for r in range(tp):
                 trace = folder / f"sample-{bid}" / f"rank{r}.pt.trace.json.gz"
                 try:
-                    rows, _ = WindowReader(read_trace(trace)).window(int(bid), native[r], list(defs[r]))
+                    rows, _ = WindowReader(read_trace(trace)).window(int(bid), native[r], list(defs[r].regions))
                     plans.append(
                         rank_plan(rows, groups[r], defs[r], ep_backend=record["domain"].get("all2all_backend"))
                     )
@@ -73,8 +75,8 @@ def joint_observations(graph, observed):
             observed[k] = [service]
 
 
-def collect_graphs(roots, price_samples=None, *, bind_slots=True, bind_submissions=False, route_index=None):
-    graphs, variants, labels = {}, defaultdict(list), {}
+def collect_graphs(roots, price_samples=None, *, bind_slots=True, route_index=None):
+    builder, variants, labels = BankBuilder(), defaultdict(list), {}
 
     profiles, routed_prices, scenarios = {}, defaultdict(list), defaultdict(list)
 
@@ -85,11 +87,10 @@ def collect_graphs(roots, price_samples=None, *, bind_slots=True, bind_submissio
             defs,
             pricing=price_samples is not None,
             bind_slots=bind_slots,
-            bind_submissions=bind_submissions,
             routes=routes,
         )
         key = digest(graph)
-        graphs.setdefault(key, graph)
+        builder.add(key, graph, ids)
         variants[bucket(x)].append([list(x[4:]), key])
         labels.update(ids)
         if routes:
@@ -108,9 +109,9 @@ def collect_graphs(roots, price_samples=None, *, bind_slots=True, bind_submissio
     rejected = []
     for root in roots:
         rejected.extend(dict(capture=root.name, **row) for row in observe(root, add, route_index))
-    if not graphs and price_samples is not None:
+    if not builder.rows and price_samples is not None:
         raise ValueError(f"No complete physical graph samples. First rejection: {rejected[:1]}")
-    bank = dict(graphs=graphs, variants=dict(variants), labels=labels, rejected=rejected)
+    bank = builder.record(variants=dict(variants), labels=labels, rejected=rejected)
     if price_samples is not None and bind_slots:
         bank["collective_pricing"] = "joint_service"
     if route_index is not None:
@@ -137,7 +138,7 @@ def freeze(kernel_roots, clean_root, submission_roots=(), route_roots=(), *, sco
         raise ValueError("MoE workload pricing needs a separate per-layer routing calibration.")
     routes = index_routes(route_roots, clean["domain"]) if has_experts else None
     samples = defaultdict(lambda: defaultdict(list))
-    bank = collect_graphs(kernel_roots, samples, bind_submissions=bool(submission_roots), route_index=routes)
+    bank = collect_graphs(kernel_roots, samples, route_index=routes)
     if scope:
         if set(bank["variants"]) != set(scope):
             raise ValueError("Requested calibration scope differs from the observed dispatch set.")
@@ -158,7 +159,7 @@ def freeze(kernel_roots, clean_root, submission_roots=(), route_roots=(), *, sco
         for step in steps.values():
             x = features(step)
             dispatches[f"{x[1]}/{x[3]}/{x[4]}"].add((x[0], x[2]))
-        wall = read(folder / "wall.json")["elapsed_ms"]
+        wall = wall_time_ms(read(folder / "wall.json"))
         ref = measured(folder, steps, world_size(clean["domain"]))
         remainder[call["api"]].append([len(steps), wall - sum(ref.values())])
     overhead = {api: sum(re for _, re in rows) / sum(n for n, _ in rows) for api, rows in remainder.items()}
@@ -178,7 +179,7 @@ def freeze(kernel_roots, clean_root, submission_roots=(), route_roots=(), *, sco
         submission = calibrate(submission_roots, bank, clean["domain"])
         body["submission"] = submission
         body["calibration_prompts"] = sorted(set(body["calibration_prompts"]).union(submission["prompts"]))
-    artifact = dict(schema="workload.prices.v1", sha256=digest(body), body=body)
+    artifact = dict(schema=WorkloadPrices.SCHEMA, sha256=digest(body), body=body)
     if body.get("submission", {}).get("lifecycle") == "paired":
         from .submission import select_non_jit_samples
 

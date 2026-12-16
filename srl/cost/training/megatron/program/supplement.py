@@ -22,13 +22,15 @@ from .record import check_environment, check_optimizer_host, shapes_for
 def add_boundaries(program, requests: list[dict], directory: Path):
     """Extend requested compute or P2P anchors from an independent timing run."""
     check_environment(directory, program.ranks)
-    keys = {b.key for b in schedule(program.config["num_microbatches"]) if b.variable}
+    keys = {b.unit for b in schedule(program.config["num_microbatches"]) if b.variable}
     needed = set()
     links = {}
     for query in requests:
         if query["kind"] == "pipeline":
             if not program.pipeline or query["identity"] != program.identity:
                 raise ValueError("Invalid requested pipeline deployment.")
+            if query.get("reason") == "unobserved_exchange":
+                raise ValueError("Calibrate a pipeline schedule that includes the requested exchange.")
             links[query["id"]] = query
             needed.add(query["id"])
             continue
@@ -37,9 +39,9 @@ def add_boundaries(program, requests: list[dict], directory: Path):
         key = query["block"]
         if key not in keys or query["identity"] != program.identity:
             raise ValueError("Invalid requested training block or identity.")
-        if program.surfaces[key].matching(query["geometry"]) is None:
-            raise ValueError("A new physical width requires matching structural evidence.")
-        needed.add((key, _segments(query["geometry"])))
+        if program.surfaces[key].matching(query["geometry"], micro=query.get("micro")) is None:
+            raise ValueError("Boundary calibration needs evidence for this packing and microbatch position.")
+        needed.add((key, _segments(query["geometry"]), query.get("micro")))
     if not needed:
         raise ValueError("The request contains no new boundary prices.")
     data = copy.deepcopy(program.data)
@@ -65,29 +67,27 @@ def add_boundaries(program, requests: list[dict], directory: Path):
                 affected.add(query["id"])
                 used.update(owners)
         for index, block in enumerate(blocks):
-            key = block.key
+            key = block.unit
             geometry = block.geometry(layout)
-            scope = (key, _segments(geometry))
+            scope = (key, _segments(geometry), block.index)
             if scope not in needed:
                 continue
-            surface = program.surfaces[key].matching(geometry)
+            surface = program.surfaces[key].matching(geometry, micro=block.index)
             if surface is None:
                 raise ValueError("Physical width changed during boundary calibration.")
             x = _coordinate(geometry)
             if surface.covers(geometry):
                 continue
-            shapes_for(program.blocks[key]["axes"], geometry)
+            shapes_for(program.specs[key]["axes"], geometry)
             near = min(surface.anchors, key=lambda size: abs(size - x))
-            vector = surface.table.lookup(near, position=block.index)[j % program.trials]
-            fragment = program.fragments[key]
-            graph = fragment.graph
+            vector = surface.table.lookup(near)[j % program.trials]
+            unit = program.units[key]
+            graph = unit.graph
             current = StreamScheduler().schedule(graph, {n.name: v for n, v in zip(graph.nodes, vector, strict=True)})
             windows = [row["windows"][index] for row in rows]
             if plan:
-                spec = program.blocks[key]
-                profile = pipeline_prices.StageProfile(
-                    fragment, spec["lines"], spec["axes"], plan.stages, vector, current
-                )
+                spec = program.specs[key]
+                profile = pipeline_prices.StageProfile(unit, spec["lines"], spec["axes"], plan.stages, vector, current)
                 values = profile.price(windows)
             else:
                 elapsed = max(window_seconds(window) for window in windows)
@@ -101,8 +101,7 @@ def add_boundaries(program, requests: list[dict], directory: Path):
                 source="supplement",
                 distribution_anchor=near,
             )
-            if plan:
-                sample["micro"] = block.index
+            sample["micro"] = block.index
             data["prices"][key]["samples"].append(sample)
             affected.add(scope)
             used.update(owners)
@@ -113,7 +112,11 @@ def add_boundaries(program, requests: list[dict], directory: Path):
 
 
 def _matches(row, query):
-    return _coordinate(row["geometry"]) == query["anchor"] and _segments(row["geometry"]) == tuple(query["segments"])
+    return (
+        _coordinate(row["geometry"]) == query["anchor"]
+        and _segments(row["geometry"]) == tuple(query["segments"])
+        and row["micro"] == query.get("micro")
+    )
 
 
 def probe_manifest(program, gaps):
@@ -126,14 +129,14 @@ def probe_manifest(program, gaps):
         key = gap["block"]
         description = program.data["prices"][key]
         index = description["names"].index(gap["name"])
-        slot = program.fragments[key].slots[index]
+        slot = program.units[key].slots[index]
         if slot is None:
             raise ValueError("A dependency marker does not need a price.")
-        scope = dict(anchor=gap["anchor"], segments=gap["segments"])
+        scope = dict(anchor=gap["anchor"], segments=gap["segments"], micro=gap.get("micro"))
         samples = [row for row in description["samples"] if _matches(row, gap)]
         if not samples or not any(row["seconds"][index] is None for row in samples):
             raise ValueError("The requested operation already has a price or the anchor is absent.")
-        spec = program.blocks[key]
+        spec = program.specs[key]
         r, i = slot.sources[0]
         tag = spec["lines"][r][i]
         if len(slot.sources) > 1:
@@ -241,14 +244,14 @@ def price_offload(program, evidence: list[dict]):
     ]
     validate_offload_probes(program.ranks, provenance, program.trials)
     data = copy.deepcopy(program.data)
-    fragment = program.fragments["update"]
+    unit = program.units["update"]
     samples = data["prices"]["update"]["samples"]
     for r, row in enumerate(evidence):
         if row["identity"] != program.identity or row["placement"] != program.ranks[r]["placement"]:
             raise ValueError("The optimizer probe and requested host placement do not match.")
         columns = {
             slot.offload: i
-            for i, slot in enumerate(fragment.slots)
+            for i, slot in enumerate(unit.slots)
             if slot and slot.offload and slot.sources[0][0] == r and "/gpu/" not in slot.offload
         }
         if not columns or any(

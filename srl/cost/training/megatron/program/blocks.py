@@ -1,4 +1,4 @@
-"""Define schedule roles, interval ownership and the physical communication inventory."""
+"""Declare schedule entries, interval ownership and the physical communication inventory."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from ...checkpoint import CheckpointPolicy
-from .layout import StepLayout, role
+from .layout import StepLayout
 
 
 @dataclass(frozen=True)
-class Block:
-    """One phase or synchronization interval in a single stage Megatron schedule."""
+class ScheduleEntry:
+    """One invocation of a reusable unit at a specific microbatch index."""
 
-    key: str
+    unit: str
     phase: str
     index: int = -1
 
@@ -38,17 +38,19 @@ class Block:
 
 
 @lru_cache(maxsize=64)
-def schedule(count: int) -> tuple[Block, ...]:
-    """Name the canonical price panels independently of the issue order on each stage."""
+def schedule(count: int) -> tuple[ScheduleEntry, ...]:
+    """Bind the final sync window once, independently of the local order of each stage."""
     if type(count) is not int or count < 1:
         raise ValueError("A schedule requires a positive microbatch count.")
-    result = [Block("begin", "sync")]
+    result = [ScheduleEntry("begin", "sync")]
     for index in range(count):
-        position = role(index, count)
-        for phase in ("forward", "backward"):
-            result.append(Block(f"{position}/{phase}", phase, index))
-            result.append(Block(f"{position}/after_{phase}", "sync", index))
-    result.extend([Block("update", "optimizer"), Block("finish", "sync")])
+        result.append(ScheduleEntry("forward", "forward", index))
+        result.append(ScheduleEntry("after_forward", "sync", index))
+        result.append(ScheduleEntry("backward", "backward", index))
+        # The captured final window includes its sync envelope. Never charge both.
+        boundary = "finalize_gradients" if index == count - 1 else "after_backward"
+        result.append(ScheduleEntry(boundary, "sync", index))
+    result.extend([ScheduleEntry("update", "optimizer"), ScheduleEntry("finish", "sync")])
     return tuple(result)
 
 
@@ -211,8 +213,10 @@ def validate_record(row: dict, rank: dict, layout: StepLayout) -> None:
             rows = layout.column(i)[rank["rank"]]["token_rows"]
             if sum(counts) * config["tp"] != rows * layer["top_k"]:
                 raise ValueError("Expert routing does not conserve the token assignments.")
-    for window in row["windows"]:
+    for index, window in enumerate(row["windows"]):
         chunks = window["chunks"]
+        if index != len(row["windows"]) - 3 and any(tag["op"] == "finalize_gradients" for tag in chunks):
+            raise ValueError("Gradient finalization must occur only after the final backward pass.")
         phase = window["phase"]
         if not chunks:
             raise ValueError("A schedule interval has no owner.")

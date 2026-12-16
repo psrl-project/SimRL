@@ -1,4 +1,4 @@
-"""Resolve the observed schedule roles and rectangular widths for one training policy."""
+"""Resolve execution units and rectangular widths for one training policy."""
 
 from __future__ import annotations
 
@@ -53,9 +53,10 @@ class TrainingLibrary:
 
     def _share_schedule(self, program):
         """Share only immutable orders, leaving shape bindings, histories and prices local."""
-        plans, timelines, schedules = self._schedules.setdefault(
-            program.topology, (program.plans, program.timelines, program.schedules)
+        units, plans, timelines, schedules = self._schedules.setdefault(
+            program.topology, (program.units, program.plans, program.timelines, program.schedules)
         )
+        program.units = units.copy()
         program.schedules = schedules
         for count, timeline in program.timelines.items():
             timelines.setdefault(count, timeline)
@@ -98,23 +99,23 @@ class TrainingLibrary:
         return self.cache[key]
 
     def _choose(self, width, count):
-        keys = {b.key for b in schedule(count)}
+        keys = {b.unit for b in schedule(count)}
         choices = sorted(
             self.programs,
             key=lambda p: (
-                len(keys - p.blocks.keys()),
+                len(keys - p.specs.keys()),
                 abs(count - p.config["num_microbatches"]),
                 abs(width - p.config["micro_batch_size"]),
                 p.identity,
             ),
         )
         for left in choices:
-            if keys - left.blocks.keys():
+            if keys - left.specs.keys():
                 break
             if left.config["micro_batch_size"] == width:
                 return left
         for left in choices:
-            if keys - left.blocks.keys():
+            if keys - left.specs.keys():
                 break
             if left.config["micro_batch_size"] >= width or "width_sources" in left.data or left.routing:
                 continue
@@ -123,7 +124,7 @@ class TrainingLibrary:
                     continue
                 if dict(left.config, micro_batch_size=right.config["micro_batch_size"]) == right.config:
                     return self._width(left, right, width)
-        # Let the closest structurally compatible program describe the exact missing roles or geometry.
+        # Let the closest structurally compatible program describe the exact missing units or geometry.
         # The selected surface still checks the segment counts on every rank.
         return choices[0]
 

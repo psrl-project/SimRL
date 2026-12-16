@@ -6,7 +6,7 @@ import math
 
 from srl.cost.graph.semantic.bind import Binding
 
-from ..blocks import Block
+from ..blocks import ScheduleEntry
 from .plan import Exchange, Pipeline
 
 
@@ -37,7 +37,7 @@ def _align_rank(rank: int, row: dict, plan: Pipeline) -> None:
     calls = {}
     for i, op in enumerate(actions):
         pos = 2 * i + 1
-        if isinstance(op, Block):
+        if isinstance(op, ScheduleEntry):
             if previous:
                 mapping[pos - 1] = plan.positions[plan.after[previous]]
             previous = op
@@ -56,10 +56,10 @@ def _align_rank(rank: int, row: dict, plan: Pipeline) -> None:
         local = _duration(windows[pos - 1 if previous else pos + 1], "sync")
         calls[op.name] = dict(raw, seconds=_duration(windows[pos], "pipeline"), local_s=local, after=not previous)
     mapping[len(windows) - 3] = plan.positions[plan.after[previous]]
-    mapping[len(windows) - 2] = len(plan.blocks) - 2
-    mapping[len(windows) - 1] = len(plan.blocks) - 1
-    if set(mapping.values()) != set(range(len(plan.blocks))):
-        raise ValueError("Pipeline activity did not cover every schedule role.")
+    mapping[len(windows) - 2] = len(plan.entries) - 2
+    mapping[len(windows) - 1] = len(plan.entries) - 1
+    if set(mapping.values()) != set(range(len(plan.entries))):
+        raise ValueError("Pipeline activity did not cover every schedule entry.")
     row["windows"] = [windows[j] for j in sorted(mapping, key=mapping.get)]
     row["links"] = calls
     if "interfaces" in row:

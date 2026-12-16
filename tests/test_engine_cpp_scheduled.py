@@ -127,24 +127,33 @@ def test_batched_advance_commits_only_the_earlier_history(backend):
     assert engine.advance_one_event(0).t == event.t
 
 
-def test_repeated_decode_uses_the_same_stencil_and_rank_clocks():
-    pytest.importorskip("srl._engine_cpp")
+def _attention_schedule(parents, exits):
+    from srl.cost.graph.operators import OperatorGraph, OperatorKind
     from srl.cost.rollout.program.replay_schedule import ReplaySchedule
 
-    # Two dependent attention nodes share a surface. The second waits for a
-    # submission and an independent rank. One coordinate is unobserved.
-    points = tuple((4, 3, length, None, 2) for length in (17, 41, 67, 100, 126, 257))
-    plan = ReplaySchedule(
-        instructions=(
-            (((0, 1.0),), "a", 0, (1.1, 3.7, 5.4, 2.3, 0.2, 100.1), 1.1, 5.6),
-            (((1, 2.3), (0, 8.0)), "b", 0, (10.3, 2.9, 0.1, 0.2, 0.3, 4.9), 0.9, 10.0),
+    order = OperatorGraph.build(parents, exits, [OperatorKind.COMPUTE] * len(parents), [()] * len(parents))
+    return ReplaySchedule(order)
+
+
+def test_repeated_decode_uses_the_same_stencil_and_rank_clocks():
+    pytest.importorskip("srl._engine_cpp")
+    from srl.cost.rollout.program.operator_prices import ReplayPrices
+
+    # The second attention slot waits for both a delayed predecessor and a host submission.
+    plan = _attention_schedule([(), (0,), (), (1, 2), (0,), (3,), (3,)], [(4, 5), (6,)])
+    points = tuple((3, length, None, 2) for length in (17, 41, 67, 100, 126, 257))
+    prices = ReplayPrices(
+        topology=plan.order.identity,
+        fixed=((0, 0), (2.3, 2.3), (8, 8), (0, 0), (3.4, 3.4), (0.1, 0.1), (5, 5)),
+        dynamic=(
+            (0, (("a", 0, (1.1, 3.7, 5.4, 2.3, 0.2, 100.1), 1.1, 1.0, 5.6),)),
+            (3, (("b", 0, (10.3, 2.9, 0.1, 0.2, 0.3, 4.9), 0.9, 0.0, 10.0),)),
         ),
-        exits=(((1, 3.4), (2, 0.1)), ((2, 5.0),)),
         surfaces=(((2,), points),),
     )
     for length in range(1, 300):
         x = ("FULL", "decode", 4, 3, 3, length, 2 * length)
-        assert plan.evaluate(None, x, cpp_replay=True) == plan.evaluate(None, x), (
+        assert plan.evaluate(prices, None, x, cpp_replay=True) == plan.evaluate(prices, None, x), (
             f"Different critical paths for context {length!r}."
         )
 
@@ -152,21 +161,23 @@ def test_repeated_decode_uses_the_same_stencil_and_rank_clocks():
 @pytest.mark.parametrize("lengths", [(32, 32, 64), (33, 34, 35, 16, 64)])
 def test_ambiguous_replay_uses_the_exact_operator_lookup(lengths):
     pytest.importorskip("srl._engine_cpp")
-    from srl.cost.rollout.program.replay_schedule import ReplaySchedule
+    from srl.cost.rollout.program.operator_prices import ReplayPrices
 
-    points = tuple((1, 1, length, 0) for length in lengths)
-    schedule = ReplaySchedule(
-        instructions=((((0, 0.0),), "attention", 0, (2.0,) * len(points), 1.0, 0.0),),
-        exits=(((1, 0.0),),),
+    points = tuple((1, length, 0) for length in lengths)
+    schedule = _attention_schedule([()], [(0,)])
+    prices = ReplayPrices(
+        topology=schedule.order.identity,
+        fixed=((0.0, 0.0),),
+        dynamic=((0, (("attention", 0, (2.0,) * len(points), 1.0, 0.0, 0.0),)),),
         surfaces=(((), points),),
     )
     x = ("FULL", "decode", 1, 1, 1, 32, 0)
 
     def quote(pid, coords):
-        assert (pid, coords) == ("attention", (1, 1, 32, 0)), "Replay lost the operator lookup coordinates."
+        assert (pid, coords) == ("attention", (1, 1, "decode", 1, 32, 0)), "Replay lost its price coordinates."
         return 27.0
 
-    assert schedule.evaluate(quote, x, cpp_replay=True) == schedule.evaluate(quote, x) == [0.027]
+    assert schedule.evaluate(prices, quote, x, cpp_replay=True) == schedule.evaluate(prices, quote, x) == [0.027]
 
 
 @pytest.mark.parametrize("backend", ["native", "cpp"])

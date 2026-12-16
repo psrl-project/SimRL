@@ -1,4 +1,4 @@
-"""Verify fragment transfer caching and per-rank clocks."""
+"""Verify unit transfer caching and per-rank clocks."""
 
 import pytest
 
@@ -7,7 +7,7 @@ def test_port_cache_tracks_numeric_trials_without_reusing_absolute_clocks():
     import numpy as np
 
     from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
-    from srl.cost.training.megatron.program.ports import FragmentPorts, TransferCache
+    from srl.cost.training.megatron.program.ports import ScheduleUnitPorts, TransferCache
 
     graph = ExecutionGraph(
         (
@@ -16,7 +16,7 @@ def test_port_cache_tracks_numeric_trials_without_reusing_absolute_clocks():
             KernelNode("end", Stream.COMPUTE, Phase.FORWARD, depends_on=("x", "y"), duration_s=1),
         )
     )
-    ports = FragmentPorts(graph, ("end",))
+    ports = ScheduleUnitPorts(graph, ("end",))
     costs = np.array([[1.0, 5.0, 2.0], [5.0, 1.0, 1.0]])
     other = costs[::-1].copy()
     cache = TransferCache(capacity=2)
@@ -35,7 +35,7 @@ def test_port_cache_tracks_numeric_trials_without_reusing_absolute_clocks():
     small = TransferCache(max_bytes=1)
     small.resolve((ports,), (costs,))
     assert small.info()["bytes"] == 0
-    with pytest.raises(ValueError, match="Invalid fragment"):
+    with pytest.raises(ValueError, match="Invalid unit"):
         cache.resolve((ports,), (costs * np.nan,))
 
 
@@ -43,9 +43,9 @@ def test_joint_wire_and_rank_clocks_do_not_mask_missing_panels():
     import numpy as np
 
     from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
-    from srl.cost.training.megatron.program.ports import FragmentPorts, TransferCache
+    from srl.cost.training.megatron.program.ports import ScheduleUnitPorts, TransferCache
 
-    ports = FragmentPorts(ExecutionGraph((KernelNode("x", Stream.COMPUTE, Phase.SYNC, duration_s=0),)), ("x",))
+    ports = ScheduleUnitPorts(ExecutionGraph((KernelNode("x", Stream.COMPUTE, Phase.SYNC, duration_s=0),)), ("x",))
     with pytest.raises(ValueError):
         TransferCache().resolve((ports,), [np.zeros((2, 2))])
     with pytest.raises(ValueError):

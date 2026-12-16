@@ -2,12 +2,14 @@
 
 from dataclasses import dataclass
 
+from .bank import PriceRow
+
 
 @dataclass(frozen=True)
 class Rebinding:
     """A candidate and its timing evidence before the common coverage and submission checks."""
 
-    graph: dict
+    graph: PriceRow
     labels: dict
     prices: dict
     choices: tuple[int, ...]

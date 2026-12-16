@@ -6,7 +6,7 @@ import pytest
 
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
 from srl.cost.training.layout import MicrobatchLayout, RankLayout
-from srl.cost.training.megatron.program.layout import StepLayout, role
+from srl.cost.training.megatron.program.layout import StepLayout
 
 
 def _case(packing="bshd"):
@@ -29,13 +29,12 @@ def test_collator_and_simulator_share_physical_ownership():
     assert packed.column(1)[1]["attention_lengths"] == [24, 8], "Attention segments must keep pack boundaries."
 
 
-def test_explicit_layout_and_role():
+def test_explicit_layout():
     cfg, mesh, _ = _case("thd")
     ranks = [RankLayout(i, i % 2, 0, "thd", (MicrobatchLayout((3, 11), (8, 16), 24),)) for i in range(4)]
     work = TrainingWorkload.from_rank_layouts(ranks, 1)
     bound = StepLayout.from_workload(work, mesh, cfg, (0, 0, 1, 1))
-    assert bound.count == 1 and role(0, 1) == "single", "A single microbatch owns both boundary roles."
-    assert [role(i, 4) for i in range(4)] == ["first", "middle", "middle", "last"], "Invalid accumulation roles."
+    assert bound.count == 1
     with pytest.raises(ValueError):
         StepLayout.from_workload(replace(work, recompute="selective"), mesh, cfg, (0, 0, 1, 1))
 

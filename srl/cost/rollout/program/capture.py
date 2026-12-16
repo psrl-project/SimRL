@@ -42,6 +42,13 @@ def input_ids(data):
     return {r["prompt_digest"] for c in data["calls"] for r in c["requests"]}
 
 
+def wall_time_ms(record):
+    value = record.get("elapsed_ms")
+    if type(value) not in (int, float) or not 0 < value < math.inf:
+        raise ValueError("Expected a positive finite elapsed_ms.")
+    return value
+
+
 def rank_times(folder, steps, tp):
     ranks = [read(folder / f"times-rank{r}.json") for r in range(tp)]
     if any(set(t) != set(steps) or any(v <= 0 or not math.isfinite(v) for v in t.values()) for t in ranks):

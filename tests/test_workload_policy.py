@@ -25,8 +25,14 @@ def test_submission_scenarios_respect_independent_rank_pairing():
     }
     values = {("a", ()): 1000, ("b", ()): 1000}
     model = WorkloadPrices.__new__(WorkloadPrices)
-    model.labels = {"a": (0,), "b": (1,)}
-    model.graph_keys = {id(graph): "g"}
+    from rollout_program_fixtures import compile_bank
+
+    from srl.cost.rollout.program.lower.bank import load_orders, load_rows
+
+    model.labels = {pid: [r, "NONE", "compute", "fx/part"] for r, pid in enumerate("ab")}
+    bank = compile_bank(dict(labels=model.labels, graphs={"g": graph}))
+    load_orders(model.templates, bank["graphs"])
+    graph = load_rows(model.templates, bank)["g"]
     model._priced_nodes = lambda *args: (graph, values)
     scenarios = [[[0], [5000]], [[4000], [0]]]
     model.body = {

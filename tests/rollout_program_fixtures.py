@@ -5,9 +5,17 @@ from copy import deepcopy
 from srl.cost.graph.evidence import digest, save
 from srl.cost.rollout.program.fit import describe
 from srl.cost.rollout.program.layout import StepLayout
+from srl.cost.rollout.program.lower.bank import BankBuilder
 from srl.cost.rollout.program.model import ModelProgram
 
 OWNER = "fx/0/part"
+
+
+def compile_bank(observations):
+    bank = BankBuilder()
+    for key, graph in observations["graphs"].items():
+        bank.add(key, graph, observations["labels"])
+    return bank.record(**{k: v for k, v in observations.items() if k != "graphs"})
 
 
 def interface(width="8"):
@@ -49,9 +57,9 @@ def fixture():
         tag = digest(label)[:24]
         labels[tag] = label
         if kind == "attention":
-            prices[tag] = [[[2, 2, 29, 15, 1], first], [[2, 2, 61, 31, 1], last]]
+            prices[tag] = [[[2, 2, "decode", 2, 29, 15, 1], first], [[2, 2, "decode", 2, 61, 31, 1], last]]
         else:
-            prices[tag] = [[[2, 1], first]]
+            prices[tag] = [[[2, 2, "decode", 1], first]]
         return [tag, [1]]
 
     graph = dict(
@@ -74,20 +82,23 @@ def fixture():
     table = {item.dispatch: {key: [[0], [2, 20]]}}
     body = dict(
         domain=domain,
-        bank=bank,
+        bank=compile_bank(bank),
         prices=prices,
         submission=dict(offsets_us=table),
         calibration_prompts=["seen"],
         binding_version=2,
         dispatches={"decode/2/2": [["FULL", 2]]},
     )
-    artifact = dict(body=body, schema="workload.prices.v1", sha256=digest(body))
+    artifact = dict(body=body, schema="workload.prices.v4", sha256=digest(body))
     return program, dict(prices=artifact, guards=[describe(item)], widths=[2])
 
 
 def graph_and_labels(item):
-    bank = item["prices"]["body"]["bank"]
-    return next(iter(bank["graphs"].values())), bank["labels"]
+    from srl.cost.rollout.program.pricing import WorkloadPrices
+
+    model = WorkloadPrices(item["prices"])
+    row = next(iter(model.rows.values()))
+    return dict(row, nodes=[list(packet) for packet in row["nodes"]]), model.bank["labels"]
 
 
 def capture(tmp, domain, layout, *, prompt="hidden"):
@@ -105,7 +116,7 @@ def capture(tmp, domain, layout, *, prompt="hidden"):
         save(tmp / "0" / f"steps-rank{r}.json", {"0": step, "1": step})
 
 
-def independent_interval(*, clear=False, companion=0):
+def independent_interval(*, clear=False, companion=0, raw=False):
     domain = dict(tp=1, config="toy", cuda="a", torch="b", ranks=[dict(rank=0, gpu="GPU", uuid="one")])
     fx = ModelProgram(
         [
@@ -151,16 +162,16 @@ def independent_interval(*, clear=False, companion=0):
                 release_slots=[[[0, 0]], [[1, 1]], [[2, 2]]],
                 launch_kinds=[[4, 2, 2]],
             )
-            prices[prefix[0]].append([[n, 4], 1.0])
+            prices[prefix[0]].append([[n, len(rows), "prefill", 4], 1.0])
         key = digest(graph)
         bank["graphs"][key] = graph
         bank["variants"][step.dispatch] = [[list(step.features[4:]), key]]
-        prices[matrix].append([[n, n], n + 4.0])
-        prices[activation].append([[n, 2 * n], n * 2.0])
+        prices[matrix].append([[n, len(rows), "prefill", n], n + 4.0])
+        prices[activation].append([[n, len(rows), "prefill", 2 * n], n * 2.0])
         offsets[step.dispatch] = {key: [[0, 1.0, 2.0] if clear else [0, 1.0]]}
     body = dict(
         domain=domain,
-        bank=bank,
+        bank=bank if raw else compile_bank(bank),
         prices=prices,
         calibration_prompts=["cal"],
         submission=dict(offsets_us=offsets),
@@ -170,7 +181,7 @@ def independent_interval(*, clear=False, companion=0):
         guards=guards,
         policy=[{}],
         widths=[len(rows)],
-        prices=dict(body=body, sha256=digest(body), schema="workload.prices.v1"),
+        prices=dict(body=body, sha256=digest(body), schema="workload.prices.v4"),
     )
     sizes = range(2 * companion + 5, 2 * companion + 8)
     rows = [dict(shape=[n, 16, 8, "bfloat16"], launches=[[launch, n]], us=n + 4.0) for n in sizes]

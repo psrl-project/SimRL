@@ -14,17 +14,6 @@ from ...checkpoint import CheckpointPolicy
 from ...layout import MicrobatchLayout
 
 
-def role(index: int, count: int) -> str:
-    """Return the accumulation semantics of a forward and backward pair."""
-    if not 0 <= index < count:
-        raise ValueError("Invalid accumulation index.")
-    if count == 1:
-        return "single"
-    if index == 0:
-        return "first"
-    return "last" if index == count - 1 else "middle"
-
-
 def _positive(values) -> bool:
     return all(type(v) is int and v > 0 for v in values)
 

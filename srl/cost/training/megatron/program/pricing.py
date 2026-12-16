@@ -11,8 +11,8 @@ import numpy as np
 from srl.cost.graph.cost_table import OperatorCostTable
 from srl.cost.graph.evidence import digest
 
-from .blocks import Block
-from .lower import Fragment
+from .blocks import ScheduleEntry
+from .lower import ScheduleUnit
 
 
 def request(identity, kind, **details):
@@ -29,41 +29,89 @@ def _segments(geometry):
     return tuple(row[1] for row in geometry)
 
 
+def price_position(entry: ScheduleEntry, count: int, measured: int) -> int:
+    """Choose a price coordinate without changing the scheduled unit.
+
+    The first forward starts the step and the final backward precedes gradient
+    finalization. For longer schedules repeat an interior observation when
+    available, otherwise use the measured accumulation before finalization.
+    """
+    if entry.index < 0:
+        return -1
+    if entry.index == 0 and entry.unit in ("forward", "after_forward"):
+        return 0
+    if entry.index == count - 1:
+        return measured - 1
+    return min(entry.index, max(0, measured - 2))
+
+
 class PriceSurface:
     """Tabulate per-node seconds at observed anchors of the same physical implementation."""
 
-    def __init__(self, identity: str, block: Block, fragment: Fragment, spec: dict, trials: int):
+    def __init__(
+        self, identity: str, block: ScheduleEntry, unit: ScheduleUnit, spec: dict, trials: int, *, pipeline=False
+    ):
         self.identity = identity
-        self.key = block.key
-        self.nodes = fragment.graph.nodes
+        self.key = block.unit
+        self.nodes = unit.graph.nodes
         names = [node.name for node in self.nodes]
         if spec["names"] != names:
             raise ValueError(f"Price ownership differs from the native trace for {self.key!r}.")
-        self.trials = trials
         partitions = defaultdict(list)
         for sample in spec["samples"]:
             geometry = sample["geometry"]
-            if bool(geometry) != block.variable or (geometry and len(geometry) != len(fragment.ends)):
+            if bool(geometry) != block.variable or (geometry and len(geometry) != len(unit.ends)):
                 raise ValueError("A pricing observation has an incompatible physical geometry.")
             if len(sample["seconds"]) != len(names):
                 raise ValueError("Price columns were truncated. Use null to declare a missing operation.")
-            partitions[_segments(geometry)].append(sample)
-        # Equal total rows can encode either one long sequence or several shorter ones.
-        self.partitions = {}
-        if len(partitions) > 1:
-            self.partitions = {
-                key: PriceSurface(identity, block, fragment, dict(spec, samples=rows), trials)
-                for key, rows in partitions.items()
-            }
-            return
-        if not partitions:
-            raise ValueError(f"No price evidence for {block.key}.")
-        self.segments = next(iter(partitions))
+            micro = sample.get("micro")
+            if type(micro) is not int or micro < -1:
+                raise ValueError("Invalid trial or microbatch in a joint price column.")
+            partitions[_segments(geometry), micro].append(sample)
+        self.missing_positions = frozenset(spec.get("missing_positions", ()))
+        if not partitions and not self.missing_positions:
+            raise ValueError(f"No price evidence for {block.unit}.")
+        # Keep geometry bounds and interpolation anchors local to each measured
+        # position. A packed row count alone does not identify the attention work.
+        self.panels = {
+            (segments, micro): _PricePanel(identity, self.key, unit, names, trials, samples, segments, micro, pipeline)
+            for (segments, micro), samples in partitions.items()
+        }
+
+    def matching(self, geometry, *, micro: int):
+        """Only price_position may map one schedule position to another."""
+        return self.panels.get((_segments(geometry), micro))
+
+    def covers(self, geometry, *, micro: int):
+        panel = self.matching(geometry, micro=micro)
+        return panel is not None and panel.covers(geometry)
+
+    def quote(self, geometry, *, micro: int):
+        panel = self.matching(geometry, micro=micro)
+        if panel is None or not panel.covers(geometry):
+            details = dict(block=self.key, geometry=geometry, micro=micro)
+            if micro in self.missing_positions:
+                details["reason"] = "no_common_length"
+            gap = request(self.identity, "calibration", **details)
+            return None, [gap], "absent"
+        return panel.quote(geometry)
+
+    def extrapolate(self, geometry, *, micro: int):
+        panel = self.matching(geometry, micro=micro)
+        return panel.extrapolate(geometry) if panel is not None else None
+
+
+class _PricePanel:
+    """A family of shape anchors with the same packing and position in the price table."""
+
+    def __init__(self, identity, key, unit, names, trials, observations, segments, micro, pipeline):
+        self.identity, self.key, self.nodes = identity, key, unit.graph.nodes
+        self.segments, self.micro = segments, micro
         groups = defaultdict(list)
-        for sample in spec["samples"]:
+        for sample in observations:
             groups[_coordinate(sample["geometry"])].append(sample)
         self.anchors = sorted(groups)
-        rows = np.asarray([s["geometry"] for s in spec["samples"]], dtype=float)
+        rows = np.asarray([s["geometry"] for s in observations], dtype=float)
         self.floor, self.ceiling = rows.min(axis=0), rows.max(axis=0)
         self.table = OperatorCostTable(names, trials, unit="s")
         self.geometry = {}
@@ -71,47 +119,33 @@ class PriceSurface:
             values = np.array([obs["seconds"] for obs in samples], dtype=np.float64)
             if np.any(values < 0) or np.isinf(values).any():
                 raise ValueError("Invalid native operator durations.")
-            common = values[np.arange(trials) % len(samples)]
-            # In a pipeline the same middle role can precede different P2P transactions.
-            # Match the original joint trial and position before falling back to role reuse.
-            if any("micro" in sample for sample in samples):
-                grouped = defaultdict(dict)
-                for i, sample in enumerate(samples):
-                    micro, step = sample.get("micro"), sample["step"]
-                    if type(micro) is not int or micro < -1 or type(step) is not int or step < 0:
-                        raise ValueError("Invalid trial or microbatch in a joint price column.")
-                    if step in grouped[micro]:
-                        raise ValueError("Duplicate microbatch price in a joint trial.")
-                    grouped[micro][step] = i
-                for micro, observed in grouped.items():
-                    rows_at_index = [observed[t] for t in sorted(observed)]
-                    pick = [observed.get(t, rows_at_index[t % len(rows_at_index)]) for t in range(trials)]
-                    self.table.add((x, micro), values[pick])
-                # A longer schedule repeats the last available position of this role.
-                # Cycling through flattened (step, micro) rows would scramble the joint trial.
-                common = self.table[x, max(grouped)].durations.copy()
-            # A supplemental sample can fall beyond the resampled joint trial count.
-            common[:, np.isnan(values).any(axis=0)] = np.nan
-            self.table.add(x, common)
+            observed = {}
+            for i, sample in enumerate(samples):
+                step = sample.get("step")
+                if type(step) is not int or step < 0:
+                    raise ValueError("Invalid trial or microbatch in a joint price column.")
+                if step in observed:
+                    raise ValueError("Duplicate microbatch price in a joint trial.")
+                observed[step] = i
+            # Pipeline transfers must use the same trial as the local clock.
+            # Without P2P, cycle the complete rank rows uniformly at this anchor.
+            indices = [observed[t] for t in sorted(observed)]
+            pick = [indices[i % len(indices)] for i in range(trials)]
+            if pipeline:
+                pick = [observed.get(t, i) for t, i in enumerate(pick)]
+            column = values[pick]
+            column[:, np.isnan(values).any(axis=0)] = np.nan
+            self.table.add(x, column)
             self.geometry[x] = np.asarray([obs["geometry"] for obs in samples], dtype=float).mean(axis=0)
         self.attention = np.array([n.family.startswith(("attention", "core_attn")) for n in self.nodes])
         self.owner = np.array([n.stream.index for n in self.nodes])
         self.groups = {}
-        for i, slot in enumerate(fragment.slots):
+        for i, slot in enumerate(unit.slots):
             if slot and len(slot.sources) > 1:
                 self.groups.setdefault(tuple(r for r, _ in slot.sources), []).append(i)
 
-    def matching(self, geometry):
-        """Select one observed vector of segment counts across the physical ranks."""
-        if self.partitions:
-            return self.partitions.get(_segments(geometry))
-        return self if _segments(geometry) == self.segments else None
-
     def covers(self, geometry):
-        """A mean can hide out-of-range work on the slowest rank. Check every physical extent too."""
-        panel = self.matching(geometry)
-        if panel is not self:
-            return panel is not None and panel.covers(geometry)
+        """Check every physical extent as well as the mean over ranks."""
         x = _coordinate(geometry)
         if not self.anchors[0] <= x <= self.anchors[-1]:
             return False
@@ -120,13 +154,7 @@ class PriceSurface:
         rows = np.asarray(geometry)
         return bool(rows.shape == self.floor.shape and np.all(rows >= self.floor) and np.all(rows <= self.ceiling))
 
-    def quote(self, geometry, *, micro=None):
-        """Interpolate only between compatible anchors. Never substitute an unrelated nearest layout."""
-        panel = self.matching(geometry)
-        if panel is None or not panel.covers(geometry):
-            return None, [request(self.identity, "calibration", block=self.key, geometry=geometry)], "absent"
-        if panel is not self:
-            return panel.quote(geometry, micro=micro)
+    def quote(self, geometry):
         x = _coordinate(geometry)
         hi = bisect_left(self.anchors, x)
         upper = self.anchors[hi]
@@ -141,6 +169,7 @@ class PriceSurface:
                         "collective" if index in self._join_indices() else "operator",
                         block=self.key,
                         anchor=p,
+                        micro=self.micro,
                         segments=list(self.segments),
                         name=node.name,
                         family=node.family,
@@ -150,7 +179,7 @@ class PriceSurface:
             return None, missing, "missing"
         if lower == upper:
             exact = np.array_equal(self.geometry[lower], np.asarray(geometry))
-            prices = self.table.lookup(lower, position=micro)
+            prices = self.table.lookup(lower)
             return prices, [], "exact_anchor" if exact else "matched_mean_rows"
         left, right = self.geometry[lower], self.geometry[upper]
         target = np.asarray(geometry, dtype=float)
@@ -165,7 +194,7 @@ class PriceSurface:
             width = right[a, 0].sum() - left[a, 0].sum()
             share = (target[a, 0].sum() - left[a, 0].sum()) / width if width else alpha
             t[indices] = max(0.0, min(1.0, share))
-        a, b = (self.table.lookup(x, position=micro) for x in (lower, upper))
+        a, b = (self.table.lookup(x) for x in (lower, upper))
         target_prices = a * (1 - t) + b * t
         # Select one complete peer group at a time. The local scale preserves each node's
         # expectation for attention work, asymmetric packing and subgroup payloads.
@@ -175,11 +204,8 @@ class PriceSurface:
 
     def extrapolate(self, geometry):
         """Extend a measured trend by at most a factor of two in length, preserving each joint trial."""
-        panel = self.matching(geometry)
-        if panel is None or not geometry or len(panel.anchors) < 2:
+        if not geometry or len(self.anchors) < 2:
             return None
-        if panel is not self:
-            return panel.extrapolate(geometry)
         target = np.asarray(geometry, dtype=float)
         limits = np.array([2, 1, 2, 4])
         if np.any(target * limits < self.floor) or np.any(target > self.ceiling * limits):
@@ -213,7 +239,7 @@ def joint_panels(panels, prior=None):
     """Integrate a shared anchor quantile without a Cartesian product across microbatches.
 
     At each quantile, one observation supplies every rank of a block. Each block sees
-    its own two neighbors with their exact probabilities. A repeated role never
+    its own two neighbors with their exact probabilities. A repeated unit never
     averages away a slow participant before the communication edges are evaluated.
     """
     boundaries = sorted({0.0, 1.0, *(p[2] for p in panels if isinstance(p, tuple))})

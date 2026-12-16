@@ -1,4 +1,4 @@
-"""Schedule calls to local Megatron fragments and blocking point to point operations."""
+"""Schedule calls to local Megatron units and blocking point to point operations."""
 
 from __future__ import annotations
 
@@ -14,26 +14,26 @@ from .ports import TransferCache
 from .timeline import ScheduleMetrics
 
 
-class ExecutionSchedule(ScheduleMetrics):
-    """Only port clocks and named fragment references scale with the accumulation count."""
+class ScheduleEvaluator(ScheduleMetrics):
+    """Only port clocks and named unit references scale with the accumulation count."""
 
-    def __init__(self, blocks, fragments, plan=None):
-        self.blocks = blocks
+    def __init__(self, entries, units, plan=None):
+        self.entries = entries
         self.plan = plan
-        self.calls = tuple(fragments[b.key].ports for b in blocks)
+        self.calls = tuple(units[b.unit].ports for b in entries)
         ranks = len(self.calls[0].exits)
         exchanges = plan.exchanges if plan else ()
-        positions = plan.positions if plan else {b: i for i, b in enumerate(blocks)}
+        positions = plan.positions if plan else {b: i for i, b in enumerate(entries)}
         families = Counter()
         self.exits = []
         self.ends = []
-        self.entries = []
+        self.input_clocks = []
         cursor = 1  # Clock zero is ready at the beginning of every trial.
         for ports in self.calls:
             families.update(ports.families)
             self.exits.append(tuple(range(cursor, cursor + len(ports.outputs))))
             self.ends.append([cursor + i for i in ports.exits])
-            self.entries.append([None] * ranks)
+            self.input_clocks.append([None] * ranks)
             cursor += len(ports.outputs)
 
         self.boundaries = {}
@@ -46,7 +46,7 @@ class ExecutionSchedule(ScheduleMetrics):
             for side, rank in enumerate(op.members):
                 self.boundaries[op, rank] = cursor + side
             for side in range(3):
-                self.services[cursor + side] = len(blocks) + i, side
+                self.services[cursor + side] = len(entries) + i, side
             link_clock[op] = cursor + 2
             cursor += 3
 
@@ -61,7 +61,7 @@ class ExecutionSchedule(ScheduleMetrics):
             tails = {}
             compute = Stream("compute", rank)
             previous = 0
-            for action in plan.sequence(rank) if plan else blocks:
+            for action in plan.sequence(rank) if plan else entries:
                 if isinstance(action, Exchange):
                     boundary = self.boundaries[action, rank]
                     link = link_clock[action]
@@ -75,9 +75,9 @@ class ExecutionSchedule(ScheduleMetrics):
                     previous = boundary if after else link
                     continue
                 j = positions[action]
-                if self.entries[j][rank] is not None:
+                if self.input_clocks[j][rank] is not None:
                     raise ValueError("Repeated rank invocation in the scheduled training step.")
-                self.entries[j][rank] = previous
+                self.input_clocks[j][rank] = previous
                 ports = self.calls[j]
                 for stream, root, port in ports.inputs.get(rank, ()):
                     sources = {tails.get(stream, 0)}
@@ -99,8 +99,8 @@ class ExecutionSchedule(ScheduleMetrics):
                 paths[link].append((source, *self.services[link], None))
             wires[op.members] = link
 
-        if any(None in row for row in self.entries) or set(paths) != set(range(1, cursor)):
-            raise ValueError("Not every fragment port or transfer was scheduled.")
+        if any(None in row for row in self.input_clocks) or set(paths) != set(range(1, cursor)):
+            raise ValueError("Not every unit port or transfer was scheduled.")
         dependencies = {i: {edge[0] for edge in incoming} for i, incoming in paths.items()}
         self.order = tuple((i, tuple(paths[i])) for i in TopologicalSorter(dependencies).static_order() if i)
 
@@ -110,7 +110,7 @@ class ExecutionSchedule(ScheduleMetrics):
             raise ValueError("Missing or duplicate price panel in the training schedule.")
         trials = len(panels[0])
         if not trials or any(len(p) != trials for p in panels):
-            raise ValueError("Every fragment requires the same simultaneous trial count.")
+            raise ValueError("Every unit requires the same simultaneous trial count.")
         if self.links:
             wire = np.asarray(panels[len(self.calls) :])
             if wire.shape != (len(self.links), trials, 3) or not np.isfinite(wire).all() or np.any(wire < 0):

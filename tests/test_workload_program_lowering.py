@@ -4,9 +4,10 @@ import pickle
 from copy import deepcopy
 
 import pytest
-from rollout_program_fixtures import OWNER, fixture, graph_and_labels, independent_interval
+from rollout_program_fixtures import OWNER, compile_bank, fixture, graph_and_labels, independent_interval
 
 from srl.cost.graph.evidence import digest, read, save
+from srl.cost.graph.operators import OperatorGraph
 from srl.cost.rollout.program.cli import main
 from srl.cost.rollout.program.fit import assemble, extend
 from srl.cost.rollout.program.layout import StepLayout
@@ -48,23 +49,31 @@ def test_projection_setup_and_changed_kernel_share_one_isolated_price():
 def test_projection_setup_requires_a_matching_memset_launch(kind):
     fx, panel, probes = independent_interval(clear=True)
     program = ParameterizedRolloutProgram(assemble(fx, [panel], projections=[probes]))
-    for graph in program.panels[0].graphs.values():
+    for graph in program.panels[0].rows.values():
         graph["launch_kinds"][0][0] = kind
     item = dict(layout=[[0, 6, 6]], dispatch=["NONE", 6])
     assert program.plan([item])["estimated_ms"] is None
 
 
-def test_shape_and_request_identity_do_not_rebuild_the_schedule():
+def test_shape_and_request_identity_do_not_rebuild_the_schedule(monkeypatch):
     fx, panel, probes = independent_interval()
     program = ParameterizedRolloutProgram(assemble(fx, [panel], projections=[probes]))
+    program.preload()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A price interpolation attempted to lower a new execution order.")
+
+    monkeypatch.setattr(ScheduleTemplates, "resolve", forbidden)
+    monkeypatch.setattr(OperatorGraph, "build", forbidden)
     raw = [dict(layout=[[0, n, n]], request_ids=[i]) for i, n in enumerate((5, 6, 7, 6))]
     rows = program.plan(raw, inspect=True)["steps"]
     assert [r["method"] for r in rows] == ["exact", "generated", "exact", "generated"]
     assert [r["estimated_ms"] for r in rows] == pytest.approx([0.019, 0.022, 0.025, 0.022])
-    assert len({r["graph"] for r in rows}) == 3
+    assert len({r["graph"] for r in rows}) == 1
+    assert len({r["price_row"] for r in rows}) == 3
     assert len({r["topology"] for r in rows}) == len(program.templates.orders) == 1
-    assert program._lower.cache_info().misses == 1
-    assert program._lower.cache_info().hits == 1
+    assert program._interpolate.cache_info().misses == 1
+    assert program._interpolate.cache_info().hits == 1
     assert program.plan([dict(layout=[[0, 19, 19]])])["estimated_ms"] is None
 
 
@@ -203,11 +212,25 @@ def test_approximation_is_a_scoring_option_only_for_programs(tmp_path, monkeypat
 
 @pytest.mark.parametrize("damage", ["implementation", "price", "coordinate", "cadence", "edge", "probe"])
 def test_sparse_prefill_refuses_partial_or_conflicting_evidence(damage):
-    model, panel, _ = independent_interval()
+    model, panel, _ = independent_interval(raw=True)
+    body = panel["prices"]["body"]
+    bank = body["bank"]
+    if damage == "edge":
+        key = bank["variants"]["NONE/prefill/8/1"][0][1]
+        graph = bank["graphs"].pop(key)
+        graph["nodes"][1][0] = []
+        changed = digest(graph)
+        bank["graphs"][changed] = graph
+        bank["variants"]["NONE/prefill/8/1"][0][1] = changed
+        with pytest.raises(ValueError, match="Conflicting public dependencies"):
+            compile_bank(bank)
+        return
+    body["bank"] = compile_bank(bank)
+    panel["prices"]["sha256"] = digest(body)
     cost = ParameterizedRolloutProgram(assemble(model, [panel]), allow_approximation=True)
     source = cost.panels[0]
     key = source.bank["variants"]["NONE/prefill/8/1"][0][1]
-    graph = source.graphs[key]
+    graph = source.rows[key]
     pid = graph["nodes"][0][1][0][0]
     if damage == "price":
         del source.body["prices"][pid]
@@ -217,8 +240,6 @@ def test_sparse_prefill_refuses_partial_or_conflicting_evidence(damage):
         cost.projections[0, (10, 16, 8, "bfloat16")] = {"launches": [[["kernel", "new_tile", [32]], 10]]}
     elif damage == "cadence":
         del source.body["submission"]["offsets_us"]["NONE/prefill/8/1"]
-    elif damage == "edge":
-        graph["nodes"][1][0] = []
     else:
         label = deepcopy(source.labels[pid])
         label[4][0][1] = "different_tile"
@@ -232,7 +253,7 @@ def test_sparse_prefill_refuses_partial_or_conflicting_evidence(damage):
 
 
 def router_interval():
-    model, panel, probes = independent_interval()
+    model, panel, probes = independent_interval(raw=True)
     info = model.ranks[0][OWNER]
     interface = info["interface"]
     interface.update(linears=[], inputs=["x"], tensors={k: [["bfloat16", ["s7", "24"]]] for k in ("x", "y")})
@@ -264,6 +285,7 @@ def router_interval():
         bank["graphs"][variant[1]] = graph
         body["submission"]["offsets_us"][dispatch] = {variant[1]: [[0, 1.0]]}
         bank["experts"]["scenarios"][dispatch] = [[x, variant[1], "a"]]
+    body["bank"] = compile_bank(bank)
     panel["prices"]["sha256"] = digest(body)
     probes["sha256"] = digest(probes["body"])
     return model, panel, probes
@@ -310,3 +332,50 @@ def test_opaque_router_requires_unique_matrix_and_matched_neighbors(damage):
     result = program.plan([dict(layout=[[0, 6, 6]])])
     assert result["completion"] == "Incomplete"
     assert result["calibration"]["tasks"][0]["kind"] == "implementation"
+
+
+def test_opt_in_width_interpolation_reuses_the_order_and_requires_all_prices(monkeypatch):
+    from srl.cost.rollout.program.fit import describe
+
+    fx, panel, _ = independent_interval(companion=6)
+    body = panel["prices"]["body"]
+    bank = body["bank"]
+    old = bank["variants"]
+    releases = body["submission"]["offsets_us"]
+    bank["variants"] = {}
+    panel.update(guards=[], widths=[4, 6])
+
+    def prompt(width):
+        return dict(layout=[[0, n, n] for n in [4, 4, 4] + [3] * (width - 3)], dispatch=["NONE", 3 * width + 3])
+
+    for n in (4, 6):
+        layout = StepLayout.from_step(prompt(n))
+        previous = f"NONE/prefill/{layout.ranks[0].tokens}/2"
+        key = old[previous][0][1]
+        panel["guards"].append(describe(layout))
+        bank["variants"][layout.dispatch] = [[list(layout.features[4:]), key]]
+        releases[layout.dispatch] = releases[previous]
+        for entries in body["prices"].values():
+            for coord, _ in entries:
+                if coord[0] == layout.ranks[0].padded:
+                    coord[1] = n
+    panel["prices"]["sha256"] = digest(body)
+    artifact = assemble(fx, [panel])
+    assert ParameterizedRolloutProgram(artifact).plan([prompt(5)])["estimated_ms"] is None
+    model = ParameterizedRolloutProgram(artifact, allow_approximation=True)
+    model.preload()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A different request count must only change the price vector.")
+
+    monkeypatch.setattr(OperatorGraph, "build", forbidden)
+    monkeypatch.setattr(ScheduleTemplates, "resolve", forbidden)
+    bound = model.bind(StepLayout.from_step(prompt(5)))
+    assert bound.method == "approximate"
+    assert bound.estimate("repeated") == pytest.approx([0.058])
+    assert bound.evidence("repeated")["graph"] == next(iter(model.templates.orders))
+    assert model.plan([prompt(7)])["estimated_ms"] is None
+    panel_model = model.panels[0]
+    panel_model.body["prices"].clear()
+    model._interpolate.cache_clear()
+    assert model.plan([prompt(5)])["estimated_ms"] is None

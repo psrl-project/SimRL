@@ -21,9 +21,9 @@ def test_two_independent_schedules_with_idle_participant():
     x = features(step)
     assert x[1:5] == ("decode", 2, 1, 1)
     assert bucket(x) != bucket(features(joint_step(ranks[::-1], domain())))
-    assert axes("attention", x, 0) == (1, 1, 101, 101)
-    assert axes("attention", x, 1) == (1, 0, 0, 0)
-    assert axes("comm", x, 1) == (1, 1)
+    assert axes("attention", x, 0) == (1, 1, "decode", 1, 101, 101)
+    assert axes("attention", x, 1) == (1, 0, "idle", 0, 0, 0)
+    assert axes("comm", x, 1) == (1, 0, "idle", 1, 1)
     report = report_rounds({"0": step}, {"0": [3, 4]}, domain(), features, [{"0": 4}, {"0": 5}])
     assert report["joint"]["decode"]["measured_gpu_ms"] == 5
     assert report["replicas"]["0"]["active_total"]["predicted_gpu_ms"] == 3
@@ -33,6 +33,18 @@ def test_two_independent_schedules_with_idle_participant():
     broken[0]["dp_tokens"] = [1, 2]
     with pytest.raises(ValueError, match="token vector"):
         joint_step(broken, domain())
+
+
+def test_logits_and_gather_prices_follow_local_completion_counts():
+    steps = [
+        dict(layout=[[0, p, 4]], dispatch=["NONE", 4], dummy=False)
+        for p in (4, 5)
+    ]
+    x = features(joint_step(steps, domain()))
+    assert axes("attention", x, 0) == axes("attention", x, 1)
+    for rank, outputs in enumerate((1, 0)):
+        assert axes("logits", x, rank) == (4, 1, "prefill", outputs)
+        assert axes("comm-logits", x, rank) == (4, 1, "prefill", outputs, 4, 4)
 
 
 def test_unpriced_round_withholds_joint_and_replica_totals():

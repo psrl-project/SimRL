@@ -11,8 +11,8 @@ import numpy as np
 from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
 
 from ...optimizer_offload import OptimizerPlacementCost
-from .blocks import Block, validate_collectives
-from .ports import FragmentPorts
+from .blocks import ScheduleEntry, validate_collectives
+from .ports import ScheduleUnitPorts
 
 
 @dataclass(frozen=True)
@@ -25,14 +25,16 @@ class PriceSlot:
 
 
 @dataclass(frozen=True)
-class Fragment:
+class ScheduleUnit:
+    """A local execution graph with reusable price slots and observable stream exits."""
+
     graph: ExecutionGraph
     slots: tuple[PriceSlot | None, ...]
     ends: tuple[str, ...]
 
     @cached_property
     def ports(self):
-        return FragmentPorts(self.graph, self.ends)
+        return ScheduleUnitPorts(self.graph, self.ends)
 
     def prices(self, lines: list[list[dict]], shards: list[dict]) -> np.ndarray:
         """Remove rendezvous waiting before replaying dependencies in the simulator."""
@@ -68,7 +70,7 @@ def _fx_owners(desc, tag, phase):
     return tuple(dict.fromkeys(owners))
 
 
-def lower_fragment(block: Block, lines: list[list[dict]], ranks: list[dict]) -> Fragment:
+def lower_unit(unit_phase: str, lines: list[list[dict]], ranks: list[dict]) -> ScheduleUnit:
     """Preserve rank issue order. Only a blocking collective joins the participating streams."""
     joins = validate_collectives(lines, symbolic=True)
     names = {}
@@ -88,7 +90,7 @@ def lower_fragment(block: Block, lines: list[list[dict]], ranks: list[dict]) -> 
         groups = []
         for i, tag in enumerate(line):
             slot = PriceSlot(((r, i),))
-            phase = Phase.RECOMPUTE if tag.get("replay") else Phase(block.phase)
+            phase = Phase.RECOMPUTE if tag.get("replay") else Phase(unit_phase)
             if (r, i) in names:
                 join = names[r, i]
                 if not previous:
@@ -148,7 +150,7 @@ def lower_fragment(block: Block, lines: list[list[dict]], ranks: list[dict]) -> 
             nodes.append(node)
             slots.append(slot)
             previous = (node.name,)
-        if block.phase == "optimizer" and len(groups) != len(desc["placement"]):
+        if unit_phase == "optimizer" and len(groups) != len(desc["placement"]):
             raise ValueError("A native optimizer group is absent from the execution graph.")
         ends.append(previous[0])
     if consumed != submissions.keys():
@@ -162,7 +164,7 @@ def lower_fragment(block: Block, lines: list[list[dict]], ranks: list[dict]) -> 
         ready = tuple((r, participants[r]) for r in members)
         slot = None if async_issue else PriceSlot(tuple((r, peers[r][0]) for r in members), arrivals=ready)
         tag = lines[first][i]
-        phase = Phase.RECOMPUTE if tag.get("replay") else Phase(block.phase)
+        phase = Phase.RECOMPUTE if tag.get("replay") else Phase(unit_phase)
         stream = Stream("collective/" + ",".join(map(str, members)), first)
         refs = tuple(dict.fromkeys(participants.values()))
         nodes.append(
@@ -178,48 +180,48 @@ def lower_fragment(block: Block, lines: list[list[dict]], ranks: list[dict]) -> 
             )
         )
         slots.append(slot)
-    return Fragment(ExecutionGraph(tuple(nodes)), tuple(slots), tuple(ends))
+    return ScheduleUnit(ExecutionGraph(tuple(nodes)), tuple(slots), tuple(ends))
 
 
-def assemble(blocks: tuple[Block, ...], fragments: dict[str, Fragment]):
-    """Compose the chosen roles. A microbatch can advance once its own rank is ready."""
+def assemble(entries: tuple[ScheduleEntry, ...], units: dict[str, ScheduleUnit]):
+    """Compose the scheduled units. A microbatch can advance once its own rank is ready."""
     nodes = []
     previous = ()
     endpoints = []
-    for j, block in enumerate(blocks):
-        fragment = fragments[block.key]
-        prefix = f"{j}/{block.key}/"
-        for node in fragment.graph.nodes:
+    for j, block in enumerate(entries):
+        unit = units[block.unit]
+        prefix = f"{j}/{block.unit}/"
+        for node in unit.graph.nodes:
             inputs = tuple(prefix + k for k in node.depends_on)
             if not inputs and previous:
                 inputs = (previous[node.stream.index],)
             nodes.append(replace(node, name=prefix + node.name, depends_on=inputs))
-        previous = tuple(prefix + k for k in fragment.ends)
+        previous = tuple(prefix + k for k in unit.ends)
         endpoints.append(previous)
     return ExecutionGraph(tuple(nodes)), endpoints
 
 
-def assemble_pipeline(blocks, fragments, plan):
+def assemble_pipeline(entries, units, plan):
     """Permute aligned price columns into physical stream order and join both peers exactly once."""
     from .pipeline import Exchange
 
     columns = {}
     by_rank = defaultdict(list)
     ends = []
-    for j, block in enumerate(blocks):
-        fragment = fragments[block.key]
-        prefix = f"{j}/{block.key}/"
-        for node in fragment.graph.nodes:
+    for j, block in enumerate(entries):
+        unit = units[block.unit]
+        prefix = f"{j}/{block.unit}/"
+        for node in unit.graph.nodes:
             columns[prefix + node.name] = len(columns)
             by_rank[j, node.stream.index].append(node)
-        ends.append(tuple(prefix + key for key in fragment.ends))
+        ends.append(tuple(prefix + key for key in unit.ends))
     for op in plan.exchanges:
         for r in op.members:
             columns[f"{op.name}/r{r}"] = len(columns)
         columns[op.name] = len(columns)
 
     issued = []
-    entries = [[None for _ in plan.orders] for _ in blocks]
+    input_clocks = [[None for _ in plan.orders] for _ in entries]
     arrivals = defaultdict(dict)
     for r in range(len(plan.orders)):
         previous = ()
@@ -242,8 +244,8 @@ def assemble_pipeline(blocks, fragments, plan):
                 previous = (name if after else action.name,)
                 continue
             j = plan.positions[action]
-            prefix = f"{j}/{blocks[j].key}/"
-            entries[j][r] = previous[0] if previous else None
+            prefix = f"{j}/{entries[j].unit}/"
+            input_clocks[j][r] = previous[0] if previous else None
             for node in by_rank[j, r]:
                 parents = tuple(prefix + k for k in node.depends_on) or previous
                 issued.append(replace(node, name=prefix + node.name, depends_on=parents))
@@ -264,4 +266,4 @@ def assemble_pipeline(blocks, fragments, plan):
     permutation = [columns[n.name] for n in graph.nodes]
     if len(permutation) != len(columns):
         raise ValueError("The pipeline schedule did not consume all price columns.")
-    return graph, ends, entries, permutation
+    return graph, ends, input_clocks, permutation

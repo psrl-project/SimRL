@@ -1,5 +1,7 @@
 """Joint rounds with separate request layouts and an explicit inactive-replica forward."""
 
+RANK_STRIDE = 8
+
 
 def world_size(domain):
     return domain["tp"] * domain.get("dp", 1)
@@ -38,8 +40,18 @@ def joint_step(rows, domain):
     return dict(ranks=rows, representatives=[replicas[i] for i in sorted(replicas)], sample=sample)
 
 
+def with_logits(base, count):
+    """One output per request is implicit in a compact step."""
+    return base if count is None or count == base[3] else (*base, count)
+
+
+def logit_rows(local):
+    return local[3] if len(local) == 7 else local[7]
+
+
 def joint_features(step, local_features):
-    ranks = [local_features(r) for r in step["ranks"]]
+    # Joint coordinates use a fixed stride even when only some replicas finish a prompt.
+    ranks = [(*x[:7], logit_rows(x)) for x in map(local_features, step["ranks"])]
     unique = [ranks[r] for r in step["representatives"]]
     active = {x[1] for x in unique if x[1] != "idle"}
     modes = {x[0] for x in unique}
@@ -48,21 +60,32 @@ def joint_features(step, local_features):
         next(iter(active)) if len(active) == 1 else "mixed",
         *(sum(x[i] for x in unique) for i in (2, 3, 4, 5)),
         max(x[6] for x in unique),
+        sum(x[7] for x in unique),
     )
     return (*prefix, *(v for x in ranks for v in x))
 
 
 def rank_features(x, rank):
-    if len(x) == 7:
+    if len(x) <= RANK_STRIDE:
         return x
-    start = 7 * (rank + 1)
-    return x[start : start + 7]
+    start = RANK_STRIDE * (rank + 1)
+    return x[start : start + RANK_STRIDE]
+
+
+def rank_offsets(x):
+    """Skip the global aggregate when iterating over a joint step."""
+    return range(RANK_STRIDE, len(x), RANK_STRIDE)
+
+
+def price_dispatch(local):
+    """Index a rank's price samples by padded size, active width and phase."""
+    return local[2], local[3], local[1]
 
 
 def dispatch_key(x):
     result = "/".join(map(str, x[:4]))
-    if len(x) > 7:
-        result += "@" + "+".join(",".join(map(str, x[i : i + 4])) for i in range(7, len(x), 7))
+    if starts := rank_offsets(x):
+        result += "@" + "+".join(",".join(map(str, x[i : i + 4])) for i in starts)
     return result
 
 

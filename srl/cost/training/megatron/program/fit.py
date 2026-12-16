@@ -13,18 +13,18 @@ from srl.cost.graph.evidence import digest
 from . import interfaces
 from .blocks import schedule, validate_inventory
 from .calibration import clean_samples, sample_owners, window_seconds
-from .lower import lower_fragment
+from .lower import lower_unit
 from .pipeline import Pipeline
 from .pipeline import pricing as pipeline_prices
 from .record import axis_rules, check_environment, inventory, normalize, steps
 from .routing import RoutePrior
 
-SCHEMA = "megatron.program.v1"
+SCHEMA = "megatron.program.v2"
 
 
-def structure_identity(data: dict) -> str:
-    """Fingerprint the graph and its transport contract, independent of timing samples."""
-    fields = {k: data[k] for k in ("blocks", "ranks", "deployment")}
+def calibration_identity(data: dict) -> str:
+    """Scope price evidence to its original deployment and calibration layout."""
+    fields = {k: data[k] for k in ("units", "ranks", "deployment")}
     if data["deployment"].get("pp", 1) > 1:
         fields["links"] = data["pipeline"]["links"]
     return digest(fields)
@@ -34,7 +34,7 @@ def _coord(geometry):
     return sum(m[0] for m in geometry)
 
 
-def _finish_prices(fragment, template, shape_rules, rows):
+def _finish_prices(unit, template, shape_rules, rows):
     """The final rendezvous includes peer waiting, which is already implied by its incoming edges."""
     lines = []
     for r, (line, row) in enumerate(zip(template, rows, strict=True)):
@@ -54,37 +54,38 @@ def _finish_prices(fragment, template, shape_rules, rows):
             prices.extend([dict(us=call["local_ms"] * 1000), dict(us=call["collective_ms"] * 1000)])
         prices.append(dict(us=window["local_ms"] * 1000))
         lines.append(prices)
-    return fragment.prices(lines, [])
+    return unit.prices(lines, [])
 
 
-def _fit_block(key, fragment, detailed, clean, *, pipeline=None):
+def _fit_unit(key, unit, detailed, clean, *, pipeline=None):
     """Remove hook overhead using a second pass with only nonoverlapping phase boundaries."""
-    names = [n.name for n in fragment.graph.nodes]
-    steady = defaultdict(list)
-    owners = np.array([n.stream.index for n in fragment.graph.nodes])
-    shared = np.array([bool(s and len(s.sources) > 1) for s in fragment.slots])
-    for geometry, durations in detailed:
-        graph = fragment.graph
+    names = [n.name for n in unit.graph.nodes]
+    steady = defaultdict(lambda: defaultdict(list))
+    owners = np.array([n.stream.index for n in unit.graph.nodes])
+    shared = np.array([bool(s and len(s.sources) > 1) for s in unit.slots])
+    for geometry, durations, micro in detailed:
+        graph = unit.graph
         sample = StreamScheduler().schedule(graph, dict(zip(names, durations, strict=True)))
         if sample.total_s <= 0:
             raise ValueError(f"Empty calibration interval for {key!r}.")
         if pipeline and key != "finish":
-            profile = pipeline_prices.StageProfile(fragment, *pipeline, durations, sample)
-            steady[_coord(geometry)].append(profile)
+            profile = pipeline_prices.StageProfile(unit, *pipeline, durations, sample)
+            steady[micro][_coord(geometry)].append(profile)
             continue
         ends = {n.name: n.finish_s for n in sample.timings}
-        rank_s = np.array([ends[name] for name in fragment.ends])
+        rank_s = np.array([ends[name] for name in unit.ends])
         if np.any(rank_s <= 0):
             raise ValueError("A native rank has no priced interval.")
         # Keep per-rank variation after the last join, including host optimizer and transfer tails.
-        steady[_coord(geometry)].append((durations / sample.total_s, rank_s / sample.total_s))
+        steady[micro][_coord(geometry)].append((durations / sample.total_s, rank_s / sample.total_s))
     visits = defaultdict(int)
     prices = []
     for step, geometry, times, micro in clean:
-        anchor = min(steady, key=lambda p: abs(p - _coord(geometry)))
-        profiles = steady[anchor]
-        source = profiles[visits[anchor] % len(profiles)]
-        visits[anchor] += 1
+        anchors = steady[micro]
+        anchor = min(anchors, key=lambda p: abs(p - _coord(geometry)))
+        profiles = anchors[anchor]
+        source = profiles[visits[micro, anchor] % len(profiles)]
+        visits[micro, anchor] += 1
         if pipeline and key != "finish":
             prices.append(dict(step=step, geometry=geometry, seconds=source.price(times).tolist(), micro=micro))
             continue
@@ -93,11 +94,11 @@ def _fit_block(key, fragment, detailed, clean, *, pipeline=None):
             raise ValueError("Invalid clean calibration interval.")
         if key == "finish":
             values = times
-        elif key == "update" or not any(n.name.startswith("join/") for n in fragment.graph.nodes):
+        elif key == "update" or not any(n.name.startswith("join/") for n in unit.graph.nodes):
             values = profile * np.where(shared, max(times), (times / rank_share)[owners])
         else:
             values = profile * max(times)
-        prices.append(dict(step=step, geometry=geometry, seconds=values.tolist()))
+        prices.append(dict(step=step, geometry=geometry, seconds=values.tolist(), micro=micro))
     return dict(names=names, samples=prices)
 
 
@@ -120,7 +121,7 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
     links = None
     exchanges = []
     descriptions = {}
-    fragments = {}
+    units = {}
     axes = defaultdict(list)
     details = defaultdict(list)
     detailed = defaultdict(list)
@@ -140,10 +141,10 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
             prior_samples.append([dict(layout=row["layout"], routes=row["routes"]) for row in batch])
         for j, block in enumerate(blocks):
             lines, template, shapes = normalize(block, batch, ranks, j)
-            key = block.key
+            key = block.unit
             if key not in descriptions:
                 descriptions[key] = template
-                fragments[key] = lower_fragment(block, template, ranks)
+                units[key] = lower_unit(block.phase, template, ranks)
             elif descriptions[key] != template:
                 raise ValueError(f"Native dependency order changed in {key!r}. Split the implementation domain.")
             geometry = block.geometry(layout)
@@ -151,8 +152,8 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
                 tokens.extend(geometry)
             axes[key].append((shapes, geometry))
             details[key].append(interfaces.sample(batch, j, block, lines, geometry))
-            prices = fragments[key].prices(lines, [row["offload"] for row in batch])
-            detailed[key].append((geometry, prices))
+            prices = units[key].prices(lines, [row["offload"] for row in batch])
+            detailed[key].append((geometry, prices, block.index))
     rules = {key: axis_rules(values) for key, values in axes.items()}
     timing_ids = set()
     for index, (layout, rows) in enumerate(clean_samples(windows, cfg, replicas, ranks)):
@@ -162,13 +163,13 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
             exchanges.extend(pipeline_prices.observe(plan, rows, index))
         timing_ids.update(sample_owners(layout))
         for j, block in enumerate(blocks):
-            if block.key == "finish":
-                times = _finish_prices(fragments["finish"], descriptions["finish"], rules["finish"], rows)
+            if block.unit == "finish":
+                times = _finish_prices(units["finish"], descriptions["finish"], rules["finish"], rows)
             elif plan:
                 times = [row["windows"][j] for row in rows]
             else:
                 times = np.asarray([window_seconds(r["windows"][j]) for r in rows])
-            clean[block.key].append((index, block.geometry(layout), times, block.index))
+            clean[block.unit].append((index, block.geometry(layout), times, block.index))
     if not timing_ids or ids & timing_ids:
         raise ValueError("The structure and timing calibrations require distinct input samples.")
     program = dict(
@@ -179,17 +180,17 @@ def compile_program(native: Path, windows: Path, compiler: Path | None = None) -
         policy="native_intervals",
         pricing="joint",
         geometry=tokens,
-        blocks={},
+        units={},
         prices={},
     )
     if plan:
         program["pipeline"] = dict(links=links, samples=exchanges)
     if routed:
         program["route_prior"] = RoutePrior(dict(ranks=ranks, steps=prior_samples)).freeze()
-    for key, fragment in fragments.items():
-        program["blocks"][key] = dict(lines=descriptions[key], axes=rules[key])
-        program["blocks"][key]["interfaces"] = interfaces.derive(details[key], descriptions[key])
+    for key, unit in units.items():
+        program["units"][key] = dict(lines=descriptions[key], axes=rules[key])
+        program["units"][key]["interfaces"] = interfaces.derive(details[key], descriptions[key])
         state = (descriptions[key], rules[key], plan.stages) if plan else None
-        program["prices"][key] = _fit_block(key, fragment, detailed[key], clean[key], pipeline=state)
-    program["identity"] = structure_identity(program)
+        program["prices"][key] = _fit_unit(key, unit, detailed[key], clean[key], pipeline=state)
+    program["identity"] = calibration_identity(program)
     return program

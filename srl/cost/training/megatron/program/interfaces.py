@@ -39,7 +39,7 @@ def observations(batch, ordinal, block):
             seen[mark["layer"], mark["op"], direction] += 1
             result[f"{r}/{i}/{direction}"] = value
         if seen != Counter(declared):
-            raise ValueError(f"Missing or duplicated module tensor ownership in {block.key} on rank {r}.")
+            raise ValueError(f"Missing or duplicated module tensor ownership in {block.unit} on rank {r}.")
     return result
 
 
@@ -137,5 +137,5 @@ def verify(spec, batch, j, block, lines, geometry):
     native, _, loads = sample(batch, j, block, lines, geometry)
     predicted = materialize(spec, geometry, loads)
     if native != predicted:
-        raise ValueError(f"The predicted {block.key} tensor interfaces differ from the independent witness.")
+        raise ValueError(f"The predicted {block.unit} tensor interfaces differ from the independent witness.")
     return predicted

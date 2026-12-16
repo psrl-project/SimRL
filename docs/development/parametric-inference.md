@@ -1,6 +1,6 @@
 # Parametric inference programs
 
-A `workload.program.v1` artifact serves one compiled deployment. The GPU window starts at forward submission and ends
+A `workload.program.v4` artifact serves one compiled deployment. The GPU window starts at forward submission and ends
 after logits. The program estimates rank completion times and charges their maximum once per synchronized step. The
 scheduler supplies the work to execute. Chat formatting, tokenization, client-side waiting, sampling after logits,
 arrival prediction and output length prediction are outside this window.
@@ -121,6 +121,15 @@ does not synthesize expert routing, distributed replicas, mixed steps or replay 
 The planner binds the requested FX shapes and collective payloads. It retains the nearest plan's
 fixed grids and scales varying grids and their non-logits service times by the row ratio.
 
+For a different active width, the opt-in path can also interpolate whole-operator service.
+It requires two complete, non-routed prefills from one panel, one host launch binding and one
+replica. The observations must bracket request count, total rows and causal attention work.
+The ratio of larger to smaller must stay within 1.25 for all three quantities and the maximum
+context length. The planner uses attention work for attention, request count for logits and
+row count for other operators. It distributes each estimate over the nearer observation's
+launches in their measured proportions. Missing prices or startup evidence still block a
+total. The report marks this as approximate and recommends a price probe.
+
 If the individual prompt lengths change in different directions, the same opt-in flag can
 use three smaller and three larger total token counts. This requires whole, uncached,
 unpadded prompts, one replica, one output per request, no routed experts, and a common
@@ -227,21 +236,58 @@ passes. Only the designated physical shapes are sampled. A changed TP or compile
 
 ## Reusing a schedule across shapes
 
-`graph` identifies a physical binding including launch grids. `topology` identifies the
-dependency order used for scheduling. The same order can serve several physical bindings
-in a deployment. Changing the grid, implementation name or price does not by itself
-change the order. A different visible stream edge, rank, collective, owner, exit,
-replay boundary or submission slot requires another order.
+Each deployment stores at most one local order per rank and supported CUDA Graph mode in
+`body.graphs[mode][rank]`. Only `NONE`, `PIECEWISE` and `FULL` are valid local modes. Calibration
+need only cover the modes the backend uses. A mixed-replica dispatch can use `MULTIPLE` as a
+price index. The loader links the existing local orders at collective ports once per observed
+mode vector. Every participant must agree on the group and operation. A conflicting public
+dependency for an existing rank and mode blocks publication and reports a dependency task.
 
-A recognized split-K operation and its private reduction within one replay can
-occupy one operator slot. The same applies to a private workspace clear and the
-following logits matrix product on one stream. A second consumer, an intermediate
-exit or a shared release prevents the corresponding contraction. The binding
-retains the internal launch evidence. For a serial group, a ready input at time
-`t` produces output at `max(t + service, earliest)`. Here `earliest` is the
-completion time with ready inputs at zero and all the original host releases.
-This keeps the effect of a late second launch. Unrecognized sequences keep their
-individual slots. A new binding must still pass implementation and timing checks.
+Before reading device activities, `RankSemantics` declares the FX regions, KV reads, tensor and
+state predecessors, collective sequence and expert ownership. The unit of ownership is a compiler
+partition. Launch observations establish the stream and synchronization boundaries inside it.
+The capture adapter uses backend metadata and device symbols to locate physical collectives and
+fused pairs. Their public ports must agree with the compiler contract. The spelling of an
+attention kernel cannot select a different operator family or erase its KV axes.
+After folding private launches, the builder orders independent operators by dependency depth
+and public stream. Splitting a kernel on one stream leaves the other streams' dependencies intact.
+
+The inspection fields `graph` and `topology` identify the linked order. Reports key generated
+prices by `price_row` so that widths sharing the order retain separate interpolation evidence.
+Each implementation identifies its rank and mode. Before taking medians, calibration groups samples
+by local padded size, request count and phase. Output projection and logits communication also
+match the actual output row count on that rank. A partial prompt can produce zero rows.
+Ordinary lookup and both replay evaluators check that every price in the selected group is
+finite and nonnegative before interpolating over coordinates such as KV work, extent and grid.
+Expert pricing selects the group before comparing route loads. With just one context sample for
+a measured width, the estimate uses that sample throughout the context range.
+
+A private serial group with ready time `t` finishes at `max(t + service, earliest)`. The service
+sums all internal prices. The earliest completion uses ready inputs at zero and each original
+release time. A second consumer, rank exit, different stream or replay boundary remains visible.
+Launch positions are captured even when submission timing is disabled. In that case the estimate
+uses device service only. A panel that enables submission timing still requires its clock samples.
+
+The Python and C++ replay evaluators share the FULL order across widths. Preloading constructs the
+native dependency plan. Binding a width only supplies prices, including dynamic attention columns.
+The explicit packet DAG returned by `execution_graph()` supports diagnostics and runner integration.
+Ordinary pricing evaluates the shared operator order directly. A missing shape interval increments
+`missing_price_steps`. A missing mode or incompatible dependency increments `missing_graph_steps`.
+Both leave the total unset.
+
+Earlier price tables may pool distinct request counts or logits row counts into one median.
+To rebuild tables that lack the output row coordinate,
+use a copy of the original calibration directory with its `passes.json` manifest and recorded passes.
+The following commands rebuild the price table and program without a new GPU capture.
+
+```bash
+estimate_graph calibrate --fit-only --out cal-4
+estimate_graph build --calibration cal-4 --out program.json
+```
+
+Keep the original `routes` directory for expert workloads. Reuse the original build options
+for projection probes, additional replay runs and startup samples. Republish the catalog with the
+rebuilt program. A price-only artifact cannot recover missing observations.
 
 Use the backend descriptors captured during calibration to select a dispatch.
 An unmatched entry in a complete table selects `NONE`. Without such a table, the
@@ -254,7 +300,7 @@ python -m srl.cost.rollout.program decode-coverage --artifact program.json --wid
 ```
 
 The inventory distinguishes active logits rows from padded forward rows. It lists
-candidate probes for unknown widths and ambiguous dependency orders. Run a full
+candidate probes for unknown widths and missing prices. Run a full
 workload plan to verify the actual KV price surface, dispatch and startup coverage.
 See {doc}`execution-catalog` for offline publication and CPU searches.
 
@@ -269,10 +315,12 @@ A shared schedule never supplies missing prices, dispatch or startup evidence.
 
 For single-replica, non-routed FULL decode with one token and one output per
 request, the active width can change within a padded replay bucket. At least
-four measured widths in a single panel must bracket the target. The two interior
+four measured widths in a single panel must bracket the target. Validation uses four consecutive
+widths from the selected panel, with two on each side when available. The two interior
 checks must pass, the dependencies and launch positions must agree, and the
 captured launches must keep their grids. Only a verified row-linear runner
-grid can resize. Attention still uses the current KV lengths. Each generated
+grid can resize. Only the two adjacent widths supply attention samples for a new width.
+The remaining widths validate the interval. Attention still uses the current KV lengths. Each generated
 binding can use the same repeated-replay evaluator as a directly observed step.
 
 If a separately issued output projection changes kernel, its isolated launches
@@ -311,7 +359,7 @@ and does not imply coverage for the corresponding prefill or mixed batch.
 
 Choose `rollout_cost=program`, `rollout_cost.artifact_path=program.json`, and matching
 `rollout_cost.parallelism.tp`. Set `rollout_cost.model_path` to check the deployment's checkpoint digest.
-The CLI defaults to `SIMRL_BACKEND=cpp` for both `workload.program.v1` and `workload.prices.v1`.
+The CLI defaults to `SIMRL_BACKEND=cpp` for both `workload.program.v4` and `workload.prices.v4`.
 Use `SIMRL_BACKEND=native` to run the Python reference. Both engines bind the same scheduled request rows
 to the same physical graphs and price tables. C++ handles admission, KV allocation, undo and event batching.
 It also evaluates the numeric plans for eligible repeated FULL decode steps. See

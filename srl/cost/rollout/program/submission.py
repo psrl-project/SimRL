@@ -155,7 +155,10 @@ def calibrate(roots, bank, domain):
                 if exact:
                     candidates = exact
                 kinds = [[kind for kind, _ in trace[bid]] for trace in ranks]
-                matches = [key for key in sorted(candidates) if bank["graphs"][key]["launch_kinds"] == kinds]
+                matches = [
+                    key for key in sorted(candidates)
+                    if bank["bindings"][bank["rows"][key][0]]["metadata"]["launch_kinds"] == kinds
+                ]
                 if not matches:
                     raise ValueError(f"Launch mismatch in {dispatch} for the observed per-rank CUDA sequence.")
                 joint = [[t for _, t in trace[bid]] for trace in ranks]
@@ -326,7 +329,7 @@ def select_non_jit_samples(model, clean_root, clean):
             if jit and regimes != ("jit_first_dispatch", "jit_initial_first_dispatch"):
                 continue
             graph, values = model._priced_nodes(x)
-            key = model.graph_keys[id(graph)]
+            key = graph.key
             samples = submission["regimes_us"][dispatch].get(key, {})
             if any(len(samples.get(k, ())) != 1 for k in regimes):
                 continue

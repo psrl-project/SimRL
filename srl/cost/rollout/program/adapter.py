@@ -77,7 +77,7 @@ class RolloutProgram(ScheduledCostModel[SubmissionHistory]):
         schema = artifact.get("schema")
         if schema == SCHEMA:
             result = ParameterizedRolloutProgram(artifact, allow_approximation=allow_approximation)
-        elif schema == "workload.prices.v1":
+        elif schema == WorkloadPrices.SCHEMA:
             if allow_approximation:
                 raise ValueError("Approximate lowering requires a parameterized rollout program.")
             result = WorkloadPrices(artifact)

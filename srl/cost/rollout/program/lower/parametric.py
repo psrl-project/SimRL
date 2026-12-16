@@ -130,6 +130,34 @@ def prefill_interval(target, candidates):
     return tuple(nearest[k][1] for k in lower + upper) if len(lower) == len(upper) == 3 else ()
 
 
+def prefill_widths(target, candidates):
+    """Yield lower and upper price observations by rows, active width and attention work."""
+
+    def work(item):
+        r = item.ranks[0]
+        if item.representatives or r.mode not in {"NONE", "PIECEWISE"} or r.tokens != r.padded:
+            return None
+        if r.logit_rows != len(r.rows) or any(c or p != q for c, p, q in r.rows):
+            return None
+        return (r.tokens, len(r.rows), r.features()[5], r.features()[6])
+
+    point = work(target)
+    if not point:
+        return
+    for item in candidates:
+        if item.ranks[0].mode != target.ranks[0].mode or not (coords := work(item)):
+            continue
+        if coords[1] == point[1]:
+            continue
+        pairs = list(zip(coords, point, strict=True))
+        if any(4 * max(a, b) > 5 * min(a, b) for a, b in pairs):
+            continue
+        upper = coords[1] > point[1]
+        if all(a == b or (a > b) == upper for a, b in pairs[:3]):
+            distance = sum(abs(a - b) / b for a, b in pairs[:3])
+            yield item, int(upper), distance
+
+
 def nearby_prefills(target, candidates):
     """Require two nearby whole prompts with matching cache state and request cardinality."""
     rank = target.ranks[0]
@@ -149,17 +177,6 @@ def nearby_prefills(target, candidates):
         ):
             choices.append((sum(map(abs, pair)), neighbors))
     return min(choices, key=lambda item: item[0])[1] if choices else ()
-
-
-def skeleton(graph):
-    """Includes stream edges, rendezvous, exits, host launch order and replay membership."""
-    return dict(
-        nodes=[(parents, len(cells)) for parents, cells in graph["nodes"]],
-        ends=graph["ends"],
-        launches=graph.get("launch_kinds"),
-        releases=graph.get("release_slots"),
-        transfers=graph.get("expert_transfers"),
-    )
 
 
 def differing_regions(graphs, labels):

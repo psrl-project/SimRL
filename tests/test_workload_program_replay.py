@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 import pytest
-from rollout_program_fixtures import OWNER, capture, fixture, graph_and_labels, layout
+from rollout_program_fixtures import OWNER, capture, compile_bank, fixture, graph_and_labels, layout
 
 from srl.cost.graph.evidence import digest, read, save
 from srl.cost.rollout.program.coverage import (
@@ -101,23 +101,25 @@ def _decode_group(n, *, context=16, padded=8):
     return StepLayout.from_step(dict(layout=[[context, 5, 1] for _ in range(n)], dispatch=["FULL", padded]), 2)
 
 
-def _padded_program(*, switch=False, unstable=False):
+def _padded_program(*, switch=False, outlier=None, submission=True):
     program, item = fixture()
     template, labels = graph_and_labels(item)
     body = item["prices"]["body"]
     body["domain"]["ranks"] = [dict(rank=r, gpu="unit", uuid=str(r)) for r in range(2)]
     body["domain"].update(cuda="12", torch="2")
-    body["bank"].update(variants={}, graphs={})
+    body["bank"] = dict(labels=labels, variants={}, graphs={})
     body["submission"] = dict(offsets_us={})
     widths = [3, 4, 6, 8]
+    if outlier == 2:
+        widths.insert(0, 2)
     item.update(guards=[], widths=widths)
     for key, label in labels.items():
         if label[2] == "attention":
             body["prices"][key] = [
-                [[8, n, n * size, size, 1], cost] for n in widths for size, cost in [(17, 10), (50, 40)]
+                [[8, n, "decode", n, n * size, size, 1], cost] for n in widths for size, cost in [(17, 10), (50, 40)]
             ]
         else:
-            body["prices"][key][0][0] = [8, 1]
+            body["prices"][key] = [[[8, n, "decode", 1], body["prices"][key][0][1]] for n in widths]
     for n in widths:
         graph = deepcopy(template)
         desc = [
@@ -132,24 +134,78 @@ def _padded_program(*, switch=False, unstable=False):
         pid = digest(desc)[:24]
         labels[pid] = desc
         graph["nodes"][-1][1][0] = [pid, [n]]
-        body["prices"].setdefault(pid, []).append([[n, n], 500 if unstable and n == 4 else 3])
+        body["prices"].setdefault(pid, []).append([[8, n, "decode", n, n], 500 if n == outlier else 3])
         shape = _decode_group(n)
         item["guards"].append(describe(shape))
         key = digest(graph)
         body["bank"]["graphs"][key] = graph
         body["bank"]["variants"][shape.dispatch] = [[list(shape.features[4:]), key]]
         body["submission"]["offsets_us"][shape.dispatch] = {key: [[0], [2, 20]]}
+    if not submission:
+        del body["submission"]
+    body["bank"] = compile_bank(body["bank"])
     item["prices"]["sha256"] = digest(body)
     return assemble(program, [item])
 
 
-def test_padded_replay_binds_output_width_and_reprices_kv_without_lowering():
+@pytest.mark.parametrize("native", [False, True])
+def test_context_interpolation_is_scoped_to_the_measured_dispatch(native):
+    if native:
+        pytest.importorskip("srl._engine_cpp")
+    artifact = _padded_program()
+    panel = artifact["body"]["panels"][0]["prices"]
+    body = panel["body"]
+    for pid, label in body["bank"]["labels"].items():
+        if label[2] == "attention":
+            for sample in body["prices"][pid]:
+                sample[1] = 10 if sample[0][1] == 6 else 100
+            body["prices"][pid].extend(
+                [[[8, 6, "mixed", 6, 192, 32, 1], 500], [[9, 6, "decode", 6, 192, 32, 1], 600]]
+            )
+    panel["sha256"] = digest(body)
+    artifact["sha256"] = digest(artifact["body"])
+    model = ParameterizedRolloutProgram(artifact)
+    model.preload()
+    step = model.bind(_decode_group(6, context=31))
+    assert max(step.core.estimate(step.x, regime="repeated")) == pytest.approx(0.030)
+    assert max(step.estimate("repeated", cpp_replay=native)) == pytest.approx(0.030)
+
+
+def test_generated_price_evidence_is_per_width_and_shares_the_order(tmp_path):
+    from srl.cost.rollout.program.validation import score
+
+    artifact = _padded_program()
+    capture(tmp_path, artifact["body"]["domain"], _decode_group(5))
+    steps = {str(n): describe(_decode_group(n))["ranks"][0] for n in (5, 7)}
+    for rank in range(2):
+        save(tmp_path / "0" / f"steps-rank{rank}.json", steps)
+    report = score(artifact, tmp_path)
+    assert report["completion"] == "Complete"
+    evidence = report["generated"]
+    assert len(evidence) == 2
+    assert set(evidence) == {row["price_row"] for row in evidence.values()}
+    assert len({row["graph"] for row in evidence.values()}) == 1
+
+
+def test_padded_replay_binds_output_width_and_reprices_kv_without_lowering(monkeypatch):
+    from srl.cost.graph.operators import OperatorGraph
+    from srl.cost.rollout.program.lower.topology import ScheduleTemplates
+
     model = ParameterizedRolloutProgram(_padded_program())
+    model.preload()
+    assert set(model.body["graphs"]) == {"FULL"}
+    assert set(model.body["graphs"]["FULL"]) == {"0", "1"}, "Expected one FULL program per rank."
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("An unobserved decode width attempted to rebuild the schedule.")
+
+    monkeypatch.setattr(ScheduleTemplates, "resolve", forbidden)
+    monkeypatch.setattr(OperatorGraph, "build", forbidden)
     first = model.bind(_decode_group(5))
     second = model.bind(_decode_group(5, context=49))
     assert first.core is second.core and first.replay is second.replay
     assert first.estimate("repeated") != second.estimate("repeated")
-    assert model._lower.cache_info().misses == 1
+    assert model._interpolate.cache_info().misses == 1
     for step in (first, second):
         assert step.estimate("repeated") == pytest.approx(step.core.estimate(step.x, regime="repeated"))
         graph, _ = step.core._priced_nodes(step.x)
@@ -159,8 +215,43 @@ def test_padded_replay_binds_output_width_and_reprices_kv_without_lowering():
         model.bind(_decode_group(2))
     with pytest.raises(MissingPrice):
         model.bind(_decode_group(5, padded=16))
+
+
+@pytest.mark.parametrize("bad", [-5, float("nan"), float("inf")])
+def test_replay_checks_raw_context_prices_only_in_the_selected_dispatch(bad):
+    artifact = _padded_program(submission=False)
+    panel = artifact["body"]["panels"][0]["prices"]
+    body = panel["body"]
+    pid = next(k for k, label in body["bank"]["labels"].items() if label[2] == "attention")
+    sample = next(s for s in body["prices"][pid] if s[0][1] == 6 and s[0][-2] == 50)
+    sample[1] = bad
+    panel["sha256"] = digest(body)
+    artifact["sha256"] = digest(artifact["body"])
+    model = ParameterizedRolloutProgram(artifact)
+    assert min(model.bind(_decode_group(4)).estimate("repeated")) > 0
+    with pytest.raises(ValueError, match="Invalid operator price"):
+        model.preload()
+
+
+def test_holdout_uses_the_selected_panels_context():
+    artifact = _padded_program()
+    target = _decode_group(5)
+    expected = ParameterizedRolloutProgram(artifact).bind(target).estimate("repeated")
+    panels = artifact["body"]["panels"]
+    other = deepcopy(panels[0])
+    other["guards"][1] = describe(_decode_group(4, context=49))
+    panels.append(other)
+    artifact["sha256"] = digest(artifact["body"])
+    assert ParameterizedRolloutProgram(artifact).bind(target).estimate("repeated") == pytest.approx(expected)
+
+
+def test_replay_validates_only_the_local_interval():
+    target = _decode_group(5)
+    expected = ParameterizedRolloutProgram(_padded_program()).bind(target).estimate("repeated")
+    remote = ParameterizedRolloutProgram(_padded_program(outlier=2))
+    assert remote.bind(target).estimate("repeated") == pytest.approx(expected)
     with pytest.raises(NeedCalibration, match="Unstable"):
-        ParameterizedRolloutProgram(_padded_program(unstable=True)).bind(_decode_group(5))
+        ParameterizedRolloutProgram(_padded_program(outlier=4)).bind(target)
 
 
 def test_padded_replay_needs_a_matching_output_probe_if_implementation_changed():
@@ -234,3 +325,31 @@ def test_preload_executes_operator_quotes_without_launch_or_target_reread(monkey
     assert bound.core.estimate(bound.x, regime=state) == before
     assert bound.estimate("startup") == reference
     assert bound.evidence("startup")["guard"] == "observed_layout"
+
+
+@pytest.mark.parametrize("submission", [False, True])
+@pytest.mark.parametrize("native", [False, True])
+def test_new_widths_bind_prices_without_compiling_a_schedule(monkeypatch, submission, native):
+    from srl.cost.rollout.program import replay_schedule
+
+    model = ParameterizedRolloutProgram(_padded_program(submission=submission))
+    model.preload()
+    schedule = model.replay
+    assert schedule is not None
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A new width compiled another execution schedule.")
+
+    if native:
+        cpp = pytest.importorskip("srl._engine_cpp")
+        monkeypatch.setattr(cpp, "_ReplayPlan", forbidden)
+
+    monkeypatch.setattr(replay_schedule, "_compile", forbidden)
+    for n in (5, 7, 4):
+        for kv in (13, 41):
+            bound = model.bind(_decode_group(n, context=kv))
+            expected = bound.core.estimate(bound.x, regime="repeated")
+            assert bound.replay is schedule, "An active width replaced the deployment schedule."
+            assert ("submission" in bound.core.body) is submission, "The timing policy was silently changed."
+            actual = bound.estimate("repeated", cpp_replay=native)
+            assert actual == pytest.approx(expected), "Price binding changed the result."

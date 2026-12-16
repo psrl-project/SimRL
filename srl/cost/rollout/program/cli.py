@@ -13,7 +13,7 @@ from .submission import ENGINE_STATES
 
 
 def run_workload(argv):
-    """Replay a real call and automatically capture missing physical topologies."""
+    """Replay a real call and disambiguate physical implementations with structural samples."""
     from .fit import SCHEMA
     from .validation import score
 
@@ -50,7 +50,10 @@ def run_workload(argv):
     structural_passes = 0 if frozen else args.max_structural_passes
     for index in range(structural_passes):
         missing = sorted(
-            {k for call in result["calls"] for k, row in call["by_dispatch"].items() if row.get("missing_graph_steps")}
+            {
+                k for call in result["calls"] for k, row in call["by_dispatch"].items()
+                if row.get("ambiguous_implementation_steps")
+            }
         )
         if not missing:
             break

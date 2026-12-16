@@ -13,13 +13,17 @@ class MissingPrice(ValueError):
         self.tasks = tasks
 
 
-class MissingGraph(MissingPrice):
-    pass
-
-
-class NeedCalibration(MissingGraph):
-    def __init__(self, reason, tasks):
+class NeedCalibration(MissingPrice):
+    def __init__(self, reason, tasks=()):
         super().__init__(reason, tasks=tasks)
+
+
+class MissingGraph(NeedCalibration):
+    """The rank program or a public dependency is unavailable for this dispatch."""
+
+
+class AmbiguousImplementation(MissingPrice):
+    """A structural witness can distinguish several observed implementations."""
 
 
 def request(kind, **spec):
@@ -67,7 +71,7 @@ class CalibrationQueue:
     def add(self, layout, exc):
         tasks = getattr(exc, "tasks", None)
         if not tasks:
-            kind = "implementation" if isinstance(exc, MissingGraph) else "price"
+            kind = "implementation" if isinstance(exc, (MissingGraph, AmbiguousImplementation)) else "price"
             if isinstance(exc, MissingPrice) and "submission" in str(exc):
                 kind = "submission"
             tasks = [request(kind, detail=str(arg)) for arg in exc.args]

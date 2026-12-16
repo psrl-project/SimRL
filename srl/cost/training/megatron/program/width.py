@@ -12,6 +12,8 @@ import numpy as np
 from srl.cost.graph.evidence import digest
 from srl.cost.graph.semantic.bind import exact_div
 
+from .blocks import schedule
+
 
 def singleton_signature(rows, phase, width):
     """Compare FX regions after specializing one leading symbolic batch dimension to one."""
@@ -132,15 +134,14 @@ def _by_length(samples, width):
         lengths = {g[2] for g in row["geometry"]}
         if len(lengths) > 1 or any(g[1] != width or g[0] != width * g[2] for g in row["geometry"]):
             raise ValueError("Width interpolation requires aligned rectangular microbatches.")
-        result[next(iter(lengths), 0), row.get("micro")].append(row)
+        result[next(iter(lengths), 0), row["micro"]].append(row)
     return result
 
 
-def _joint(rows, count, trials):
-    values = np.asarray([r["seconds"] for r in rows], dtype=float)
-    if not np.isfinite(values).all():
-        raise ValueError("A source width still has missing prices.")
-    if "micro" in rows[0]:
+def _joint(rows, count, trials, pipeline):
+    # Preserve nulls until the price panel checks the requested length and its endpoints.
+    values = np.asarray([r["seconds"] for r in rows], dtype=object)
+    if pipeline:
         observed = {row["step"]: j for j, row in enumerate(rows)}
         return values[[observed.get(i % trials, i % len(rows)) for i in range(count)]]
     return values[np.arange(count) % len(rows)]
@@ -201,9 +202,9 @@ def interpolate_width(left, right, width: int):
         left.data,
         deployment=dict(a, micro_batch_size=width),
         ranks=[dict(rank) for rank in left.ranks],
-        blocks={
+        units={
             key: dict(spec, axes=dict(spec["axes"]), interfaces=dict(spec["interfaces"]))
-            for key, spec in left.blocks.items()
+            for key, spec in left.specs.items()
         },
         prices={key: dict(panel) for key, panel in left.data["prices"].items()},
     )
@@ -231,8 +232,11 @@ def interpolate_width(left, right, width: int):
     if left.pipeline:
         data["pipeline"] = dict(left.data["pipeline"], samples=_wire_widths(left, right, width, trials))
     data["trial_weights"] = [(1 - alpha) / trials, alpha / trials] * trials
-    for key, spec in data["blocks"].items():
-        upper = right.blocks[key]
+    positions = defaultdict(set)
+    for entry in schedule(a["num_microbatches"]):
+        positions[entry.unit].add(entry.index)
+    for key, spec in data["units"].items():
+        upper = right.specs[key]
         rules = spec["axes"]
         if spec["lines"] != upper["lines"] or rules.keys() != upper["axes"].keys():
             raise ValueError(f"Changing microbatch width changed native launches in {key}.")
@@ -242,31 +246,33 @@ def interpolate_width(left, right, width: int):
         dest = data["prices"][key]
         low = _by_length(dest["samples"], n)
         high = _by_length(right.data["prices"][key]["samples"], m)
+        shared = low.keys() & high.keys()
+        # Preserve gaps even when every length at a position was lost in the intersection.
+        missing = positions[key] - {micro for _, micro in shared}
+        if missing:
+            dest["missing_positions"] = sorted(missing)
         dest["samples"] = []
-        for point in sorted(low.keys() & high.keys()):
+        for point in sorted(shared):
             seq, micro = point
-            count = trials if micro is not None else max(len(low[point]), len(high[point]))
-            # Alternate whole source trials so all roles choose the same width before scheduling.
-            a_prices = _joint(low[point], count, left.trials)
-            b_prices = _joint(high[point], count, right.trials)
-            prices = np.stack((a_prices, b_prices), axis=1).reshape(count * 2, -1)
+            # Alternate whole source trials so all units choose the same width before scheduling.
+            a_prices = _joint(low[point], trials, left.trials, left.pipeline)
+            b_prices = _joint(high[point], trials, right.trials, right.pipeline)
+            prices = np.stack((a_prices, b_prices), axis=1).reshape(trials * 2, -1)
             geometry = [(width * seq, width, seq, width * seq * seq)] * len(left.ranks) if seq else []
             data["geometry"].extend(geometry)
             for index, row in enumerate(prices):
                 dest["samples"].append(
                     dict(
-                        step=index if micro is not None else len(dest["samples"]),
-                        **({"micro": micro} if micro is not None else {}),
+                        step=index,
+                        micro=micro,
                         geometry=geometry,
                         seconds=row.tolist(),
                         source="width_interpolation",
                     )
                 )
-        if not dest["samples"]:
-            raise ValueError("No common sequence length anchors across widths.")
-    from .fit import structure_identity
+    from .fit import calibration_identity
 
-    data["identity"] = structure_identity(data)
+    data["identity"] = calibration_identity(data)
     # A singleton can have a distinct compiler graph. Only use a complete
     # pre-existing set of origins, including for native-only interpolation.
     compilers = [rank.get("compiler") for rank in data["ranks"]]

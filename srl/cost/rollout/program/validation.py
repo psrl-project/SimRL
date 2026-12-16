@@ -6,9 +6,10 @@ from pathlib import Path
 from srl.cost.graph.evidence import read
 
 from .calibration import collect_graphs
-from .capture import bucket, features, input_ids, inventory, rank_times, trajectory
-from .coverage import MissingGraph, MissingPrice
+from .capture import bucket, features, input_ids, inventory, rank_times, trajectory, wall_time_ms
+from .coverage import AmbiguousImplementation, MissingGraph, MissingPrice
 from .layout import StepLayout
+from .lower.bank import load_orders, load_rows
 from .pricing import WorkloadPrices
 from .replica_steps import report_rounds, withhold_partial_total, world_size
 from .submission import SubmissionHistory, price_state
@@ -84,7 +85,8 @@ def score(
             if data["domain"] != target["domain"] or input_batches(data) != input_batches(target):
                 raise ValueError("Structural witness and target differ.")
         witness = collect_graphs(roots, bind_slots=model.body.get("binding_version", 1) >= 2)
-        model.graphs.update(witness["graphs"])
+        load_orders(model.templates, witness["graphs"], sealed=True)
+        model.rows.update(load_rows(model.templates, witness))
         model.labels.update(witness["labels"])
     calls = []
     history = SubmissionHistory(engine_state)
@@ -149,8 +151,10 @@ def score(
                 missing.update(e.args)
                 if program:
                     queue.add(layout, e)
-                if isinstance(e, MissingGraph):
-                    status["missing_graph_steps"] += 1
+                category = "missing_graph_steps" if isinstance(e, MissingGraph) else "missing_price_steps"
+                status[category] += 1
+                if isinstance(e, AmbiguousImplementation):
+                    status["ambiguous_implementation_steps"] += 1
         for row in by_dispatch.values():
             withhold_partial_total(row)
         outside = None if program else base.body["outside_ms_per_step"].get(call["api"])
@@ -181,7 +185,7 @@ def score(
             for bid, step in steps.items():
                 if bid in predictions:
                     by_dispatch[bucket(features(step))]["covered_measured_gpu_ms"] += ref[bid]
-            actual = read(folder / "wall.json")["elapsed_ms"]
+            actual = wall_time_ms(read(folder / "wall.json"))
             result.update(
                 measured_wall_ms=actual,
                 measured_gpu_ms=sum(ref.values()),
