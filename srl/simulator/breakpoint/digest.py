@@ -6,8 +6,8 @@ the written telemetry streams and the gated values. What the digest does cover
 is the clock, the record of a pause inside the engine loop, the version and
 ingress counters, the inventory containers, the state of every request
 reachable from them, each trajectory's content, each instance's queues and
-counters, the router's dwell queue in priority order, every resource's
-lifecycle and readiness, a consumed batch waiting for training's GPUs, and the
+counters, the router's dwell queue in priority order, every role's lifecycle
+and readiness, a consumed batch waiting for training's GPUs, and the
 in-progress training step. It also looks inside each instance's KV pool
 (the free list's order read forward and backward, held blocks, cached counts,
 the hash map, every block's reference count and hash, the counters) and at the
@@ -263,7 +263,7 @@ def state_digest(sim: "Simulator") -> dict[str, Any]:
         },
         "router_queue": _router_queue(sim.router.queue),
         "coordinator": {
-            "desired": sorted(str(resource) for resource in sim.coordinator.desired),
+            "desired": sorted(str(role) for role in sim.coordinator.placement.roles),
             "resources": sim.coordinator.snapshot(),
         },
         "pending_step": (

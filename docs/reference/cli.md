@@ -79,9 +79,10 @@ It is already in the schema, so no leading plus sign is needed.
 `cpp` (default)
 : Require the C++ engine. A missing module raises `ImportError`. A router strategy or eviction
   policy marked `python_engine_only` (`inventory_deadline`, `latest_deadline`, `slack_lane`)
-  raises `ValueError`. So does a config shape rather than a component: setting `dynamic_parallel`
-  raises the same way, because `SlotFleet` builds plain `PythonRolloutInstance` objects and
-  reshapes them with Python-side bookkeeping the C++ engine has no equivalent for.
+  raises `ValueError`. So does a config shape rather than a component: a multi-TP elastic run
+  (`elastic.tp_degrees` set) raises the same way, because the slot builder makes plain
+  `PythonRolloutInstance` objects and reshapes them with Python-side bookkeeping the C++ engine
+  has no equivalent for.
 
 `auto`
 : Use the C++ engine when `srl._engine_cpp` imports and no configured component is

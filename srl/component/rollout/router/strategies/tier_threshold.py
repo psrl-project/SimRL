@@ -2,8 +2,8 @@
 
 Where `length_aware.py` balances by load across a homogeneous fleet, this strategy
 assumes the fleet itself is heterogeneous (some instances at `tail_tp`, the rest at
-`bulk_tp`, e.g. a static `srl.simulator.dynamic_parallel.SlotFleet` awake set, or the
-same fleet reshaping mid-round under a `ReshapePlanner`) and decides which tier a
+`bulk_tp`, e.g. the awake set of a multi-TP elastic run, or the
+same fleet reshaping mid-round under `ElasticTPPlanner`) and decides which tier a
 request may land in. The tier membership is read off each candidate's own `tp` field,
 not a separate instance-id list, so the strategy stays correct no matter which
 concrete slots are currently awake at that degree.

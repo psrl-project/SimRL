@@ -9,12 +9,13 @@ import pytest
 from test_telemetry_logging_neutral import _sim
 
 from srl.component.agent.trajectory import PendingToolCall, Trajectory
+from srl.component.coordinator import Lifecycle, Role, RoleKind
 from srl.component.rollout.engine import ReqStatus, Request, Segment
 from srl.component.rollout.engine.undo import NULL_RECORDER
 from srl.component.rollout.router.request_queue import RouterQueue, SortKey
 from srl.simulator.breakpoint import Pause, state_digest
 from srl.simulator.breakpoint.digest import STEP_FIELDS
-from srl.simulator.simulator import _Resume
+from srl.simulator.simulator import _PendingStep, _Resume
 from srl.workload.agentic import ToolTurn
 
 _FRESH_RID = 1000
@@ -83,6 +84,17 @@ def _rich_sim():
 
     sim._resume = _Resume(had_batch=True, before=(sim.t, 1, 2, 3))
     sim._paused_at = sim.t + 0.5
+    # A batch whose step waits for training's GPUs, and the rollout set it put to sleep,
+    # belong to a colocated take this disaggregated run never performs.
+    sim._pending_step = _PendingStep(
+        batch=[_request(1085, group_id=908)],
+        taken_at=sim.t - 0.25,
+        dropped_before=len(sim.inv.dropped),
+        n_interrupted=1,
+        interrupted_reprefill_tokens=17,
+    )
+    sim._slept_for_training = frozenset({Role(RoleKind.ROLLOUT, 0)})
+    sim._woke_training = True
     return sim
 
 
@@ -282,6 +294,14 @@ _TOP_LEVEL = {
     "trajectories": lambda sim: sim.inv.trajectories.pop(next(iter(sim.inv.trajectories))),
     "instances": lambda sim: setattr(sim.instances[0], "t_local", sim.instances[0].t_local + 1.0),
     "router_queue": lambda sim: sim.router.queue.pop(),
+    "coordinator": lambda sim: _COORDINATOR["desired"](sim),
+    "pending_step": lambda sim: setattr(
+        sim,
+        "_pending_step",
+        dataclasses.replace(sim._pending_step, taken_at=sim._pending_step.taken_at + 1.0),
+    ),
+    "slept_for_training": lambda sim: setattr(sim, "_slept_for_training", frozenset()),
+    "woke_training": lambda sim: setattr(sim, "_woke_training", not sim._woke_training),
     "training_step": lambda sim: setattr(sim.training_system, "_step", None),
 }
 
@@ -297,6 +317,53 @@ def test_mutating_the_state_behind_a_key_moves_that_key(key):
     _TOP_LEVEL[key](sim)
     after = state_digest(sim)
     assert before[key] != after[key], f"Mutating the state behind {key!r} did not move it."
+
+
+# --- coordinator fields ----------------------------------------------------------
+
+
+def _coordinator_mutations():
+    def desired(sim):
+        # A plan that sleeps everything is a real desire change, and keeps the coordinator
+        # consistent for the fields digested beside this one.
+        sim.coordinator.apply(sim.coordinator.plan(frozenset()), t=sim.t)
+
+    def resources(sim):
+        pod = next(iter(sim.coordinator._pods))
+        state = next(iter(sim.coordinator._pods[pod].values()))
+        state.lifecycle = Lifecycle.SLEEPING
+        state.ready_at = sim.t + 1.0
+
+    def assignment_version(sim):
+        sim.coordinator._assignment = dataclasses.replace(sim.coordinator.assignment, version=1)
+
+    return {
+        "desired": desired,
+        "resources": resources,
+        "assignment_version": assignment_version,
+    }
+
+
+_COORDINATOR = _coordinator_mutations()
+
+
+def test_every_coordinator_field_is_covered_by_a_mutation():
+    assert set(state_digest(_rich_sim())["coordinator"]) == set(_COORDINATOR)
+
+
+def test_the_coordinator_section_is_not_empty_in_the_fixture():
+    coordinator = state_digest(_rich_sim())["coordinator"]
+    assert coordinator["desired"], "The fixture desires nothing awake."
+    assert coordinator["resources"], "The fixture digests no tenant's lifecycle."
+
+
+@pytest.mark.parametrize("field", sorted(_COORDINATOR))
+def test_mutating_a_coordinator_field_moves_that_field(field):
+    sim = _rich_sim()
+    before = state_digest(sim)["coordinator"]
+    _COORDINATOR[field](sim)
+    after = state_digest(sim)["coordinator"]
+    assert before[field] != after[field], f"Mutating coordinator {field!r} did not move it."
 
 
 _RESUME_FIELDS = {

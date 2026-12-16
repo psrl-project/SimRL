@@ -34,11 +34,14 @@ configured router strategy or eviction that declares `python_engine_only` (`inve
 Agentic trajectories are not on that list. Both backends run them and
 `tests/test_agentic_simulator.py` asserts identical results.
 
-`srl/component/coordinator/` owns every GPU consumer's lifecycle. A `ResourceTable` gives each
-rollout instance and the training singleton a `Claim` on a set of GPUs; whether the two sides are
-disaggregated, colocated or partially overlapping is then a set query, not a mode. `SimConfig.placement.shared_gpus`
+`srl/component/coordinator/` owns every GPU consumer's lifecycle. A `PodTable` states the pod
+budget and the legal shapes, and an `Assignment` gives each rollout instance and the training
+singleton the pods it claims at one version. Whether the two sides are disaggregated, colocated
+or partially overlapping is then a set query, not a mode. `SimConfig.placement.shared_gpus`
 says how many of rollout's leading GPUs training also claims, and `SimConfig.lifecycle_cost` prices
-each side's sleep and wake. `Coordinator` is a fourth queue participant
+each side's sleep and wake. Claims normally stay fixed for the run, and with
+`SimConfig.elastic` enabled a planner may propose a new version, which `Simulator` runs as
+sleep, install and wake. `Coordinator` is a fourth queue participant
 (`ComponentKind.COORDINATOR`): `plan_serving`/`apply` turn a target awake set into
 `WAKING`/`SLEEPING` states with per-resource `ready_at`, and its own event flips them at that
 instant. Sleep strictly precedes wake on a shared GPU by construction. `Router` reads routability
@@ -497,13 +500,24 @@ the proxy's own containers directly.
 
 ### Coordinator (`srl/component/coordinator/`)
 The authority on which GPU consumer may serve, and when.
-- `ResourceTable(claims, n_gpus)`: one `Claim(resource, gpus)` per rollout instance and one for
-  training, plus a GPU-to-owners reverse index. `is_disjoint`, `conflicts_of`, and the
-  `from_rollout_widths` / `from_slot_degrees` constructors.
+- `PodTable(n_gpus, rollout_gpus, tp_degrees)`: the pod budget and the legal slot windows, plus
+  `slot` / `is_slot` / `slots_of_degree`.
+- `Assignment(version, claims, training_parallelism)`: tenant -> pods, with `claims_of`,
+  `conflicts_of`, `is_awake_set_valid`, `describe` and the `static_assignment` /
+  `slot_degrees_assignment` builders. Claims may overlap: that overlap is colocation.
 - `Coordinator.plan(target)` validates the target awake set before anything mutates and returns a
   `Transition(to_sleep, to_wake, unchanged)`; `plan_serving(required)` derives a target that wakes
   exactly what conflicts with `required`. `apply(transition, t)` sets `SLEEPING`/`WAKING` with each
-  resource's `ready_at`, and `commit()` (its queue event) flips them.
+  tenant's `ready_at`, and `commit()` (its queue event) flips them. Lifecycle state is kept per
+  pod and per tenant, so a handover can have a sleeper and a waker in flight on one pod.
+- `plan_handover(target, serving)` returns a `Handover(sleep, assignment, serving)` without
+  mutating, and `install(assignment, t)` adopts the new claims once every pod that changes owner,
+  and every tenant whose claim changes, is asleep. Those two plus a wake are the only way a pod
+  moves between tenants.
+- `srl/simulator/elastic/` holds the `ElasticPlanner` protocol and `ElasticState`. With
+  `SimConfig.elastic` enabled, `Simulator._maybe_elastic` asks the planner at three committed
+  points and runs its answer as plan, sleep, install, wake. Disabled by default, and then never
+  consulted.
 - `LifecycleCost` prices the four operations; `Lifecycle` is the four-state enum.
 
 ### SlotFleet (`srl/simulator/dynamic_parallel/fleet.py`)

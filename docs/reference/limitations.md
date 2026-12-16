@@ -11,10 +11,11 @@ symbol that decides it is named. Items that are accuracy figures live on {doc}`/
 - A training batch is whole prompt groups. `take_complete_groups` and every preset select complete
   groups, so a policy that trains on part of a group (TRL drops individual stale samples in the real
   system) is approximated by dropping the whole group.
-- The rollout fleet is homogeneous. `Simulator` builds `rollout.n_instances` identical engines
-  against one rollout cost model. `srl/simulator/dynamic_parallel/` (`FleetPlan`,
-  `DynamicParallelFleet`) provides primitives for re-shaping a fleet at a weight update, but
-  nothing in `Simulator` constructs them.
+- The rollout fleet is homogeneous unless an elastic multi-TP run opts into a slot catalogue.
+  `Simulator` otherwise builds `rollout.n_instances` identical engines against one rollout cost
+  model. `srl/simulator/elastic/` can pre-build every TP slot and reshape which serve, but the
+  router still prices a hypothetical batch against one representative model, not a per-degree
+  one.
 - There is no network topology model. Collective cost comes from measured tables at the world
   sizes and node counts that were swept. Weight sync is a configured constant (see below).
 - Only H20 hardware is described. `srl/cost/kernel/data/gpu_specs.yaml` holds one entry, and

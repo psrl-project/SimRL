@@ -24,7 +24,18 @@ from ..component.agent.session import (
     build_session_scheduler,
 )
 from ..component.base import Component, QueueEntry
-from ..component.coordinator import Coordinator, Lifecycle, ResourceId, ResourceTable, Role
+from ..component.coordinator import (
+    Assignment,
+    Coordinator,
+    Lifecycle,
+    Placement,
+    ResourceTable,
+    Role,
+    RoleKind,
+    Transition,
+    slot_degrees_assignment,
+    static_assignment,
+)
 from ..component.recompute.cost import FixedRecomputeCost, RecomputeCostModel
 from ..component.rollout.backend import (
     RolloutBackend,
@@ -33,7 +44,6 @@ from ..component.rollout.backend import (
     queue_top,
 )
 from ..component.rollout.engine import ComponentKind, EngineEvent, Request
-from ..component.rollout.engine.eviction import build_eviction
 from ..component.rollout.router import AdmissionGate, Router, SortKey, build_strategy
 from ..component.sync.cost import FixedSyncCost, SyncCostModel
 from ..component.training import TrainingStep, TrainingSystem
@@ -64,7 +74,7 @@ from .inventory import Inventory
 from .runtime import SchedulingRuntime
 
 if TYPE_CHECKING:
-    from .dynamic_parallel import ReshapePlanner, SlotFleet
+    pass
 
 _PAUSE_ENTRY_ID = 0
 """The id slot of the bound a pause target imposes on a run of iterations. Paired with
@@ -139,12 +149,12 @@ class Simulator:
         """
         Args:
             rollout_cost: The single-TP cost model used by the static `n_instances` fleet, and
-                also the model `Router` uses to price a hypothetical batch when
-                `cfg.dynamic_parallel` is set (the router has no per-degree pricing yet, so this
-                is a representative placeholder in that case, not a real per-slot model).
+                also the model `Router` uses to price a hypothetical batch in a multi-TP
+                elastic run (the router has no per-degree pricing yet, so this is a
+                representative placeholder in that case, not a real per-slot model).
             rollout_costs: TP degree -> cost model, required instead of `rollout_cost` building
-                any instances when `cfg.dynamic_parallel` is set. Must cover every degree in
-                `cfg.dynamic_parallel.tp_degrees`.
+                any instances when `cfg.elastic.multi_tp` is set. Must cover every degree in
+                `cfg.elastic.tp_degrees`.
         """
         self.rollout_cost = rollout_cost
         self.policy = policy
@@ -163,7 +173,7 @@ class Simulator:
         )
         if hasattr(self.training_cost, "for_simulation"):
             self.training_cost = self.training_cost.for_simulation()
-        self.training_parallelism = TrainingParallelism(
+        self._initial_training_parallelism = TrainingParallelism(
             tp=cfg.training_tp,
             pp=cfg.training_pp,
             dp=cfg.training_dp,
@@ -171,6 +181,7 @@ class Simulator:
             ep=cfg.training_ep,
             pipeline_layout=cfg.training_pipeline_layout,
         )
+        """Only the first assignment is built from this. Afterwards `training_parallelism` reads the live one."""
         self.sync_cost = sync_cost or FixedSyncCost(cfg.sync_time)
         # No recompute model means no log-prob pass is charged. A real PPO/GRPO
         # loop always has one, so an aligned run must pass one explicitly.
@@ -179,7 +190,8 @@ class Simulator:
         self.instances: list[RolloutBackend]
         """The rollout fleet, in whichever engine implementation `backend` resolved to.
 
-        Empty while `cfg.dynamic_parallel` is set, until `SlotFleet` replaces it below.
+        Empty while `cfg.elastic.multi_tp` is set, until the elastic slot builder replaces it
+        below.
         """
         self.instances, self._Request, self._backend = build_rollout_fleet(
             cfg, rollout_cost, backend
@@ -187,15 +199,19 @@ class Simulator:
 
         # The lifecycle authority. Built before the router so the router reads routability
         # from it instead of keeping a second copy of the awake set.
-        table = self._build_resource_table(cfg)
+        table, assignment = self._build_pod_table(cfg)
         self.coordinator = Coordinator(
             table,
+            assignment,
             cfg.lifecycle_cost,
-            self._initial_awake(cfg, table),
+            self._initial_awake(cfg, assignment),
         )
         self._pending_step: _PendingStep | None = None
         """A consumed batch waiting for training's GPUs to wake, if they had to."""
-        self._slept_for_training: frozenset[ResourceId] = frozenset()
+        self._last_publish_t: float = 0.0
+        """When the weights were last published. An elastic plan is cheapest to act on at a
+        publish, so the planner sees how long ago the last one was."""
+        self._slept_for_training: frozenset[Role] = frozenset()
         """Rollout resources this step put to sleep, so the publish wakes exactly them back."""
         self._woke_training: bool = False
         """Whether this step had to wake training. A disaggregated step never does, so its
@@ -227,14 +243,28 @@ class Simulator:
             # run behind one, rather than silently measuring a different policy.
             validate_gate(self.router.gate)
 
-        self._dynamic_fleet = None
-        self._reshape_planner = None
-        if cfg.dynamic_parallel is not None:
-            self._dynamic_fleet, self._reshape_planner = self._build_dynamic_fleet(
-                cfg, rollout_costs
+        self._multi_tp = cfg.elastic is not None and cfg.elastic.multi_tp
+        """Whether this run pre-builds a slot catalogue and may reshape the awake subset."""
+        if self._multi_tp:
+            from .elastic.fleet import build_slot_instances
+
+            if rollout_costs is None:
+                raise ValueError("A multi-TP elastic run requires Simulator(rollout_costs=...).")
+            missing = sorted(set(cfg.elastic.tp_degrees) - set(rollout_costs))
+            if missing:
+                raise ValueError(f"elastic tp_degrees uses TP {missing} but rollout_costs has no model for it.")
+            self.instances = build_slot_instances(
+                self.coordinator, rollout_costs, cfg.elastic.kv_blocks_per_tp, cfg
             )
-            self.instances = self._dynamic_fleet.instances
             self.router.instances = self.instances
+
+        self._elastic_planner = None
+        if cfg.elastic is not None and cfg.elastic.enabled:
+            from .elastic import build_elastic_planner
+
+            self._elastic_planner = build_elastic_planner(
+                cfg.elastic.planner, **cfg.elastic.planner_args
+            )
 
         self._check_claims()
 
@@ -350,9 +380,9 @@ class Simulator:
 
         Two roles over one set of objects, deliberately not merged: `instances`
         is the engine face that the router, the forecast and telemetry are
-        written against, and these are the queue face. `SlotFleet` builds each
-        slot's instance once for the whole run (a reshape changes only which are
-        awake), so this list never has to be rebuilt.
+        written against, and these are the queue face. The elastic slot builder
+        builds each slot's instance once for the whole run (a serving switch changes only
+        which are awake), so this list never has to be rebuilt.
         """
         self.components: dict[tuple[ComponentKind, int], Component] = {
             (c.kind, c.cid): c
@@ -364,109 +394,185 @@ class Simulator:
         what firing must take back. They do not differ in how the loop asks.
         """
 
-    def _build_resource_table(self, cfg: SimConfig) -> ResourceTable:
-        """Every rollout slot's and training's GPU claim, with `shared_gpus` deciding the overlap."""
-        world = self.training_parallelism.world_size
-        if cfg.dynamic_parallel is not None:
-            return ResourceTable.from_slot_degrees(
-                cfg.dynamic_parallel.tp_degrees,
-                cfg.dynamic_parallel.n_gpus,
-                world,
-                cfg.shared_gpus,
-            )
-        return ResourceTable.from_rollout_widths([inst.tp for inst in self.instances], world, cfg.shared_gpus)
+    @property
+    def training_role(self) -> Role:
+        """The training role that is serving, or the first declared one when none is awake."""
+        awake = [
+            role
+            for role in self.coordinator.assignment.training_roles
+            if role in self.coordinator.placement.roles
+        ]
+        if awake:
+            return awake[0]
+        return self.coordinator.assignment.training_roles[0]
 
-    def _initial_awake(self, cfg: SimConfig, table: ResourceTable) -> frozenset[ResourceId]:
-        """What serves at `t=0`: the rollout slots the static or dynamic shape names, plus training
-        when its claim does not collide with any of them. A colocated run starts on rollout."""
-        if cfg.dynamic_parallel is not None:
-            initial_tp = cfg.dynamic_parallel.initial_tp
-            if initial_tp is None:
-                initial_tp = min(cfg.dynamic_parallel.tp_degrees)
-            awake: set[ResourceId] = set(table.uniform_awake(initial_tp))
+    @property
+    def training_parallelism(self) -> TrainingParallelism:
+        """The width training runs at now, read off the role that is serving."""
+        return self.coordinator.assignment.parallelism_of[self.training_role]
+
+    def _build_pod_table(self, cfg: SimConfig) -> tuple[ResourceTable, Assignment]:
+        """The resource budget, and the frozen catalogue every role is declared in.
+
+        `shared_gpus` decides the overlap: none is disaggregated, the whole rollout budget is
+        colocated, and anything between is hybrid.
+        """
+        elastic = cfg.elastic if cfg.elastic is not None and cfg.elastic.multi_tp else None
+        widths = [inst.tp for inst in self.instances]
+        if elastic is not None:
+            if elastic.n_gpus is None:
+                raise ValueError("elastic tp_degrees requires elastic.n_gpus.")
+            rollout_gpus = elastic.n_gpus
+            degrees = elastic.tp_degrees
         else:
-            awake = set(table.rollout)
-        if table.is_disjoint(awake | {table.training}):
-            awake.add(table.training)
+            rollout_gpus = sum(widths)
+            degrees = tuple(sorted(set(widths)))
+        initial = self._initial_training_parallelism
+        world = initial.world_size
+        if cfg.shared_gpus > min(rollout_gpus, world):
+            raise ValueError(
+                f"shared_gpus={cfg.shared_gpus} exceeds what either side has: "
+                f"rollout={rollout_gpus}, training={world}."
+            )
+        table = ResourceTable(
+            n_resources=rollout_gpus + world - cfg.shared_gpus,
+            rollout_resources=rollout_gpus,
+            tp_degrees=degrees,
+        )
+        if elastic is not None:
+            assignment = slot_degrees_assignment(table, initial, cfg.shared_gpus)
+        else:
+            assignment = static_assignment(table, widths, initial, cfg.shared_gpus)
+        return table, assignment
+
+    def _initial_awake(self, cfg: SimConfig, assignment: Assignment) -> frozenset[Role]:
+        """What serves at `t=0`: the rollout slots the static or multi-TP shape names, plus
+        training when its claim does not collide with any of them. A colocated run starts on
+        rollout."""
+        elastic = cfg.elastic if cfg.elastic is not None and cfg.elastic.multi_tp else None
+        if elastic is not None:
+            initial_tp = elastic.initial_tp
+            if initial_tp is None:
+                initial_tp = min(elastic.tp_degrees)
+            awake: set[Role] = set(assignment.uniform_awake(initial_tp))
+        else:
+            awake = set(assignment.rollout)
+        training = assignment.training_roles[0]
+        if assignment.is_placement_valid(awake | {training}):
+            awake.add(training)
         return frozenset(awake)
 
     def _check_claims(self) -> None:
         """Refuse a strategy that assumes rollout keeps running when training takes every GPU."""
-        table = self.coordinator.table
-        conflicts = table.conflicts_of(table.training)
-        if not conflicts:
-            return
-        if callable(getattr(self.router.strategy, "bind_runtime", None)) and conflicts >= set(table.rollout):
-            raise ValueError(
-                f"Router strategy {self.cfg.routing_strategy!r} forecasts rollout running through training, "
-                "which never happens when training takes every rollout GPU."
-            )
+        assignment = self.coordinator.assignment
+        for training in assignment.training_roles:
+            conflicts = assignment.conflicts_of(training)
+            if not conflicts:
+                continue
+            if callable(getattr(self.router.strategy, "bind_runtime", None)) and conflicts >= set(
+                assignment.rollout
+            ):
+                raise ValueError(
+                    f"Router strategy {self.cfg.routing_strategy!r} forecasts rollout running through training, "
+                    "which never happens when training takes every rollout GPU."
+                )
 
-    def _build_dynamic_fleet(
-        self, cfg: SimConfig, rollout_costs: dict[int, RolloutCostModel] | None
-    ) -> tuple["SlotFleet", "ReshapePlanner"]:
-        """Build the slot fleet and planner `cfg.dynamic_parallel` declares.
+    def _maybe_elastic(self, trigger: str = "commit") -> bool:
+        """Ask the elastic planner which roles should be awake, and apply the difference.
 
-        Local import: the single-TP static path (`cfg.dynamic_parallel is None`, still the
-        common case) must not pay for importing this package at all.
+        A plan is one `Placement`: the roles that should serve once it lands. The catalogue an
+        assignment describes never changes, so a plan cannot move a claim — only flip declared
+        roles between awake and asleep — and the difference is applied in one transition.
+
+        Must run at a committed point with the fleet settled: it reads every instance's
+        resident count.
+
+        Args:
+            trigger: Where the seam was consulted. A planner reads it and decides whether this
+                is a moment it acts on.
+
+        Returns:
+            bool: Whether the awake set changed.
         """
-        from .dynamic_parallel import SlotFleet, build_reshape_planner
+        if self._elastic_planner is None:
+            return False
 
-        dp = cfg.dynamic_parallel
-        if rollout_costs is None:
-            raise ValueError("cfg.dynamic_parallel requires Simulator(rollout_costs=...).")
-        missing = sorted(set(dp.tp_degrees) - set(rollout_costs))
-        if missing:
-            raise ValueError(f"dynamic_parallel uses TP {missing} but rollout_costs has no model for it.")
+        from .elastic import ElasticState
 
-        instance_cfg = dict(
-            token_budget=cfg.token_budget,
-            block_size=cfg.block_size,
-            max_running=cfg.max_concurrent,
-            max_concurrency=cfg.max_concurrency,
-            reject_if_kv_full=cfg.reject_if_kv_full,
-            reject_if_waiting=cfg.reject_if_waiting,
-            reject_if_running_full=cfg.reject_if_running_full,
-            enable_prefix_caching=cfg.enable_prefix_caching,
-            eviction=build_eviction(cfg.eviction_strategy),
-        )
-        fleet = SlotFleet(
-            coordinator=self.coordinator,
-            cost_models=rollout_costs,
-            kv_blocks_per_tp=dp.kv_blocks_per_tp,
-            instance_cfg=instance_cfg,
-            t=0.0,
-        )
-        planner = build_reshape_planner(dp.planner, **dp.planner_args)
-        return fleet, planner
-
-    def _maybe_reshape(self) -> bool:
-        """Ask the reshape planner for a new target awake set and apply it if it differs.
-
-        Must only be called at a committed point with no pending speculative events across the
-        fleet -- the same precondition `_align_rollout_instances` establishes -- since `SlotFleet.reshape`
-        reads every awake instance's current resident count. Returns whether a reshape happened.
-        """
-        from .dynamic_parallel import ReshapeState
-
-        fleet = self._dynamic_fleet
-        awake = fleet.awake_resources
-        residents = {resource: self.instances[resource.index].n_active for resource in awake}
-        state = ReshapeState(
+        placement = self.coordinator.placement
+        state = ElasticState(
             t=self.t,
-            awake=awake,
-            residents=residents,
+            assignment=self.coordinator.assignment,
+            desired=placement,
+            residents={
+                role: self.instances[role.index].n_active for role in placement.rollout_roles()
+            },
+            trigger=trigger,
             queue_depth=self.router.queue_len,
             train_version=self.train_version,
+            n_pending_steps=0 if self._pending_step is None else 1,
+            since_publish=self.t - self._last_publish_t,
         )
-        target = self._reshape_planner.plan(fleet.table, state)
-        if target is None or target == awake:
+        plan = self._elastic_planner.plan(self.coordinator.table, state)
+        if plan is None:
             return False
-        result = fleet.reshape(target, self.t)
-        if result.aborted:
-            self.router.enqueue(result.aborted, self.t)
-        self._emit_transition(result.transition, result.ready, "reshape", result.aborted)
+        self._check_placement(plan.placement)
+        transition = self.coordinator.plan(plan.placement.roles)
+        if transition.is_empty:
+            return False
+        return self._apply_diff(transition)
+
+    def _check_placement(self, placement: Placement) -> None:
+        """Refuse a plan whose placement disagrees with the catalogue.
+
+        A `Placement` is resource-disjoint by construction but can be hand-built, so a planner
+        could name a role the catalogue does not hold, or give one only part of its claim.
+        Either would leave an instance serving a claim the engine no longer matches.
+
+        Raises:
+            ValueError: If an awake role is unknown or holds a resource set other than its claim.
+        """
+        if not placement.is_consistent(self.coordinator.assignment):
+            named = sorted(str(role) for role in placement.roles)
+            raise ValueError(f"Elastic plan is not consistent with the catalogue: {named!r}.")
+
+    def _apply_diff(self, transition: Transition) -> bool:
+        """Apply one placement difference, sleeping and waking in one transition.
+
+        Ordering is load-bearing: abort the instances leaving, apply the transition, enqueue
+        the aborted work, then emit. `Router.enqueue` observes coordinator state, so applying
+        first keeps the row reporting the transition the enqueue happened against. A role the
+        plan drops is not reported to the staleness policy: a reshape never was, and its work
+        is already on its way back to the router.
+        """
+        aborted: list[Request] = []
+        for role in sorted(transition.to_sleep):
+            if role.kind is not RoleKind.ROLLOUT:
+                continue
+            aborted.extend(self.instances[role.index].abort_all(requeue=False))
+        ready = self.coordinator.apply(transition, self.t)
+        if aborted:
+            self.router.enqueue(aborted, self.t)
+        self._emit_transition(transition, ready, "reshape", aborted)
         return True
+
+    def _abort_for_sleep(self, transition: Transition) -> list[Request]:
+        """Empty every rollout instance a transition puts to sleep, and requeue its work.
+
+        A sleeper releases its KV, so whatever it holds cannot be served there any more. The
+        requests go back to the router, as a training take already returns them, rather than
+        waiting out an instant that never comes. A transition can also name training, which
+        holds no request to abort.
+        """
+        aborted: list[Request] = []
+        for resource in sorted(transition.to_sleep):
+            if resource.kind is not RoleKind.ROLLOUT:
+                continue
+            aborted.extend(self.instances[resource.index].abort_all(requeue=False))
+        if aborted:
+            self.router.enqueue(aborted, self.t)
+            self.policy.on_interrupt(aborted, self._state())
+        return aborted
 
     def _emit_transition(
         self,
@@ -495,7 +601,7 @@ class Simulator:
             self.t,
             self.train_version,
             reason,
-            self.coordinator.table,
+            self.coordinator.assignment,
             transition,
             ready,
             n_interrupted=len(aborted),
@@ -1111,7 +1217,7 @@ class Simulator:
         `consume=False` is `_run_engine`'s own `stop_on_batch` check, reached mid-event-loop
         where another instance can still have an uncommitted, speculative event queued.
         `on_batch_attempt`'s cancels run through `_apply_cancels`, which dispatches through the
-        router -- unsafe there, the same precondition `_maybe_reshape` documents -- so eviction
+        router -- unsafe there, the same precondition `_apply_diff` documents -- so eviction
         is deferred to the next `consume=True` call, always made from `run`'s own loop at a
         fully-committed point. `peek_batch` alone (pre-eviction, a superset of what `take_batch`
         can select) never under-reports availability, so deferring costs at most one extra
@@ -2036,12 +2142,15 @@ class Simulator:
                         self.coordinator.lifecycle_of(resource),
                         t_event,
                     )
-                if self.coordinator.table.training in self.coordinator.last_awake:
-                    # Training only ever wakes for a batch already taken, which is the
-                    # pending step `_start_training` left behind. Its sleep completion
-                    # also appears here, and must not start a step.
+                if (
+                    self._pending_step is not None
+                    and self.training_role in self.coordinator.last_awake
+                ):
+                    # A wake with no batch waiting has no step to begin. Only the pending step
+                    # `_start_training` left behind starts work.
                     self._begin_training_step()
                 self.telemetry.sync_all(self.instances)
+                self._maybe_elastic("commit")
                 # A newly awake instance is capacity the router can use now. No staging:
                 # a wake creates no admission credit, so it cannot pull a new group.
                 self._dispatch_router()
@@ -2106,8 +2215,8 @@ class Simulator:
                         # on other instances -- safe to decide the next round's shape
                         # right as this one ends, which is exactly when a drained
                         # instance is most likely to exist.
-                        if self._dynamic_fleet is not None:
-                            self._maybe_reshape()
+                        if self._multi_tp:
+                            self._maybe_elastic("mid_round")
                         self.telemetry.sync_all(self.instances)
                         # Leaving the loop: the queue below is about to die and
                         # the fleet was already rolled back above. Retract the
@@ -2129,13 +2238,13 @@ class Simulator:
                     if not cross_instance:
                         self._rollback_rollout_fleet_and_align(queue, t_event)
                     # A completion already aligned every instance and drained the undo
-                    # log here, which is exactly the precondition `_maybe_reshape` needs
+                    # log here, which is exactly the precondition a serving switch needs
                     # (every awake instance's resident count is a committed value, not a
                     # speculative one). Checked before dispatch so a merge this call
                     # produces can receive the very work `_dispatch_router` is about to
                     # place below.
-                    if self._dynamic_fleet is not None:
-                        self._maybe_reshape()
+                    if self._multi_tp:
+                        self._maybe_elastic("mid_round")
                     self.telemetry.sync_all(self.instances)
                     if not self._stage():
                         self._dispatch_router()
@@ -2186,6 +2295,7 @@ class Simulator:
         in which case there is nothing left to overlap the new batch with.
         """
         previous_rollout_version = self.rollout_version
+        self._last_publish_t = self.t
         self.train_version += 1
         self._apply_cancels(self.policy.on_publish(self.train_version, self._state()))
         self._observe_train_cycle()
@@ -2233,8 +2343,8 @@ class Simulator:
             # it inside its wake, so bumping its clock too would charge the load twice.
             pause_until = self.t + self.cfg.weight_load_time
             for inst in self.instances:
-                resource = ResourceId(Role.ROLLOUT, inst.instance_id)
-                if self.coordinator.lifecycle_of(resource) is not Lifecycle.AWAKE:
+                # A tenant the assignment dropped has no lifecycle to read and never serves.
+                if not self.coordinator.is_awake(Role(RoleKind.ROLLOUT, inst.instance_id)):
                     continue
                 inst.t_local = max(inst.t_local, pause_until)
             self.telemetry.emit_instance_all(self.instances)
@@ -2333,20 +2443,10 @@ class Simulator:
             "A batch was taken while another was still waiting for training's GPUs."
         )
         self._consume_batch(batch)
+        self._maybe_elastic("training_start")
 
-        transition = self.coordinator.plan_serving(frozenset({self.coordinator.table.training}))
-        aborted: list[Request] = []
-        for resource in sorted(transition.to_sleep):
-            if resource.role is not Role.ROLLOUT:
-                raise AssertionError(f"Training's wake tried to sleep non-rollout resource {resource}.")
-            aborted.extend(self.instances[resource.index].abort_all(requeue=False))
-        if aborted:
-            self.router.enqueue(aborted, self.t)
-            self.policy.on_interrupt(aborted, self._state())
-        self._slept_for_training = frozenset(
-            resource for resource in transition.to_sleep if resource.role is Role.ROLLOUT
-        )
-        self._woke_training = self.coordinator.table.training in transition.to_wake
+        training = self.training_role
+        transition, aborted = self._training_take(training)
         self._pending_step = _PendingStep(
             batch=batch,
             taken_at=taken_at,
@@ -2354,11 +2454,33 @@ class Simulator:
             n_interrupted=len(aborted),
             interrupted_reprefill_tokens=sum(req.ctx for req in aborted),
         )
-        self._apply_transition(transition, "training", aborted=aborted)
+        if transition is not None:
+            self._apply_transition(transition, "training", aborted=aborted)
         self.telemetry.emit_instance_all(self.instances)
         self.telemetry.emit_gateway(self.t, self.router, self.instances)
-        if self.coordinator.is_awake(self.coordinator.table.training):
+        if self.coordinator.is_awake(training):
             self._begin_training_step()
+
+    def _training_take(self, training: Role) -> tuple[Transition, list[Request]]:
+        """The transition that gives training its GPUs, and the rollout work it evicts for them.
+
+        Records what the publish owes back: the instances this put to sleep, and whether
+        training itself had to be woken.
+        """
+        transition = self.coordinator.plan_serving(frozenset({training}))
+        aborted: list[Request] = []
+        for resource in sorted(transition.to_sleep):
+            if resource.kind is not RoleKind.ROLLOUT:
+                raise AssertionError(f"Training's wake tried to sleep non-rollout resource {resource}.")
+            aborted.extend(self.instances[resource.index].abort_all(requeue=False))
+        if aborted:
+            self.router.enqueue(aborted, self.t)
+            self.policy.on_interrupt(aborted, self._state())
+        self._slept_for_training = frozenset(
+            resource for resource in transition.to_sleep if resource.kind is RoleKind.ROLLOUT
+        )
+        self._woke_training = training in transition.to_wake
+        return transition, aborted
 
     def _begin_training_step(self) -> None:
         """Price the pending batch and start its clock now that training has its GPUs."""
@@ -2406,22 +2528,32 @@ class Simulator:
         self._training_end = deadline
 
     def _restore_rollout_gpus(self, weights_changed: bool) -> None:
-        """Give the GPUs back to rollout.
+        """Give the resources back to rollout that training took for its step.
 
-        A woken instance loads the published weights before it can serve, so that load is
-        charged to its wake rather than to a fleet-wide clock bump. Instances that stayed
-        awake are paused for the same load in `_publish_weights`.
+        The elastic seam is consulted first, so a plan opened here sees the placement as the
+        step left it, before this publish hands anything back. Everything this step put to
+        sleep is woken again unless the resulting set would not be resource-disjoint or would
+        name a training role that is serving. A woken instance loads the published weights
+        before it can serve, so that load is charged to its wake rather than to a fleet-wide
+        clock bump. Instances that stayed awake are paused for the same load in
+        `_publish_weights`.
         """
-        table = self.coordinator.table
-        give_back = {table.training} if self._woke_training else set()
-        target = (self.coordinator.desired - give_back) | self._slept_for_training
+        self._maybe_elastic("publish")
+        assignment = self.coordinator.assignment
+        give_back = {self.training_role} if self._woke_training else set()
+        slept = self._slept_for_training
         self._slept_for_training = frozenset()
         self._woke_training = False
+        target = set(self.coordinator.placement.roles) - give_back
+        for role in sorted(slept):
+            if not assignment.is_placement_valid(target | {role}):
+                continue
+            target.add(role)
         transition = self.coordinator.plan(frozenset(target))
         load_s = self.cfg.weight_load_time if weights_changed else 0.0
         in_place = frozenset(
             resource
-            for resource in table.rollout
+            for resource in assignment.rollout
             if load_s > 0 and resource not in transition.to_wake and self.coordinator.is_awake(resource)
         )
         self._apply_transition(

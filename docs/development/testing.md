@@ -12,7 +12,7 @@ test needs to run:
 | `test_megatron_launch.py`, `test_profile_adapters.py`, `test_profiling_cli.py`, `test_hf_model.py` | Profiler adapters and the profiling CLI |
 | `test_forecast_*`, `test_staleness_report.py` | The drain and pipeline forecasts, and the staleness report |
 | `test_kv_*`, `test_eviction_strategies.py`, `test_router*.py`, `test_length_aware.py`, `test_inventory_deadline_strategy.py` | The engine's KV pool and the router |
-| `test_policy_*`, `test_scg.py`, `test_simulator_runtime.py`, `test_dynamic_parallel_fleet.py` | Policies, the simulator driver and the runtime facade |
+| `test_policy_*`, `test_scg.py`, `test_simulator_runtime.py`, `test_elastic_*` | Policies, the simulator driver, the runtime facade and the elastic/TP seams |
 | `test_workload_*`, `test_prefix_cache.py` | Distribution sampling, group traces, sharding and collection |
 | `test_telemetry.py`, `test_jsonl_store.py`, `test_psrl_log.py`, `test_plots.py` | Telemetry streams, the store, PSRL conversion and plotting |
 | `test_e2e.py`, `test_config.py`, `test_logging_setup.py`, `test_undo.py` | End-to-end runs, the Hydra config, logging and the undo log |

@@ -47,6 +47,7 @@ from ..policy.registry import POLICY_REGISTRY
 from ..profiler.hf import load_hf_model_descriptor
 from ..profiler.schema import Parallelism, mib_to_bytes
 from ..simulator import SimConfig, Simulator
+from ..simulator.elastic import ElasticConfig
 from ..simulator.measure import gated_values
 from ..telemetry.manifest import code_state, write_manifest
 from ..telemetry.store import JsonlStore
@@ -625,6 +626,23 @@ def build_lifecycle(cfg: DictConfig) -> LifecycleCost:
     )
 
 
+def build_elastic(cfg: DictConfig) -> ElasticConfig:
+    """Return the `ElasticConfig` an `elastic` node declares. Disabled by default, which
+    keeps `Simulator._maybe_elastic` unconsulted."""
+    tp_degrees = cfg.get("tp_degrees")
+    return ElasticConfig(
+        enabled=bool(cfg.get("enabled", False)),
+        planner=cfg.get("planner", "none"),
+        planner_args=dict(cfg.get("planner_args", {}) or {}),
+        tp_degrees=tuple(int(d) for d in tp_degrees) if tp_degrees is not None else None,
+        n_gpus=int(cfg["n_gpus"]) if cfg.get("n_gpus") is not None else None,
+        kv_blocks_per_tp={
+            int(k): int(v) for k, v in (cfg.get("kv_blocks_per_tp") or {}).items()
+        },
+        initial_tp=int(cfg["initial_tp"]) if cfg.get("initial_tp") is not None else None,
+    )
+
+
 def _recompute_geometry(
     training_cost: TrainingCostModel,
     model_path: str,
@@ -917,6 +935,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         weight_load_time=cfg.sync_cost.get("weight_load_time", 0.0),
         **build_placement(cfg.placement),
         lifecycle_cost=build_lifecycle(cfg.lifecycle),
+        elastic=build_elastic(cfg.elastic),
 
         training_tp=training_parallelism.tp,
         training_pp=training_parallelism.pp,

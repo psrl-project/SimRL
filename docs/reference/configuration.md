@@ -3,8 +3,8 @@
 `srl` is a [Hydra](https://hydra.cc/) app. The primary config is
 `srl/config/defaults/simulate.yaml`. Four config groups, each a directory of YAML files under
 `srl/config/defaults/`, supply the pieces that vary: `policy`, `rollout_cost`, `training_cost`
-and `workload`. The remaining blocks (`job`, `rollout`, `sync_cost`, `recompute_cost` and a few
-scalars) live in `simulate.yaml` itself.
+and `workload`. The remaining blocks (`job`, `rollout`, `placement`, `lifecycle`, `elastic`,
+`sync_cost`, `recompute_cost` and a few scalars) live in `simulate.yaml` itself.
 
 ```bash
 srl policy=verl rollout_cost=roofline training_cost=fixed workload=bimodal job.batch_size=32
@@ -85,6 +85,25 @@ Notes that the comments do not carry:
 : Default `false`. Checked before `enable_group_sticky`: pins a resumed or aborted request back
   to the instance it was already on. Off by default because placement belongs to the strategy;
   the ThunderAgent arm carries the paper's own ACTIVE-return affinity internally.
+
+`placement.shared_gpus`
+: How many of rollout's leading GPUs training also claims, read once when the simulator builds
+  its version-0 assignment. `0` is disaggregated, the whole rollout budget is colocated, and a
+  value in between is hybrid. Any value up to the smaller side is legal, including one that
+  splits a TP slot. See {doc}`/pipeline/simulation/placement`.
+
+`lifecycle.rollout_sleep_s`, `rollout_wake_s`, `training_sleep_s`, `training_wake_s`
+: Seconds charged to each side's sleep and wake. They are calibrated inputs, not fitted
+  parameters: inside one colocated step only the two sums around it are observable, so no run
+  output can separate the four from each other. `weight_load_time` under `sync_cost` is charged
+  on top of a rollout wake when the served weights changed.
+
+`elastic.enabled`, `planner`, `planner_args`
+: Whether a planner may change pod ownership during the run, and which planner. `enabled` is
+  `false` by default, which builds no planner and leaves the version-0 assignment in force for
+  the whole run. `planner` names an entry of `build_elastic_planner` (`srl/simulator/elastic/`),
+  and the registry currently holds only `none`, which declines every plan. A handover is a
+  sleep, an install and a wake, described in {doc}`/pipeline/simulation/placement`.
 
 `sync_cost`
 : `name` is `fixed`, the only model.   `weight_load_time` is read from this block whatever the `name`.

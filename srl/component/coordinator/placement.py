@@ -133,7 +133,7 @@ class Placement:
             if after is not None:
                 acquiring.add(after)
         return PlacementDiff(
-            moved=MappingProxyType(moved),
+            moved=dict(moved),
             releasing=frozenset(releasing),
             acquiring=frozenset(acquiring),
         )

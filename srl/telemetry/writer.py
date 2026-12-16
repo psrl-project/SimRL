@@ -452,7 +452,7 @@ class SimTelemetry:
         Args:
             t: Simulation time the state change became effective. For a transition that is
                 when it was requested, for a completion the instant it fired.
-            resource: The `ResourceId` that changed.
+            resource: The `Role` that changed.
             state: Its new `Lifecycle`.
             ready_at: When the in-flight transition completes, when this row opened one.
         """
@@ -461,7 +461,7 @@ class SimTelemetry:
         payload = {
             "t": t,
             "resource": str(resource),
-            "role": resource.role.value,
+            "role": resource.kind.value,
             "instance_id": resource.index,
             "state": state.value,
         }
@@ -474,7 +474,7 @@ class SimTelemetry:
         t: float,
         version: int,
         reason: str,
-        table,
+        assignment,
         transition,
         ready: dict,
         n_interrupted: int = 0,
@@ -488,8 +488,8 @@ class SimTelemetry:
         Args:
             t: Simulation time the transition was applied at.
             version: `train_version` at that instant.
-            reason: `training`, `publish` or `reshape`.
-            table: The run's `ResourceTable`, read only for `describe`.
+            reason: `training`, `publish`, `reshape` or `elastic`.
+            assignment: The claims in force, read only for `describe`.
             transition: The `Transition` applied.
             ready: Resource -> the instant it reaches its target state.
             n_interrupted: Requests aborted off the resources going to sleep.
@@ -510,8 +510,8 @@ class SimTelemetry:
             to_wake=sorted(str(resource) for resource in transition.to_wake),
             unchanged=sorted(str(resource) for resource in transition.unchanged),
             ready={str(resource): when for resource, when in ready.items()},
-            from_shape=table.describe(before),
-            to_shape=table.describe(after),
+            from_shape=assignment.describe(before),
+            to_shape=assignment.describe(after),
             n_interrupted=n_interrupted,
             reprefill_tokens=reprefill_tokens,
             weight_load=sorted(str(resource) for resource in weight_load),

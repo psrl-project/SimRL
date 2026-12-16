@@ -228,15 +228,16 @@ moved to a later buffer.
 
 ### `transition.jsonl`: applied awake-set changes
 
-One record per applied change to which resources may serve: a training take, a publish, or a
-dynamic-parallel reshape. Written whenever a transition actually moves something. Not
-deduplicated: every transition is a distinct event, not a continuous occupancy sample.
+One record per applied change to which resources may serve: a training take, a publish, a
+dynamic-parallel reshape, or an elastic handover. Written whenever a transition actually moves
+something. Not deduplicated: every transition is a distinct event, not a continuous occupancy
+sample.
 
 | Field | Meaning |
 |---|---|
 | `t` | time the transition was applied at |
 | `version` | `train_version` at that instant |
-| `reason` | `training`, `publish` or `reshape` |
+| `reason` | `training`, `publish`, `reshape` or `elastic` |
 | `to_sleep`, `to_wake`, `unchanged` | resource ids such as `rollout:0` and `training:0` |
 | `ready` | resource id to the instant it reaches its target state |
 | `from_shape`, `to_shape` | human-readable awake shape, e.g. `2xTP4 + 4xTP1` |

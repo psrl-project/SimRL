@@ -144,7 +144,7 @@ class Router:
         survives each one untouched (`instance.py::_release` never clears it),
         so no new state is needed to know where to pin it back to.
 
-        A dynamic-parallel reshape (`simulator.py::_maybe_reshape`) is a
+        A serving switch (`simulator.py::_apply_diff`) is a
         fourth re-enqueue site, and the pin does not cover it in practice.
         The instance it names is a slot that just went to sleep, which
         `_active_instances` no longer offers, so the pin falls through to the

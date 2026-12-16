@@ -531,7 +531,8 @@ class PlacementConfig:
 
     Zero keeps the two sides on separate GPUs. The whole rollout budget is fully
     colocated. In between is hybrid, where only the instances on the shared GPUs
-    sleep for each training step. Must end on an instance boundary.
+    sleep for each training step. Any value up to the smaller side is legal,
+    including a prefix that splits a TP slot.
     """
 
 
@@ -548,6 +549,24 @@ class LifecycleConfig:
     rollout_wake_s: float = 0.0
     training_sleep_s: float = 0.0
     training_wake_s: float = 0.0
+
+
+@dataclass
+class ElasticConfig:
+    """Whether an elastic planner decides pod ownership and the awake set, and which one.
+
+    Disabled by default, and while disabled the seam is never consulted: a run that
+    does not set this is the static loop it always was. With `tp_degrees` set the run is
+    a multi-TP fleet: every slot is pre-built and the planner picks which serve.
+    """
+
+    enabled: bool = False
+    planner: str = "none"
+    planner_args: dict = field(default_factory=dict)
+    tp_degrees: list[int] | None = None
+    n_gpus: int | None = None
+    kv_blocks_per_tp: dict[int, int] = field(default_factory=dict)
+    initial_tp: int | None = None
 
 
 @dataclass
@@ -577,6 +596,7 @@ class SimulateConfig:
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     placement: PlacementConfig = field(default_factory=PlacementConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
+    elastic: ElasticConfig = field(default_factory=ElasticConfig)
     output_dir: str = "outputs"
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     log_level: str = "INFO"

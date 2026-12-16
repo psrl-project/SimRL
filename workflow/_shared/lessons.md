@@ -192,3 +192,15 @@ that points back. Do not re-date a moved bullet; the date is its identity.
   `backend=auto` resolve to the native Python engine, while `request_num_balance` resolves to the C++ engine
   (`srl/component/rollout/backend.py:build_rollout_fleet`). An on/off comparison of such a strategy against the default
   therefore compares two engines unless both arms pin `backend=native`.
+- 2026-12-11: **Pin `backend="cpp"` for every simulator run whose components allow it.** A driver
+  copied from a study whose launch script passed `--backend cpp` can default to the Python engine
+  and silently cost an order of magnitude in wall time without changing a number. Measured on the
+  same point (Qwen3.5-9B, TP1, b16, 2 versions, thunder, kv0.6): native 275.6 s vs cpp 18.0 s
+  (15.3x), and the two JSON rows are bit-identical (span 2586.1562601376713, tokens, concurrency,
+  preemption count all equal). The 4-version b64 points that took 1.5 h on native finish in 5-8 min
+  on cpp. Native is only *required* for components that declare `python_engine_only = True`
+  (`inventory_deadline`, `slack_lane`, `colocate_observer`, `latest_deadline`, `dynamic_parallel`);
+  agent session schedulers (`thunder_agent_original`, `forecast_admit_agent`, `shadow_length_agent`)
+  and `session_pinned` do not, and `backend="auto"` resolves to cpp for them. Before a sweep, read
+  the driver's default and pass the backend explicitly; after a suspiciously slow point, compare
+  `wall_s` for one small point on native vs cpp and check the row matches exactly.

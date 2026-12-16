@@ -76,7 +76,7 @@ class TestRefusals:
             ),
             backend="native",
         )
-        assert sim.coordinator.table.conflicts_of(sim.coordinator.table.training)
+        assert sim.coordinator.assignment.conflicts_of(sim.coordinator.assignment.training_roles[0])
 
 
 class TestHydraPlacement:
@@ -206,7 +206,7 @@ class TestTrainingCycle:
             original(batch)
             interrupted_per_step.append(len(residents))
             assert all(inst.n_active == 0 for inst in sim.instances), "Training must leave no resident."
-            assert sim.coordinator.awake_rollout() == (), (
+            assert sim.coordinator.placement.rollout_roles() == frozenset(), (
                 "No rollout instance may serve while training holds every GPU."
             )
             assert len(sim.router) == queued_before + len(residents)
@@ -301,7 +301,9 @@ class TestHybrid:
 
         def recording(batch):
             original(batch)
-            observed.append(sim.coordinator.awake_rollout())
+            observed.append(
+                tuple(sorted(role.index for role in sim.coordinator.placement.rollout_roles()))
+            )
 
         sim._start_training = recording
         sim.run()

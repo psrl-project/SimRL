@@ -231,6 +231,27 @@ lifecycle:
   training_sleep_s: 0.0
   training_wake_s: 0.0
 
+# Moves pods between the rollout fleet and training at committed points, via a
+# planner. Disabled by default: the coordinator's assignment then stays fixed
+# for the run, exactly as it always has, and Simulator._maybe_elastic is never
+# consulted.
+elastic:
+  enabled: false
+
+  # Planner name. "none" never proposes a handover. See srl/simulator/elastic/planner.py
+  # for the registry build_elastic_planner draws from.
+  planner: none
+
+  # Keyword arguments for the chosen planner.
+  planner_args: {}
+
+  # Multi-TP fleet. Set `tp_degrees` to pre-build every slot at every degree and let the
+  # planner pick which serve; leave it null for the single-TP static fleet.
+  tp_degrees: null
+  n_gpus: null
+  kv_blocks_per_tp: {}
+  initial_tp: null
+
 # Directory for plots and simulation outputs.
 output_dir: outputs
 

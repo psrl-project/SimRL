@@ -14,7 +14,7 @@ from ..workload.grouped import GroupedWorkload
 from .report import StalenessReport, summarize
 
 if TYPE_CHECKING:
-    from .dynamic_parallel import DynamicParallelConfig
+    from .elastic import ElasticConfig
 
 
 def clip_length(length: int, max_length: int | None) -> int:
@@ -291,7 +291,8 @@ class SimConfig:
     Zero keeps the two sides on separate GPUs. The whole rollout budget is fully
     colocated: every instance sleeps for each training step. In between is hybrid,
     where only the instances on the shared GPUs sleep and the rest keep serving.
-    Must end on an instance boundary, so an instance either sleeps or it does not.
+    Any value up to the smaller side is legal, including a prefix that splits an
+    instance: claims are per pod, so a shared prefix may cover part of a TP slot.
     """
     lifecycle_cost: LifecycleCost = field(default_factory=LifecycleCost)
     """Seconds charged to each side's sleep and wake.
@@ -329,13 +330,13 @@ class SimConfig:
     so an agentic run states it. See `JobConfig.max_model_len`.
     """
     n_instances: int = 1
-    dynamic_parallel: DynamicParallelConfig | None = None
-    """A fleet of slots at possibly-mixed TP degrees, reshaped mid-round by a planner, in place
-    of the plain `n_instances`-uniform-TP1-instances fleet. None keeps the static path exactly as
-    it has always behaved; `n_instances` is ignored when this is set, since instance count is
-    then `len(SlotTable.from_degrees(tp_degrees, n_gpus).slots)`, not a scalar. Requires
-    `backend="native"` and a `rollout_costs` map on `Simulator.__init__` covering every degree in
-    `tp_degrees`."""
+    elastic: ElasticConfig | None = None
+    """Moves pods between tenants, and reshapes which slots serve, via a planner.
+
+    None keeps the coordinator's assignment fixed and the fleet static for the run, exactly as
+    it has always behaved. With `tp_degrees` set the run is a multi-TP fleet: every slot is
+    pre-built and the planner picks which serve. See `srl.simulator.elastic`.
+    """
     livelock_rounds: int = 50
     telemetry_level: str = "standard"
     """Which streams the run writes: `off`, `standard` or `full` (see `srl.telemetry.levels`).

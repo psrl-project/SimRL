@@ -89,7 +89,8 @@ srl/
 │   │                            fsdp/ and megatron/ carry search_space.py, vllm/ carries prefix_cache/
 │   └── kernel/                  Kernel sweeps: config, grid, runner, sweep, measurements
 ├── simulator/                   SimConfig, SimResult, Simulator, SchedulingRuntime
-│   └── dynamic_parallel/        SlotTable, SlotFleet, ReshapePlanner: a mixed-TP fleet shape,
+│   └── elastic/                 ElasticPlanner, ElasticState, ElasticPlan, ElasticTPPlanner,
+│                                and the slot builder: pod ownership and serving-set switches,
 │                                wired into Simulator, see below
 ├── telemetry/                   JsonlStore, SimTelemetry, PSRL log conversion
 ├── visualizer/plots.py          SimPlotter: one implementation for simulated and real runs
@@ -195,43 +196,50 @@ simulation has mapped.
 
 ## Dynamic parallelism
 
-`srl/simulator/dynamic_parallel/` is a second fleet shape, alongside the static
-`n_instances`-uniform-TP-1 path: a fixed catalogue of TP-degree slots, of which only a
-GPU-disjoint subset is awake at any moment, reshaped mid-run by a planner.
+Heterogeneous dynamic TP is one strategy of the elastic planner seam, not a second fleet
+shape, and it is the only mechanism: a switch picks which declared roles are awake, and the
+catalogue never changes.
 
-`SlotTable` and `Slot` (`plan.py`) are the catalogue: every slot has a stable id, a TP degree and a
-GPU set that never change for the whole run, only whether it is awake. Slot identity staying fixed
-is what keeps per-instance telemetry history and `Simulator.instances[event.instance_id]` indexing
-valid across a reshape. Renumbering instances on every reshape would break both.
+The catalogue is an `Assignment` (`srl/component/coordinator/assignment.py`): every role that
+could ever be awake, the resources it may claim, and the parallelism of each training role.
+It is frozen for the run — no version, no install, nothing to go stale. Overlap between claims
+is allowed, and is what makes a run colocated.
 
-`SlotFleet` (`fleet.py`) owns every slot's `PythonRolloutInstance`, built once at construction, and
-reshapes which GPU-disjoint subset is awake (`reshape`). A slot leaving the awake set has every
-resident request aborted and handed back to the caller to re-enqueue into the router, charging the
-same `reprefill_tokens` cost a weight-update rebuild always has.
+A `Placement` (`placement.py`) is one cut of that catalogue: a `resource -> role` map, so
+resource-disjointness is the type's shape rather than a check. `Coordinator.placement` is the
+one that is awake now. `Placement.diff` names every resource that changes hands, which is all
+an executor needs to act on a switch.
 
-`ReshapePlanner` (`planner.py`) is a narrow `Protocol`: given the `SlotTable` and a `ReshapeState`
-snapshot (occupancy, queue depth, train version), it returns a target awake set or `None`. The one
-shipped planner, `ResidentThresholdPlanner`, merges drained same-degree sibling slots into the next
-TP degree up once both fall below `merge_below` residents, and splits a merged slot back down once
-its own residents climb past `split_above`. `build_reshape_planner` constructs a planner by name.
-`DynamicParallelConfig` (`plan.py`) is the declarative shape all of this lives under
-(`SimConfig.dynamic_parallel`): the TP degrees in play, the GPU budget, KV capacity per degree, and
-the planner name and args. The per-degree cost models are not part of it. They go through
-`Simulator`'s own `rollout_costs` argument instead.
+`ElasticState` (`elastic/planner.py`) is the snapshot every strategy reads, and `trigger` says
+which committed point is asking (`mid_round`, `publish`, `training_start`, `commit`), so a
+strategy that only means to reshape acts only mid-round and is inert at the coarse points.
+`ElasticPlan` is one field: the target `Placement`. `build_elastic_planner` constructs a
+planner by name from the one registry.
 
-It is wired into `Simulator`, not a separate harness. When `cfg.dynamic_parallel` is set,
-`Simulator.__init__` builds a `SlotFleet` in place of the static instance list
-(`self.instances = self._dynamic_fleet.instances`), and `_run_engine` calls `_maybe_reshape()`
-after every batch-ending completion. `n_instances` is ignored once `dynamic_parallel` is set.
-Instance count then comes from the slot table. `dynamic_parallel` is one of the names
-`python_engine_only_components` returns, alongside any router strategy or eviction that declares
-itself `python_engine_only`: on `backend="auto"` this resolves to `native`, and `backend="cpp"`
-raises outright, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
-with Python-side bookkeeping the C++ engine has no equivalent for.
+`elastic/fleet.py` builds every slot's `PythonRolloutInstance` once, in `Assignment.rollout`
+order, with per-degree cost and KV. Slot identity staying fixed is what keeps per-instance
+telemetry history and `Simulator.instances[event.instance_id]` indexing valid across a switch.
 
-There is no Hydra or CLI key for any of this. Reaching it is programmatic only:
-`SimConfig(dynamic_parallel=DynamicParallelConfig(...))` plus a `Simulator(...,
-rollout_costs={tp: cost_model, ...})` dict covering every degree in `tp_degrees`.
+`ElasticTPPlanner` (`planner.py`, registered as `resident_threshold`) merges drained same-degree
+sibling slots into the next TP degree up once both fall below `merge_below` residents, and
+splits a merged slot back down once its own residents climb past `split_above`. It answers only
+a `mid_round` trigger.
+
+It is wired into `Simulator`, not a separate harness. `_maybe_elastic(trigger)` reads the plan,
+checks it against the catalogue (`_check_placement`), diffs it against the placement in force,
+and applies the difference in one transition (`_apply_diff`): abort the leaving slots, apply,
+re-enqueue, emit as `reshape`. `_run_engine` calls it with `mid_round` after every batch-ending
+completion, and the coarse points pass their own trigger. `n_instances` is ignored once
+`elastic.multi_tp` is set; instance count then comes from the catalogue. A multi-TP run is one
+of the names `python_engine_only_components` returns (`elastic_tp`): on `backend="auto"` this
+resolves to `native`, and `backend="cpp"` raises, because the builder makes plain
+`PythonRolloutInstance` objects and reshapes them with Python-side bookkeeping the C++ engine
+has no equivalent for.
+
+Multi-TP shape is reachable from Hydra (`elastic.tp_degrees`, `n_gpus`, `kv_blocks_per_tp`,
+`initial_tp`) or programmatically via `SimConfig(elastic=ElasticConfig(...))` plus a
+`Simulator(..., rollout_costs={tp: cost_model, ...})` dict covering every degree in
+`tp_degrees`. Which strategy runs is `elastic.planner`, a config string.
 
 Nothing has yet measured whether a reshape's re-prefill tax pays for itself on a real workload.
 No sweep output exists to cite either way.

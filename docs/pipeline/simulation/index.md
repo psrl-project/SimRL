@@ -11,9 +11,10 @@ vLLM on the GPUs the deployment would use, and caches the block count
 ({doc}`/pipeline/simulation/prefix-cache`).
 
 This section covers how the clock and the event queue work
-({doc}`/pipeline/simulation/how-it-works/index`), how a run is wired, the per-system policy
-presets, routing, the KV cache, the guards that stop a cost model from answering outside its
-fitted range, the two engine backends, and what a run writes.
+({doc}`/pipeline/simulation/how-it-works/index`), how GPUs are assigned to rollout and training
+and how one hands pods to the other ({doc}`/pipeline/simulation/placement`), how a run is wired,
+the per-system policy presets, routing, the KV cache, the guards that stop a cost model from
+answering outside its fitted range, the two engine backends, and what a run writes.
 
 ## The loop
 
@@ -107,6 +108,8 @@ and the workload sources in {doc}`/pipeline/workload/index`.
 |---|---|
 | `job` | `n_versions`, `batch_size` (groups per step), `group_size` (null reads it from the workload), `max_prompt_length`, `max_output_length` |
 | `rollout` | `n_instances`, `token_budget`, `kv_blocks` or `kv_cache_sizing`, `block_size`, `enable_prefix_caching`, `max_concurrency`, `max_inflight`, `admission_control`, `router`, `livelock_rounds` |
+| `placement`, `lifecycle` | how much of rollout's GPU budget training also claims, and what each sleep and wake costs, see {doc}`/pipeline/simulation/placement` |
+| `elastic` | whether a planner may move pods between tenants mid-run, see {doc}`/pipeline/simulation/placement` |
 | `sync_cost`, `recompute_cost` | the two small cost models described below |
 | `output_dir`, `telemetry.level`, `telemetry.exclude`, `log_level` | where and whether to write, see {doc}`/pipeline/simulation/outputs` |
 
@@ -175,6 +178,7 @@ Two small cost models are added to every training step.
 :maxdepth: 2
 
 how-it-works/index
+placement
 policies
 routing
 prefix-cache

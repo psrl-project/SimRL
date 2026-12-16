@@ -56,9 +56,9 @@ the Python engine instead of trying the extension:
   `srl/forecast/plan.py` instead.
 - A fleet shape can trigger the same gate without naming a strategy or eviction object at
   all: `python_engine_only_components` (`srl/component/rollout/backend.py`) appends the
-  literal string `"dynamic_parallel"` to the same list whenever `cfg.dynamic_parallel is not
-  None`, because `SlotFleet` builds plain `PythonRolloutInstance` objects and reshapes them
-  with Python-side abort/requeue bookkeeping the C++ engine has no equivalent for.
+  literal string `"elastic_tp"` to the same list whenever `cfg.elastic.multi_tp` is set,
+  because the elastic slot builder makes plain `PythonRolloutInstance` objects and reshapes
+  them with Python-side abort/requeue bookkeeping the C++ engine has no equivalent for.
 
 Importing `srl.forecast` is not what trips the gate. Five router strategies import it.
 `length_aware`, `length_lane` and `tier_threshold` take only the length predictors and run on

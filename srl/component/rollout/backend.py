@@ -241,10 +241,11 @@ def python_engine_only_components(cfg: SimConfig) -> list[str]:
         for registry, name in registered
         if getattr(registry.get(name), "python_engine_only", False)
     ]
-    if cfg.dynamic_parallel is not None:
-        # SlotFleet builds plain PythonRolloutInstance objects and reshapes them with Python-side
-        # abort/requeue bookkeeping; the C++ engine has no equivalent.
-        names.append("dynamic_parallel")
+    if cfg.elastic is not None and cfg.elastic.multi_tp:
+        # A multi-TP elastic run pre-builds one PythonRolloutInstance per slot and reshapes the
+        # awake subset with Python-side abort/requeue bookkeeping; the C++ engine has no
+        # equivalent.
+        names.append("elastic_tp")
     return names
 
 
@@ -304,10 +305,9 @@ def build_rollout_fleet(
         The fleet, the `Request` class that backend's requests must be built
         with, and which backend was actually used ("auto" resolved).
 
-    The fleet is empty when `cfg.dynamic_parallel` is set: `SlotFleet` builds
-    every slot's instance itself, and it can only do so once the router exists
-    for it to rebind, so building a placeholder fleet here would cost a full
-    construction pass for nothing.
+    The fleet is empty for a multi-TP elastic run: the elastic builder builds every slot's
+    instance itself, and it can only do so once the coordinator and router exist, so building
+    a placeholder fleet here would cost a full construction pass for nothing.
     """
     if backend not in BACKENDS:
         raise ValueError(f"Unknown backend {backend!r}. Available: {list(BACKENDS)}.")
@@ -337,7 +337,7 @@ def build_rollout_fleet(
             instances.append(_make_cpp_instance(cpp_cost, cfg, instance_id=i, tp=tp))
         return instances, _cpp_request_class(), backend
 
-    if cfg.dynamic_parallel is None:
+    if not (cfg.elastic is not None and cfg.elastic.multi_tp):
         for i in range(cfg.n_instances):
             instances.append(
                 PythonRolloutInstance(

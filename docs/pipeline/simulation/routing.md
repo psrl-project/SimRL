@@ -119,8 +119,8 @@ natural size. A comparison across orderings should also report tokens per consum
 
 `length_aware` balances load across an otherwise homogeneous fleet. `tier_threshold`
 instead assumes the fleet itself is heterogeneous, some instances at `tail_tp` and the
-rest at `bulk_tp` (a static `SlotFleet` awake set, or the same fleet reshaping mid-round
-under a `ReshapePlanner`), and decides which tier one request may land in: a request
+rest at `bulk_tp` (the awake set of a multi-TP elastic run, or the same fleet reshaping
+mid-round under `ElasticTPPlanner`), and decides which tier one request may land in: a request
 predicted to need at least `tail_threshold` total tokens goes only to `tail_tp`
 instances, everything else only to `bulk_tp` ones. Tier membership is read off each
 candidate's own `tp` field rather than a fixed instance-id list, so the split stays
@@ -177,7 +177,7 @@ engine backends.
 
 Before any of that, `Router._active_instances()` decides which instances exist at all for this
 dispatch: every instance when `router.awake` is `None`, or only the subset named by `awake`
-otherwise. A `SlotFleet` driving a reshaping, dynamic-parallel fleet sets `awake` to narrow the
+otherwise. A multi-TP elastic run sets `awake` to narrow the
 router down to the instances currently serving, without shrinking `self.instances` itself (which
 must stay dense and positionally indexed by `instance_id`). A strategy never sees a sleeping
 slot as a candidate.
