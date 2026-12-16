@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="650" viewBox="0 0 1500 650" role="img"><title>Framework presets, three hooks</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="650" fill="#FFFFFF"/>
+<rect x="10.0" y="6.0" width="1470.0" height="56.0" rx="3.6" fill="#EFF1F3"/>
+<text x="26.00" y="37.00" font-size="34" font-weight="400" fill="#252B31"><tspan x="26.00" font-family="SimRL Figure">preset</tspan></text>
+<text x="226.00" y="39.00" font-size="34" font-weight="400" fill="#387F70"><tspan x="226.00" font-family="SimRL Figure">L1 admit</tspan></text>
+<text x="646.00" y="39.00" font-size="34" font-weight="400" fill="#387F70"><tspan x="646.00" font-family="SimRL Figure">L2 cancel</tspan></text>
+<text x="1076.00" y="39.00" font-size="34" font-weight="400" fill="#387F70"><tspan x="1076.00" font-family="SimRL Figure">L3 filter</tspan></text>
+<text x="26.00" y="98.45" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">psrl</tspan></text>
+<text x="226.00" y="98.45" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">inventory slots</tspan></text>
+<text x="646.00" y="98.45" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="98.45" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">earliest ready buffer</tspan></text>
+<rect x="10.0" y="114.9" width="1470.0" height="52.9" rx="0.0" fill="#EFF1F3"/>
+<text x="26.00" y="151.36" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">AReaL</tspan></text>
+<text x="226.00" y="151.36" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">progress quota</tspan></text>
+<text x="646.00" y="151.36" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="151.36" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">FIFO</tspan></text>
+<text x="26.00" y="204.27" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">ROLL</tspan></text>
+<text x="226.00" y="204.27" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">growing budget</tspan></text>
+<text x="646.00" y="204.27" font-size="30" font-weight="400" fill="#252B31"><tspan x="646.00" font-family="Kalam">GC old cohorts</tspan></text>
+<text x="1076.00" y="204.27" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">cohorts in the window</tspan></text>
+<rect x="10.0" y="220.7" width="1470.0" height="52.9" rx="0.0" fill="#EFF1F3"/>
+<text x="26.00" y="257.18" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">slime</tspan></text>
+<text x="226.00" y="257.18" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">concurrency prefetch</tspan></text>
+<text x="646.00" y="257.18" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="257.18" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">FIFO</tspan></text>
+<text x="26.00" y="310.09" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">verl</tspan></text>
+<text x="226.00" y="310.09" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">step clocked credit</tspan></text>
+<text x="646.00" y="310.09" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="310.09" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">span drop or wait</tspan></text>
+<rect x="10.0" y="326.5" width="1470.0" height="52.9" rx="0.0" fill="#EFF1F3"/>
+<text x="26.00" y="363.00" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">SkyRL</tspan></text>
+<text x="226.00" y="363.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">progress quota</tspan></text>
+<text x="646.00" y="363.00" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="363.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">warn only</tspan></text>
+<text x="26.00" y="415.91" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">OpenRLHF</tspan></text>
+<text x="226.00" y="415.91" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">permit per batch</tspan></text>
+<text x="646.00" y="415.91" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="415.91" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">FIFO</tspan></text>
+<rect x="10.0" y="432.4" width="1470.0" height="52.9" rx="0.0" fill="#EFF1F3"/>
+<text x="26.00" y="468.82" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">Dressage</tspan></text>
+<text x="226.00" y="468.82" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">two watermarks</tspan></text>
+<text x="646.00" y="468.82" font-size="30" font-weight="400" fill="#252B31"><tspan x="646.00" font-family="Kalam">version span cap</tspan></text>
+<text x="1076.00" y="468.82" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">version window</tspan></text>
+<text x="26.00" y="521.73" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">NeMo-RL</tspan></text>
+<text x="226.00" y="521.73" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">inflight and lag gate</tspan></text>
+<text x="646.00" y="521.73" font-size="30" font-weight="400" fill="#252B31"><tspan x="646.00" font-family="Kalam">cancel below floor</tspan></text>
+<text x="1076.00" y="521.73" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">four samplers</tspan></text>
+<rect x="10.0" y="538.2" width="1470.0" height="52.9" rx="0.0" fill="#EFF1F3"/>
+<text x="26.00" y="574.64" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">TRL</tspan></text>
+<text x="226.00" y="574.64" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">inflight task slots</tspan></text>
+<text x="646.00" y="574.64" font-size="30" font-weight="400" fill="#657079"><tspan x="646.00" font-family="Kalam">none</tspan></text>
+<text x="1076.00" y="574.64" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">live version window</tspan></text>
+<text x="26.00" y="627.55" font-size="30" font-weight="700" fill="#252B31"><tspan x="26.00" font-family="Kalam">prime-rl</tspan></text>
+<text x="226.00" y="627.55" font-size="30" font-weight="400" fill="#252B31"><tspan x="226.00" font-family="Kalam">ramping cap, lag gate</tspan></text>
+<text x="646.00" y="627.55" font-size="30" font-weight="400" fill="#252B31"><tspan x="646.00" font-family="Kalam">cancel below floor</tspan></text>
+<text x="1076.00" y="627.55" font-size="30" font-weight="400" fill="#252B31"><tspan x="1076.00" font-family="Kalam">version window</tspan></text>
+<line x1="210.0" y1="62.0" x2="210.0" y2="644.0" stroke="#D1D8DD" stroke-width="1.5"/>
+<line x1="630.0" y1="62.0" x2="630.0" y2="644.0" stroke="#D1D8DD" stroke-width="1.5"/>
+<line x1="1060.0" y1="62.0" x2="1060.0" y2="644.0" stroke="#D1D8DD" stroke-width="1.5"/>
+</svg>

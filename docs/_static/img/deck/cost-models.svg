@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="570" viewBox="0 0 1500 570" role="img"><title>Cost models: kernel, rollout, training</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="570" fill="#FFFFFF"/>
+<rect x="10.0" y="10.0" width="477.3" height="550.0" rx="9.9" fill="#E8F1FC"/>
+<text x="196.23" y="55.00" font-size="38" font-weight="700" fill="#436B9E"><tspan x="196.23" font-family="Kalam">Kernel</tspan></text>
+<rect x="28.0" y="78.0" width="441.3" height="126.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="46.00" y="109.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="46.00" font-family="Kalam">reads</tspan></text>
+<text x="46.00" y="149.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="46.00" font-family="Kalam">kernel parquet</tspan></text>
+<text x="46.00" y="183.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="46.00" font-family="Kalam">from the profiler</tspan></text>
+<path d="M 248.7 206.0 Q 248.67 216.00 248.7 226.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<path d="M 248.7 226.0 Q 244.94 219.49 241.2 213.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<path d="M 248.7 226.0 Q 252.39 219.49 256.1 213.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<rect x="28.0" y="228.0" width="441.3" height="160.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="46.00" y="259.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="46.00" font-family="Kalam">models</tspan></text>
+<text x="46.00" y="299.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="46.00" font-family="Kalam">KernelDatabase</tspan></text>
+<text x="46.00" y="333.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="46.00" font-family="Kalam">PCHIP utility surfaces</tspan></text>
+<path d="M 248.7 390.0 Q 248.67 400.00 248.7 410.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<path d="M 248.7 410.0 Q 244.94 403.49 241.2 397.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<path d="M 248.7 410.0 Q 252.39 403.49 256.1 397.0" fill="none" stroke="#436B9E" stroke-width="3"/>
+<rect x="28.0" y="412.0" width="441.3" height="126.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="46.00" y="443.00" font-size="28" font-weight="700" fill="#436B9E"><tspan x="46.00" font-family="Kalam">predicts</tspan></text>
+<text x="46.00" y="483.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="46.00" font-family="Kalam">latency of one call:</tspan></text>
+<text x="46.00" y="515.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="46.00" font-family="Kalam">GEMM, attention, comm</tspan></text>
+<rect x="511.3" y="10.0" width="477.3" height="550.0" rx="9.9" fill="#FFF1DA"/>
+<text x="693.34" y="55.00" font-size="38" font-weight="700" fill="#A2662D"><tspan x="693.34" font-family="Kalam">Rollout</tspan></text>
+<rect x="529.3" y="78.0" width="441.3" height="126.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="547.33" y="109.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="547.33" font-family="Kalam">reads</tspan></text>
+<text x="547.33" y="149.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">kernel parquet or</tspan></text>
+<text x="547.33" y="183.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">vLLM iteration records</tspan></text>
+<path d="M 750.0 206.0 Q 750.00 216.00 750.0 226.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 750.0 226.0 Q 746.27 219.49 742.5 213.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 750.0 226.0 Q 753.73 219.49 757.5 213.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<rect x="529.3" y="228.0" width="441.3" height="160.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="547.33" y="259.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="547.33" font-family="Kalam">models</tspan></text>
+<text x="547.33" y="299.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">ComposedRollout</tspan></text>
+<text x="547.33" y="333.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">UnifiedRoofline</tspan></text>
+<text x="547.33" y="367.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">PSRLFitted, DistServe</tspan></text>
+<path d="M 750.0 390.0 Q 750.00 400.00 750.0 410.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 750.0 410.0 Q 746.27 403.49 742.5 397.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<path d="M 750.0 410.0 Q 753.73 403.49 757.5 397.0" fill="none" stroke="#A2662D" stroke-width="3"/>
+<rect x="529.3" y="412.0" width="441.3" height="126.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="547.33" y="443.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="547.33" font-family="Kalam">predicts</tspan></text>
+<text x="547.33" y="483.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">prefill and decode</tspan></text>
+<text x="547.33" y="517.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="547.33" font-family="Kalam">latency</tspan></text>
+<rect x="1012.7" y="10.0" width="477.3" height="550.0" rx="9.9" fill="#EAF4EF"/>
+<text x="1184.37" y="52.00" font-size="38" font-weight="700" fill="#387F70"><tspan x="1184.37" font-family="Kalam">Training</tspan></text>
+<rect x="1030.7" y="78.0" width="441.3" height="126.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1048.67" y="109.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1048.67" font-family="Kalam">reads</tspan></text>
+<text x="1048.67" y="149.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1048.67" font-family="Kalam">Megatron and FSDP runs</tspan></text>
+<text x="1048.67" y="183.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1048.67" font-family="Kalam">plus the model config</tspan></text>
+<path d="M 1251.3 206.0 Q 1251.33 216.00 1251.3 226.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1251.3 226.0 Q 1247.61 219.49 1243.9 213.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1251.3 226.0 Q 1255.06 219.49 1258.8 213.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<rect x="1030.7" y="228.0" width="441.3" height="160.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1048.67" y="259.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1048.67" font-family="Kalam">models</tspan></text>
+<text x="1048.67" y="299.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1048.67" font-family="Kalam">HydraulisTrainingCost</tspan></text>
+<text x="1048.67" y="333.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1048.67" font-family="Kalam">FsdpTrainingCost</tspan></text>
+<path d="M 1251.3 390.0 Q 1251.33 400.00 1251.3 410.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1251.3 410.0 Q 1247.61 403.49 1243.9 397.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<path d="M 1251.3 410.0 Q 1255.06 403.49 1258.8 397.0" fill="none" stroke="#387F70" stroke-width="3"/>
+<rect x="1030.7" y="412.0" width="441.3" height="126.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1048.67" y="443.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1048.67" font-family="Kalam">predicts</tspan></text>
+<text x="1048.67" y="483.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1048.67" font-family="Kalam">step latency and</tspan></text>
+<text x="1048.67" y="517.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="1048.67" font-family="Kalam">peak memory</tspan></text>
+</svg>

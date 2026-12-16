@@ -1,0 +1,89 @@
+{
+  "hard_forbidden": [
+    "srl/_discovery.py",
+    "srl/component/base.py",
+    "srl/component/rollout/**",
+    "srl/cost/**",
+    "srl/diagnosis/probes/__init__.py",
+    "srl/diagnosis/readers/__init__.py",
+    "srl/diagnosis/readers/base.py",
+    "srl/policy/**",
+    "srl/simulator/config.py",
+    "srl/simulator/dynamic_parallel/**",
+    "srl/simulator/inventory.py",
+    "srl/telemetry/probe.py",
+    "srl/visualizer/diagnosis.py",
+    "srl/visualizer/figures/__init__.py"
+  ],
+  "units": {
+    "validate": {
+      "create": [
+        "workflow/validate/experiments/*.py",
+        "workflow/validate/reports/*.md"
+      ],
+      "append_only": [
+        "workflow/validate/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": []
+    },
+    "analysis": {
+      "create": [
+        "workflow/analysis/experiments/*.py",
+        "workflow/analysis/experiments/figures/*.py",
+        "workflow/analysis/experiments/probes/*.py",
+        "workflow/analysis/experiments/readers/*.py",
+        "workflow/analysis/experiments/standalone/*.py",
+        "workflow/analysis/reports/*.md"
+      ],
+      "append_only": [
+        "workflow/analysis/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": [
+        "srl/simulator/simulator.py",
+        "srl/telemetry/writer.py"
+      ]
+    },
+    "proposal-reviewer": {
+      "create": [],
+      "append_only": [
+        "workflow/proposal/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": []
+    },
+    "proposal": {
+      "create": [],
+      "append_only": [
+        "workflow/proposal/memory/lessons.md",
+        "workflow/_shared/lessons.md"
+      ],
+      "insert_only": []
+    }
+  },
+  "insert_rule": {
+    "anchors": {
+      "srl/simulator/simulator.py": "self.telemetry.",
+      "srl/telemetry/writer.py": "self.store.write("
+    },
+    "code_patterns": [
+      "self\\._probe\\(\"[a-z][a-z0-9_]*\"\\)",
+      "self\\.probes\\.[a-z_]+\\(([A-Za-z_][A-Za-z0-9_]*(, [A-Za-z_][A-Za-z0-9_]*)*)?\\)"
+    ],
+    "forbidden_tokens": "\\b(return|raise|del|if|else|elif|for|while|with|assert|lambda|yield|await|import)\\b|="
+  },
+  "proposal_scope": [
+    {"class": "measuring_stick", "globs": [
+      "srl/simulator/measure.py", "srl/simulator/breakpoint/**", "srl/telemetry/**", "srl/diagnosis/**",
+      "srl/visualizer/**", "srl/_discovery.py", "workflow/**", "tests/conftest.py", "pyproject.toml", ".gitignore",
+      ".claude/**"
+    ]},
+    {"class": "engine", "globs": ["srl/component/rollout/engine_cpp/**", "srl/_engine_cpp*.so"]},
+    {"class": "cost", "globs": ["srl/cost/**"]},
+    {"class": "workload", "globs": ["srl/workload/**"]},
+    {"class": "behavior", "globs": ["srl/**"]},
+    {"class": "tests", "globs": ["tests/**"]},
+    {"class": "docs", "globs": ["docs/**", "notes/**", "*.md", "**/*.md"]}
+  ]
+}

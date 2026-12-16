@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2550" height="1150" viewBox="0 0 2550 1150" role="img"><title>Lock-step align versus a global event queue</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="2550" height="1150" fill="#FFFFFF"/>
+<rect x="30.0" y="16.0" width="1100.0" height="1118.0" rx="9.0" fill="#FFF1DA"/>
+<text x="60.00" y="77.00" font-size="50" font-weight="700" fill="#A2662D"><tspan x="60.00" font-family="Kalam">Conservative: lock-step align</tspan></text>
+<text x="60.00" y="132.00" font-size="33" font-weight="400" fill="#657079"><tspan x="60.00" font-family="Kalam">every round, every instance is touched twice</tspan></text>
+<line x1="266.0" y1="278.0" x2="266.0" y2="948.0" stroke="#D1D8DD" stroke-width="1.8"/>
+<text x="258.50" y="999.00" font-size="30" font-weight="400" fill="#657079"><tspan x="258.50" font-family="Kalam">0</tspan></text>
+<line x1="424.0" y1="278.0" x2="424.0" y2="948.0" stroke="#D1D8DD" stroke-width="1.8"/>
+<text x="415.28" y="999.00" font-size="30" font-weight="400" fill="#657079"><tspan x="415.28" font-family="Kalam">2</tspan></text>
+<line x1="582.0" y1="278.0" x2="582.0" y2="948.0" stroke="#D1D8DD" stroke-width="1.8"/>
+<text x="573.73" y="999.00" font-size="30" font-weight="400" fill="#657079"><tspan x="573.73" font-family="Kalam">4</tspan></text>
+<line x1="740.0" y1="278.0" x2="740.0" y2="948.0" stroke="#D1D8DD" stroke-width="1.8"/>
+<text x="731.66" y="999.00" font-size="30" font-weight="400" fill="#657079"><tspan x="731.66" font-family="Kalam">6</tspan></text>
+<line x1="898.0" y1="278.0" x2="898.0" y2="948.0" stroke="#D1D8DD" stroke-width="1.8"/>
+<text x="888.97" y="999.00" font-size="30" font-weight="400" fill="#657079"><tspan x="888.97" font-family="Kalam">8</tspan></text>
+<line x1="1056.0" y1="278.0" x2="1056.0" y2="948.0" stroke="#D1D8DD" stroke-width="1.8"/>
+<text x="1043.79" y="999.00" font-size="30" font-weight="400" fill="#657079"><tspan x="1043.79" font-family="Kalam">10</tspan></text>
+<line x1="503.0" y1="270.0" x2="503.0" y2="279.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="287.0" x2="503.0" y2="296.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="304.0" x2="503.0" y2="313.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="321.0" x2="503.0" y2="330.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="338.0" x2="503.0" y2="347.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="355.0" x2="503.0" y2="364.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="372.0" x2="503.0" y2="381.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="389.0" x2="503.0" y2="398.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="406.0" x2="503.0" y2="415.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="423.0" x2="503.0" y2="432.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="440.0" x2="503.0" y2="449.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="457.0" x2="503.0" y2="466.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="474.0" x2="503.0" y2="483.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="491.0" x2="503.0" y2="500.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="508.0" x2="503.0" y2="517.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="525.0" x2="503.0" y2="534.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="542.0" x2="503.0" y2="551.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="559.0" x2="503.0" y2="568.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="576.0" x2="503.0" y2="585.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="593.0" x2="503.0" y2="602.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="610.0" x2="503.0" y2="619.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="627.0" x2="503.0" y2="636.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="644.0" x2="503.0" y2="653.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="661.0" x2="503.0" y2="670.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="678.0" x2="503.0" y2="687.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="695.0" x2="503.0" y2="704.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="712.0" x2="503.0" y2="721.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="729.0" x2="503.0" y2="738.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="746.0" x2="503.0" y2="755.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="763.0" x2="503.0" y2="772.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="780.0" x2="503.0" y2="789.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="797.0" x2="503.0" y2="806.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="814.0" x2="503.0" y2="823.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="831.0" x2="503.0" y2="840.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="848.0" x2="503.0" y2="857.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="865.0" x2="503.0" y2="874.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="882.0" x2="503.0" y2="891.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="899.0" x2="503.0" y2="908.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="916.0" x2="503.0" y2="925.0" stroke="#B75348" stroke-width="3.6"/>
+<line x1="503.0" y1="933.0" x2="503.0" y2="942.0" stroke="#B75348" stroke-width="3.6"/>
+<rect x="230.0" y="200.0" width="546.1" height="58.0" rx="13.1" fill="#FBECE9"/>
+<text x="251.97" y="242.00" font-size="36" font-weight="700" fill="#B75348"><tspan x="251.97" font-family="Kalam">the round advances to min = 3</tspan></text>
+<text x="60.00" y="309.00" font-size="42" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">instance 0</tspan></text>
+<circle cx="266.0" cy="334.0" r="9.0" fill="#657079"/>
+<line x1="266.0" y1="334.0" x2="503.0" y2="334.0" stroke="#A2662D" stroke-width="7"/>
+<circle cx="503.0" cy="334.0" r="22.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="3.2"/>
+<text x="60.00" y="495.00" font-size="42" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">instance 1</tspan></text>
+<circle cx="266.0" cy="520.0" r="9.0" fill="#657079"/>
+<line x1="266.0" y1="520.0" x2="274.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="282.0" y1="520.0" x2="290.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="298.0" y1="520.0" x2="306.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="314.0" y1="520.0" x2="322.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="330.0" y1="520.0" x2="338.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="346.0" y1="520.0" x2="354.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="362.0" y1="520.0" x2="370.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="378.0" y1="520.0" x2="386.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="394.0" y1="520.0" x2="402.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="410.0" y1="520.0" x2="418.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="426.0" y1="520.0" x2="434.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="442.0" y1="520.0" x2="450.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="458.0" y1="520.0" x2="466.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="474.0" y1="520.0" x2="482.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="490.0" y1="520.0" x2="498.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="506.0" y1="520.0" x2="514.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="522.0" y1="520.0" x2="530.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="538.0" y1="520.0" x2="546.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="554.0" y1="520.0" x2="562.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="570.0" y1="520.0" x2="578.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="586.0" y1="520.0" x2="594.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="602.0" y1="520.0" x2="610.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="618.0" y1="520.0" x2="626.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="634.0" y1="520.0" x2="642.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="650.0" y1="520.0" x2="658.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="666.0" y1="520.0" x2="674.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="682.0" y1="520.0" x2="690.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="698.0" y1="520.0" x2="706.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="714.0" y1="520.0" x2="722.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="730.0" y1="520.0" x2="738.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="746.0" y1="520.0" x2="754.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="762.0" y1="520.0" x2="770.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="778.0" y1="520.0" x2="786.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="794.0" y1="520.0" x2="802.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="810.0" y1="520.0" x2="818.0" y2="520.0" stroke="#657079" stroke-width="2.8"/>
+<circle cx="819.0" cy="520.0" r="16.0" fill="#FFFFFF" stroke="#657079" stroke-width="3"/>
+<text x="810.98" y="503.00" font-size="34" font-weight="700" fill="#657079"><tspan x="810.98" font-family="Kalam">7</tspan></text>
+<circle cx="503.0" cy="520.0" r="22.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="3.2"/>
+<text x="60.00" y="681.00" font-size="42" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">instance 2</tspan></text>
+<circle cx="266.0" cy="706.0" r="9.0" fill="#657079"/>
+<line x1="266.0" y1="706.0" x2="274.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="282.0" y1="706.0" x2="290.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="298.0" y1="706.0" x2="306.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="314.0" y1="706.0" x2="322.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="330.0" y1="706.0" x2="338.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="346.0" y1="706.0" x2="354.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="362.0" y1="706.0" x2="370.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="378.0" y1="706.0" x2="386.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="394.0" y1="706.0" x2="402.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="410.0" y1="706.0" x2="418.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="426.0" y1="706.0" x2="434.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="442.0" y1="706.0" x2="450.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="458.0" y1="706.0" x2="466.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="474.0" y1="706.0" x2="482.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="490.0" y1="706.0" x2="498.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="506.0" y1="706.0" x2="514.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="522.0" y1="706.0" x2="530.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="538.0" y1="706.0" x2="546.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="554.0" y1="706.0" x2="562.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="570.0" y1="706.0" x2="578.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="586.0" y1="706.0" x2="594.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="602.0" y1="706.0" x2="610.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="618.0" y1="706.0" x2="626.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="634.0" y1="706.0" x2="642.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="650.0" y1="706.0" x2="658.0" y2="706.0" stroke="#657079" stroke-width="2.8"/>
+<circle cx="661.0" cy="706.0" r="16.0" fill="#FFFFFF" stroke="#657079" stroke-width="3"/>
+<text x="652.40" y="689.00" font-size="34" font-weight="700" fill="#657079"><tspan x="652.40" font-family="Kalam">5</tspan></text>
+<circle cx="503.0" cy="706.0" r="22.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="3.2"/>
+<text x="60.00" y="867.00" font-size="42" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">instance 3</tspan></text>
+<circle cx="266.0" cy="892.0" r="9.0" fill="#657079"/>
+<line x1="266.0" y1="892.0" x2="274.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="282.0" y1="892.0" x2="290.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="298.0" y1="892.0" x2="306.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="314.0" y1="892.0" x2="322.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="330.0" y1="892.0" x2="338.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="346.0" y1="892.0" x2="354.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="362.0" y1="892.0" x2="370.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="378.0" y1="892.0" x2="386.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="394.0" y1="892.0" x2="402.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="410.0" y1="892.0" x2="418.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="426.0" y1="892.0" x2="434.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="442.0" y1="892.0" x2="450.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="458.0" y1="892.0" x2="466.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="474.0" y1="892.0" x2="482.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="490.0" y1="892.0" x2="498.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="506.0" y1="892.0" x2="514.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="522.0" y1="892.0" x2="530.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="538.0" y1="892.0" x2="546.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="554.0" y1="892.0" x2="562.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="570.0" y1="892.0" x2="578.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="586.0" y1="892.0" x2="594.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="602.0" y1="892.0" x2="610.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="618.0" y1="892.0" x2="626.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="634.0" y1="892.0" x2="642.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="650.0" y1="892.0" x2="658.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="666.0" y1="892.0" x2="674.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="682.0" y1="892.0" x2="690.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="698.0" y1="892.0" x2="706.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="714.0" y1="892.0" x2="722.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="730.0" y1="892.0" x2="738.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="746.0" y1="892.0" x2="754.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="762.0" y1="892.0" x2="770.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="778.0" y1="892.0" x2="786.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="794.0" y1="892.0" x2="802.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="810.0" y1="892.0" x2="818.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="826.0" y1="892.0" x2="834.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="842.0" y1="892.0" x2="850.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="858.0" y1="892.0" x2="866.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="874.0" y1="892.0" x2="882.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="890.0" y1="892.0" x2="898.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="906.0" y1="892.0" x2="914.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="922.0" y1="892.0" x2="930.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="938.0" y1="892.0" x2="946.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="954.0" y1="892.0" x2="962.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<line x1="970.0" y1="892.0" x2="977.0" y2="892.0" stroke="#657079" stroke-width="2.8"/>
+<circle cx="977.0" cy="892.0" r="16.0" fill="#FFFFFF" stroke="#657079" stroke-width="3"/>
+<text x="968.40" y="875.00" font-size="34" font-weight="700" fill="#657079"><tspan x="968.40" font-family="Kalam">9</tspan></text>
+<circle cx="503.0" cy="892.0" r="22.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="3.2"/>
+<circle cx="75.0" cy="1049.0" r="15.0" fill="#A2662D" stroke="#FFFFFF" stroke-width="2.6"/>
+<text x="110.00" y="1057.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="110.00" font-family="Kalam">where every instance sits once the round aligns</tspan></text>
+<circle cx="75.0" cy="1099.0" r="15.0" fill="#FFFFFF" stroke="#A2662D" stroke-width="3.4"/>
+<text x="110.00" y="1107.00" font-size="30" font-weight="400" fill="#252B31"><tspan x="110.00" font-family="Kalam">a proposal beyond the boundary, unused until next round</tspan></text>
+<rect x="1160.0" y="16.0" width="1360.0" height="1118.0" rx="9.0" fill="#EAF4EF"/>
+<text x="1190.00" y="77.00" font-size="50" font-weight="700" fill="#387F70"><tspan x="1190.00" font-family="Kalam">Aggressive: one global queue</tspan></text>
+<text x="1190.00" y="132.00" font-size="33" font-weight="400" fill="#657079"><tspan x="1190.00" font-family="Kalam">a round usually touches exactly one instance</tspan></text>
+<text x="1190.00" y="194.00" font-size="34" font-weight="700" fill="#657079"><tspan x="1190.00" font-family="Kalam">event queue, earliest first</tspan></text>
+<rect x="1174.0" y="206.0" width="1332.0" height="224.0" rx="10.8" fill="#EFF1F3"/>
+<rect x="1198.0" y="230.0" width="309.0" height="176.0" rx="6.3" fill="#FFF1DA" stroke="#A2662D" stroke-width="4"/>
+<text x="1298.83" y="283.00" font-size="44" font-weight="700" fill="#A2662D"><tspan x="1298.83" font-family="Kalam">t = 3</tspan></text>
+<text x="1286.78" y="339.00" font-size="30" font-weight="400" fill="#657079"><tspan x="1286.78" font-family="Kalam">instance 0</tspan></text>
+<text x="1275.88" y="387.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="1275.88" font-family="Kalam">pop, commit</tspan></text>
+<rect x="1523.0" y="230.0" width="309.0" height="176.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1624.73" y="283.00" font-size="44" font-weight="700" fill="#252B31"><tspan x="1624.73" font-family="Kalam">t = 5</tspan></text>
+<text x="1610.56" y="339.00" font-size="30" font-weight="400" fill="#657079"><tspan x="1610.56" font-family="Kalam">instance 2</tspan></text>
+<rect x="1848.0" y="230.0" width="309.0" height="176.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1950.48" y="283.00" font-size="44" font-weight="700" fill="#252B31"><tspan x="1950.48" font-family="Kalam">t = 7</tspan></text>
+<text x="1939.57" y="339.00" font-size="30" font-weight="400" fill="#657079"><tspan x="1939.57" font-family="Kalam">instance 1</tspan></text>
+<rect x="2173.0" y="230.0" width="309.0" height="176.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="2274.73" y="283.00" font-size="44" font-weight="700" fill="#252B31"><tspan x="2274.73" font-family="Kalam">t = 9</tspan></text>
+<text x="2260.72" y="339.00" font-size="30" font-weight="400" fill="#657079"><tspan x="2260.72" font-family="Kalam">instance 3</tspan></text>
+<rect x="1190.0" y="486.0" width="1300.0" height="170.0" rx="8.1" fill="#EAF4EF"/>
+<rect x="1190.0" y="486.0" width="10.0" height="170.0" rx="2.2" fill="#387F70"/>
+<text x="1224.00" y="542.00" font-size="40" font-weight="700" fill="#387F70"><tspan x="1224.00" font-family="Kalam">typical: only the popped instance re-speculates</tspan></text>
+<text x="1224.00" y="614.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1224.00" font-family="Kalam">re-inserts a fresh proposal (t = 8) in time order - the other 3 are not re-examined.</tspan></text>
+<rect x="2335.5" y="508.0" width="120.5" height="58.0" rx="13.1" fill="#FFFFFF"/>
+<text x="2357.48" y="543.00" font-size="30" font-weight="700" fill="#387F70"><tspan x="2357.48" font-family="Kalam">cost 1</tspan></text>
+<rect x="1190.0" y="710.0" width="1300.0" height="400.0" rx="8.1" fill="#FBECE9"/>
+<rect x="1190.0" y="710.0" width="10.0" height="400.0" rx="2.2" fill="#B75348"/>
+<text x="1224.00" y="766.00" font-size="40" font-weight="700" fill="#B75348"><tspan x="1224.00" font-family="Kalam">rare: that commit changes shared state</tspan></text>
+<text x="1224.00" y="835.00" font-size="29" font-weight="400" fill="#252B31"><tspan x="1224.00" font-family="Kalam">a router dispatch, a preempt, a weight publish - so the 3 untouched proposals are now wrong.</tspan></text>
+<rect x="2325.6" y="732.0" width="130.4" height="58.0" rx="13.1" fill="#FFFFFF"/>
+<text x="2347.61" y="768.00" font-size="30" font-weight="700" fill="#B75348"><tspan x="2347.61" font-family="Kalam">cost N</tspan></text>
+<rect x="1232.0" y="886.0" width="394.7" height="134.0" rx="6.3" fill="#FBECE9" stroke="#B75348" stroke-width="3"/>
+<text x="1383.76" y="928.00" font-size="38" font-weight="700" fill="#B75348"><tspan x="1383.76" font-family="Kalam">t = 5</tspan></text>
+<text x="1371.32" y="976.00" font-size="26" font-weight="400" fill="#B75348"><tspan x="1371.32" font-family="Kalam">instance 2</tspan></text>
+<text x="1415.29" y="1029.00" font-size="48" font-weight="700" fill="#B75348"><tspan x="1415.29" font-family="Kalam">X</tspan></text>
+<rect x="1642.7" y="886.0" width="394.7" height="134.0" rx="6.3" fill="#FBECE9" stroke="#B75348" stroke-width="3"/>
+<text x="1795.07" y="928.00" font-size="38" font-weight="700" fill="#B75348"><tspan x="1795.07" font-family="Kalam">t = 7</tspan></text>
+<text x="1785.46" y="977.00" font-size="26" font-weight="400" fill="#B75348"><tspan x="1785.46" font-family="Kalam">instance 1</tspan></text>
+<text x="1825.96" y="1029.00" font-size="48" font-weight="700" fill="#B75348"><tspan x="1825.96" font-family="Kalam">X</tspan></text>
+<rect x="2053.3" y="886.0" width="394.7" height="134.0" rx="6.3" fill="#FBECE9" stroke="#B75348" stroke-width="3"/>
+<text x="2205.09" y="928.00" font-size="38" font-weight="700" fill="#B75348"><tspan x="2205.09" font-family="Kalam">t = 9</tspan></text>
+<text x="2192.78" y="976.00" font-size="26" font-weight="400" fill="#B75348"><tspan x="2192.78" font-family="Kalam">instance 3</tspan></text>
+<text x="2236.63" y="1029.00" font-size="48" font-weight="700" fill="#B75348"><tspan x="2236.63" font-family="Kalam">X</tspan></text>
+<text x="1224.00" y="1086.00" font-size="32" font-weight="700" fill="#B75348"><tspan x="1224.00" font-family="Kalam">all N are rolled back and realigned together</tspan></text>
+</svg>

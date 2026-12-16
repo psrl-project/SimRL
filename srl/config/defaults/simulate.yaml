@@ -1,0 +1,288 @@
+defaults:
+  - _self_
+  - rollout_cost: roofline
+  - policy: psrl
+  - workload: uniform
+  - training_cost: fixed
+
+# Basic settings of one simulation job.
+job:
+  # Number of training versions (steps) to simulate.
+  n_versions: 20
+
+  # Prompt groups consumed per training step. Responses per step is
+  # batch_size * group_size.
+  batch_size: 8
+
+  # Responses sampled per prompt (the recipe's rollout_n). null reads it from
+  # the workload; only a trace carries real groups.
+  group_size: null
+
+  # Per-request prompt cap in tokens. Sampled prompts longer than this are
+  # truncated. null = no cap.
+  max_prompt_length: null
+
+  # Per-request output cap in tokens. Generation stops at this length.
+  # null = no cap.
+  max_output_length: null
+
+  # Longest context the engine holds for one request, in tokens. 0 derives it
+  # as max_prompt_length + max_output_length, which is right only when those
+  # caps add up to the engine's own limit. Set it when they do not: a run can
+  # cap the initial prompt at 4096 and a generation at 16384 while the engine
+  # accepts 32768 tokens once tool output has accumulated. This is the budget
+  # an agentic trajectory spends turn by turn.
+  max_model_len: 0
+
+  # Whether the dataset's regular per-publish ingress top-up stops once
+  # n_versions * batch_size groups have ever been granted. Off by default:
+  # no real system surveyed for this project manages a lifetime admission
+  # budget this way. See JobConfig.ingress_lifetime_cap for the measured
+  # effect of turning it on.
+  ingress_lifetime_cap: false
+
+# Rollout engine settings.
+rollout:
+  # Number of rollout engine instances.
+  n_instances: 1
+
+  # Per-step token budget of one instance (max tokens per engine step).
+  token_budget: 8192
+
+  # KV cache capacity in blocks, the denominator of every reported kv_cache_usage.
+  # Leaving it at this placeholder makes the simulated KV curve incomparable with a
+  # measured one; prefer kv_cache_sizing below.
+  kv_blocks: 100000
+
+  # Tokens per KV block.
+  block_size: 16
+  enable_prefix_caching: true
+
+  # Where kv_blocks should come from instead of the literal above. Leaving
+  # model_path null keeps the literal.
+  kv_cache_sizing:
+    # A HuggingFace checkpoint dir. Null keeps the literal kv_blocks above.
+    model_path: null
+
+    # Start a real vLLM engine on a cache miss and reuse the cached block count
+    # thereafter. False falls back to arithmetic over config.json, which is only
+    # honest for a dense model: vLLM measures its peak-activation and non-torch
+    # memory at startup, and a hybrid model's mamba page alignment cannot be
+    # reconstructed from a config file.
+    probe: true
+
+    # Cache key component: two GPUs with equal memory differ in context size and
+    # fragmentation, so a capacity measured on one is invalid for the other.
+    gpu_name: unknown
+
+    gpu_memory_mib: 97871
+    gpu_memory_utilization: 0.9
+    tp_size: 1
+
+    # probe: false only. Weight size normally comes from the checkpoint's
+    # safetensors index; this is the fallback for a single-shard checkpoint.
+    parameter_count: null
+    non_kv_overhead_bytes: 0
+
+    # max_model_len, max_num_seqs, max_num_batched_tokens, dtype and block_size
+    # are read from job.*, rollout.* and rollout_cost.* rather than duplicated
+    # here, so they cannot drift from the run they describe.
+
+  # Max sequences in the running batch (vLLM max_num_seqs). null = unlimited.
+  max_concurrency: null
+
+  # Cap on concurrently generating prompt groups the policy may admit. null = policy default.
+  max_inflight: null
+
+  # Cap on responses admitted and still unfinished, tool waits included. 0
+  # disables. Models an agent deployment's docker container pool
+  # (sandbox_config.max_parallel_tasks_per_worker x agent nodes): a parked
+  # trajectory keeps its slot, a staged one that has not started holds none.
+  # Must be 0 or at least job.group_size, because admission is atomic per group.
+  max_active_trajectories: 0
+
+  # Which sessions the agent proxy hangs and continues between turns:
+  #   passthrough    hang nothing (the behaviour before this knob existed)
+  #   thunder_agent  hold a session when its instance's KV reservation overflows,
+  #                  continue it when room reappears. See component/agent/session/.
+  #   thunder_agent_original  the paper's own algorithm, first placement included;
+  #                  pair it with router.strategy: session_pinned.
+  #   shadow_length_agent     the same hang/continue policy, with each session
+  #                  priced by the generation its plan already fixed and the
+  #                  level stated as a `watermark` instead of a per-session
+  #                  constant; pair it with router.strategy: session_pinned.
+  session_scheduler: passthrough
+
+  # Per-scheduler keyword arguments, e.g. buffer_per_session for thunder_agent.
+  session_scheduler_args: {}
+
+  # Admission gates applied when a request is offered to an instance.
+  admission_control:
+    # Reject new requests when reserved KV would exceed capacity. Off because
+    # capacity is the scheduler's constraint: the engine already holds a request
+    # that does not fit on its own waiting queue, as vLLM does. Turning this on
+    # applies the same limit a second time, earlier, counting the waiting queue
+    # as committed, which keeps a partial-rollout refill in the router instead.
+    reject_if_kv_full: false
+
+    # Reject new requests while any request is still waiting.
+    reject_if_waiting: false
+
+    # Reject new requests when the running batch is already at max_concurrency.
+    reject_if_running_full: false
+
+  # Cross-instance routing. A request is admitted into the router queue and
+  # placed on an instance when one can take it, so a busy fleet produces queue
+  # depth rather than a rejected admission.
+  router:
+    # Which instance a queued request is sent to:
+    #   request_num_balance  fewest in-flight requests (the matched PSRL run's)
+    #   round_robin          cycle through eligible instances
+    #   random               uniform, seeded via strategy_args.seed
+    #   kv_cache_aware       most free KV blocks
+    #   prefix_aware         whoever already holds the prefix, unless skewed
+    #   throughput_balance   smallest predicted step-time increase
+    #   length_aware         order whole groups longest- or shortest-first and place
+    #                        by predicted remaining load. Needs queue_window wide
+    #                        enough to cover the backlog
+    #   inventory_deadline   admit and route by the forecast delay to each pending
+    #                        training buffer. Python engine only
+    strategy: request_num_balance
+
+    # Keyword arguments for the chosen strategy, e.g.
+    #   {cache_threshold: 0.3, balance_abs_threshold: 64} for prefix_aware
+    #   {seed: 0} for random
+    strategy_args: {}
+    # Which resident the engine evicts when the KV pool cannot fund a decode
+    # step. Separate from `strategy` because the engine makes this call, not
+    # the router, so an experiment can move one without the other.
+    #   vllm_lru      reverse arrival order, what vLLM itself does (default)
+    #   longest_ctx   the deepest context, freeing the most blocks per eviction
+    #   latest_deadline  the request with the most deadline slack. Python engine only
+    eviction: vllm_lru
+
+    # Tie-break among queued requests of the same weight version:
+    # small_id | short_length | long_length. Lower versions always go first,
+    # whatever this is set to.
+    #
+    # small_id is arrival order and is the default: a length key makes the
+    # placement order depend on how much of the dataset is staged, so an
+    # unrelated flow limit leaks into which request runs.
+    sort_key: small_id
+
+    # How many queued requests a ranking strategy (one with `rank_queued`)
+    # chooses among per placement. A strategy that orders the whole backlog
+    # needs this at least as wide as the backlog.
+    queue_window: 32
+
+    # Router-side cap on how many requests one instance may hold. 0 disables.
+    # Distinct from rollout.max_concurrency, which is vLLM's max_num_seqs
+    # inside the engine; this one decides eligibility before the offer.
+    max_concurrent_seqs_per_instance: 0
+
+    # Skip an instance that already has a queue of its own.
+    reject_on_waiting: false
+
+    # Skip instances with a local queue only when placing a request returned by
+    # max_waiting_after_preempt. Fresh admissions and weight-update loopbacks
+    # still use the normal strategy over every otherwise eligible instance.
+    reject_preempted_on_waiting: false
+
+    # Pin a prompt group's responses to the instance that took the first one.
+    # False matches the run this is aligned against, which scatters every
+    # group across both instances.
+    enable_group_sticky: false
+
+    # Pin a resumed request (weight-update abort or preemption loopback) back
+    # to the instance it was already on. Off by default: placement belongs to
+    # the strategy, and the ThunderAgent arm carries the paper's own
+    # ACTIVE-return affinity internally.
+    enable_trajectory_sticky: false
+
+    # Instance queue depth past which preempted requests go back to the router
+    # to be placed again, possibly elsewhere. This is vLLM's
+    # preemption_notification_threshold: a preempted request is requeued
+    # locally first, and only surrendered once that queue is congested.
+    # null leaves every preemption local.
+    max_waiting_after_preempt: null
+
+  # Idle rounds before the simulator declares livelock.
+  livelock_rounds: 50
+
+# Whether rollout and training share GPUs.
+placement:
+  # GPUs training takes from rollout's budget. Training's own GPUs are
+  # world_size - shared_gpus, placed after rollout's.
+  #   0                 -> disaggregated: separate pools, rollout keeps generating
+  #   n_instances x tp  -> fully colocated: every instance sleeps for each step
+  #   anything else     -> hybrid: only the instances on the shared GPUs sleep
+  # Must land on an instance boundary, so an instance either sleeps or it does not.
+  shared_gpus: 0
+
+# Seconds charged to each side's sleep and wake. Calibrated from the deployment
+# being modelled, not fitted from a simulated span.
+lifecycle:
+  # Putting a rollout engine to sleep: offload its weights and drop its KV.
+  rollout_sleep_s: 0.0
+  # Waking one: onload its weights. sync_cost.weight_load_time is charged on top
+  # for a woken instance, since the GPU handover discards the old weights.
+  rollout_wake_s: 0.0
+  # Loading/unloading the trainer's state on the shared GPUs.
+  training_sleep_s: 0.0
+  training_wake_s: 0.0
+
+# Directory for plots and simulation outputs.
+output_dir: outputs
+
+# Which telemetry streams the run writes to output_dir/logs, and whether a
+# manifest and plots are produced. off: nothing (validate sweeps). standard:
+# occupancy, steps, train, request lifecycle, router, buffer, agent proxy, and
+# the awake-set transitions and per-resource lifecycles.
+# full: standard plus per-resident detail, park/hold/resume rows and route
+# decisions (analysis). See srl/telemetry/levels.py.
+telemetry:
+  level: standard
+  # Stream-name prefixes to drop at the source regardless of level, e.g. [instance, rollout_step]. A sweep
+  # that wants request/train but not the per-step streams sets this instead of lowering the level.
+  exclude: []
+
+# Level for the "srl" logger (DEBUG, INFO, WARNING, ERROR).
+log_level: INFO
+
+# Weight-sync cost model.
+sync_cost:
+  # Cost model name: fixed or bandwidth.
+  name: fixed
+
+  # Fixed weight-sync time in seconds (used when name=fixed).
+  sync_time: 0.0
+
+  # Rollout-side weight-load latency in seconds. The time vLLM takes to
+  # execute pull_model and reset_prefix_cache after the NIXL transfer.
+  # Measured at 4-5 s on the matched PSRL run. Separate from sync_time.
+  weight_load_time: 0.0
+
+# Log-prob recomputation cost model, the training-side forward pass. It is roughly
+# a quarter of a real training block, so the 0.0 default understates every block.
+recompute_cost:
+  # fixed | analytical | training_forward | training_forward_fitted.
+  # training_forward_fitted reads the measured forward-only cell from the training
+  # artifact; prefer it when the artifact has one. training_forward prices it as a
+  # FLOP-derived fraction of the fitted training
+  # step (1/4 under full activation recompute, plus an unembedding correction), so
+  # it needs no coefficient of its own.
+  name: fixed
+
+  # Time per recomputed token in seconds (name=fixed).
+  time_per_token: 0.0
+
+  # name=analytical. peak_flops must be the ACHIEVED rate, not the datasheet
+  # peak, which makes it a fitted coefficient in disguise.
+  model_params: 0
+  peak_flops: 312e12
+  overhead_factor: 1.1
+
+  # name=training_forward.
+  hidden_size: 0
+  vocab_size: 0
+  parameter_count: 0

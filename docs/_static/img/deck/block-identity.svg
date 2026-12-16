@@ -1,0 +1,222 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="640" viewBox="0 0 1500 640" role="img"><title>The KV cache as data structures</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="640" fill="#FFFFFF"/>
+<rect x="15.0" y="8.0" width="720.0" height="624.0" rx="8.1" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="35.00" y="44.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="35.00" font-family="Kalam">The pool</tspan></text>
+<text x="35.00" y="82.00" font-size="28" font-weight="400" fill="#657079"><tspan x="35.00" font-family="Kalam">one fixed array of blocks</tspan></text>
+<rect x="45.0" y="100.0" width="46.0" height="44.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="60.82" y="132.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="60.82" font-family="Kalam">0</tspan></text>
+<rect x="97.0" y="100.0" width="46.0" height="44.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="115.77" y="132.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="115.77" font-family="Kalam">1</tspan></text>
+<rect x="149.0" y="100.0" width="46.0" height="44.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="163.84" y="132.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="163.84" font-family="Kalam">2</tspan></text>
+<rect x="201.0" y="100.0" width="46.0" height="44.0" rx="7.2" fill="#FFFFFF"/>
+<line x1="201.0" y1="100.0" x2="211.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="218.0" y1="100.0" x2="228.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="235.0" y1="100.0" x2="245.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="247.0" y1="100.0" x2="247.0" y2="110.0" stroke="#657079" stroke-width="2"/>
+<line x1="247.0" y1="117.0" x2="247.0" y2="127.0" stroke="#657079" stroke-width="2"/>
+<line x1="247.0" y1="134.0" x2="247.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="247.0" y1="144.0" x2="237.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="230.0" y1="144.0" x2="220.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="213.0" y1="144.0" x2="203.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="201.0" y1="144.0" x2="201.0" y2="134.0" stroke="#657079" stroke-width="2"/>
+<line x1="201.0" y1="127.0" x2="201.0" y2="117.0" stroke="#657079" stroke-width="2"/>
+<line x1="201.0" y1="110.0" x2="201.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<text x="216.01" y="132.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="216.01" font-family="Kalam">3</tspan></text>
+<rect x="253.0" y="100.0" width="46.0" height="44.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="268.37" y="132.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="268.37" font-family="Kalam">4</tspan></text>
+<rect x="305.0" y="100.0" width="46.0" height="44.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="320.91" y="132.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="320.91" font-family="Kalam">5</tspan></text>
+<rect x="357.0" y="100.0" width="46.0" height="44.0" rx="7.2" fill="#FFFFFF"/>
+<line x1="357.0" y1="100.0" x2="367.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="374.0" y1="100.0" x2="384.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="391.0" y1="100.0" x2="401.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="403.0" y1="100.0" x2="403.0" y2="110.0" stroke="#657079" stroke-width="2"/>
+<line x1="403.0" y1="117.0" x2="403.0" y2="127.0" stroke="#657079" stroke-width="2"/>
+<line x1="403.0" y1="134.0" x2="403.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="403.0" y1="144.0" x2="393.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="386.0" y1="144.0" x2="376.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="369.0" y1="144.0" x2="359.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="357.0" y1="144.0" x2="357.0" y2="134.0" stroke="#657079" stroke-width="2"/>
+<line x1="357.0" y1="127.0" x2="357.0" y2="117.0" stroke="#657079" stroke-width="2"/>
+<line x1="357.0" y1="110.0" x2="357.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<text x="372.22" y="132.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="372.22" font-family="Kalam">6</tspan></text>
+<rect x="409.0" y="100.0" width="46.0" height="44.0" rx="7.2" fill="#FFFFFF"/>
+<line x1="409.0" y1="100.0" x2="419.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="426.0" y1="100.0" x2="436.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="443.0" y1="100.0" x2="453.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="455.0" y1="100.0" x2="455.0" y2="110.0" stroke="#657079" stroke-width="2"/>
+<line x1="455.0" y1="117.0" x2="455.0" y2="127.0" stroke="#657079" stroke-width="2"/>
+<line x1="455.0" y1="134.0" x2="455.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="455.0" y1="144.0" x2="445.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="438.0" y1="144.0" x2="428.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="421.0" y1="144.0" x2="411.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="409.0" y1="144.0" x2="409.0" y2="134.0" stroke="#657079" stroke-width="2"/>
+<line x1="409.0" y1="127.0" x2="409.0" y2="117.0" stroke="#657079" stroke-width="2"/>
+<line x1="409.0" y1="110.0" x2="409.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<text x="425.55" y="132.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="425.55" font-family="Kalam">7</tspan></text>
+<rect x="461.0" y="100.0" width="46.0" height="44.0" rx="7.2" fill="#FFFFFF"/>
+<line x1="461.0" y1="100.0" x2="471.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="478.0" y1="100.0" x2="488.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="495.0" y1="100.0" x2="505.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="507.0" y1="100.0" x2="507.0" y2="110.0" stroke="#657079" stroke-width="2"/>
+<line x1="507.0" y1="117.0" x2="507.0" y2="127.0" stroke="#657079" stroke-width="2"/>
+<line x1="507.0" y1="134.0" x2="507.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="507.0" y1="144.0" x2="497.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="490.0" y1="144.0" x2="480.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="473.0" y1="144.0" x2="463.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="461.0" y1="144.0" x2="461.0" y2="134.0" stroke="#657079" stroke-width="2"/>
+<line x1="461.0" y1="127.0" x2="461.0" y2="117.0" stroke="#657079" stroke-width="2"/>
+<line x1="461.0" y1="110.0" x2="461.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<text x="475.57" y="132.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="475.57" font-family="Kalam">8</tspan></text>
+<rect x="513.0" y="100.0" width="46.0" height="44.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="528.91" y="132.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="528.91" font-family="Kalam">9</tspan></text>
+<rect x="565.0" y="100.0" width="46.0" height="44.0" rx="7.2" fill="#FFFFFF"/>
+<line x1="565.0" y1="100.0" x2="575.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="582.0" y1="100.0" x2="592.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="599.0" y1="100.0" x2="609.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="611.0" y1="100.0" x2="611.0" y2="110.0" stroke="#657079" stroke-width="2"/>
+<line x1="611.0" y1="117.0" x2="611.0" y2="127.0" stroke="#657079" stroke-width="2"/>
+<line x1="611.0" y1="134.0" x2="611.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="611.0" y1="144.0" x2="601.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="594.0" y1="144.0" x2="584.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="577.0" y1="144.0" x2="567.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="565.0" y1="144.0" x2="565.0" y2="134.0" stroke="#657079" stroke-width="2"/>
+<line x1="565.0" y1="127.0" x2="565.0" y2="117.0" stroke="#657079" stroke-width="2"/>
+<line x1="565.0" y1="110.0" x2="565.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<text x="576.60" y="131.50" font-size="28" font-weight="400" fill="#252B31"><tspan x="576.60" font-family="Kalam">10</tspan></text>
+<rect x="617.0" y="100.0" width="46.0" height="44.0" rx="7.2" fill="#FFFFFF"/>
+<line x1="617.0" y1="100.0" x2="627.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="634.0" y1="100.0" x2="644.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="651.0" y1="100.0" x2="661.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<line x1="663.0" y1="100.0" x2="663.0" y2="110.0" stroke="#657079" stroke-width="2"/>
+<line x1="663.0" y1="117.0" x2="663.0" y2="127.0" stroke="#657079" stroke-width="2"/>
+<line x1="663.0" y1="134.0" x2="663.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="663.0" y1="144.0" x2="653.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="646.0" y1="144.0" x2="636.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="629.0" y1="144.0" x2="619.0" y2="144.0" stroke="#657079" stroke-width="2"/>
+<line x1="617.0" y1="144.0" x2="617.0" y2="134.0" stroke="#657079" stroke-width="2"/>
+<line x1="617.0" y1="127.0" x2="617.0" y2="117.0" stroke="#657079" stroke-width="2"/>
+<line x1="617.0" y1="110.0" x2="617.0" y2="100.0" stroke="#657079" stroke-width="2"/>
+<text x="631.20" y="131.50" font-size="28" font-weight="400" fill="#252B31"><tspan x="631.20" font-family="Kalam">11</tspan></text>
+<text x="45.00" y="174.00" font-size="28" font-weight="400" fill="#657079"><tspan x="45.00" font-family="Kalam">teal is held, dashed is free</tspan></text>
+<text x="45.00" y="218.00" font-size="28" font-weight="400" fill="#657079"><tspan x="45.00" font-family="Kalam">free list, head is the next victim</tspan></text>
+<rect x="45.0" y="232.0" width="64.0" height="44.0" rx="3.6" fill="#EFF1F3" stroke="#657079" stroke-width="2"/>
+<text x="49.65" y="265.00" font-size="28" font-weight="400" fill="#657079"><tspan x="49.65" font-family="Kalam">head</tspan></text>
+<rect x="139.0" y="232.0" width="52.0" height="44.0" rx="3.6" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="157.34" y="264.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="157.34" font-family="Kalam">3</tspan></text>
+<rect x="221.0" y="232.0" width="52.0" height="44.0" rx="3.6" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="239.41" y="264.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="239.41" font-family="Kalam">6</tspan></text>
+<rect x="303.0" y="232.0" width="52.0" height="44.0" rx="3.6" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="322.39" y="264.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="322.39" font-family="Kalam">7</tspan></text>
+<rect x="385.0" y="232.0" width="52.0" height="44.0" rx="3.6" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="402.74" y="264.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="402.74" font-family="Kalam">8</tspan></text>
+<rect x="467.0" y="232.0" width="52.0" height="44.0" rx="3.6" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="481.59" y="264.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="481.59" font-family="Kalam">10</tspan></text>
+<rect x="549.0" y="232.0" width="52.0" height="44.0" rx="3.6" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="566.55" y="264.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="566.55" font-family="Kalam">11</tspan></text>
+<rect x="631.0" y="232.0" width="56.0" height="44.0" rx="3.6" fill="#EFF1F3" stroke="#657079" stroke-width="2"/>
+<text x="640.26" y="265.00" font-size="28" font-weight="400" fill="#657079"><tspan x="640.26" font-family="Kalam">tail</tspan></text>
+<path d="M 111.0 246.0 Q 124.00 246.00 137.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 137.0 246.0 Q 130.49 249.73 124.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 137.0 246.0 Q 130.49 242.27 124.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 137.0 262.0 Q 124.00 262.00 111.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 111.0 262.0 Q 117.51 258.27 124.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 111.0 262.0 Q 117.51 265.73 124.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 193.0 246.0 Q 206.00 246.00 219.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 219.0 246.0 Q 212.49 249.73 206.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 219.0 246.0 Q 212.49 242.27 206.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 219.0 262.0 Q 206.00 262.00 193.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 193.0 262.0 Q 199.51 258.27 206.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 193.0 262.0 Q 199.51 265.73 206.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 275.0 246.0 Q 288.00 246.00 301.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 301.0 246.0 Q 294.49 249.73 288.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 301.0 246.0 Q 294.49 242.27 288.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 301.0 262.0 Q 288.00 262.00 275.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 275.0 262.0 Q 281.51 258.27 288.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 275.0 262.0 Q 281.51 265.73 288.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 357.0 246.0 Q 370.00 246.00 383.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 383.0 246.0 Q 376.49 249.73 370.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 383.0 246.0 Q 376.49 242.27 370.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 383.0 262.0 Q 370.00 262.00 357.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 357.0 262.0 Q 363.51 258.27 370.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 357.0 262.0 Q 363.51 265.73 370.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 439.0 246.0 Q 452.00 246.00 465.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 465.0 246.0 Q 458.49 249.73 452.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 465.0 246.0 Q 458.49 242.27 452.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 465.0 262.0 Q 452.00 262.00 439.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 439.0 262.0 Q 445.51 258.27 452.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 439.0 262.0 Q 445.51 265.73 452.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 521.0 246.0 Q 534.00 246.00 547.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 547.0 246.0 Q 540.49 249.73 534.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 547.0 246.0 Q 540.49 242.27 534.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 547.0 262.0 Q 534.00 262.00 521.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 521.0 262.0 Q 527.51 258.27 534.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 521.0 262.0 Q 527.51 265.73 534.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 603.0 246.0 Q 616.00 246.00 629.0 246.0" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 629.0 246.0 Q 622.49 249.73 616.0 253.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 629.0 246.0 Q 622.49 242.27 616.0 238.5" fill="none" stroke="#387F70" stroke-width="2"/>
+<path d="M 629.0 262.0 Q 616.00 262.00 603.0 262.0" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 603.0 262.0 Q 609.51 258.27 616.0 254.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<path d="M 603.0 262.0 Q 609.51 265.73 616.0 269.5" fill="none" stroke="#A2662D" stroke-width="2"/>
+<text x="45.00" y="306.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="45.00" font-family="Kalam">next_free runs right</tspan></text>
+<text x="330.00" y="306.00" font-size="28" font-weight="400" fill="#A2662D"><tspan x="330.00" font-family="Kalam">prev_free runs back</tspan></text>
+<rect x="45.0" y="324.0" width="670.0" height="226.0" rx="6.3" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="60.00" y="355.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">KvBlock, block 7</tspan></text>
+<text x="300.00" y="354.00" font-size="28" font-weight="400" fill="#657079"><tspan x="300.00" font-family="Kalam">free, still addressable, 16 tokens</tspan></text>
+<text x="60.00" y="390.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="60.00" font-family="Kalam">block_id</tspan></text>
+<text x="300.00" y="388.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="300.00" font-family="Kalam">7</tspan></text>
+<text x="60.00" y="420.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="60.00" font-family="Kalam">ref_cnt</tspan></text>
+<text x="300.00" y="418.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="300.00" font-family="Kalam">0</tspan></text>
+<text x="60.00" y="450.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="60.00" font-family="Kalam">block_hash</tspan></text>
+<text x="300.00" y="452.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="300.00" font-family="Kalam">("p", 13, 0)</tspan></text>
+<text x="60.00" y="480.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="60.00" font-family="Kalam">prev_free</tspan></text>
+<text x="300.00" y="478.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="300.00" font-family="Kalam">6</tspan></text>
+<text x="60.00" y="510.00" font-size="28" font-weight="400" fill="#387F70"><tspan x="60.00" font-family="Kalam">next_free</tspan></text>
+<text x="300.00" y="508.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="300.00" font-family="Kalam">8</tspan></text>
+<text x="60.00" y="534.00" font-size="28" font-weight="400" fill="#657079"><tspan x="60.00" font-family="Kalam">ref_cnt counts holders, 0 means free</tspan></text>
+<rect x="45.0" y="560.0" width="670.0" height="72.0" rx="6.3" fill="#FFF1DA" stroke="#A2662D" stroke-width="2"/>
+<text x="60.00" y="591.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="60.00" font-family="Kalam">prefix cache _hash_to_block</tspan></text>
+<text x="60.00" y="620.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="60.00" font-family="Kalam">("p", 12, 0) = 0</tspan></text>
+<text x="280.00" y="620.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="280.00" font-family="Kalam">("p", 12, 1) = 1</tspan></text>
+<text x="500.00" y="620.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="500.00" font-family="Kalam">("p", 13, 0) = 7</tspan></text>
+<rect x="755.0" y="8.0" width="730.0" height="212.0" rx="8.1" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="772.00" y="42.00" font-size="32" font-weight="700" fill="#252B31"><tspan x="772.00" font-family="Kalam">A request</tspan></text>
+<text x="772.00" y="86.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="772.00" font-family="Kalam">rid 41</tspan></text>
+<text x="960.00" y="86.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="960.00" font-family="Kalam">generated 9</tspan></text>
+<text x="772.00" y="124.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="772.00" font-family="Kalam">prefilled 41</tspan></text>
+<text x="960.00" y="124.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="960.00" font-family="Kalam">source_group_id 12</tspan></text>
+<text x="772.00" y="188.00" font-size="28" font-weight="400" fill="#657079"><tspan x="772.00" font-family="Kalam">held block ids</tspan></text>
+<rect x="980.0" y="160.0" width="48.0" height="40.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="996.82" y="190.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="996.82" font-family="Kalam">0</tspan></text>
+<rect x="1038.0" y="160.0" width="48.0" height="40.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="1057.77" y="190.00" font-size="28" font-weight="700" fill="#252B31"><tspan x="1057.77" font-family="Kalam">1</tspan></text>
+<rect x="1096.0" y="160.0" width="48.0" height="40.0" rx="3.6" fill="#EAF4EF" stroke="#387F70" stroke-width="2"/>
+<text x="1111.84" y="190.50" font-size="28" font-weight="700" fill="#252B31"><tspan x="1111.84" font-family="Kalam">2</tspan></text>
+<rect x="1200.0" y="50.0" width="275.0" height="150.0" rx="5.4" fill="#FFFFFF" stroke="#D1D8DD" stroke-width="2"/>
+<text x="1212.00" y="81.00" font-size="28" font-weight="700" fill="#387F70"><tspan x="1212.00" font-family="Kalam">lookup key</tspan></text>
+<text x="1212.00" y="122.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1212.00" font-family="Kalam">("p", 12, j) prompt</tspan></text>
+<text x="1212.00" y="158.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="1212.00" font-family="Kalam">("r", 41, j) private</tspan></text>
+<text x="1212.00" y="192.00" font-size="28" font-weight="400" fill="#657079"><tspan x="1212.00" font-family="Kalam">shared by siblings</tspan></text>
+<rect x="755.0" y="236.0" width="730.0" height="200.0" rx="7.2" fill="#FFFFFF" stroke="#A2662D" stroke-width="3"/>
+<text x="772.00" y="270.00" font-size="28" font-weight="700" fill="#A2662D"><tspan x="772.00" font-family="Kalam">allocate(n_tokens=k)</tspan></text>
+<text x="772.00" y="302.00" font-size="28" font-weight="400" fill="#657079"><tspan x="772.00" font-family="Kalam">k = 24 claims blocks 3 and 6 in one call</tspan></text>
+<circle cx="778.0" cy="323.0" r="4.0" fill="#A2662D"/>
+<text x="794.00" y="334.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">both leave the head of the free list</tspan></text>
+<circle cx="778.0" cy="353.0" r="4.0" fill="#A2662D"/>
+<text x="794.00" y="364.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">each ref_cnt goes from 0 to 1</tspan></text>
+<circle cx="778.0" cy="383.0" r="4.0" fill="#A2662D"/>
+<text x="794.00" y="394.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">their block_hash enters _hash_to_block</tspan></text>
+<circle cx="778.0" cy="413.0" r="4.0" fill="#A2662D"/>
+<text x="794.00" y="424.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">held list grows and prefilled rises by k</tspan></text>
+<rect x="755.0" y="448.0" width="730.0" height="184.0" rx="7.2" fill="#FFFFFF" stroke="#B75348" stroke-width="3"/>
+<text x="772.00" y="475.00" font-size="28" font-weight="700" fill="#B75348"><tspan x="772.00" font-family="Kalam">preempt</tspan></text>
+<text x="772.00" y="514.00" font-size="28" font-weight="400" fill="#657079"><tspan x="772.00" font-family="Kalam">one running request leaves</tspan></text>
+<circle cx="778.0" cy="541.0" r="4.0" fill="#B75348"/>
+<text x="794.00" y="552.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">block 9 ref_cnt falls from 1 to 0</tspan></text>
+<circle cx="778.0" cy="573.0" r="4.0" fill="#B75348"/>
+<text x="794.00" y="584.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">block 9 goes to the free tail, its block_hash stays</tspan></text>
+<circle cx="778.0" cy="605.0" r="4.0" fill="#B75348"/>
+<text x="794.00" y="616.00" font-size="28" font-weight="400" fill="#252B31"><tspan x="794.00" font-family="Kalam">held list clears and prefilled resets to 0</tspan></text>
+</svg>

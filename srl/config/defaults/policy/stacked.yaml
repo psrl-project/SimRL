@@ -1,0 +1,14 @@
+# Staleness policy name.
+name: stacked
+
+# Shared budget: L1 bucket width, L2 cancel horizon and L3 filter threshold.
+budget: 8
+
+# L2: cancel still-generating groups past the budget at each publish.
+l2: true
+
+# L3: drop finished groups past the budget right before batch assembly.
+l3: true
+
+# What a weight push does to in-flight generation.
+pause_mode: abort

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="570" viewBox="0 0 1500 570" role="img"><title>What each event rolls back</title>
+<style>@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Regular.ttf");font-weight:400}@font-face{font-family:"Kalam";src:url("../../../figures/fonts/Kalam-Bold.ttf");font-weight:700}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:400}@font-face{font-family:"SimRL Figure";src:url("../../../figures/fonts/WenKai-Arrow.ttf");font-weight:700}</style>
+<rect width="1500" height="570" fill="#FFFFFF"/>
+<text x="30.00" y="42.00" font-size="34" font-weight="700" fill="#657079"><tspan x="30.00" font-family="Kalam">What just happened</tspan></text>
+<text x="780.00" y="42.00" font-size="34" font-weight="700" fill="#657079"><tspan x="780.00" font-family="Kalam">Who is rolled back</tspan></text>
+<rect x="30.0" y="66.0" width="1440.0" height="114.0" rx="6.3" fill="#EFF1F3"/>
+<rect x="30.0" y="66.0" width="9.0" height="114.0" rx="1.8" fill="#657079"/>
+<text x="58.00" y="129.00" font-size="31" font-weight="400" fill="#252B31"><tspan x="58.00" font-family="Kalam">A completion with nothing to place</tspan></text>
+<path d="M 678.0 123.0 Q 723.00 123.43 768.0 123.0" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 768.0 123.0 Q 761.49 126.73 755.0 130.5" fill="none" stroke="#657079" stroke-width="4"/>
+<path d="M 768.0 123.0 Q 761.49 119.27 755.0 115.5" fill="none" stroke="#657079" stroke-width="4"/>
+<text x="780.00" y="131.00" font-size="33" font-weight="700" fill="#657079"><tspan x="780.00" font-family="Kalam">nobody is rolled back</tspan></text>
+<rect x="30.0" y="194.0" width="1440.0" height="114.0" rx="6.3" fill="#EFEAF5"/>
+<rect x="30.0" y="194.0" width="9.0" height="114.0" rx="1.8" fill="#6E5A8E"/>
+<text x="58.00" y="257.00" font-size="31" font-weight="400" fill="#252B31"><tspan x="58.00" font-family="Kalam">A trajectory parks for a tool call</tspan></text>
+<path d="M 678.0 251.0 Q 723.00 250.36 768.0 251.0" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<path d="M 768.0 251.0 Q 761.49 254.73 755.0 258.5" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<path d="M 768.0 251.0 Q 761.49 247.27 755.0 243.5" fill="none" stroke="#6E5A8E" stroke-width="4"/>
+<text x="780.00" y="259.00" font-size="33" font-weight="700" fill="#6E5A8E"><tspan x="780.00" font-family="Kalam">only the agent proxy</tspan></text>
+<rect x="30.0" y="322.0" width="1440.0" height="114.0" rx="6.3" fill="#FFF1DA"/>
+<rect x="30.0" y="322.0" width="9.0" height="114.0" rx="1.8" fill="#A2662D"/>
+<text x="58.00" y="366.00" font-size="31" font-weight="400" fill="#252B31"><tspan x="58.00" font-family="Kalam">A completion that frees capacity, or a tool</tspan></text>
+<text x="58.00" y="404.00" font-size="31" font-weight="400" fill="#252B31"><tspan x="58.00" font-family="Kalam">call returns</tspan></text>
+<path d="M 678.0 379.0 Q 723.00 379.28 768.0 379.0" fill="none" stroke="#A2662D" stroke-width="4"/>
+<path d="M 768.0 379.0 Q 761.49 382.73 755.0 386.5" fill="none" stroke="#A2662D" stroke-width="4"/>
+<path d="M 768.0 379.0 Q 761.49 375.27 755.0 371.5" fill="none" stroke="#A2662D" stroke-width="4"/>
+<text x="780.00" y="387.00" font-size="33" font-weight="700" fill="#A2662D"><tspan x="780.00" font-family="Kalam">every rollout instance</tspan></text>
+<rect x="30.0" y="450.0" width="1440.0" height="114.0" rx="6.3" fill="#E8F1FC"/>
+<rect x="30.0" y="450.0" width="9.0" height="114.0" rx="1.8" fill="#436B9E"/>
+<text x="58.00" y="513.00" font-size="31" font-weight="400" fill="#252B31"><tspan x="58.00" font-family="Kalam">The training deadline</tspan></text>
+<path d="M 678.0 507.0 Q 723.00 507.52 768.0 507.0" fill="none" stroke="#436B9E" stroke-width="4"/>
+<path d="M 768.0 507.0 Q 761.49 510.73 755.0 514.5" fill="none" stroke="#436B9E" stroke-width="4"/>
+<path d="M 768.0 507.0 Q 761.49 503.27 755.0 499.5" fill="none" stroke="#436B9E" stroke-width="4"/>
+<text x="780.00" y="495.00" font-size="33" font-weight="700" fill="#436B9E"><tspan x="780.00" font-family="Kalam">all instances and the agent proxy</tspan></text>
+<text x="780.00" y="535.00" font-size="33" font-weight="700" fill="#436B9E"><tspan x="780.00" font-family="Kalam">then publish</tspan></text>
+</svg>

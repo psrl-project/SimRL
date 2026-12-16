@@ -1,0 +1,38 @@
+# A larger synthetic agentic workload sampled from a model fit on a small real agentic trace.
+# Collect the seed trace the same way as workload=agentic_trace, then fit and sample from it
+# instead of replaying it directly.
+source: agentic_fit
+
+trace:
+  # Path to the SMALL real seed agentic trace (written by write_agentic_trace).
+  path: ""
+
+  # Cap on groups read from the seed trace. 0 = all groups.
+  n_groups: 0
+
+agentic_fit:
+  # How to sample the prompt-length marginal: "exact" bootstraps whole real (prompt_len, group)
+  # rows; "fit" samples fresh prompt lengths from a fitted continuous family.
+  prompt_mode: exact
+
+  # How to sample each trajectory's turn count: "exact" copies its donor's own turn count;
+  # "fit" draws from a distribution fit across every real trajectory.
+  turn_count_mode: exact
+
+  # How to sample first_gen_len and each turn's next_gen_len (one shared axis -- first_gen_len
+  # is "turn 0"'s generation length): "exact" resamples from the donor's own real values; "fit"
+  # draws from a distribution fit across every real generation-length value.
+  next_gen_len_mode: exact
+
+  # How to sample each turn's tool_tokens: "exact" resamples from the donor's own real values
+  # (trajectories with zero turns contribute none); "fit" draws from a fitted distribution.
+  tool_tokens_mode: exact
+
+  # How to sample each turn's tool_latency: same as tool_tokens_mode, for the latency axis.
+  tool_latency_mode: exact
+
+  # Synthetic groups to sample. 0 = same count as the (possibly trace.n_groups-capped) seed.
+  n_groups: 0
+
+  # RNG seed for sampling.
+  seed: 42

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "pytorch": {
+    "torch": "2.11.0",
+    "torchvision": "0.26.0",
+    "torchaudio": "2.11.0",
+    "index_url": "https://download.pytorch.org/whl/cu128"
+  },
+  "huggingface": {
+    "transformers": "5.5.3"
+  },
+  "flashinfer": {
+    "python": "0.6.14",
+    "cubin": "0.6.14",
+    "index_url": "https://flashinfer.ai/whl/"
+  },
+  "flash_attention": {
+    "version": "2.8.3.post1",
+    "cuda_archs": "90"
+  },
+  "sources": {
+    "vllm": {
+      "repository": "https://github.com/vllm-project/vllm.git",
+      "tag": "v0.26.0",
+      "commit": "568afb3a13806beb53bb2e6bd518269357b237c0",
+      "directory": "vllm"
+    },
+    "megatron_bridge": {
+      "repository": "https://github.com/NVIDIA-NeMo/Megatron-Bridge.git",
+      "tag": "v0.4.2",
+      "commit": "c810129341a84e58f4cbed3093f70668a088c028",
+      "directory": "Megatron-Bridge",
+      "submodules": {
+        "3rdparty/Megatron-LM": {
+          "repository": "https://github.com/NVIDIA/Megatron-LM.git",
+          "commit": "2edffadb528ea07e261b0c02cdc42a7bb9c3197a"
+        }
+      }
+    }
+  }
+}
