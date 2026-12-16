@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+import math
+from collections import Counter
 
 from srl.cost.graph.evidence import digest, read
 
@@ -80,13 +81,12 @@ def structures(root, ranks, *, workers=None):
     return definitions
 
 
-def rank_plan(rows, groups, definitions, *, ep_backend=None):
+def rank_plan(rows, groups, semantics, *, ep_backend=None):
     """Charge one device interval union per PDL pair. Keep all other device activities individually visible."""
     packets = []
     original = {}
     tail = {}
     collective_idx = Counter()
-    region_nodes = defaultdict(list)
     i = 0
     while i < len(rows):
         row = rows[i]
@@ -103,7 +103,7 @@ def rank_plan(rows, groups, definitions, *, ep_backend=None):
             block.append(rows[i + 1])
             i += 1
         owner = row["owner"]
-        if owner.startswith("fx/") and owner not in definitions:
+        if owner.startswith("fx/") and owner not in semantics.regions:
             raise ValueError(f"Unknown compiler partition {owner!r}.")
         lane = row["lane"]
         dependencies = {p for item in block for p in item["parents"]}
@@ -125,14 +125,14 @@ def rank_plan(rows, groups, definitions, *, ep_backend=None):
                 members = tuple(map(int, group.split(",")))
                 if members not in map(tuple, groups.values()):
                     raise ValueError("Unknown process group on a collective launch.")
-                if ep_backend == "allgather_reducescatter" and definitions.get(owner, {}).get("expert_modules"):
+                if ep_backend == "allgather_reducescatter" and semantics.experts(owner):
                     collective = {
                         "all_gatherv": "dispatch",
                         "dispatch_router_logits": "dispatch",
                         "reduce_scatterv": "combine",
                     }.get(collective, collective)
                 comm = collective + "/" + comm
-            elif ep_backend == "allgather_reducescatter" and definitions.get(owner, {}).get("expert_modules"):
+            elif ep_backend == "allgather_reducescatter" and semantics.experts(owner):
                 # The AG/RS manager gathers inputs before expert work and scatters
                 # outputs after it. Unequal chunks may use broadcast/reduce.
                 multis = {tuple(v) for v in groups.values() if len(v) > 1}
@@ -147,12 +147,14 @@ def rank_plan(rows, groups, definitions, *, ep_backend=None):
             if len(members) > 1:
                 channel = [list(members), collective_idx[members], comm]
                 collective_idx[members] += 1
-        end = max(x["start"] + x["duration"] for x in block)
-        last = -float("inf")
+        end = -math.inf
         busy = 0.0
         for x in block:
-            busy += max(0.0, x["start"] + x["duration"] - max(last, x["start"]))
-            last = max(last, x["start"] + x["duration"])
+            stop = x["start"] + x["duration"]
+            if x["duration"] < 0 or not math.isfinite(stop):
+                raise ValueError("Invalid device activity interval.")
+            busy += max(0.0, stop - max(end, x["start"]))
+            end = max(end, stop)
         packets.append(
             dict(
                 owner=owner,
@@ -167,34 +169,10 @@ def rank_plan(rows, groups, definitions, *, ep_backend=None):
                 busy=busy,
             )
         )
-        region_nodes[owner].append(k)
         tail[lane] = k
         i += 1
 
-    roots, leaves = {}, {}
-    for region, indices in region_nodes.items():
-        members = set(indices)
-        internal = {idx: members.intersection(packets[idx]["parents"]) for idx in indices}
-        roots[region] = [idx for idx in indices if not internal[idx]]
-        leaves[region] = members.difference(*internal.values())
-
-    # View-only compiler partitions may sit between two regions that actually launch kernels.
-    def terminal_regions(region, visited):
-        if region in visited:
-            raise ValueError("Cyclic compiler partition graph.")
-        if region in leaves:
-            return leaves[region]
-        return {
-            idx for parent in definitions[region]["parents"] for idx in terminal_regions(parent, visited | {region})
-        }
-
-    for region, meta in definitions.items():
-        sources = {idx for parent in meta["parents"] for idx in terminal_regions(parent, set())}
-        for first in roots.get(region, ()):
-            if any(idx >= first for idx in sources):
-                raise ValueError("Physical execution disagrees with the compiler dependency.")
-            packets[first]["parents"] = sorted(sources.union(packets[first]["parents"]))
-    return packets
+    return semantics.bind(packets)
 
 
 def verify_routing(routes, paths, *, partitioned=True):

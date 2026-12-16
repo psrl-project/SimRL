@@ -1,4 +1,4 @@
-"""Compile a fixed fragment into a longest path transfer between its visible ports."""
+"""Compile a fixed unit into a longest path transfer between its visible ports."""
 
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ def _kind(node):
     return OperatorKind.COMPUTE
 
 
-class FragmentPorts:
-    """Keep rank exits and every stream tail observable between fragment invocations.
+class ScheduleUnitPorts:
+    """Keep rank exits and every stream tail observable between unit invocations.
 
     Each stream's first operation accepts an external clock, even if it already
     has local parents. A root also waits for the preceding rank exit. Only
@@ -86,7 +86,7 @@ class FragmentPorts:
     def transfer(self, costs: np.ndarray) -> np.ndarray:
         """Evaluate each joint trial separately. Unreachable pairs stay at negative infinity."""
         if costs.ndim != 2 or costs.shape[1] != self.size or not np.isfinite(costs).all() or np.any(costs < 0):
-            raise ValueError("Invalid fragment prices.")
+            raise ValueError("Invalid unit prices.")
         basis = np.full((self.width, self.width, 1), -np.inf)
         basis[np.arange(self.width), np.arange(self.width)] = 0
         live = {}
@@ -137,7 +137,7 @@ class TransferCache:
         pending = defaultdict(dict)
         for i, (ports, panel) in enumerate(zip(calls, panels, strict=True)):
             if panel.ndim != 2 or panel.shape[1] != ports.size or not len(panel):
-                raise ValueError("Invalid fragment prices.")
+                raise ValueError("Invalid unit prices.")
             local = ports, id(panel)
             if local not in known:
                 stamp = sha256(np.ascontiguousarray(panel)).digest()

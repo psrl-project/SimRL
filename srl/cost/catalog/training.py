@@ -1,4 +1,4 @@
-"""Persist Megatron roles once, keeping simultaneous rank prices in their original order."""
+"""Persist Megatron units once, keeping simultaneous rank prices in their original order."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ from dataclasses import asdict
 from srl.cost.graph import ExecutionGraph, KernelNode, Phase, Stream
 from srl.cost.graph.evidence import digest
 from srl.cost.training.megatron.program.library import TrainingLibrary, deployment_identity
-from srl.cost.training.megatron.program.lower import Fragment, PriceSlot
+from srl.cost.training.megatron.program.lower import PriceSlot, ScheduleUnit
 from srl.cost.training.megatron.program.runtime import TrainingProgram
 
 from .store import partition
 
 
-def _store_role(store, fragment):
-    ports = fragment.ports
-    for n, slot in zip(fragment.graph.nodes, fragment.slots, strict=True):
+def _store_unit(store, unit):
+    ports = unit.ports
+    for n, slot in zip(unit.graph.nodes, unit.slots, strict=True):
         if (
             n.query != slot
             or n.duration_s != (0 if slot is None else None)
@@ -24,7 +24,7 @@ def _store_role(store, fragment):
             raise ValueError(f"Unrepresentable training operator {n.name}.")
     binding = dict(
         columns=[i for i, *_ in ports.instructions],
-        slots=[asdict(slot) if slot else None for slot in fragment.slots],
+        slots=[asdict(slot) if slot else None for slot in unit.slots],
     )
     return dict(
         order=store.put("fragments", ports.order.record()),
@@ -32,7 +32,7 @@ def _store_role(store, fragment):
     )
 
 
-def _restore_role(store, entry):
+def _restore_unit(store, entry):
     order = store.order(entry["order"])
     binding = store.get("implementations", entry["binding"])
     columns = binding["columns"]
@@ -56,10 +56,10 @@ def _restore_role(store, entry):
             duration_s=None if slots[col] else 0.0,
             depends_on=tuple(names[p] for p in order.parents[j]),
         )
-    fragment = Fragment(ExecutionGraph(tuple(nodes)), slots, tuple(names[e] for (e,) in order.exits))
-    if fragment.ports.order.identity != order.identity:
+    unit = ScheduleUnit(ExecutionGraph(tuple(nodes)), slots, tuple(names[e] for (e,) in order.exits))
+    if unit.ports.order.identity != order.identity:
         raise ValueError("Training resource or dependency contract changed on load.")
-    return fragment
+    return unit
 
 
 def dump(store, programs):
@@ -78,7 +78,7 @@ def dump(store, programs):
                 topology=p.topology,
                 width=p.config["micro_batch_size"],
                 count=p.config["num_microbatches"],
-                roles={key: _store_role(store, fragment) for key, fragment in p.fragments.items()},
+                units={key: _store_unit(store, unit) for key, unit in p.units.items()},
                 rules=store.put("implementations", skeleton),
                 prices=store.put("prices", pricing),
             )
@@ -96,9 +96,11 @@ def dump(store, programs):
     )
 
 
-def load(store, manifest, fragments):
+def load(store, manifest, cache):
     programs = []
     for item in manifest["records"]:
+        if "units" not in item:
+            raise ValueError("Rebuild the training catalog from current training programs.")
         data = store.get("implementations", item["rules"])
         prices = store.get("prices", item["prices"])
         if "pipeline" in prices:
@@ -106,14 +108,14 @@ def load(store, manifest, fragments):
         data.update(prices)
         if digest(data) != item["digest"]:
             raise ValueError("The stored training prices and rules belong to different snapshots.")
-        roles = {}
-        for key, entry in item["roles"].items():
+        units = {}
+        for key, entry in item["units"].items():
             pair = entry["order"], entry["binding"]
-            if pair not in fragments:
-                fragments[pair] = _restore_role(store, entry)
-            roles[key] = fragments[pair]
-        program = TrainingProgram(data, fragments=roles)
+            if pair not in cache:
+                cache[pair] = _restore_unit(store, entry)
+            units[key] = cache[pair]
+        program = TrainingProgram(data, units=units)
         if program.topology != item["topology"] or deployment_identity(program) != manifest["deployment"]:
-            raise ValueError("The stored training roles disagree with the deployment.")
+            raise ValueError("The stored training units disagree with the deployment.")
         programs.append(program)
     return TrainingLibrary(programs)

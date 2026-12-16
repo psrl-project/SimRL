@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from srl.cost.graph.evidence import digest
-
-from ..coverage import MissingPrice, NeedCalibration, request
+from ..coverage import MissingGraph, MissingPrice, NeedCalibration, request
 from ..layout import StepLayout
 from ..pricing import WorkloadPrices
 from ..submission import price_state
 from . import Rebinding, prefill, replay
-from .parametric import nearby_prefills, prefill_interval, support
+from .bank import PriceRow
+from .parametric import nearby_prefills, prefill_interval, prefill_widths, support
 from .regions import verify_regions
 
 
@@ -20,7 +19,7 @@ from .regions import verify_regions
 class Anchor:
     layout: StepLayout
     model: WorkloadPrices
-    graph: dict
+    graph: PriceRow
     values: dict
     source: str
 
@@ -29,8 +28,10 @@ class Anchor:
         return self.layout.ranks[0].padded
 
 
-def _cadence(anchors, layout, graph_key):
+def _cadence(anchors, layout, row_key):
     """Retain joint samples, including compilation variability, for the chosen issue sequence."""
+    if not any("submission" in a.model.body for a in anchors):
+        return None
     if not all("submission" in a.model.body for a in anchors):
         raise MissingPrice("submission cadence for " + layout.dispatch)
     table, states = {}, {}
@@ -56,8 +57,8 @@ def _cadence(anchors, layout, graph_key):
         raise MissingPrice("independent repeated submission cadence for " + layout.dispatch)
     return dict(
         lifecycle="paired",
-        offsets_us={layout.dispatch: {graph_key: table["repeated"][0]}},
-        regimes_us={layout.dispatch: {graph_key: table}},
+        offsets_us={layout.dispatch: {row_key: table["repeated"][0]}},
+        regimes_us={layout.dispatch: {row_key: table}},
         calibration_states=states,
     )
 
@@ -79,8 +80,8 @@ def _validation(anchors, held_out):
         counterfactual = a.model._scheduled_ranks(a.graph, {**a.values, **values}, None)
         device_errors = [abs(p / v - 1) for p, v in zip(counterfactual, device, strict=True)]
         plan = a.model.schedule_template(a.graph)
-        observed = plan.times(a.graph, a.values, None)
-        predicted = plan.times(a.graph, {**a.values, **values}, None)
+        observed = plan.times(a.graph.cells, a.values, None)
+        predicted = plan.times(a.graph.cells, {**a.values, **values}, None)
         changes = [
             (abs(x.service - y.service), j)
             for j, (x, y) in enumerate(zip(observed, predicted, strict=True))
@@ -132,20 +133,20 @@ def _publish(program, layout, anchors, candidate: Rebinding):
                 raise NeedCalibration("Changed collective sequence.", [request("communication", **actual)])
             if actual["bytes"] * anchor.size != observed["bytes"] * size and actual["bytes"] != observed["bytes"]:
                 raise NeedCalibration("Unverified collective payload.", [request("communication", **actual)])
-    key = digest(graph)
+    key = graph.key
     bank = dict(
         labels=labels,
-        graphs={key: graph},
         variants={layout.dispatch: [[list(layout.features[4:]), key]]},
     )
     submission = _cadence([anchors[i] for i in choices], layout, key)
     evidence.update(
-        submission_states=submission["calibration_states"],
+        submission_states=submission["calibration_states"] if submission else {},
         payload_bytes=dict(Counter(str(c["bytes"]) for c in channels)),
         dispatches=[a.layout.dispatch for a in anchors],
         sources=list(dict.fromkeys(a.source for a in anchors)),
         coverage=coverage,
-        graph=key,
+        graph=graph.binding.plan.identity,
+        price_row=key,
         launch_support=[anchors[i].layout.dispatch for i in choices],
         expert_policy="empirical" if anchors[0].model.bank.get("experts") else None,
     )
@@ -153,22 +154,47 @@ def _publish(program, layout, anchors, candidate: Rebinding):
         domain=program.body["domain"],
         prices=prices,
         bank=bank,
-        submission=submission,
         lowering=evidence,
     )
-    result = WorkloadPrices(dict(schema="workload.prices.v1", body=body, sha256=digest(body)))
-    result.templates = program.templates
-    return result
+    if submission is not None:
+        body["submission"] = submission
+    return WorkloadPrices.for_quote(body, graph, program.templates)
 
 
-def observed(program, index, layout):
+def observed(program, index, signature):
     """Keep price evidence local to a single measurement panel and physical layout."""
     model = program.panels[index]
+    layout = program.index[signature][index]
     graph, values = model._priced_nodes(layout.features)
     return Anchor(layout, model, graph, values, program.source(index))
 
 
-def lower(program, layout, width, *, allow_approximation=False):
+def _width_interval(program, layout, width):
+    """Keep both observations in one panel with a common host launch sequence."""
+    nearest = {}
+    for item, side, distance in prefill_widths(layout, program.descriptors.values()):
+        for i in program.index[item.signature]:
+            model = program.panels[i]
+            if model.bank.get("experts"):
+                continue
+            variants = model.bank["variants"][item.dispatch]
+            bindings = {model.rows[key].binding.key for _, key in variants}
+            if len(bindings) != 1:
+                continue
+            pair = nearest.setdefault((i, bindings.pop()), [None, None])
+            if pair[side] is None or distance < pair[side][0]:
+                pair[side] = (distance, item)
+    options = [
+        ((width not in program.body["panels"][i]["widths"], a[0] + b[0], i), a[1], b[1])
+        for (i, _), (a, b) in nearest.items() if a and b
+    ]
+    if not options:
+        return ()
+    (_, _, index), left, right = min(options, key=lambda option: option[0])
+    return tuple(program.observed(index, item.signature) for item in (left, right))
+
+
+def interpolate(program, layout, width, *, allow_approximation=False):
     if replay.single_token(layout):
         anchors = replay.support(program, layout, width)
         return _publish(program, layout, anchors, replay.rebind(program, layout, anchors))
@@ -179,14 +205,19 @@ def lower(program, layout, width, *, allow_approximation=False):
         if not candidates:
             candidates = prefill_interval(layout, program.descriptors.values())
             redistributed = bool(candidates)
+        if not candidates and (pair := _width_interval(program, layout, width)):
+            return _publish(program, layout, pair, prefill.interpolate_width(program, layout, pair))
     if not candidates:
         raise NeedCalibration(
-            "physical implementation for " + layout.dispatch,
-            [request("implementation", reason="no validated rank-local shape interval")],
+            "operator prices for " + layout.dispatch,
+            [request("price", reason="no validated rank-local shape interval")],
         )
     anchors = tuple(
-        program.observed(program.choose(program.index[other.signature], width), other) for other in candidates
+        program.observed(program.choose(program.index[other.signature], width), other.signature)
+        for other in candidates
     )
+    if len({a.graph.binding.plan.identity for a in anchors}) != 1:
+        raise MissingGraph("Inconsistent external dependencies for " + layout.dispatch, [request("dependency")])
     if len(anchors) == 2:
         candidate = prefill.approximate(program, layout, anchors)
     else:

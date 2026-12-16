@@ -56,7 +56,7 @@ sha256sum -c forecast.sha256
 
 The structure captures partition the observed issuing intervals at module, gradient, collective, explicit wait and optimizer boundaries. Every consecutive interval has one owner. Unscoped work remains in phase envelopes. Only the primary tensor or gradient at a module boundary is recorded. A module interval can contain fused kernels and host submission gaps. This graph cannot certify individual GPU kernels or attribute every internal operation. Unknown or inconsistent launches, missing ranks, waits, activation replays, payloads, tensor bindings and price columns fail validation.
 
-Clean records normalize the independent native profiles per schedule block. Retain the vectors measured together, solve the path for each joint scenario and then average. Blocking collectives join their participants once. Nonblocking work has a submission, a zero-duration rendezvous and a priced wait tail. Optimizer shards retain copies, host updates, GPU work and their readiness dependencies. Each trial has coherent rank times. Across shapes the interpolation couples compatible scenarios by their quantile and retains the measured per-block weights. An upper or lower model-wide correction is never inferred from a target observation.
+Clean records normalize the independent native profiles per schedule entry. Retain the vectors measured together, solve the path for each joint scenario and then average. Blocking collectives join their participants once. Nonblocking work has a submission, a zero-duration rendezvous and a priced wait tail. Optimizer shards retain copies, host updates, GPU work and their readiness dependencies. Each trial has coherent rank times. Across shapes the interpolation couples compatible scenarios by their quantile and retains the measured per-unit weights. An upper or lower model-wide correction is never inferred from a target observation.
 
 ## Pipeline stages and step timing
 
@@ -88,6 +88,20 @@ The graph schedules arrival skew explicitly. This approximation assumes a blocki
 rendezvous and can include host launch overhead. A cross-stage gradient collective
 similarly separates local intervals from the shared operation.
 
+The price coordinate includes the physical pair and both microbatch IDs.
+For an unchanged schedule every exchange uses its own position. For a
+different accumulation count, forward sends align from the start and
+gradient drains align from the end. Additional duplex calls repeat the final
+scheduled duplex on that link, preserving the distance between the forward
+and backward IDs. For example, with four calibrated microbatches on two
+stages, F4/B3 uses the F3/B2 position with the actual F4 and B3 payloads.
+The lookup never chooses a position based on which payloads have prices.
+
+`coverage.link_methods` counts `exact` and `interpolated` at the original
+position. Mapped calls report `reused` or `reused_interpolated`. Both length
+anchors must belong to the selected position. A missing price reports
+`absent` and blocks the total even when approximate compute pricing is enabled.
+
 `inspect` reports arrivals and exposed waits for a selected joint scenario. The estimate
 reports expected per-rank F/B time, link service, peer wait, drain and completion skew.
 `pipeline.bubble_fraction` averages peer waits plus drain over ranks, relative to the
@@ -104,18 +118,41 @@ width. Interpolation requires compatible non-routed rectangular layouts on both
 sides. Checkpoint policy, rank placement, transport and the signatures of the
 observed launches must remain compatible.
 
-A capture with three or more microbatches can supply the first, middle and last
-forward and backward fragments and the synchronization following each invocation.
-A two-microbatch capture cannot establish the middle role. One microbatch has
-its own single role. An iteration begins once and runs its optimizer once after
-the last gradient. Supply a separate capture for a missing role or exchange.
+A `ScheduleUnit` owns a local operator order with its dependencies and price
+slots. A `ScheduleEntry` invokes one unit at a microbatch index. The
+`ScheduleEvaluator` connects these invocations and pipeline exchanges. Two
+microbatches provide the ordinary post-backward window and the separate
+gradient finalization window. Four microbatches reuse the same forward and
+backward units four times. Only the last backward pass leads to gradient
+finalization. The optimizer runs once. A single-microbatch capture alone
+cannot supply an unobserved accumulation window or duplex exchange.
 
-`coverage.topology` identifies the fragment inventory, ownership, policy, compiler
+Position is a price coordinate. With matching counts the lookup uses the
+original joint trial for each position. When counts differ, the first forward
+and last backward keep their boundary prices. Additional interior calls reuse
+the last measured interior position, or the non-final position of a two-pass
+calibration. Each price panel keeps the segment counts, extent limits and
+interpolation anchors measured at that position. Width interpolation pairs
+the same position and sequence length at both source widths. If no common
+length exists, a call at that position requests calibration with its `micro`
+coordinate. Even approximate pricing stays within that position and packing.
+Pipeline exchanges share trial indices with the local work. Single-stage
+runs cycle through the simultaneous rank samples for that shape with equal
+frequency per cycle. The schedule still requires compatible tensor shapes,
+exchanges and operator prices. Compare `coverage.calibrated_microbatches` with
+`coverage.microbatches` to identify this reuse.
+
+The `megatron.program.v2` format stores each unit once per program. Rebuild
+older programs from the original independent native and timing records and
+republish the training catalog. A changed operator sequence across invocations
+fails validation during compilation.
+
+`coverage.topology` identifies the unit inventory, ownership, policy, compiler
 origins and transport contract. It excludes the target microbatch count and
 bound dimensions. `coverage.schedule_id` includes the selected order and count.
 With four stages, one data replica and a microbatch width of two, a global
 batch change from 80 to 128 replaces 40 invocations of each phase with 64.
-The same local fragments can serve both plans if all required roles and prices
+The same local units can serve both plans if all required exchanges and prices
 are present. BSHD or THD geometry, payload shapes and observed activation
 replays are checked separately for each workload.
 
@@ -123,24 +160,27 @@ The standard evaluator uses a clock per visible exit, including the last event
 on each local stream. Every output takes the latest reachable input time plus
 the corresponding internal path delay. Keep simultaneous rank samples together
 through all exchanges and take the weighted mean after scheduling. Numeric
-transfers are cached by fragment and the complete ordered panel of prices.
+transfers are cached by unit and the complete ordered panel of prices.
 `TrainingProgram.cache_info()` reports this cache separately from the plan and
 result caches. The regular path does not expand the step. Request
 `step.estimate(explain=True)`, `step.inspect()` or `step.reprice(...)` to build
 the reference DAG on demand. Regrouping floating-point sums can change their
 least significant bits. Compare clocks in seconds with an absolute tolerance.
 
-See {doc}`development/execution-catalog` to publish role inventories for several
+See {doc}`development/execution-catalog` to publish training units for several
 deployments and compare plans without loading the training framework.
 
 The standalone estimate returns exit status 3 and a JSON report with `total_s=null` and deduplicated `requests` when any price is missing. Invalid input or inconsistent evidence is a validation error. An output path must be new. Work on the individual source artifact identified by the report when extending a directory.
 
 | Missing evidence | Action |
 | --- | --- |
+| No shared length at a position (`no_common_length`) | Add an independent timing observation at the reported `micro` and a length already covered by the other source width. Refit that source and derive the requested width again. |
+| Unseen packing at a position | Collect native and timing evidence for the reported segment counts at that `micro`. A boundary extension needs an existing price panel for the same position and packing. |
 | Known operation, missing price | Run `probes PROGRAM REPORT -o manifest.json`, collect the matching samples and run `fill PROGRAM REPORT evidence.json -o repaired.program.json.gz`. |
-| New length outside the supported region | Run a separate `policy_windows` calibration at the required boundaries, then `extend PROGRAM REPORT WINDOWS -o extended.program.json.gz`. This updates requested roles only. Re-evaluate and verify the resulting shape rules with separate native samples. |
-| Missing pipeline link price | Check the `pipeline` request for both endpoints and both tensor descriptors. Run independent `policy_windows` with the matching physical transfers, then use `extend`. Unequal duplex lengths require a matching pair. A single sequence axis can interpolate inside observed variable-length anchors. |
-| Different launch order, process group, kernel strategy or missing role | Collect the missing structural and clean evidence. Keep incompatible programs in different deployment directories. |
+| New length outside the supported region | Run a separate `policy_windows` calibration at the required boundaries, then `extend PROGRAM REPORT WINDOWS -o extended.program.json.gz`. This updates requested units only. Re-evaluate and verify the resulting shape rules with separate native samples. |
+| Missing pipeline link price | Match the endpoints, `forward` and `backward` calibration IDs and both tensor descriptors in the `pipeline` request. Run independent `policy_windows` for that exchange, then use `extend`. Unequal duplex lengths require a matching pair. |
+| Unobserved exchange (`unobserved_exchange`) | Calibrate a schedule long enough to contain this transfer. A timing supplement cannot introduce an exchange absent from the calibration schedule. |
+| Different launch order, process group, kernel strategy or missing execution unit | Collect the missing structural and clean evidence. Keep incompatible programs in different deployment directories. |
 | First-use cost | Collect a disjoint ordered timing panel with first visits and repeats. Run `visits PROGRAM WINDOWS -o cold.program.json.gz` and request `--track-visits`. This is optional. A single observed startup penalty can be noisy. |
 | Optimizer copy or CPU update prices | Run a concurrent shard probe under the original host placement. A changed placement requires a matching deployment calibration. |
 
@@ -158,8 +198,8 @@ Other operations require matching independently measured evidence. Dynamic exper
 
 Strict estimates require coverage on every rank. For exploratory simulation set
 `training_cost.allow_approximation=true`, or use `--allow-approximation` with `estimate` or `inspect`.
-The program still checks the topology, tensor rules, accumulation roles and optimizer placement.
-The option applies only to variable forward and backward blocks without expert routing. Missing
+The program still checks the topology, tensor rules, required units and optimizer placement.
+The option applies only to variable forward and backward units without expert routing. Missing
 operator prices, new segment counts on any rank and missing first-use observations remain blocking.
 
 ```bash
@@ -168,7 +208,7 @@ python -m "$program" extend train.program.json.gz preliminary.json additional-wi
 python -m "$program" estimate extended.program.json.gz test-plan.json -o checked.json
 ```
 
-For each block, the program groups observations by the number of segments on each rank. It needs
+For each unit, the program groups observations by the number of segments on each rank. It needs
 at least two measured row counts in the matching group. Within twice the observed length range
 and four times the squared-length range, it scales a complete joint observation using the measured
 growth of each operation. The exponent is bounded between zero and one. Attention uses the sum
@@ -243,8 +283,8 @@ For length-only THD input, the planner aligns each sequence and packs whole sequ
 `training_cost.max_tokens_per_microbatch` replaces this cap with a row budget. The deployment's
 `seq_length` always applies. Each pack must divide evenly across TP shards. The planner distributes
 packs across DP replicas, splitting a pack at a sequence boundary when needed to fill a final round.
-It derives the accumulation count from these rounds. A larger count can require a calibrated middle
-role. A single sequence longer than the limit requires a longer-context deployment. The planner
+It derives the accumulation count from these rounds. The same units can be scheduled again.
+A single sequence longer than the limit requires a longer-context deployment. The planner
 never truncates it or inserts empty microbatches. Explicit physical collator layouts take precedence.
 BSHD retains its rectangular width and padded maximum across replicas.
 

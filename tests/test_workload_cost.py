@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from rollout_program_fixtures import compile_bank
 
 from srl.cost.graph.evidence import digest, save
 from srl.cost.rollout.program.adapter import RolloutProgram
@@ -11,22 +12,22 @@ from srl.cost.rollout.program.pricing import WorkloadPrices
 from srl.cost.rollout.program.validation import score
 
 
-def price_artifact():
+def price_artifact(*, raw=False):
     ranks = [{"rank": r, "has_experts": False} for r in range(2)]
     domain = {"config": "model", "tp": 2, "ranks": ranks}
-    labels = {k: [0, "FULL", "attention", "fx/0/a", [["kernel", k, [32]]]] for k in ("a", "b")}
-    graph = {"nodes": [[[], [["a", [1]], ["b", [1]]]]], "ends": [[0], [0]]}
+    labels = {k: [r, "FULL", "attention", "fx/0/a", [["kernel", k, [32]]]] for r, k in enumerate("ab")}
+    graph = {"nodes": [[[], [["a", [1]]]], [[], [["b", [1]]]]], "ends": [[0], [1]]}
     bank = {"variants": {"FULL/decode/2/2": [[[2, 20, 12], "graph"]]}, "graphs": {"graph": graph}, "labels": labels}
-    prices = {k: [[[2, 2, 20, 12, 1], 100], [[2, 2, 40, 24, 1], 140]] for k in labels}
+    prices = {k: [[[2, 2, "decode", 2, 20, 12, 1], 100], [[2, 2, "decode", 2, 40, 24, 1], 140]] for k in labels}
     body = dict(
         domain=domain,
-        bank=bank,
+        bank=bank if raw else compile_bank(bank),
         prices=prices,
         calibration_prompts=["calibration"],
         outside_ms_per_step={"chat": 0.2},
         dispatches={"decode/2/2": [["FULL", 2]]},
     )
-    return dict(schema="workload.prices.v1", sha256=digest(body), body=body)
+    return dict(schema="workload.prices.v4", sha256=digest(body), body=body)
 
 
 def test_eos_trajectory_and_missing_without_target_durations(tmp_path):
@@ -55,6 +56,8 @@ def test_eos_trajectory_and_missing_without_target_durations(tmp_path):
     save(tmp_path / "0" / "wall.json", {"elapsed_ms": 200.0})
     result = score(artifact, tmp_path, verify=True)["calls"][0]
     assert result["covered"] == 0 and result["missing"] and result["predicted_wall_ms"] is None
+    status = result["by_dispatch"]["NONE/decode/2/2"]
+    assert status["missing_graph_steps"] == 1 and "missing_price_steps" not in status
     target["calls"][0]["requests"][0]["prompt_digest"] = "calibration"
     save(tmp_path / "workload.json", target)
     with pytest.raises(ValueError, match="disjoint"):
@@ -93,6 +96,7 @@ def test_collective_join_keeps_rank_dependencies_and_graph_cost_independent_of_d
     def packet(owner, busy, parents, channel=None):
         return dict(
             owner=owner,
+            launches=[(0, "cudaGraphLaunch")],
             busy=busy,
             start=0,
             end=busy,
@@ -104,16 +108,17 @@ def test_collective_join_keeps_rank_dependencies_and_graph_cost_independent_of_d
 
     plans = [[packet("fx/0/a", r + 1, []), packet("fx/0/reduce", 7, [0], [[0, 1], 0, "allreduce"])] for r in range(2)]
     x = features(dict(layout=[[6, 4, 1]], dispatch=["FULL", 1]))
-    graph, labels, cost = physical_graph(x, plans, {0: {}, 1: {}})
+    defs = {r: {"fx/0/a": dict(operators=[("x", "linear")]), "fx/0/reduce": dict(operators=[])} for r in range(2)}
+    graph, labels, cost = physical_graph(x, plans, defs)
     assert graph["nodes"][-1][0] == [0, 1] and len(graph["nodes"][-1][1]) == 2
     assert len(cost) == len(labels) == 4
     plans[1][0]["busy"] *= 100
-    assert physical_graph(x, plans, {0: {}, 1: {}})[0] == graph
+    assert physical_graph(x, plans, defs)[0] == graph
 
 
 def test_real_kv_work_from_mixed_layout_and_unknown_node_prices():
     x = features(dict(layout=[[6, 10, 3], [15, 4, 1]], dispatch=["PIECEWISE", 8]))
-    assert x == ("PIECEWISE", "mixed", 8, 2, 4, 40, 16)
+    assert x == ("PIECEWISE", "mixed", 8, 2, 4, 40, 16, 1)
     a = price_artifact()
     a["body"]["prices"].clear()
     a["sha256"] = digest(a["body"])
@@ -149,8 +154,12 @@ def test_automatic_workload_run_collects_structure_only_when_needed(monkeypatch,
         return {
             "calls": [
                 {
-                    "missing": {"unknown graph": 1} if remaining else {},
-                    "by_dispatch": {"PIECEWISE/prefill/80/1": {"missing_graph_steps": int(remaining)}},
+                    "missing": {"ambiguous implementation": 1} if remaining else {},
+                    "by_dispatch": {
+                        "PIECEWISE/prefill/80/1": {"ambiguous_implementation_steps": int(remaining)},
+                        "NONE/prefill/32/1": {"missing_graph_steps": 1},
+                        "FULL/decode/4/4": {"missing_price_steps": 1},
+                    },
                 }
             ]
         }
@@ -189,6 +198,7 @@ def test_automatic_workload_run_collects_structure_only_when_needed(monkeypatch,
 def test_same_binary_in_two_projections_keeps_separate_prices():
     p = dict(
         owner="fx/0/a",
+        launches=[(0, "cudaGraphLaunch")],
         busy=3,
         start=0,
         end=3,
@@ -198,7 +208,9 @@ def test_same_binary_in_two_projections_keeps_separate_prices():
         lane=0,
     )
     graph, labels, _ = physical_graph(
-        ("PIECEWISE", "prefill", 80, 1, 76, 2926, 76), [[p, dict(p, parents=[0], busy=7, start=3, end=10)]], {0: {}}
+        ("PIECEWISE", "prefill", 80, 1, 76, 2926, 76),
+        [[p, dict(p, parents=[0], busy=7, start=3, end=10)]],
+        {0: {"fx/0/a": dict(operators=[("x", "linear")])}},
     )
     assert len(labels) == 2 and graph["nodes"][0][1][0][0] != graph["nodes"][1][1][0][0]
 
@@ -213,13 +225,16 @@ def test_submission_schedule_joins_all_ranks_and_shares_replay():
         "launch_kinds": [[1, 2], [2]],
         "release_slots": [[[0, 0]], [[0, 0], [0, 0]], [[1, 1]]],
     }
-    artifact = price_artifact()
+    artifact = price_artifact(raw=True)
     body = artifact["body"]
     bank = body["bank"]
     bank["graphs"]["graph"] = graph
     bank["labels"] = {k: [r, "FULL", "compute", "fx/part"] for k, r in (("a", 0), ("b", 0), ("c", 0), ("d", 1))}
-    body["prices"] = {k: [[[2, 1], 10.0]] for k in "abcd"}
+    for pid in ("c", "d"):
+        bank["labels"][pid].extend([[], [[0, 1], "allreduce"]])
+    body["prices"] = {k: [[[2, 2, "decode", 1], 10.0]] for k in "abcd"}
     body["submission"] = {"offsets_us": {"FULL/decode/2/2": {"graph": [[3.0, 42.0], [24.0]]}}}
+    body["bank"] = compile_bank(body["bank"])
     artifact["sha256"] = digest(body)
     model = WorkloadPrices(artifact)
     x = ("FULL", "decode", 2, 2, 2, 20, 12)
@@ -252,7 +267,11 @@ def test_submission_calibration_matches_replay_and_rejects_changed_launches(tmp_
     )
     step = dict(layout=[[6, 4, 1]], dispatch=["PIECEWISE", 1])
     save(tmp_path / "0/steps-rank0.json", {"0": step, "1": step})
-    table = {"variants": {"PIECEWISE/decode/1/1": [[[1, 7, 7], "g"]]}, "graphs": {"g": {"launch_kinds": [[1, 2]]}}}
+    table = dict(
+        variants={"PIECEWISE/decode/1/1": [[[1, 7, 7], "g"]]},
+        rows={"g": ["binding", []]},
+        bindings={"binding": dict(metadata=dict(launch_kinds=[[1, 2]]))},
+    )
     path = tmp_path / "0/submissions-rank0.json"
     save(path, {"0": [[1, 2], [2, 20]], "1": [[1, 4], [2, 30]]})
     assert calibrate([tmp_path], table, domain)["offsets_us"]["PIECEWISE/decode/1/1"]["g"] == [[3, 25]]
@@ -262,7 +281,7 @@ def test_submission_calibration_matches_replay_and_rejects_changed_launches(tmp_
 
 
 def test_routed_whole_workload_splits_experts_and_preserves_collective_price():
-    artifact = price_artifact()
+    artifact = price_artifact(raw=True)
     body = artifact["body"]
     body["domain"].update(ep=True, ranks=[dict(rank=r, members=[0, 1], has_experts=True) for r in (0, 1)])
 
@@ -270,8 +289,8 @@ def test_routed_whole_workload_splits_experts_and_preserves_collective_price():
         return {str(r): {"layer": {"counts": counts, "tokens": 2, "top_k": 1, "local": [r]}} for r in (0, 1)}
 
     left, right = profile([2, 0]), profile([0, 2])
-    labels = {pid: [r, "FULL", "compute", "fx/a", [], "layer"] for pid, r in (("a", 0), ("b", 1))}
-    labels.update({pid: [r, "FULL", "comm", "fx/c", [], None] for pid, r in (("c", 0), ("d", 1))})
+    labels = {pid: [r, "FULL", "compute", "fx/a", [], None, [0, 0], "layer"] for pid, r in (("a", 0), ("b", 1))}
+    labels.update({pid: [r, "FULL", "comm", "fx/c", [], [[0, 1], "allreduce"]] for pid, r in (("c", 0), ("d", 1))})
     body["bank"].update(
         labels=labels,
         graphs={
@@ -283,10 +302,19 @@ def test_routed_whole_workload_splits_experts_and_preserves_collective_price():
         experts={
             "profiles": {"L": left, "R": right},
             "scenarios": {"FULL/decode/2/2": [[[2, 20, 12], "graph", "L"], [[2, 20, 12], "graph", "R"]]},
-            "prices": {"a": [[[2, 1], "L", 100], [[2, 1], "R", 3]], "b": [[[2, 1], "L", 3], [[2, 1], "R", 180]]},
+            "prices": {
+                "a": [
+                    [[2, 2, "decode", 1], "L", 100],
+                    [[2, 2, "decode", 1], "R", 3],
+                    [[2, 2, "mixed", 1], "L", 900],
+                    [[2, 1, "decode", 1], "R", 800],
+                ],
+                "b": [[[2, 2, "decode", 1], "L", 3], [[2, 2, "decode", 1], "R", 180]],
+            },
         },
     )
-    body["prices"] = {k: [[[2, 1], v]] for k, v in dict(a=40, b=60, c=10, d=10).items()}
+    body["prices"] = {k: [[[2, 2, "decode", 1], v]] for k, v in dict(a=40, b=60, c=10, d=10).items()}
+    body["bank"] = compile_bank(body["bank"])
     artifact["sha256"] = digest(body)
     model = WorkloadPrices(artifact)
     shape = ("FULL", "decode", 2, 2, 2, 20, 12)

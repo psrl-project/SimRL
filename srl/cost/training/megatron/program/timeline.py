@@ -37,7 +37,7 @@ class ScheduleMetrics:
 
         # The pipeline drains as the first stage finishes its final backward pass. Later
         # stages can already be finalizing gradients. Never add this diagnostic to the step.
-        last = times[self.entries[-3]]
+        last = times[self.input_clocks[-3]]
         drain = last.max(axis=0) - last
         window = last.max(axis=0) - times[self.ends[0]].min(axis=0)
         idle = (wait + drain).mean(axis=0)
@@ -56,10 +56,10 @@ class ScheduleMetrics:
     def summarize(self, times, duration, weights):
         previous = np.zeros_like(times[self.ends[0]])
         phases = defaultdict(lambda: np.zeros_like(previous))
-        for j, (block, group) in enumerate(zip(self.blocks, self.ends, strict=True)):
+        for j, (block, group) in enumerate(zip(self.entries, self.ends, strict=True)):
             current = times[group]
             if self.plan and j:
-                previous = times[self.entries[j]]
+                previous = times[self.input_clocks[j]]
             phases[block.phase] += current - previous
             previous = current
         total = previous.max(axis=0)
@@ -86,19 +86,19 @@ class ScheduleMetrics:
 class Timeline(ScheduleMetrics):
     """Cache the dependency order once per schedule. Apply max before averaging across observations."""
 
-    def __init__(self, blocks, fragments, plan=None):
-        self.blocks = blocks
+    def __init__(self, entries, units, plan=None):
+        self.entries = entries
         self.plan = plan
         if plan:
-            self.graph, ends, entries, self.permutation = assemble_pipeline(blocks, fragments, plan)
+            self.graph, ends, input_clocks, self.permutation = assemble_pipeline(entries, units, plan)
             self.canonical = np.argsort(self.permutation)
         else:
-            self.graph, ends = assemble(blocks, fragments)
+            self.graph, ends = assemble(entries, units)
         index = {n.name: i for i, n in enumerate(self.graph.nodes)}
         self.order = [(index[n.name], tuple(index[k] for k in n.depends_on)) for n in self.graph.topological_order()]
         self.ends = [[index[k] for k in row] for row in ends]
         if plan:
-            self.entries = [[index.get(k, -1) for k in row] for row in entries]
+            self.input_clocks = [[index.get(k, -1) for k in row] for row in input_clocks]
             self.boundaries = {(op, r): index[f"{op.name}/r{r}"] for op in plan.exchanges for r in op.members}
             self.links = [
                 (op, index[op.name], [index[k] for k in self.graph.nodes[index[op.name]].depends_on[:2]])

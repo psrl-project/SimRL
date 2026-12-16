@@ -13,7 +13,7 @@ from srl.cost.graph import CompletionEvent, ExecutionGraph, GraphEvaluator, Step
 from .interfaces import materialize
 from .layout import StepLayout
 from .record import shapes_for
-from .schedule import ExecutionSchedule
+from .schedule import ScheduleEvaluator
 from .timeline import Timeline
 
 if TYPE_CHECKING:
@@ -28,7 +28,7 @@ class BoundTrainingStep:
     layout: StepLayout
     coverage: dict
     requests: tuple[dict, ...]
-    calls: ExecutionSchedule | None
+    calls: ScheduleEvaluator | None
     panels: tuple[np.ndarray, ...] | None
     routing: dict
     weights: np.ndarray | None = None
@@ -87,7 +87,7 @@ class BoundTrainingStep:
         ends = {t.name: t.finish_s for t in result.timings}
         events = []
         window = TimingWindow.HOST_SYNC
-        for block, indices in zip(self.timeline.blocks, self.timeline.ends, strict=True):
+        for block, indices in zip(self.timeline.entries, self.timeline.ends, strict=True):
             if block.phase == "sync":
                 continue
             label = f"{block.phase}/{block.index}" if block.index >= 0 else block.phase
@@ -154,13 +154,13 @@ class BoundTrainingStep:
         nodes = []
         cursor = 0
         exchanges, expected_rows = self._exchanges()
-        for ordinal, block in enumerate(self.timeline.blocks):
-            key = block.key
-            spec = self.program.blocks[key]
+        for ordinal, block in enumerate(self.timeline.entries):
+            key = block.unit
+            spec = self.program.specs[key]
             geometry = block.geometry(self.layout)
             shape = shapes_for(spec["axes"], geometry)
             tensors = materialize(spec, geometry)
-            for slot in self.program.fragments[key].slots:
+            for slot in self.program.units[key].slots:
                 pos = self.timeline.canonical[cursor] if self.timeline.plan else cursor
                 n = graph.nodes[pos]
                 cursor += 1
@@ -191,7 +191,7 @@ class BoundTrainingStep:
                     if slot.arrivals:
                         participants = []
                         for peer, parent in slot.arrivals:
-                            ref = f"{ordinal}/{block.key}/{parent}"
+                            ref = f"{ordinal}/{block.unit}/{parent}"
                             ready = times[ref].finish_s
                             participants.append(
                                 dict(rank=peer, source=ref, arrival_s=ready, blocked_s=t.start_s - ready)

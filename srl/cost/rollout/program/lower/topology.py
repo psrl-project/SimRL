@@ -1,189 +1,146 @@
-"""Intern operator dependencies separately from launch bindings and timing data."""
+"""Bind the serial work inside semantic slots, preserving every external port."""
 
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
 
 from srl.cost.graph.evidence import digest
-from srl.cost.graph.operators import OperatorGraph, OperatorKind, OperatorTime
+from srl.cost.graph.operators import OperatorGraph, OperatorKind
+
+from ..operator_prices import PriceBinding
+from .semantics import Port
 
 
-def _lane(label):
-    return label[6][0] if len(label) > 6 and isinstance(label[6], (list, tuple)) else None
-
-
-def _signature(label):
-    # Channel membership and the routed layer are visible to consumers.
-    channel = label[5] if len(label) > 5 else None
-    group = None if not channel else (tuple(channel[0]), channel[1].split("/")[0])
-    return (*label[:4], _lane(label), group, *label[7:])
-
-
-def _private_pair(a, b, slots, launches):
-    """Recognize only lane-local GEMM work with a proven private temporary."""
-    if _lane(a) is None or _signature(a) != _signature(b) or a[5] or b[5]:
+def _private_release(left, right, events, uses):
+    """Do not hide a shared event, a stream fence or a different graph replay."""
+    (a, i, j), (b, k, last) = events
+    if a != b or i < 0 or k < 0 or j != i or last != k:
         return False
-    if a[6][1] + 1 != b[6][1] or len(a[4]) != 1 or len(b[4]) != 1:
-        return False
-    (first, last), (next_first, next_last) = slots
-    if first < 0 or first != last or next_first != next_last:
-        return False
-    left, right = a[4][0], b[4][0]
-    if left[0] == right[0] == "kernel" and "splitK" in left[1] and "splitKreduce" in right[1]:
-        return first == next_first and launches[first] == 1
-    if (a[2], a[3], left[0], right[0]) != ("logits", "runner/aten::mm", "gpu_memset", "kernel"):
-        return False
-    return next_first == first + 1 and (launches[first], launches[next_first]) == (4, 2)
+    if i == k:
+        return left == right == 1
+    return k == i + 1 and uses[a, i] == 1 and left != 1 and right != 1
 
 
-def _groups(graph, labels):
+def _releases(graph, labels):
+    if "release_slots" not in graph:
+        if "launch_kinds" in graph:
+            raise ValueError("Launch kinds require matching release slots.")
+        return None
+    kinds = graph.get("launch_kinds")
+    result = []
+    for (_, cells), slots in zip(graph["nodes"], graph["release_slots"], strict=True):
+        stamps = []
+        for (pid, _), (first, last) in zip(cells, slots, strict=True):
+            if first == last == -1:
+                continue
+            rank = labels[pid][0]
+            if (
+                first < 0
+                or first > last
+                or (kinds is not None and not (0 <= rank < len(kinds) and last < len(kinds[rank])))
+            ):
+                raise ValueError("Invalid rank or host release in a launch binding.")
+            stamps.append((rank, first, last))
+        result.append(tuple(stamps))
+    return tuple(result)
+
+
+def _slots(graph, ports, releases):
     nodes = graph["nodes"]
-    uses = Counter(p for parents, _ in nodes for p in parents)
-    uses.update(p for row in graph["ends"] for p in row)
-    slots = graph.get("release_slots")
-    launches = graph.get("launch_kinds")
-    joined = {}
-    deleted = set()
-    if slots is not None and launches is not None:
-        # A private workspace launch may still be a public release for a different stream.
-        references = Counter(
-            (labels[pid][0], stamp)
-            for (_, entries), row in zip(nodes, slots, strict=True)
-            for (pid, _), (first, last) in zip(entries, row, strict=True)
-            for stamp in range(first, last + 1)
+    consumers = Counter(p for parents, _ in nodes for p in parents)
+    consumers.update(p for exits in graph["ends"] for p in exits)
+    kinds = graph.get("launch_kinds")
+    uses = Counter((r, i) for row in releases or () for r, a, b in row for i in range(a, b + 1))
+    groups, index, depths = [], {}, []
+
+    def continues(p, i):
+        if consumers[p] != 1 or len(nodes[p][1]) != 1:
+            return False
+        left, right = (ports[nodes[j][1][0][0]] for j in (p, i))
+        a, b = left.resource, right.resource
+        if a[4] is None or a[:2] != b[:2] or a[4] != b[4] or a[5] or b[5]:
+            return False
+        if kinds is not None:
+            events = releases[p] + releases[i]
+            if len(events) != 2 or not _private_release(*(kinds[r][start] for r, start, _ in events), events, uses):
+                return False
+        if left.precedes(right):
+            return True
+        # A terminal post-reduction epilogue may be fused into the reduction.
+        # Bind its private work to the output reader, never to the cross-rank rendezvous.
+        sources = nodes[groups[index[p]][0]][0]
+        return (
+            len(sources) == 1
+            and len(nodes[sources[0]][1]) > 1
+            and a[2] == "compute"
+            and a[3].startswith("fx/")
+            and not any(a[6:])
+            and b[2] == "logits"
+            and b[3].startswith("runner/")
         )
-        for i, (parents, cells) in enumerate(nodes):
-            if len(cells) != 1 or len(parents) != 1:
-                continue
-            p = parents[0]
-            left = nodes[p][1]
-            if len(left) != 1 or uses[p] != 1 or p in deleted or p in joined:
-                continue
-            a, b = labels[left[0][0]], labels[cells[0][0]]
-            if slots[p][0] != slots[i][0] and references[a[0], slots[p][0][0]] != 1:
-                continue
-            if _private_pair(a, b, (slots[p][0], slots[i][0]), launches[a[0]]):
-                joined[p] = (p, i)
-                deleted.add(i)
-    return tuple(joined.get(i, (i,)) for i in range(len(nodes)) if i not in deleted)
+
+    for i, (parents, cells) in enumerate(nodes):
+        if len(parents) == len(cells) == 1 and continues(parents[0], i):
+            index[i] = index[parents[0]]
+            groups[index[i]].append(i)
+        else:
+            index[i] = len(groups)
+            groups.append([i])
+            depths.append(1 + max((depths[index[p]] for p in parents), default=-1))
+
+    def public_key(i):
+        # Folded depth and public streams keep private launch counts out of the ready order.
+        cells = nodes[groups[i][-1]][1]
+        resources = (ports[pid].resource for pid, _ in cells)
+        return depths[i], tuple((r[0], r[4], r[3], r[2]) for r in resources)
+
+    ordered = tuple(tuple(groups[i]) for i in sorted(range(len(groups)), key=public_key))
+    return ordered, {packet: i for i, group in enumerate(ordered) for packet in group}
 
 
-def _kind(row):
-    if len(row) > 1 or any(len(label) > 5 and label[5] for label in row):
-        return OperatorKind.COLLECTIVE
-    if len(row[0]) > 4 and any(s[0] in ("gpu_memcpy", "memcpy", "gpu_memset") for s in row[0][4]):
-        return OperatorKind.TRANSFER
-    return OperatorKind.COMPUTE
-
-
-def _contract(graph, labels, groups, releases):
+def _contract(graph, slots, groups, index, releases):
     nodes = graph["nodes"]
-    index = {i: j for j, group in enumerate(groups) for i in group}
-    parents = [tuple(index[p] for p in nodes[group[0]][0]) for group in groups]
-    exits = [tuple(index[p] for p in row) for row in graph["ends"]]
-    rows = [[labels[k] for k, _ in nodes[group[-1]][1]] for group in groups]
-    resources = [tuple(_signature(label) for label in row) for row in rows]
-    # A private clear and its GEMM occupy one external host position. The
-    # binding still keeps both timestamps, including a late second release.
-    hidden = set()
-    stamps = ()
-    if releases is not None and "launch_kinds" not in graph:
-        stamps = releases
-    elif releases is not None:
-        for group in groups:
-            if len(group) > 1 and releases[group[0]] != releases[group[-1]]:
-                hidden.add(releases[group[0]][0][:2])
-        launch_ids = {}
-        issues = []
-        for r, kinds in enumerate(graph["launch_kinds"]):
-            visible = []
-            for j, value in enumerate(kinds):
-                launch_ids[r, j] = len(visible)
-                if (r, j) not in hidden:
-                    visible.append(value)
-            issues.append(tuple(visible))
-        stamps = (
-            tuple(issues),
-            tuple(
-                tuple((r, launch_ids[r, a], launch_ids[r, b]) for r, a, b in releases[group[-1]]) for group in groups
-            ),
-        )
-    return OperatorGraph.build(parents, exits, tuple(_kind(row) for row in rows), resources, stamps)
-
-
-@dataclass(frozen=True)
-class ScheduleTemplate:
-    """Bind one immutable operator order to its physical evidence."""
-
-    order: OperatorGraph
-    groups: tuple[tuple[int, ...], ...]
-    releases: tuple[tuple[tuple[int, int, int], ...], ...] | None
-
-    @property
-    def identity(self):
-        return self.order.identity
-
-    def _price_pairs(self, graph, values, offsets):
-        """Compose serial service without dropping any internal host release."""
-        if offsets is not None and self.releases is None:
-            raise ValueError("A priced submission needs the matching launch positions.")
-        nodes = graph["nodes"]
-        for group in self.groups:
-            service = finish = 0.0
-            for i in group:
-                cells = nodes[i][1]
-                if len(cells) == 1:
-                    pid, grid = cells[0]
-                    duration = values[pid, tuple(grid)]
-                else:
-                    duration = min(values[k, tuple(grid)] for k, grid in cells)
-                submitted = 0.0
-                if offsets is not None:
-                    for rank, first, last in self.releases[i]:
-                        finish = max(finish, offsets[rank][first])
-                        submitted = max(submitted, offsets[rank][last])
-                finish = max(submitted, finish + duration)
-                service += duration
-            yield service, finish
-
-    def times(self, graph, values, offsets):
-        """Materialize named operator prices only for preparation or replay compilation."""
-        return (OperatorTime(*pair) for pair in self._price_pairs(graph, values, offsets))
-
-    def run(self, graph, values, offsets):
-        clocks = self.order.finish_times(self._price_pairs(graph, values, offsets))
-        return [t / 1000 for t in clocks]
+    parents = [tuple(sorted(index[p] for p in nodes[group[0]][0])) for group in groups]
+    exits = [tuple(sorted(index[p] for p in row)) for row in graph["ends"]]
+    resources = [tuple(slots[k].resource for k, _ in nodes[group[-1]][1]) for group in groups]
+    kinds = [OperatorKind.COLLECTIVE if len(row) > 1 or row[0][5] else OperatorKind.COMPUTE for row in resources]
+    # Only shared native replay boundaries are public. Direct submission ordinals stay in prices.
+    issues, ports = {}, []
+    for rank, launches in enumerate(graph.get("launch_kinds", ())):
+        replays = (i for i, kind in enumerate(launches) if kind == 1)
+        issues[rank] = {slot: n for n, slot in enumerate(replays)}
+    for group, row in zip(groups, resources, strict=True):
+        stamps = releases[group[-1]] if issues else ()
+        replay = {r: issues[r].get(a) for r, a, b in stamps if a == b}
+        ports.append(tuple(replay.get(item[0]) for item in row))
+    return parents, exits, kinds, resources, ports
 
 
 class ScheduleTemplates:
-    """Reuse observable orders across distinct implementation and timing panels."""
+    """Keep the deployment's operator orders separate from timing and kernel evidence."""
 
     def __init__(self):
         self.orders: dict[str, OperatorGraph] = {}
-        self.bindings: dict[str, ScheduleTemplate] = {}
+        self.bindings: dict[str, PriceBinding] = {}
+        self.modes: dict[str, dict[int, OperatorGraph]] = {}
+        self.joint = {}
+        self.projections = {}
+        self._contracts = {}
 
-    def resolve(self, graph, labels) -> ScheduleTemplate:
-        groups = _groups(graph, labels)
-
-        def slot(pid):
-            label = labels[pid]
-            return (*label[:4], tuple(s[0] for s in label[4]) if len(label) > 4 else None, *label[5:])
-
-        nodes = [(parents, [slot(pid) for pid, _ in cells]) for parents, cells in graph["nodes"]]
-        key = digest((dict(graph, nodes=nodes), groups))
+    def resolve(self, graph, labels) -> PriceBinding:
+        releases = _releases(graph, labels)
+        ports = {pid: Port.from_label(labels[pid]) for _, cells in graph["nodes"] for pid, _ in cells}
+        groups, index = _slots(graph, ports, releases)
+        contract = _contract(graph, ports, groups, index, releases)
+        signature = digest(contract)
+        if signature not in self._contracts:
+            self._contracts[signature] = OperatorGraph.build(*contract)
+        order = self._contracts[signature]
+        activities = [
+            [tuple(s[0] for s in labels[pid][4]) if len(labels[pid]) > 4 else () for pid, _ in cells]
+            for _, cells in graph["nodes"]
+        ]
+        key = digest((signature, groups, releases, graph.get("launch_kinds"), activities))
         if key not in self.bindings:
-            releases = None
-            if "release_slots" in graph:
-                releases = tuple(
-                    tuple(
-                        (labels[pid][0], first, last)
-                        for (pid, _), (first, last) in zip(cells, stamps, strict=True)
-                        if first >= 0
-                    )
-                    for (_, cells), stamps in zip(graph["nodes"], graph["release_slots"], strict=True)
-                )
-            order = _contract(graph, labels, groups, releases)
-            shared = self.orders.setdefault(order.identity, order)
-            self.bindings[key] = ScheduleTemplate(shared, groups, releases)
+            self.bindings[key] = PriceBinding(order, groups, releases)
         return self.bindings[key]

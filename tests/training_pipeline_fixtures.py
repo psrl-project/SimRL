@@ -72,12 +72,15 @@ def _rows(size, count=2, width=1, offset=0):
     return [dict(rank=r, replica=0, microbatches=deepcopy(batches)) for r in (0, 1)]
 
 
-def _sample(r, size, width, *, clean=False, offset=0):
-    # An independent literal order for PP2, M=2. In particular B0 reaches stage 0 in the same call as F1.
-    actions = (
-        ["F", (0, None), "F", (1, 0), "B", (None, 1), "B"],
-        [(0, None), "F", "B", (1, 0), "F", "B", (None, 1)],
-    )[r]
+def _sample(r, size, width, *, clean=False, offset=0, count=2):
+    # Independent PP2 order. The gradient for the previous microbatch travels with the next activation.
+    actions = ["F", (0, None)] if r == 0 else [(0, None), "F", "B"]
+    for i in range(1, count):
+        duplex = (i, i - 1)
+        actions.extend(["F", duplex, "B"] if r == 0 else [duplex, "F", "B"])
+    actions.append((None, count - 1))
+    if r == 0:
+        actions.append("B")
     windows, calls, tensors = [], [], {}
     counters = Counter()
 
@@ -124,20 +127,20 @@ def _sample(r, size, width, *, clean=False, offset=0):
     emit("optimizer", "optimizer_update", 0.5)
     emit("sync", "sync_envelope")
     return dict(
-        layout=_rows(size, width=width, offset=offset)[r],
+        layout=_rows(size, width=width, offset=offset, count=count)[r],
         windows=windows,
         pipeline=calls,
-        routes=[{}, {}],
+        routes=[{} for _ in range(count)],
         offload={},
         interfaces=tensors,
     )
 
 
-def _capture(root, width=1):
+def _capture(root, width=1, count=2):
     native, clean = root / "native", root / "cal"
     native.mkdir(parents=True)
     clean.mkdir()
-    for r, rank in enumerate(_inventory(2, 2, width)):
+    for r, rank in enumerate(_inventory(2, count, width)):
         _write(native / f"inventory-{r}.json", rank)
         for folder in (native, clean):
             _write(
@@ -145,11 +148,12 @@ def _capture(root, width=1):
             )
         rows = []
         for step, size in enumerate((8, 16)):
-            _write(native / f"rank-{r}-step-{step}.json.gz", _sample(r, size, width, offset=step * 1000))
-            rows.append(_sample(r, size, width, clean=True, offset=10000 + step * 1000))
+            capture = _sample(r, size, width, offset=step * 1000, count=count)
+            _write(native / f"rank-{r}-step-{step}.json.gz", capture)
+            rows.append(_sample(r, size, width, clean=True, offset=10000 + step * 1000, count=count))
         _write(clean / f"windows-{r}.json", dict(rank=r, post_update_binding=1, pipeline_binding=1, steps=rows))
     return native, clean
 
 
-def _program(root, width=1):
-    return TrainingProgram(compile_program(*_capture(root, width)))
+def _program(root, width=1, count=2):
+    return TrainingProgram(compile_program(*_capture(root, width, count)))

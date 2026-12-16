@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from .coverage import MissingGraph, NeedCalibration, request
+from .coverage import MissingGraph, request
 
 
 class DispatchGuards:
@@ -36,7 +36,7 @@ class DispatchGuards:
         """Look up a coordinated decision, including empty replicas, without a target trace."""
         matches = self.joint.get(self._joint_key(ranks), ())
         if len(matches) != 1:
-            raise NeedCalibration(
+            raise MissingGraph(
                 "No unique coordinated dispatch for this set of replica layouts.",
                 [request("dispatch", replicas=self._joint_key(ranks))],
             )
@@ -64,7 +64,7 @@ class DispatchGuards:
         rank = layout.ranks[0]
         predicted = self.resolve(rank)
         if (rank.mode, rank.padded) != predicted:
-            raise NeedCalibration(
+            raise MissingGraph(
                 "The supplied dispatch conflicts with the captured policy.",
                 [request("dispatch", expected=predicted, actual=(rank.mode, rank.padded))],
             )

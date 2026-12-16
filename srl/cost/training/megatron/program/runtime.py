@@ -15,16 +15,16 @@ from . import interfaces
 from .blocks import schedule, validate_inventory
 from .bound import BoundTrainingStep
 from .calibration import add_visit, shape_key
-from .fit import SCHEMA, structure_identity
+from .fit import SCHEMA, calibration_identity
 from .layout import StepLayout
-from .lower import Fragment, lower_fragment
+from .lower import ScheduleUnit, lower_unit
 from .pipeline import Pipeline
 from .pipeline.pricing import PipelinePrices
 from .ports import TransferCache
-from .pricing import PriceSurface, joint_panels, request
+from .pricing import PriceSurface, joint_panels, price_position, request
 from .record import inventory, normalize, read, shapes_for, steps
 from .routing import Routing
-from .schedule import ExecutionSchedule
+from .schedule import ScheduleEvaluator
 from .supplement import validate_offload_prices
 from .timeline import Timeline
 
@@ -37,25 +37,27 @@ class TrainingProgram:
         data: dict,
         *,
         template: TrainingProgram | None = None,
-        fragments: dict[str, Fragment] | None = None,
+        units: dict[str, ScheduleUnit] | None = None,
     ):
+        if data.get("schema") != SCHEMA:
+            raise ValueError(f"Rebuild the training program as {SCHEMA} from native and timing records.")
         self.config = data["deployment"]
         self.ranks = data["ranks"]
         self.replicas = validate_inventory(self.ranks, self.config)
         if ("pipeline" in data) != (self.config.get("pp", 1) > 1):
             raise ValueError("Deployment and pipeline inventory disagree.")
-        self.identity = structure_identity(data)
-        if data["schema"] != SCHEMA or data["identity"] != self.identity:
-            raise ValueError("Invalid training program schema or structure fingerprint.")
+        self.identity = calibration_identity(data)
+        if data["identity"] != self.identity:
+            raise ValueError("Invalid training calibration fingerprint.")
         self.data = data
-        self.blocks = data["blocks"]
+        self.specs = data["units"]
         # Physical extents and price columns are bound by the owning program. Only
         # rank ownership, local issue order and compiler origins determine the DAG.
         runtime_axes = ("micro_batch_size", "num_microbatches", "warmup")
         self.topology = digest(
             dict(
                 policy={k: v for k, v in self.config.items() if k not in runtime_axes},
-                lines={key: spec["lines"] for key, spec in self.blocks.items()},
+                lines={key: spec["lines"] for key, spec in self.specs.items()},
                 owners=[(r["mesh"], r["layers"], r["placement"], r.get("compiler")) for r in self.ranks],
                 links=data.get("pipeline", {}).get("links"),
             )
@@ -68,12 +70,12 @@ class TrainingProgram:
             raise ValueError("Routed training requires an independently calibrated expert distribution.")
         self.trials = len(data["prices"]["begin"]["samples"])
         if template is not None:
-            if fragments is not None or template.topology != self.topology:
+            if units is not None or template.topology != self.topology:
                 raise ValueError("A symbolic width requires a compatible measured operator order.")
-            fragments = template.fragments
-        if fragments is not None and set(fragments) != set(self.blocks):
-            raise ValueError("A stored training graph must cover exactly the deployed roles.")
-        self.fragments = {} if fragments is None else fragments.copy()
+            units = template.units
+        if units is not None and set(units) != set(self.specs):
+            raise ValueError("A stored training graph must cover exactly the deployed units.")
+        self.units = {} if units is None else units.copy()
         self.tensor_sites = lru_cache(maxsize=512)(self._check_tensors)
         self.surfaces = {}
         self.timelines = OrderedDict()
@@ -86,17 +88,22 @@ class TrainingProgram:
         if not self.trials:
             raise ValueError("Missing simultaneous training prices.")
         validate_offload_prices(data, self.trials)
-        for block in schedule(self.config["num_microbatches"]):
-            key = block.key
+        entries = schedule(self.config["num_microbatches"])
+        if {entry.unit for entry in entries} != self.specs.keys() or self.specs.keys() != data["prices"].keys():
+            raise ValueError("The schedule, execution units and price table must have identical coverage.")
+        for block in entries:
+            key = block.unit
             if key in self.surfaces:
                 continue
-            spec = self.blocks[key]
+            spec = self.specs[key]
             if "interfaces" not in spec or (block.variable and not spec["interfaces"]):
                 raise ValueError(f"Missing module tensor rules in {key!r}.")
-            if key not in self.fragments:
-                self.fragments[key] = lower_fragment(block, spec["lines"], self.ranks)
-            graph = self.fragments[key]
-            self.surfaces[key] = PriceSurface(self.identity, block, graph, data["prices"][key], self.trials)
+            if key not in self.units:
+                self.units[key] = lower_unit(block.phase, spec["lines"], self.ranks)
+            graph = self.units[key]
+            self.surfaces[key] = PriceSurface(
+                self.identity, block, graph, data["prices"][key], self.trials, pipeline=self.pipeline is not None
+            )
             targets = defaultdict(list)
             for i, (node, slot) in enumerate(zip(graph.graph.nodes, graph.slots, strict=True)):
                 if node.family in ("experts", "experts_grad"):
@@ -130,7 +137,7 @@ class TrainingProgram:
         return StepLayout.bind(rows, self.config, self.replicas)
 
     def _check_tensors(self, key, geometry):
-        spec = self.blocks[key]
+        spec = self.specs[key]
         shapes_for(spec["axes"], geometry)
         return len(interfaces.materialize(spec, geometry))
 
@@ -146,7 +153,7 @@ class TrainingProgram:
 
     def _schedule(self, count):
         if count not in self.schedules:
-            self.schedules[count] = ExecutionSchedule(schedule(count), self.fragments, self._plan(count))
+            self.schedules[count] = ScheduleEvaluator(schedule(count), self.units, self._plan(count))
             if len(self.schedules) > 32:
                 self.schedules.popitem(last=False)
         self.schedules.move_to_end(count)
@@ -154,7 +161,7 @@ class TrainingProgram:
 
     def _timeline(self, count):
         if count not in self.timelines:
-            self.timelines[count] = Timeline(schedule(count), self.fragments, self._plan(count))
+            self.timelines[count] = Timeline(schedule(count), self.units, self._plan(count))
             if len(self.timelines) > 2:
                 self.timelines.popitem(last=False)
         self.timelines.move_to_end(count)
@@ -163,7 +170,7 @@ class TrainingProgram:
     def cache_info(self):
         """Expose topology, schedule and numeric cache reuse separately."""
         return dict(
-            roles=len(self.fragments),
+            units=len(self.units),
             schedules=len(self.schedules),
             expanded=len(self.timelines),
             results=len(self.cache),
@@ -216,6 +223,7 @@ class TrainingProgram:
             schedule_id=digest(["1f1b" if self.pipeline else "sequential", self.topology, layout.count]),
             rank_count=len(self.ranks),
             microbatches=layout.count,
+            calibrated_microbatches=self.config["num_microbatches"],
             layers_per_rank=len(self.ranks[0]["layers"]),
             step_boundaries_checked=False,
             tensor_interfaces=0,
@@ -223,16 +231,17 @@ class TrainingProgram:
         if "width_sources" in self.data:
             coverage["width_sources"] = self.data["width_sources"]
         for block in schedule(layout.count):
-            key = block.key
+            key = block.unit
             if key not in self.surfaces:
-                gap = request(self.identity, "schedule_role", block=key)
+                gap = request(self.identity, "execution_unit", block=key)
                 requests[gap["id"]] = gap
                 continue
             geometry = block.geometry(layout)
             surface = self.surfaces[key]
-            prices, missing, method = surface.quote(geometry, micro=block.index)
+            position = price_position(block, layout.count, self.config["num_microbatches"])
+            prices, missing, method = surface.quote(geometry, micro=position)
             if allow_approximation and method == "absent" and block.variable and not self.routing:
-                estimate = surface.extrapolate(geometry)
+                estimate = surface.extrapolate(geometry, micro=position)
                 if estimate is not None:
                     prices, support = estimate
                     coverage.setdefault("approximations", []).append(
@@ -346,15 +355,15 @@ class TrainingProgram:
             expected, observed = [], []
             fields = 0
             for j, block in enumerate(schedule(layout.count)):
-                spec = self.blocks[block.key]
+                if block.unit not in self.specs:
+                    raise ValueError(f"Missing execution unit for {block.unit!r}.")
+                spec = self.specs[block.unit]
                 lines, template, dims = normalize(block, batch, ranks, j)
                 fields += len(interfaces.verify(spec, batch, j, block, lines, block.geometry(layout)))
                 if template != spec["lines"] or shapes_for(spec["axes"], block.geometry(layout)) != dims:
-                    raise ValueError(f"Different launch order, members or shapes in {block.key!r}.")
-                expected.append(
-                    digest([block.key, spec["lines"], shapes_for(spec["axes"], block.geometry(layout))])
-                )
-                observed.append(digest([block.key, template, dims]))
+                    raise ValueError(f"Different launch order, members or shapes in {block.unit!r}.")
+                expected.append(digest([block.unit, spec["lines"], shapes_for(spec["axes"], block.geometry(layout))]))
+                observed.append(digest([block.unit, template, dims]))
             if self.pipeline:
                 for op in self._plan(layout.count).exchanges:
                     spec = self.pipeline.describe(op, layout)

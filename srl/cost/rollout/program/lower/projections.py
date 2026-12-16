@@ -9,7 +9,6 @@ from srl.cost.graph.evidence import digest
 
 from ..coverage import MissingPrice, NeedCalibration, projection_requests
 from .launch_groups import compatible, region_plan
-from .parametric import skeleton
 
 
 def index_projections(domain, artifacts):
@@ -134,7 +133,7 @@ def prepare_interval(program, anchors):
     for i, a in enumerate(anchors):
         side = int(i >= 3)
         template = anchors[2 + side]
-        if skeleton(a.graph) != skeleton(template.graph):
+        if a.graph.binding.key != template.graph.binding.key:
             raise ValueError("A supporting interval crosses an unverified topology.")
         mapping = assignments[side]
         frame = region_plan(a.graph, a.model.labels, mapping)

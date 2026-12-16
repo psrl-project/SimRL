@@ -71,8 +71,8 @@ def first_visits(program, timing: Path):
             if shape in warmed:
                 continue
             key = shape, block.phase
-            first.setdefault(key, block.key)
-            if first[key] == block.key:
+            first.setdefault(key, block.index)
+            if first[key] == block.index:
                 durations[key].append(max(window_seconds(row["windows"][j]) for row in rows))
     premiums = defaultdict(dict)
     for key, values in durations.items():

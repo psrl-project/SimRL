@@ -61,7 +61,7 @@ def test_layout_preserves_prompt_boundaries_slots_padding_and_attention():
     )
     x = StepLayout.from_batch(batch, prompt_lengths={"a": 9, "b": 10}, dispatch=["PIECEWISE", 8], tp=2)
     assert x.ranks[0].slots == (1, 7)
-    assert x.features == ("PIECEWISE", "mixed", 8, 2, 6, 37, 12)
+    assert x.features == ("PIECEWISE", "mixed", 8, 2, 6, 37, 12, 1)
     assert x.ranks[0].binding().dims["logits"] == 1
     assert x.ranks[0].binding().dims["prefill_tokens"] == 5
     assert x.ranks[0].dispatch({"6": [["FULL", 8, 8, 1], ["PIECEWISE", 8, 8, None]]}) == ("PIECEWISE", 8)
@@ -93,6 +93,8 @@ def test_no_graph_no_price_no_total_no_target_witness(tmp_path):
     result = score(artifact, tmp_path)
     assert result["completion"] == "Incomplete" and result["predicted_gpu_ms"] is None
     assert result["calls"][0]["predicted_gpu_ms"] is None
+    gaps = result["calls"][0]["by_dispatch"][layout(3).dispatch]
+    assert gaps["missing_price_steps"] == 2 and "missing_graph_steps" not in gaps
     assert result["calibration"]["distinct"] == 1 and result["calibration"]["requests"] == 2
     graph, _ = graph_and_labels(item)
     comm = graph["nodes"][4][1][0][0]
@@ -211,14 +213,15 @@ def test_compiled_replay_retains_rank_join_release_and_rollback():
         expected = bound.core.estimate(bound.x, regime="repeated")
         assert max(expected) == pytest.approx(reference.total_s * 1000)
         assert bound.estimate("repeated") == pytest.approx(expected)
-    assert model.replays[0].schedules
+    assert bound.replay is model.replay and model.replay is not None
     history = SubmissionHistory()
     requests = [(1, 13, 5, 1), (2, 14, 6, 1)]
     value, new = model.scheduled_time(requests, history)
     assert value == pytest.approx(max(model.bind(layout()).estimate("startup")) * 1e-3)
     assert not history.seen and new.seen == {layout().dispatch}
-    with pytest.raises(MissingGraph):
+    with pytest.raises(NeedCalibration) as missing:
         model.predict_layout(layout(3), history=history)
+    assert not isinstance(missing.value, MissingGraph), "An unsupported width must request prices only."
     assert not history.seen
 
 
@@ -337,8 +340,9 @@ def test_no_history_mutation_on_unpriced_engine_event(backend):
     assert (retry.t, retry.kind) == (event.t, event.kind)
     engine.commit_last_event()
     state = engine._step_history.seen.copy()
-    with pytest.raises(MissingGraph):
+    with pytest.raises(NeedCalibration) as missing:
         engine.advance_one_event(0)
+    assert [task["kind"] for task in missing.value.tasks] == ["price"]
     assert req.generated == 0 and engine._step_history.seen == state and not engine.has_speculation
 
 

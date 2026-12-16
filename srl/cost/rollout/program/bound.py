@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from .pricing import WorkloadPrices
-from .replay_schedule import RepeatedReplay
+from .replay_schedule import ReplaySchedule
 from .replica_steps import dispatch_key as graph_dispatch
 from .submission import submission_choice
 
@@ -16,23 +16,24 @@ class BoundRolloutStep:
     x: tuple
     source: str
     method: str
-    replay: RepeatedReplay | None = None
+    replay: ReplaySchedule | None = None
 
     def evidence(self, regime, routes=None):
         prepared = self.core.prepared.get((tuple(self.x), regime)) if routes is None else None
         if prepared:
             plan, key, priced = prepared
-            graph = self.core.graphs[key]
+            graph = self.core.rows[key]
         else:
             graph, values = self.core._priced_nodes(self.x, routes=routes)
-            key = self.core.graph_keys[id(graph)]
+            key = graph.key
             plan = self.core.schedule_template(graph)
             priced = len(values)
         dispatch = graph_dispatch(self.x)
         price_book = self.core.body
         observed, decision = submission_choice(price_book.get("submission", {}), dispatch, key, regime, self.x)
         return dict(
-            graph=key,
+            graph=plan.identity,
+            price_row=key,
             topology=plan.identity,
             operators=len(plan.groups),
             internal_nodes=len(graph["nodes"]) - len(plan.groups),
@@ -56,9 +57,9 @@ class BoundRolloutStep:
 
     def estimate(self, regime, routes=None, *, cpp_replay=False):
         if self.replay is not None and regime == "repeated" and routes is None:
-            times = self.replay.estimate(self.x, cpp_replay=cpp_replay)
-            if times is not None:
-                return times
+            prices = self.core.table(self.replay.order).replay(self.core, self.x)
+            if prices is not None:
+                return self.replay.evaluate(prices, self.core.quote, self.x, cpp_replay=cpp_replay)
         return self.core.estimate(self.x, routes=routes, regime=regime)
 
     def execution_graph(self, regime, routes=None):

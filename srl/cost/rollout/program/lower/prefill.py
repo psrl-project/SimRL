@@ -8,9 +8,9 @@ from functools import lru_cache
 
 from srl.cost.graph.evidence import digest
 
-from ..coverage import MissingPrice, NeedCalibration, request
+from ..coverage import MissingGraph, MissingPrice, NeedCalibration, request
 from . import Rebinding
-from .parametric import differing_regions, grid_rule, periodic_volume, skeleton, tiled_volume
+from .parametric import differing_regions, grid_rule, periodic_volume, tiled_volume
 from .physical import axes
 from .projections import expert_axis, match_launches, owner_slots, resolve_projections, router_projection
 
@@ -38,7 +38,7 @@ def _grids(model):
             continue
         mode, phase, padded, _ = dispatch.split("/")
         for key in {key for _, key in variants}:
-            for _, cells in model.graphs[key]["nodes"]:
+            for _, cells in model.rows[key]["nodes"]:
                 for pid, volumes in cells:
                     if len(volumes) == 1:
                         if pid not in identities:
@@ -141,7 +141,7 @@ def rebind(program, layout, anchors, *, redistributed=False):
     details = {}
     if redistributed:
         if any(a.model.bank.get("experts") for a in anchors) or any(
-            skeleton(graph) != skeleton(graphs[0]) for graph in graphs[1:]
+            graph.binding.key != graphs[0].binding.key for graph in graphs[1:]
         ):
             raise ValueError("Redistributed prompts require matching nonrouted schedules.")
         details.update(
@@ -164,10 +164,9 @@ def rebind(program, layout, anchors, *, redistributed=False):
     except ValueError as exc:
         changed = differing_regions(graphs, [a.model.labels for a in anchors])
         tasks = [request("implementation", rank=r, owner=k) for r, k in changed]
-        raise NeedCalibration(
-            "launch topology or dependencies changed for " + layout.dispatch,
-            tasks or [request("dependency")],
-        ) from exc
+        if tasks:
+            raise NeedCalibration("Unverified operator implementation for " + layout.dispatch, tasks) from exc
+        raise MissingGraph("Unverified dependencies for " + layout.dispatch, [request("dependency")]) from exc
     assigned = assignments[int(selected >= 3)]
     template = anchors[selected]
     counts = Counter()
@@ -181,7 +180,7 @@ def rebind(program, layout, anchors, *, redistributed=False):
     def router(name, label):
         return router_projection(program, anchors, layout, frames, positions, name, label)
 
-    for i, (parents, packets) in enumerate(template.graph["nodes"]):
+    for i, packets in enumerate(template.graph.cells):
         issued = []
         for j, (original, _) in enumerate(packets):
             name = frames[selected].nodes[i][j]
@@ -205,10 +204,10 @@ def rebind(program, layout, anchors, *, redistributed=False):
             labels[pid] = label
             prices[pid] = [[list(axes(label[2], layout.features, label[0])) + scale, us]]
             issued.append([pid, scale])
-        nodes.append([parents, issued])
+        nodes.append(issued)
     if unresolved:
         raise NeedCalibration("unresolved physical regions for " + layout.dispatch, list(unresolved.values()))
-    graph = dict(template.graph, nodes=nodes)
+    graph = template.graph.reprice(nodes, layout.dispatch)
     return Rebinding(
         graph,
         labels,
@@ -237,12 +236,12 @@ def _observed_price(anchor, pid, grid):
 def approximate(program, layout, anchors):
     """Reuse one entire observed plan, preserving barriers, fused packets and submission edges."""
     near, other = anchors
-    if any(a.model.bank.get("experts") for a in anchors) or skeleton(near.graph) != skeleton(other.graph):
+    if any(a.model.bank.get("experts") for a in anchors) or near.graph.binding.key != other.graph.binding.key:
         raise ValueError("A sparse prefill needs matching nonrouted dependencies across ranks.")
     size = layout.ranks[0].padded
     ratio = size / near.size
     nodes, labels, prices = [], {}, {}
-    for (parents, packets), (_, peers) in zip(near.graph["nodes"], other.graph["nodes"], strict=True):
+    for packets, peers in zip(near.graph.cells, other.graph.cells, strict=True):
         cells = []
         for (pid, grid), (peer, alternate) in zip(packets, peers, strict=True):
             label = near.model.labels[pid]
@@ -261,8 +260,20 @@ def approximate(program, layout, anchors):
             cells.append([pid, scale])
             labels[pid] = label
             prices[pid] = [[list(axes(label[2], layout.features, label[0])) + scale, duration]]
-        nodes.append([parents, cells])
-    graph = dict(near.graph, nodes=nodes)
+        nodes.append(cells)
+    graph = near.graph.reprice(nodes, layout.dispatch)
+    _check_probes(program, layout, graph, labels)
+    evidence = dict(
+        approximate=True,
+        template=near.layout.dispatch,
+        row_ratio=ratio,
+        prices=dict(approximate=len(prices)),
+        recommendation=request("implementation", reason="verify sparse prefill implementation and prices"),
+    )
+    return Rebinding(graph, labels, prices, (0, 1), evidence)
+
+
+def _check_probes(program, layout, graph, labels):
     if program.projections:
         slots = owner_slots(graph, labels)
         for (rank, owner, _), shape in program.program.projections(layout).items():
@@ -272,11 +283,45 @@ def approximate(program, layout, anchors):
                     "An isolated projection contradicts the sparse prefill implementation.",
                     [request("implementation", rank=rank, owner=owner, shape=shape)],
                 )
+
+
+def interpolate_width(program, layout, anchors):
+    """Interpolate complete operator service while retaining one observed launch sequence."""
+    left, right = anchors
+    near = min(anchors, key=lambda a: abs(a.size - layout.ranks[0].padded))
+    plan = near.graph.binding.plan
+    services = []
+    for a in anchors:
+        for entries in a.graph.cells:
+            for pid, grid in entries:
+                _observed_price(a, pid, grid)
+        services.append(tuple(plan.times(a.graph.cells, a.values, None)))
+    labels, prices = {}, {}
+    for group, first, last in zip(plan.groups, *services, strict=True):
+        family = near.model.labels[near.graph.cells[group[-1]][0][0]][2]
+        axis = {"attention": 5, "logits": 3, "comm-logits": 3}.get(family, 4)
+        x, lo, hi = (item.features[axis] for item in (layout, left.layout, right.layout))
+        weight = (x - lo) / (hi - lo) if hi != lo else 0.5
+        service = _blend(first.service, last.service, weight)
+        original = first.service if near is left else last.service
+        if not original and service:
+            raise MissingPrice("Cannot distribute service across an empty operator.")
+        # Preserve packet shares so internal late submissions and explicit DAG inspection agree.
+        factor = service / original if original else 1.0
+        for i in group:
+            for pid, grid in near.graph.cells[i]:
+                label = near.model.labels[pid]
+                coord = list(axes(label[2], layout.features, label[0])) + list(grid)
+                if pid in labels:
+                    raise MissingPrice("Width interpolation needs distinct physical price slots.")
+                labels[pid] = label
+                prices[pid] = [[coord, near.values[pid, tuple(grid)] * factor]]
+    row = near.graph.reprice(near.graph.cells, layout.dispatch)
+    _check_probes(program, layout, row, labels)
     evidence = dict(
         approximate=True,
         template=near.layout.dispatch,
-        row_ratio=ratio,
-        prices=dict(approximate=len(prices)),
-        recommendation=request("implementation", reason="verify sparse prefill implementation and prices"),
+        prices=dict(operator_interpolation=len(plan.groups)),
+        recommendation=request("price", reason="verify interpolated operator service at this prefill width"),
     )
-    return Rebinding(graph, labels, prices, (0, 1), evidence)
+    return Rebinding(row, labels, prices, (0, 1), evidence)

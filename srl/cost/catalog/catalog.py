@@ -99,7 +99,7 @@ class GraphCatalog:
             else:
                 info = dict(
                     topologies=len({p.topology for p in item.programs}),
-                    bindings=sum(len(p.fragments) for p in item.programs),
+                    bindings=len({id(unit) for p in item.programs for unit in p.units.values()}),
                     prepared=sum(len(p.surfaces) for p in item.programs),
                 )
             self._prepared[name] = info

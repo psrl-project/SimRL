@@ -1,8 +1,7 @@
-"""Save vLLM operator orders separately from launch bindings and timing evidence."""
+"""Store each observable vLLM execution order once, separately from calibration panels."""
 
 from srl.cost.graph.evidence import digest
 from srl.cost.rollout.program.fit import SCHEMA
-from srl.cost.rollout.program.lower.topology import ScheduleTemplate
 from srl.cost.rollout.program.runtime import ParameterizedRolloutProgram
 
 from .store import partition
@@ -11,40 +10,21 @@ from .store import partition
 def dump(store, artifact):
     program = ParameterizedRolloutProgram(artifact)
     domain = program.body["domain"]
-    panels, fields = partition(program.body, {"panels"})
+    library, fields = partition(program.body, {"panels", "graphs"})
     evidence, rules = partition(fields, {"measurements", "projections", "calibration_prompts", "summary", "coverage"})
+    graphs = {
+        mode: {rank: store.put("fragments", record) for rank, record in ranks.items()}
+        for mode, ranks in library["graphs"].items()
+    }
     items = []
-    for panel, model in zip(panels["panels"], program.panels, strict=True):
-        orders = {k: model.schedule_template(g) for k, g in model.graphs.items()}
-        bindings = {id(plan): key for key, plan in program.templates.bindings.items()}
-        stored = {}
-        for key, plan in orders.items():
-            link = dict(key=bindings[id(plan)], groups=plan.groups, releases=plan.releases)
-            stored[key] = dict(
-                order=store.put("fragments", plan.order.record()),
-                binding=store.put("implementations", link),
-            )
-        runtime, header = partition(panel, {"replay", "replay_validation", "prices"})
-        table = runtime.pop("prices")
-        special, bank = partition(table["body"]["bank"], {"experts"})
-        price, impl = partition(
-            table["body"], {"prices", "submission", "replay", "outside_ms_per_step", "wall_calibration"}
-        )
-        impl["bank"] = bank
-        items.append(
-            dict(
-                graphs=stored,
-                guards=len(panel["guards"]),
-                widths=panel["widths"],
-                rules=store.put("implementations", dict(header=header, body=impl)),
-                prices=store.put(
-                    "prices",
-                    dict(
-                        panel=runtime, table={k: v for k, v in table.items() if k != "body"}, body=price, bank=special
-                    ),
-                ),
-            )
-        )
+    for panel in library["panels"]:
+        table = panel["prices"]
+        bank = table["body"]["bank"]
+        # A width, grid, kernel choice or new prompt changes only the price object.
+        implementations, rates = partition(bank, {"bindings"})
+        bindings = {k: store.put("implementations", recipe) for k, recipe in implementations["bindings"].items()}
+        prices = dict(panel, prices=dict(table, body=dict(table["body"], bank=rates)))
+        items.append(dict(bindings=bindings, prices=store.put("prices", prices)))
     return dict(
         kind="rollout",
         deployment=digest(domain),
@@ -53,6 +33,7 @@ def dump(store, artifact):
         mesh={axis: domain.get(axis, 1) for axis in ("tp", "dp", "ep")},
         window="forward_to_logits",
         digest=artifact["sha256"],
+        graphs=graphs,
         rules=store.put("implementations", rules),
         prices=store.put("prices", evidence),
         records=items,
@@ -64,31 +45,20 @@ def load(store, manifest):
     if digest(fields["domain"]) != manifest["deployment"]:
         raise ValueError("The stored rollout program belongs to a different deployment.")
     fields.update(store.get("prices", manifest["prices"]))
+    orders, graphs = {}, {}
+    for mode, ranks in manifest["graphs"].items():
+        graphs[mode] = {}
+        for rank, key in ranks.items():
+            order = store.order(key)
+            orders[mode, rank] = order
+            graphs[mode][rank] = order.record()
     panels = []
     for rec in manifest["records"]:
-        rules = store.get("implementations", rec["rules"])
-        prices = store.get("prices", rec["prices"])
-        body = dict(rules["body"], **prices["body"])
-        body["bank"].update(prices["bank"])
-        table = dict(prices["table"], body=body)
-        panels.append(dict(rules["header"], **prices["panel"], prices=table))
-    program = ParameterizedRolloutProgram(
-        dict(schema=SCHEMA, sha256=manifest["digest"], body=dict(fields, panels=panels))
+        panel = store.get("prices", rec["prices"])
+        bank = panel["prices"]["body"]["bank"]
+        bank["bindings"] = {k: store.get("implementations", key) for k, key in rec["bindings"].items()}
+        panels.append(panel)
+    return ParameterizedRolloutProgram(
+        dict(schema=SCHEMA, sha256=manifest["digest"], body=dict(fields, graphs=graphs, panels=panels)),
+        orders=orders,
     )
-    registry = program.templates
-    for model, rec in zip(program.panels, manifest["records"], strict=True):
-        if model.graphs.keys() != rec["graphs"].keys():
-            raise ValueError("Missing deployment schedule.")
-        for key, entry in rec["graphs"].items():
-            data = store.get("implementations", entry["binding"])
-            order = store.order(entry["order"])
-            registry.orders[order.identity] = order
-            releases = data["releases"]
-            if releases is not None:
-                releases = tuple(tuple(map(tuple, row)) for row in releases)
-            plan = ScheduleTemplate(order, tuple(map(tuple, data["groups"])), releases)
-            bound = registry.bindings.setdefault(data["key"], plan)
-            if bound != plan:
-                raise ValueError("Inconsistent shared rollout binding.")
-            model.install_template(key, bound)
-    return program

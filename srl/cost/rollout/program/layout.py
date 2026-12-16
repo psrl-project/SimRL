@@ -6,7 +6,7 @@ from itertools import product
 from srl.cost.graph.semantic.bind import Binding
 
 from .guards import dispatch
-from .replica_steps import dispatch_key, joint_features
+from .replica_steps import dispatch_key, joint_features, with_logits
 
 
 def valid_arrivals(path):
@@ -133,7 +133,7 @@ class RankLayout:
         return "decode" if not pre else "prefill" if pre == len(self.rows) else "mixed"
 
     def features(self):
-        return (
+        base = (
             self.mode,
             self.phase,
             self.padded,
@@ -142,6 +142,7 @@ class RankLayout:
             sum(q * c + q * (q + 1) // 2 for c, _, q in self.rows),
             max((c + q for c, _, q in self.rows), default=0),
         )
+        return with_logits(base, self.logit_rows)
 
     def signature(self):
         # Decode context growth is a pricing coordinate. A prompt chunk changes the attention plan.

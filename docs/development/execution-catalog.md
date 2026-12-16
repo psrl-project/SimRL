@@ -12,11 +12,11 @@ disjoint.
 | --- | --- |
 | `graph/` | Represent operators, visible dependencies and joint price samples. Validate producers and evaluate clocks. |
 | `rollout/program/` | Import vLLM state and FX interfaces, resolve dispatch and bind request layouts. Its `lower/` package checks replay, prefill and mixed variants. |
-| `training/megatron/program/` | Bind packed microbatches and price forward, recompute, backward and optimizer fragments. Its `pipeline/` package owns stage order, peer matching and link pricing. |
+| `training/megatron/program/` | Bind packed microbatches and price forward, recompute, backward and optimizer units. Its `pipeline/` package owns stage order, peer matching and link pricing. |
 | `catalog/` | Publish and verify snapshots, select deployments and compare covered candidates. |
 
 A new sequence length can change a price while preserving every visible dependency.
-A new microbatch count can change the order and number of fragment invocations.
+A new microbatch count can change the order and number of schedule unit invocations.
 Neither change alone requires lowering a new local graph. When an implementation
 changes a consumer, a synchronization point or a shared resource, the program
 needs a compatible topology. The catalog reports missing coverage if none is
@@ -28,7 +28,7 @@ the implementation and its dependencies have been established.
 Prepare the inference artifacts using {doc}`parametric-inference` and the
 Megatron artifacts using {doc}`/training-program`. Name each deployment in a
 JSON file. Paths are relative to this file. An inference entry holds one program.
-A training entry can hold several calibrated widths or role inventories for one
+A training entry can hold several calibrated widths or accumulation counts for one
 deployment. For example, `sources.json` could contain the following entries.
 
 ```json
@@ -45,8 +45,8 @@ python -m srl.cost.catalog preload library --names a b
 ```
 
 The builder writes JSON objects under content hashes. The deployment manifest
-references its roles, operator dependencies, physical bindings and timing data.
-Equal fragments can be shared. Prices remain scoped to their recorded
+references its schedule units, operator dependencies, physical bindings and timing data.
+Equal unit graphs can be shared across counts. Prices remain scoped to their recorded
 deployment. Updating only prices creates another version while retaining
 unchanged objects. The root index is replaced atomically after the programs
 have been read back and prepared. Keep previous objects to reopen earlier
@@ -63,7 +63,7 @@ coverage check. The CLI process exits after printing its report. Keep a
 Suppose `a` uses TP2/DP2/PP2 and `b` uses TP2/DP1/PP4. Both consume the same
 eight GPUs. For eight sequences at width two, the rectangular plans have two
 and four microbatches per replica respectively. The calibration must cover
-those roles and sizes. Write a query such as the following to `query.json`.
+the required exchanges and tensor sizes. Write a query such as the following to `query.json`.
 
 ```json
 {

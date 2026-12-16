@@ -8,13 +8,13 @@ import numpy as np
 import pytest
 
 from srl.cost.training.base import TrainingParallelism, TrainingWorkload
-from srl.cost.training.megatron.program.adapter import MissingTrainingPrices, ProgramTrainingCost
-from srl.cost.training.megatron.program.blocks import Block, schedule, validate_collectives
+from srl.cost.training.megatron.program.adapter import MissingTrainingPrices, ProgramLatency, ProgramTrainingCost
+from srl.cost.training.megatron.program.blocks import ScheduleEntry, schedule, validate_collectives
 from srl.cost.training.megatron.program.calibration import first_visits
 from srl.cost.training.megatron.program.cli import main
-from srl.cost.training.megatron.program.fit import compile_program
+from srl.cost.training.megatron.program.fit import calibration_identity, compile_program
 from srl.cost.training.megatron.program.library import TrainingLibrary
-from srl.cost.training.megatron.program.lower import lower_fragment
+from srl.cost.training.megatron.program.lower import lower_unit
 from srl.cost.training.megatron.program.pricing import PriceSurface, joint_scenarios
 from srl.cost.training.megatron.program.record import _assign_exchanges, read
 from srl.cost.training.megatron.program.runtime import TrainingProgram
@@ -48,7 +48,7 @@ def _layout(size, ident=101, width=1, count=1):
 
 
 def _line(block):
-    if block.key == "begin":
+    if block.unit == "begin":
         tags = "zero_optimizer zero_buffer"
     elif block.phase == "forward":
         tags = "forward_envelope embedding attention mlp final_norm projection loss reduce_loss"
@@ -57,7 +57,7 @@ def _line(block):
     elif block.phase == "optimizer":
         tags = "optimizer_update"
     else:
-        tags = "finalize_gradients" if "after_backward" in block.key else "sync"
+        tags = "finalize_gradients" if block.unit == "finalize_gradients" else "sync"
     return [
         dict(layer=0 if k.startswith(("mlp", "attention")) else -1, op=k, us=i + 1) for i, k in enumerate(tags.split())
     ]
@@ -174,8 +174,8 @@ def test_optimizer_prices_keep_the_measured_host_and_joint_samples(tmp_path):
     program, probe = _offloaded(tmp_path)
     revised = price_offload(program, [probe])
     assert "offload_probes" not in program.data
-    assert revised.data["prices"]["single/forward"] == program.data["prices"]["single/forward"]
-    slots = revised.fragments["update"].slots
+    assert revised.data["prices"]["forward"] == program.data["prices"]["forward"]
+    slots = revised.units["update"].slots
     for original, sample, observation in zip(
         program.data["prices"]["update"]["samples"],
         revised.data["prices"]["update"]["samples"],
@@ -284,7 +284,7 @@ def test_native_pipeline_and_exposure(tmp_path):
 def test_probe_only_declared_holes_and_simulator(tmp_path):
     p = _program(tmp_path)
     data = copy.deepcopy(p.data)
-    group = data["prices"]["single/forward"]
+    group = data["prices"]["forward"]
     orig = group["samples"][0]["seconds"][2]
     group["samples"][0]["seconds"][2] = None
     q = TrainingProgram(data)
@@ -334,12 +334,138 @@ def test_independent_structural_witness_and_tampering(tmp_path):
         p.verify_structure(witness)
 
 
+def test_count_changes_only_invocations_and_the_price_coordinates(tmp_path):
+    two = _program(tmp_path / "two", count=2)
+    four = _program(tmp_path / "four", count=4)
+    assert two.topology == four.topology
+    assert two.identity != four.identity
+    bank = TrainingLibrary([two, four])
+    assert (
+        two.units.keys()
+        == two.data["prices"].keys()
+        == {
+            "begin",
+            "forward",
+            "after_forward",
+            "backward",
+            "after_backward",
+            "finalize_gradients",
+            "update",
+            "finish",
+        }
+    )
+    assert all(two.units[key] is four.units[key] for key in two.units)
+    assert bank.select(_layout(8, count=4)) is four
+    count_ids = set()
+    for count in (1, 2, 3, 4, 8, 16):
+        result = two.predict(_layout(12, count=count))
+        assert result["complete"]
+        assert result["total_s"] == pytest.approx(_expected(12, count=count))
+        assert result["coverage"]["topology"] == four.topology
+        assert result["coverage"]["calibrated_microbatches"] == 2
+        count_ids.add(result["coverage"]["schedule_id"])
+        families = result["families"]
+        assert families["mlp"] == families["mlp_grad"] == count
+        assert families["finalize_gradients"] == families["optimizer_update"] == 1
+    assert not two.timelines and len(count_ids) == 6
+
+
+def test_probe_repairs_only_a_missing_position_without_repricing_other_calls(tmp_path):
+    p = _program(tmp_path, count=2)
+    data = copy.deepcopy(p.data)
+    sample = next(s for s in data["prices"]["forward"]["samples"] if s["geometry"][0][2] == 8 and s["micro"] == 1)
+    original = sample["seconds"][2]
+    sample["seconds"][2] = None
+    broken = TrainingProgram(data)
+    assert broken.predict(_layout(8, count=1))["complete"]
+    gaps = broken.evaluate([_layout(8, count=4)])["requests"]
+    assert len(gaps) == 1 and gaps[0]["micro"] == 1 and gaps[0]["kind"] == "operator"
+    with pytest.raises(ValueError, match="anchor is absent"):
+        probe_manifest(broken, [dict(gaps[0], micro=None)])
+    manifest = probe_manifest(broken, gaps)
+    probe = manifest["probes"][0]
+    assert probe["micro"] == 1
+    repaired = fill_probes(broken, gaps, dict(manifest=manifest, samples={probe["id"]: [[original]]}))
+    assert repaired.data == p.data
+
+
+def test_position_keeps_its_own_length_anchors_and_trial_weights(tmp_path):
+    p = _program(tmp_path, count=2)
+    block = ScheduleEntry("forward", "forward", 0)
+    spec = copy.deepcopy(p.data["prices"]["forward"])
+    anchor = spec["samples"][0]
+    samples = []
+    for pos, size, trial, cost in ((0, 8, 0, 1), (0, 8, 3, 2), (0, 8, 4, 3), (1, 16, 1, 4)):
+        geometry = [(size, 1, size, size**2)]
+        samples.append(dict(step=trial, micro=pos, geometry=geometry, seconds=[cost] * len(anchor["seconds"])))
+    spec["samples"] = list(reversed(samples))
+    args = p.identity, block, p.units[block.unit], spec, 6
+    panel = PriceSurface(*args)
+    short, long = samples[0]["geometry"], samples[-1]["geometry"]
+    assert panel.quote(short, micro=0)[0][:, 0].tolist() == [1, 2, 3, 1, 2, 3]
+    assert panel.quote(long, micro=0)[2] == "absent"
+    assert panel.quote(long, micro=1)[2] == "exact_anchor"
+    assert panel.quote(short, micro=1)[1][0]["micro"] == 1
+    linked = PriceSurface(*args, pipeline=True)
+    assert linked.quote(short, micro=0)[0][:, 0].tolist() == [1, 2, 3, 2, 3, 3]
+    spec["samples"][0].pop("micro")
+    with pytest.raises(ValueError, match="Invalid trial or microbatch"):
+        PriceSurface(*args)
+
+
+def test_thd_packing_cannot_borrow_a_final_position_price(tmp_path):
+    data = copy.deepcopy(_program(tmp_path, count=2).data)
+    data["deployment"].update(packing="thd", alignment=1)
+    data["ranks"][0]["deployment"] = data["deployment"]
+    data["identity"] = calibration_identity(data)
+    for key in ("forward", "backward"):
+        for sample in data["prices"][key]["samples"]:
+            if sample["micro"] == 1:
+                size = sample["geometry"][0][0]
+                sample["geometry"] = [(size, 2, size // 2, size**2 // 2)]
+    program = TrainingProgram(data)
+
+    def packed(count):
+        rows = _layout(8, count=count)
+        for i, batch in enumerate(rows[0]["microbatches"]):
+            lengths = [4, 4] if i % 2 else [8]
+            batch.update(lengths=lengths, attention_lengths=lengths, samples=[f"{i}/{k}" for k in range(len(lengths))])
+        return rows
+
+    assert program.predict(packed(2))["complete"]
+    for approximate in (False, True):
+        result = program.predict(packed(4), allow_approximation=approximate)
+        assert not result["complete"] and result["total_s"] is None
+        assert {(g["block"], g["micro"]) for g in result["unpriced"]} == {("forward", 0), ("backward", 0)}
+        assert all(g["kind"] == "calibration" and g["geometry"][0][1] == 2 for g in result["unpriced"])
+
+
+def test_legacy_roles_require_rebuilding_from_independent_records():
+    with pytest.raises(ValueError, match="Rebuild.*megatron.program.v2"):
+        TrainingProgram({"schema": "megatron.program.v1"})
+
+
+@pytest.mark.parametrize("bad_sync", [False, True])
+def test_reuse_rejects_changed_launches_and_early_finalization(tmp_path, bad_sync):
+    _program(tmp_path, count=2)
+    native = tmp_path / "native"
+    path = native / "rank-0-step-0.json.gz"
+    row = read(path)
+    if bad_sync:
+        row["windows"][4]["chunks"][0]["op"] = "finalize_gradients"
+    else:
+        row["windows"][5]["chunks"].append(dict(op="extra", us=1, layer=-1))
+    _write(path, row)
+    with pytest.raises(ValueError, match="Gradient finalization" if bad_sync else "dependency order"):
+        compile_program(native, tmp_path / "clean")
+
+
 def test_width_and_dynamic_accumulation(tmp_path):
     a = _program(tmp_path / "one")
     b = _program(tmp_path / "four", 4)
     c = _program(tmp_path / "acc", 2, 3)
     bank = TrainingLibrary([a, b, c])
-    x = bank.select(_layout(12, width=2))
+    x = TrainingLibrary([a, b]).select(_layout(12, width=2))
     assert x.data["width_sources"][1]["width"] == 4
     bound = x.lower(_layout(12, width=2))
     assert bound.estimate()["total_s"] == pytest.approx(_expected(12, 2))
@@ -350,11 +476,61 @@ def test_width_and_dynamic_accumulation(tmp_path):
     assert r["families"]["optimizer_update"] == 1 and r["families"]["mlp_grad"] == 5
     assert r["total_s"] == pytest.approx(_expected(12, 2, 5))
     assert not bank.evaluate([_layout(12, width=5)])["complete"]
-    assert {x["kind"] for x in a.evaluate([expanded])["requests"]} == {"schedule_role"}
+    assert bank.select(_layout(12, width=2)) is c
     with pytest.raises(ValueError):
         interpolate_width(a, b, 6)
     with pytest.raises(ValueError):
         TrainingLibrary([a, a])
+
+
+@pytest.mark.parametrize("missing", [set(), {1}, {0, 1}])
+def test_width_interpolation_requires_shared_lengths_at_each_position(tmp_path, missing):
+    def source(width):
+        data = copy.deepcopy(_program(tmp_path / str(width), width=width, count=2).data)
+        for key in ("forward", "backward"):
+            for sample in data["prices"][key]["samples"]:
+                # Each phase costs 10 ms during accumulation and 50 ms on the final pass.
+                scale = (0.050 if sample["micro"] == 1 else 0.010) / sum(sample["seconds"])
+                sample["seconds"] = [x * scale for x in sample["seconds"]]
+                if width == 3 and sample["micro"] in missing:
+                    length = sample["geometry"][0][2] + 4
+                    sample["geometry"] = [(width * length, width, length, width * length**2)]
+        return TrainingProgram(data)
+
+    model = ProgramLatency(TrainingLibrary([source(1), source(3)]), allow_approximation=True)
+
+    def milliseconds(width, count):
+        return 1000 * model.predict(TrainingWorkload((16,) * (width * count), width), TrainingParallelism())
+
+    for count, expected in ((2, 123.5), (4, 165.5), (8, 249.5)):
+        for width in (1, 3):
+            assert milliseconds(width, count) == pytest.approx(expected)
+        if not missing:
+            assert milliseconds(2, count) == pytest.approx(expected)
+            continue
+        with pytest.raises(MissingTrainingPrices) as exc:
+            milliseconds(2, count)
+        gaps = exc.value.requests
+        assert {(g["block"], g["micro"]) for g in gaps} == {
+            (key, pos) for key in ("forward", "backward") for pos in missing
+        }
+        assert all(g["kind"] == "calibration" and g["reason"] == "no_common_length" for g in gaps)
+
+
+def test_width_interpolation_only_needs_prices_at_the_selected_lengths(tmp_path):
+    left = _program(tmp_path / "one", width=1, count=2)
+    data = copy.deepcopy(_program(tmp_path / "three", width=3, count=2).data)
+    rows = data["prices"]["forward"]["samples"]
+    point = next(s for s in rows if s["micro"] == 1 and s["geometry"][0][2] == 16)
+    point["seconds"][2] = None
+    bank = TrainingLibrary([left, TrainingProgram(data)])
+    short = bank.evaluate([_layout(8, width=2, count=2)])
+    assert short["total_s"] == pytest.approx(_expected(8, 2, 2))
+    for length in (12, 16):
+        result = bank.evaluate([_layout(length, width=2, count=2)])
+        assert not result["complete"] and result["total_s"] is None
+        (gap,) = result["requests"]
+        assert (gap["kind"], gap["block"], gap["micro"]) == ("operator", "forward", 1)
 
 
 def test_width_binding_is_shared_across_compatible_microbatch_counts(tmp_path):
@@ -404,13 +580,13 @@ def test_singleton_width_preserves_dynamic_compiler_origins(tmp_path):
     hi = _compiled_width(tmp_path / "four", 4)
     assert lo.ranks[0]["compiler"] != hi.ranks[0]["compiler"]
     result = TrainingLibrary([lo, hi]).select(_layout(12, width=2))
-    assert all(result.fragments[k] is v for k, v in hi.fragments.items())
+    assert all(result.units[k] is v for k, v in hi.units.items())
     assert result.ranks[0]["compiler"] == hi.ranks[0]["compiler"]
     assert result.ranks[0]["compiler_graphs"] == hi.ranks[0]["compiler_graphs"]
     assert result.lower(_layout(12, width=2)).estimate()["total_s"] == pytest.approx(_expected(12, 2))
     native = _program(tmp_path / "native_only", 4)
     fallback = interpolate_width(lo, native, 2)
-    assert all(fallback.fragments[k] is v for k, v in native.fragments.items())
+    assert all(fallback.units[k] is v for k, v in native.units.items())
     assert not {"compiler", "compiler_graphs", "singleton_fx"} & fallback.ranks[0].keys()
     assert fallback.evaluate([_layout(12, width=2)])["complete"]
     assert "compiler" in lo.ranks[0]
@@ -475,7 +651,7 @@ def test_extrapolate_supported_lengths_without_hiding_boundary_probes(tmp_path):
     estimate = adapter.for_simulation().estimate(TrainingWorkload((20,), 1), TrainingParallelism())
     assert estimate.latency_s == pytest.approx(forecast["total_s"] / 2)
     assert estimate.diagnostics["coverage"]["approximations"][0]["anchor"] == 16
-    assert "single/forward" in estimate.diagnostics["extrapolation_notes"][0]
+    assert "forward" in estimate.diagnostics["extrapolation_notes"][0]
 
 
 def test_length_approximation_requires_priced_anchors_and_known_schedule(tmp_path):
@@ -484,37 +660,38 @@ def test_length_approximation_requires_priced_anchors_and_known_schedule(tmp_pat
         result = p.predict(layout, allow_approximation=True)
         assert not result["complete"] and not result["total_s"]
     data = copy.deepcopy(p.data)
-    data["prices"]["single/forward"]["samples"][0]["seconds"][1] = None
+    data["prices"]["forward"]["samples"][0]["seconds"][1] = None
     assert not TrainingProgram(data).predict(_layout(20), allow_approximation=True)["complete"]
     assert not TrainingProgram(data).predict(_layout(8), allow_approximation=True)["complete"]
 
 
 def test_equal_physical_rows_do_not_mix_segment_counts(tmp_path):
     p = _program(tmp_path)
-    block = Block("single/forward", "forward", 0)
-    spec = copy.deepcopy(p.data["prices"][block.key])
+    block = ScheduleEntry("forward", "forward", 0)
+    spec = copy.deepcopy(p.data["prices"][block.unit])
     for sample in list(spec["samples"]):
         n = sample["geometry"][0][0]
-        spec["samples"].append(dict(geometry=[(n, 2, n // 2, n**2 // 2)], seconds=[5 * t for t in sample["seconds"]]))
-    surface = PriceSurface(p.identity, block, p.fragments[block.key], spec, 2)
-    single = surface.quote([(16, 1, 16, 256)])[0]
-    packed = surface.quote([(16, 2, 8, 128)])[0]
+        geometry = [(n, 2, n // 2, n**2 // 2)]
+        spec["samples"].append(dict(sample, geometry=geometry, seconds=[5 * t for t in sample["seconds"]]))
+    surface = PriceSurface(p.identity, block, p.units[block.unit], spec, 2)
+    single = surface.quote([(16, 1, 16, 256)], micro=0)[0]
+    packed = surface.quote([(16, 2, 8, 128)], micro=0)[0]
     assert np.allclose(5 * single, packed)
-    assert np.allclose(surface.extrapolate([(20, 2, 10, 200)])[0], packed * 1.25)
-    assert surface.extrapolate([(24, 3, 8, 192)]) is None
+    assert np.allclose(surface.extrapolate([(20, 2, 10, 200)], micro=0)[0], packed * 1.25)
+    assert surface.extrapolate([(24, 3, 8, 192)], micro=0) is None
 
 
 def test_probe_fills_only_the_requested_pack_even_at_equal_rows(tmp_path):
     p = _program(tmp_path)
     data = copy.deepcopy(p.data)
-    key = "single/forward"
+    key = "forward"
     samples = data["prices"][key]["samples"]
     sample = samples[0]
     n = sample["geometry"][0][0]
     price = sample["seconds"][2]
     other = dict(sample, geometry=[(n, 2, n // 2, n**2 // 2)], seconds=list(sample["seconds"]))
     # Also put an incomplete observation beyond the joint trial count.
-    samples.extend(copy.deepcopy(sample) for _ in range(p.trials))
+    samples.extend(dict(copy.deepcopy(sample), step=p.trials + i) for i in range(p.trials))
     samples[-1]["seconds"][2] = other["seconds"][2] = None
     samples.append(other)
     q = TrainingProgram(data)
@@ -524,7 +701,7 @@ def test_probe_fills_only_the_requested_pack_even_at_equal_rows(tmp_path):
     probe = manifest["probes"][0]["id"]
     repaired = fill_probes(q, gaps, dict(manifest=manifest, samples={probe: [[price]]}))
     assert repaired.predict(_layout(n))["complete"]
-    assert repaired.surfaces[key].quote(other["geometry"])[2] == "missing"
+    assert repaired.surfaces[key].quote(other["geometry"], micro=0)[2] == "missing"
 
 
 def test_cli_refuses_partial_total_and_overwrite(tmp_path):
@@ -551,37 +728,37 @@ def _collective(asc=False):
 
 
 def test_joint_pricing_keeps_a_slow_rank_across_interpolation():
-    b = Block("single/forward", "forward", 0)
+    b = ScheduleEntry("forward", "forward", 0)
     lines = [
         [dict(layer=-1, op="arrive"), dict(layer=-1, op="sync", collective=_collective()), dict(layer=-1, op="tail")]
         for _ in range(2)
     ]
-    graph = lower_fragment(b, lines, [{}, {}])
+    graph = lower_unit(b.phase, lines, [{}, {}])
     assert graph.slots[-1].arrivals == ((0, "r0/0/-1/arrive"), (1, "r1/0/-1/arrive"))
     samples = [
-        dict(geometry=[[x, 1, x, x * x]] * 2, seconds=times)
+        dict(step=0, micro=0, geometry=[[x, 1, x, x * x]] * 2, seconds=times)
         for x, times in [(8, [10, 1, 1, 1, 2]), (16, [1, 1, 10, 1, 2])]
     ]
     spec = dict(names=[n.name for n in graph.graph.nodes], samples=samples)
     book = PriceSurface("id", b, graph, spec, 1)
     target = [[12, 1, 12, 144]] * 2
-    panels = book.quote(target)
+    panels = book.quote(target, micro=0)
     factors, weights = joint_scenarios([panels[0]])
-    times = Timeline((b,), {b.key: graph})
+    times = Timeline((b,), {b.unit: graph})
     result = times.run(factors, weights=weights, explain=True)
     assert result["total_s"] == pytest.approx(13)
     assert result["critical_s"]["family"]["all_reduce"] == pytest.approx(2)
     old = np.mean([s["seconds"] for s in samples], axis=0, keepdims=True)
     assert times.run(old)["total_s"] == pytest.approx(8.5)
-    assert not book.covers([[17, 1, 17, 289], [7, 1, 7, 49]])
+    assert not book.covers([[17, 1, 17, 289], [7, 1, 7, 49]], micro=0)
     broken = copy.deepcopy(spec)
     broken["samples"][0]["seconds"][-1] = None
-    gaps = PriceSurface("id", b, graph, broken, 1).quote(target)[1]
+    gaps = PriceSurface("id", b, graph, broken, 1).quote(target, micro=0)[1]
     assert len(gaps) == 1 and gaps[0]["kind"] == "collective"
 
 
 def test_async_submission_can_overlap_until_explicit_wait():
-    b = Block("single/backward", "backward", 0)
+    b = ScheduleEntry("backward", "backward", 0)
     lines = [
         [
             dict(layer=-1, op="host", collective=_collective(True), us=a),
@@ -590,15 +767,15 @@ def test_async_submission_can_overlap_until_explicit_wait():
         ]
         for a, s in [(10, 2), (1, 10)]
     ]
-    g = lower_fragment(b, lines, [{}, {}])
+    g = lower_unit(b.phase, lines, [{}, {}])
     values = g.prices(lines, [])[None, :]
-    result = Timeline((b,), {b.key: g}).run(values, explain=True)
+    result = Timeline((b,), {b.unit: g}).run(values, explain=True)
     assert result["total_s"] == pytest.approx(13e-6)
     assert result["critical_s"]["family"]["issued_all_reduce"] == 0
     assert result["families"]["wait_all_reduce"] == 2
     lines[0].pop()
     with pytest.raises(ValueError, match="no completion"):
-        lower_fragment(b, lines, [{}, {}])
+        lower_unit(b.phase, lines, [{}, {}])
 
 
 def test_symmetric_expert_splits_are_bound_by_layer_and_direction():

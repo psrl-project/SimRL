@@ -220,7 +220,7 @@ class Routing:
 
     @staticmethod
     def targets(columns):
-        """Freeze indices into the physical price panel once per local fragment."""
+        """Freeze indices into the physical price panel once per local unit."""
         if not columns:
             return None
         return (

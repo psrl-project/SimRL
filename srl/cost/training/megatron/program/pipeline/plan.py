@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from ..blocks import Block, schedule
+from ..blocks import ScheduleEntry, schedule
 
 
 @dataclass(frozen=True)
@@ -32,8 +32,8 @@ class Exchange:
         return f"pipeline/{self.left}/{self.right}/f{self.forward}/b{self.backward}"
 
 
-def issue_order(group: tuple[int, ...], stage: int, count: int) -> tuple[Block | Exchange, ...]:
-    """Schedule named fragment calls and adjacent stage rendezvous."""
+def issue_order(group: tuple[int, ...], stage: int, count: int) -> tuple[ScheduleEntry | Exchange, ...]:
+    """Schedule named unit calls and adjacent stage rendezvous."""
     if not 0 <= stage < len(group) or count < 1:
         raise ValueError("Invalid pipeline stage or accumulation count.")
     warmup = min(len(group) - stage - 1, count)
@@ -68,9 +68,9 @@ class Pipeline:
 
     def __init__(self, ranks, count):
         self.stages = tuple(r["mesh"]["stage"] for r in ranks)
-        self.blocks = schedule(count)
-        self.positions = {block: j for j, block in enumerate(self.blocks)}
-        self.after = {b: self.blocks[i + 1] for b, i in self.positions.items() if b.variable}
+        self.entries = schedule(count)
+        self.positions = {block: j for j, block in enumerate(self.entries)}
+        self.after = {b: self.entries[i + 1] for b, i in self.positions.items() if b.variable}
         orders = []
         pairs = defaultdict(list)
         for rank, desc in enumerate(ranks):
@@ -88,13 +88,13 @@ class Pipeline:
 
     def sequence(self, rank):
         """Place the initial sync before receiving input and gradient finalization after the last send."""
-        yield self.blocks[0]
+        yield self.entries[0]
         previous = None
         for op in self.orders[rank]:
-            if isinstance(op, Block):
+            if isinstance(op, ScheduleEntry):
                 if previous is not None:
                     yield self.after[previous]
                 previous = op
             yield op
         yield self.after[previous]
-        yield from self.blocks[-2:]
+        yield from self.entries[-2:]

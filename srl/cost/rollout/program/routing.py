@@ -78,8 +78,7 @@ def index_routes(roots, domain):
     return observations
 
 
-def bind_layer(packet, definitions, layers):
-    names = definitions.get(packet["owner"], {}).get("expert_modules", [])
+def bind_layer(packet, names, layers):
     if not names:
         if packet["expert"]:
             raise ValueError("Routed device work lacks a compiler layer.")

@@ -6,14 +6,16 @@ from srl.cost.graph.evidence import digest, read
 
 from .capture import input_ids, inventory, trajectory
 from .layout import RankLayout, StepLayout
+from .lower.bank import load_orders
 from .lower.projections import index_projections
+from .lower.topology import ScheduleTemplates
 from .model import ModelProgram
 from .pricing import WorkloadPrices
 from .replay_pricing import independent_windows, refine_replay
 from .replica_steps import world_size
 from .submission import add_startups
 
-SCHEMA = "workload.program.v1"
+SCHEMA = "workload.program.v4"
 
 
 def _calibration_layouts(folder: Path, domain: dict, *, samples: bool):
@@ -124,6 +126,7 @@ def extend(artifact, roots=(), *, projections=(), replays=(), startups=()):
         measurements=measurements,
         startups=startups,
         prior_runs=prior["runs"],
+        prior_graphs=body["graphs"],
     )
 
 
@@ -144,7 +147,7 @@ def _update_replay(model, item, measurements, prior_runs):
     item["replay_validation"] = {**item.get("replay_validation", {}), **decisions}
 
 
-def assemble(program, panels, *, projections=(), measurements=None, startups=(), prior_runs=None):
+def assemble(program, panels, *, projections=(), measurements=None, startups=(), prior_runs=None, prior_graphs=None):
     """
     Build an immutable deployment index from calibration data only.
 
@@ -159,6 +162,9 @@ def assemble(program, panels, *, projections=(), measurements=None, startups=(),
     measurements = measurements or dict(runs={}, prompts=[])
     calibration = set(measurements["prompts"])
     fx = digest(program.ranks)
+    graphs = {mode: dict(records) for mode, records in (prior_graphs or {}).items()}
+    templates = ScheduleTemplates()
+    load_orders(templates, graphs)
     seen = set()
     coverage = {}
     policy = None
@@ -180,26 +186,34 @@ def assemble(program, panels, *, projections=(), measurements=None, startups=(),
             or bool(body["bank"].get("experts")) != bool(first["bank"].get("experts"))
         ):
             raise ValueError("Incompatible graph bindings, submission lifecycle or expert coverage.")
-        if artifact["sha256"] in seen:
+        model = WorkloadPrices(artifact, templates=templates)
+        coverage.update(program.validate(model))
+        # Keep one deployment library even when a new measurement panel adds more shapes.
+        bank = dict(body["bank"])
+        for mode, records in bank.pop("graphs", {}).items():
+            graphs.setdefault(mode, {}).update(records)
+        scoped = dict(body, bank=bank)
+        identity = digest(scoped)
+        if identity in seen:
             raise ValueError("Duplicate calibration panel.")
-        seen.add(artifact["sha256"])
-        model = WorkloadPrices(artifact)
-        coverage.update(program.validate(body["bank"]))
+        seen.add(identity)
+        item["prices"] = dict(artifact, body=scoped, sha256=identity)
         _update_replay(model, item, measurements, prior_runs)
         checked = set()
         for guard in item["guards"]:
             layout = restore(guard)
             program.bind(layout)
-            for _, graph_key in model.bank["variants"][layout.dispatch]:
-                key = (graph_key, tuple(r.padded for r in layout.ranks))
+            for _, row_key in model.bank["variants"][layout.dispatch]:
+                key = (row_key, tuple(r.padded for r in layout.ranks))
                 if key not in checked:
-                    program.channels(layout, model.graphs[graph_key], model.labels)
+                    program.channels(layout, model.rows[row_key], model.labels)
                     checked.add(key)
         calibration.update(body["calibration_prompts"])
     body = dict(
         domain=first["domain"],
         calibration_prompts=sorted(calibration),
         panels=panels,
+        graphs=graphs,
         fx=program.ranks,
         summary=program.summary(),
         coverage=coverage,

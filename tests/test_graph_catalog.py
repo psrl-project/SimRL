@@ -38,7 +38,7 @@ def test_load_without_source_programs_or_lowering(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("A stored template may not be reconstructed from a calibration run.")
 
-    monkeypatch.setattr(runtime, "lower_fragment", forbidden)
+    monkeypatch.setattr(runtime, "lower_unit", forbidden)
     monkeypatch.setattr(ScheduleTemplates, "resolve", forbidden)
     catalog = GraphCatalog(path)
     report = catalog.preload()
@@ -59,6 +59,36 @@ def test_load_without_source_programs_or_lowering(tmp_path, monkeypatch):
     a, b = (catalog.for_simulation("train", track_visits=True) for _ in range(2))
     a.histories["private"] = {"1"}
     assert not b.histories
+
+
+def test_two_microbatch_catalog_reuses_immutable_units_across_pp_schedules(tmp_path, monkeypatch):
+    path = tmp_path / "catalog"
+    source = tmp_path / "two.json.gz"
+    _program(tmp_path).save(source)
+    GraphCatalog.publish(path, {"pp": source})
+
+    def forbidden(*args):
+        pytest.fail("Changing the schedule must not lower a new execution unit.")
+
+    monkeypatch.setattr(runtime, "lower_unit", forbidden)
+    cat = GraphCatalog(path)
+    cat.preload()
+    record = cat.manifest("pp")["records"][0]
+    p = cat.program("pp").reference
+    assert record["count"] == 2 and record["units"].keys() == p.units.keys()
+    units = p.units.copy()
+    for count in (1, 2, 4, 8):
+        rows = _rows(8, count=count)
+        result = p.predict(rows)
+        assert result["complete"]
+        coverage = result["coverage"]
+        assert coverage["messages"] == 2 * count
+        assert coverage["priced_transactions"] == coverage["transactions"]
+        assert record["topology"] == coverage["topology"]
+        assert not p.timelines
+        assert all(p.units[k] is unit for k, unit in units.items())
+    assert len(p.schedules) == 4
+    assert p.lower(rows).estimate(explain=True)["total_s"] == pytest.approx(result["total_s"])
 
 
 def test_pinned_strategy_descriptions_and_snapshots_are_isolated(tmp_path):
@@ -165,3 +195,47 @@ def test_joint_dispatch_accounts_for_inactive_replicas_and_conflicting_evidence(
     guards.register(StepLayout((RankLayout("NONE", 1, active.rows), idle), (0, 1)))
     with pytest.raises(NeedCalibration):
         guards.resolve_joint([active, idle])
+
+
+def test_rollout_catalog_stores_orders_by_mode_and_keeps_internal_launches_in_prices(tmp_path, monkeypatch):
+    from rollout_program_fixtures import independent_interval
+
+    from srl.cost.graph.operators import OperatorGraph
+
+    fx, panel, probes = independent_interval()
+    _, with_setup, _ = independent_interval(clear=True)
+    root = tmp_path / "catalog"
+    source = tmp_path / "roll.json"
+    save(source, assemble(fx, [panel], projections=[probes]))
+    first = GraphCatalog.publish(root, {"roll": source}).manifest("roll")
+    files = set((root / "fragments").iterdir())
+    assert len(files) == 1
+
+    # A second calibration changes the number of private launches, including the first release.
+    artifact = assemble(fx, [panel, with_setup], projections=[probes])
+    assert set(artifact["body"]["graphs"]) == {"NONE"}
+    for item in artifact["body"]["panels"]:
+        bank = item["prices"]["body"]["bank"]
+        assert "graphs" not in bank and len(bank["rows"]) == 6
+        assert len(bank["bindings"]) == 1
+        for recipe in bank["bindings"].values():
+            assert not {"parents", "ends", "nodes"}.intersection(recipe["metadata"])
+    save(source, artifact)
+    second = GraphCatalog.publish(root, {"roll": source}).manifest("roll")
+    assert first["graphs"] == second["graphs"]
+    assert set((root / "fragments").iterdir()) == files
+    catalog = GraphCatalog(root)
+    catalog.preload()
+    program = catalog.program("roll")
+    assert len(program.templates.orders) == 1 and len(program.templates.bindings) == 2
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A loaded catalog must serve unobserved widths from operator prices.")
+
+    monkeypatch.setattr(OperatorGraph, "build", forbidden)
+    monkeypatch.setattr(ScheduleTemplates, "resolve", forbidden)
+    requests = [dict(layout=[[0, n, n]]) for n in (5, 6, 7)]
+    steps = program.plan(requests, inspect=True)["steps"]
+    assert [s["estimated_ms"] for s in steps] == pytest.approx([0.019, 0.022, 0.025])
+    assert len({s["graph"] for s in steps}) == 1
+    assert len({s["price_row"] for s in steps}) == 3

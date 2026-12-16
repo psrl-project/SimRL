@@ -29,9 +29,15 @@ def replay_keys(graph, labels):
     return eligible - excluded
 
 
+def checked_price(value, pid):
+    if not 0 <= value < math.inf:
+        raise ValueError(f"Invalid operator price for {pid}.")
+    return value
+
+
 def apply_replay(values, keys, factor):
     for key in keys:
-        values[key] *= factor
+        values[key] = checked_price(values[key] * factor, key[0])
 
 
 def process_windows(root):
@@ -102,7 +108,7 @@ def fit_replay(model, roots):
         groups = defaultdict(list)
         for point in sorted(points):
             graph, _ = model._priced_nodes(point[-1])
-            groups[model.graph_keys[id(graph)]].append(point)
+            groups[graph.key].append(point)
         for key, group in groups.items():
             x = sorted(p[-1] for p in group)[len(group) // 2]
             graph, values = model._priced_nodes(x)

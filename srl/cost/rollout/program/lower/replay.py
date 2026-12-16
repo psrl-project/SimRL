@@ -6,9 +6,9 @@ from bisect import bisect_left
 from collections import defaultdict
 from math import isfinite
 
-from ..coverage import MissingPrice, NeedCalibration, projection_requests, request
+from ..coverage import MissingGraph, MissingPrice, NeedCalibration, projection_requests, request
+from ..replica_steps import price_dispatch
 from . import Rebinding
-from .parametric import skeleton
 from .physical import axes
 
 
@@ -35,16 +35,20 @@ def support(program, layout, width):
             model = program.panels[index]
             variants = {k for _, k in model.bank["variants"][other.dispatch]}
             if not model.bank.get("experts") and len(variants) == 1:
-                groups[index][row.tokens] = other
+                groups[index][row.tokens] = key
     # Two interior observations verify the interval against its endpoints.
     indices = [k for k, rows in groups.items() if len(rows) >= 4 and min(rows) < rank.tokens < max(rows)]
     if not indices:
         raise NeedCalibration(
             "No measured replay interval for " + layout.dispatch,
-            [request("implementation", reason="unbracketed active decode width")],
+            [request("price", reason="unbracketed active decode width")],
         )
     index = program.choose(indices, width)
-    return tuple(program.observed(index, item) for _, item in sorted(groups[index].items()))
+    rows = groups[index]
+    widths = sorted(rows)
+    # Validate the adjacent bracket with one more neighbor on each side where available.
+    start = min(max(0, bisect_left(widths, rank.tokens) - 2), len(widths) - 4)
+    return tuple(program.observed(index, rows[n]) for n in widths[start : start + 4])
 
 
 def _lerp(x, a, b, u, v):
@@ -149,11 +153,14 @@ def rebind(program, layout, anchors):
     """Retain the KV price surface instead of baking the first context into the replay."""
     base = anchors[0]
     model = base.model
-    shape = skeleton(base.graph)
-    if not shape["releases"] or not all(1 in kinds for kinds in shape["launches"]):
+    shape = base.graph.binding.key
+    launches = base.graph.get("launch_kinds", ())
+    if not base.graph.get("release_slots") or not launches or not all(1 in kinds for kinds in launches):
         raise MissingPrice("Missing native replay launch positions.")
-    if any(skeleton(a.graph) != shape for a in anchors[1:]):
-        raise NeedCalibration("Decode replay dependencies changed.", [request("dependency")])
+    if any(a.graph.binding.plan.order is not base.graph.binding.plan.order for a in anchors[1:]):
+        raise MissingGraph("Decode replay dependencies changed.", [request("dependency")])
+    if any(a.graph.binding.key != shape for a in anchors[1:]):
+        raise NeedCalibration("Incompatible replay price coordinates.", [request("price")])
     widths = [a.layout.ranks[0].tokens for a in anchors]
     target = layout.ranks[0].tokens
     upper = bisect_left(widths, target)
@@ -161,9 +168,9 @@ def rebind(program, layout, anchors):
     held_out = {i: {} for i in (1, len(widths) - 2)}
     nodes, labels, prices, missing = [], {}, {}, []
     isolated = 0
-    for rows in zip(*(a.graph["nodes"] for a in anchors), strict=True):
+    for rows in zip(*(a.graph.cells for a in anchors), strict=True):
         cells = []
-        for column in zip(*(cells for _, cells in rows), strict=True):
+        for column in zip(*rows, strict=True):
             pid = column[0][0]
             label = model.labels[pid]
             rank, _, kind, owner = label[:4]
@@ -194,35 +201,36 @@ def rebind(program, layout, anchors):
             for i, table in held_out.items():
                 table[pid, tuple(column[i][1])] = _lerp(widths[i], widths[0], widths[-1], values[0], values[-1])
             if kind == "attention":
-                samples = [
-                    (coords, us)
-                    for coords, us in model.body["prices"][pid]
-                    if coords[0] == base.size and coords[1] in widths and coords[4:] == grid
-                ]
-                if {coords[1] for coords, _ in samples} != set(widths):
-                    raise MissingPrice("Incomplete attention price surface for " + pid)
-                # The prices above are raw. The other packet prices already include the per-replay adjustment.
-                factors = []
+                # Only the adjacent widths supply context samples. The outer widths validate the interval.
+                samples, factors = [], []
                 for a in (anchors[lo], anchors[hi]):
-                    key = model.graph_keys[id(a.graph)]
+                    rows = model.samples(pid, price_dispatch(a.layout.features))
+                    points = [
+                        (dims, us) for dims, us in rows if dims[0] == a.layout.features[4] and dims[3:] == tuple(grid)
+                    ]
+                    if not points:
+                        raise MissingPrice("Incomplete attention price surface for " + pid)
+                    samples.extend(points)
+                    key = a.graph.key
                     replay = model.body.get("replay", {}).get(a.layout.dispatch, {}).get(key)
                     factors.append(
                         replay["factor"] if replay and (pid, tuple(grid)) in model.replay_keys(key) else 1.0
                     )
                 factor = _lerp(target, widths[lo], widths[hi], *factors)
-                prices[pid] = [[coords, us * factor] for coords, us in samples]
+                dispatch = price_dispatch(layout.features)
+                prices[pid] = [[[*dispatch, *dims], us * factor] for dims, us in samples]
             else:
                 value = _lerp(target, widths[lo], widths[hi], values[lo], values[hi])
                 prices[pid] = [[list(axes(kind, layout.features, rank)) + grid, value]]
             if any(not isfinite(us) or us < 0 for _, us in prices[pid]):
                 raise ValueError("Invalid decode replay prices.")
-        nodes.append([rows[0][0], cells])
+        nodes.append(cells)
     if missing:
         raise NeedCalibration("Unresolved packet in " + layout.dispatch, missing)
     counts = dict(padded_replay=len(prices) - isolated, output_projection=isolated)
     choices = sorted(range(len(anchors)), key=lambda i: abs(anchors[i].layout.features[3] - layout.features[3]))
     return Rebinding(
-        dict(base.graph, nodes=nodes),
+        base.graph.reprice(nodes, layout.dispatch),
         labels,
         prices,
         tuple(choices),

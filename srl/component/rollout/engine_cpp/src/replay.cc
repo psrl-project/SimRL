@@ -1,4 +1,4 @@
-// Evaluate a prebound decode graph. Python owns graph selection and interpolation policy.
+// Link one immutable operator order to independent replay prices at evaluation time.
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -16,7 +16,7 @@ namespace py = pybind11;
 namespace {
 
 // Match the summation order of Python's `sum` on the finite floating point terms
-// in `distance` and `ReplaySchedule.evaluate`. CPython 3.12 added compensation.
+// in `distance` and `ReplayPrices.lookup`. CPython 3.12 added compensation.
 struct Sum {
   double high = 0.0;
   double low = 0.0;
@@ -35,9 +35,11 @@ struct Sum {
 using Coordinate = std::vector<std::optional<double>>;
 using Surface = std::pair<Coordinate, std::vector<Coordinate>>;
 using Neighbors = std::vector<std::pair<double, size_t>>;
-using Paths = std::vector<std::pair<size_t, double>>;
+using Edges = std::vector<std::vector<size_t>>;
 using Stencil = std::vector<std::pair<size_t, double>>;
-using Instruction = std::tuple<Paths, size_t, std::vector<double>, double, double>;
+using Price = std::pair<double, double>;
+using Term = std::tuple<size_t, std::vector<double>, double, double, double>;
+using VariablePrice = std::pair<size_t, std::vector<Term>>;
 
 double distance(const Coordinate& query, const Coordinate& point) {
   if (query.size() != point.size()) throw std::invalid_argument("Mismatched replay coordinates.");
@@ -50,15 +52,9 @@ double distance(const Coordinate& query, const Coordinate& point) {
   return total.value();
 }
 
-double arrival(const Paths& paths, const std::vector<double>& clock) {
-  double value = 0.0;
-  for (const auto& [source, shift] : paths) value = std::max(value, clock.at(source) + shift);
-  return value;
-}
-
-struct ReplayPlan {
-  std::vector<Instruction> instructions;
-  std::vector<Paths> exits;
+struct ReplayPrices {
+  std::vector<Price> fixed;
+  std::vector<VariablePrice> dynamic;
   std::vector<Surface> surfaces;
 
   // Include the next point beyond the cutoff so Python can detect boundary ties.
@@ -78,17 +74,43 @@ struct ReplayPlan {
     return result;
   }
 
-  std::vector<double> evaluate(const std::vector<Stencil>& stencils) const {
-    std::vector<double> clock{0.0};
-    clock.reserve(instructions.size() + 1);
-    for (const auto& [paths, index, prices, factor, submitted] : instructions) {
-      Sum price;
-      for (const auto& [j, weight] : stencils.at(index)) price.add(prices.at(j) * weight);
-      clock.push_back(std::max(submitted, arrival(paths, clock) + price.value() * factor));
+  std::vector<Price> lookup(const std::vector<Stencil>& stencils) const {
+    auto quotes = fixed;
+    for (const auto& [slot, terms] : dynamic) {
+      double service = 0.0, earliest = 0.0;
+      for (const auto& [index, samples, factor, first, last] : terms) {
+        Sum price;
+        for (const auto& [j, weight] : stencils.at(index)) price.add(samples.at(j) * weight);
+        const double duration = price.value() * factor;
+        service += duration;
+        earliest = std::max(last, std::max(earliest, first) + duration);
+      }
+      quotes.at(slot) = {service, earliest};
+    }
+    return quotes;
+  }
+};
+
+struct ReplayPlan {
+  Edges parents;
+  Edges exits;
+
+  std::vector<double> evaluate(const ReplayPrices& prices, const std::vector<Stencil>& stencils) const {
+    auto quotes = prices.lookup(stencils);
+    if (quotes.size() != parents.size()) throw std::invalid_argument("Incomplete replay prices.");
+    std::vector<double> clock;
+    clock.reserve(parents.size());
+    auto ready = [&clock](const auto& edges) {
+      double value = 0;
+      for (size_t i : edges) value = std::max(value, clock.at(i));
+      return value;
+    };
+    for (size_t i = 0; i < parents.size(); ++i) {
+      auto [service, earliest] = quotes[i];
+      clock.push_back(std::max(earliest, ready(parents[i]) + service));
     }
     std::vector<double> times;
-    times.reserve(exits.size());
-    for (const auto& paths : exits) times.push_back(arrival(paths, clock) / 1000.0);
+    for (const auto& indices : exits) times.push_back(ready(indices) / 1000.0);
     return times;
   }
 };
@@ -96,8 +118,10 @@ struct ReplayPlan {
 }  // namespace
 
 void bind_replay(py::module_& m) {
+  py::class_<ReplayPrices>(m, "_ReplayPrices")
+      .def(py::init<std::vector<Price>, std::vector<VariablePrice>, std::vector<Surface>>())
+      .def("nearest", &ReplayPrices::nearest);
   py::class_<ReplayPlan>(m, "_ReplayPlan")
-      .def(py::init<std::vector<Instruction>, std::vector<Paths>, std::vector<Surface>>())
-      .def("nearest", &ReplayPlan::nearest)
+      .def(py::init<Edges, Edges>())
       .def("evaluate", &ReplayPlan::evaluate);
 }

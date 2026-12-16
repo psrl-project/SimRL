@@ -5,6 +5,7 @@ import pytest
 from srl.cost.graph.semantic.compiler_fx import compiler_graph, import_compiler_graph
 from srl.cost.rollout.program.compiler_window import match_native
 from srl.cost.rollout.program.custom_ops import import_rollout_graph
+from srl.cost.rollout.program.lower.semantics import RankSemantics
 from srl.cost.rollout.program.partitions import rank_plan, verify_routing
 
 
@@ -93,14 +94,20 @@ def test_multi_stream_wait_and_pdl_union():
         activity("twoshotAllReduce", 4, 1, [0], "allreduce", 6),
         activity("rmsNormLamport", 8, 1, duration=5),
     ]
-    packets = rank_plan(rows, {"tp": [0, 1]}, {"fx/0/a": {"parents": []}})
+    semantics = RankSemantics({"fx/0/a": {"operators": [("reduce", "vllm::all_reduce")]}})
+    packets = rank_plan(rows, {"tp": [0, 1]}, semantics)
     assert packets[2]["parents"] == [0, 1]
     assert packets[2]["channel"] == [[0, 1], 0, "allreduce"]
     assert packets[2]["busy"] == 9
+    for duration in (-1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="device activity"):
+            rank_plan([*rows[:-1], dict(rows[-1], duration=duration)], {"tp": [0, 1]}, semantics)
+    zero = rank_plan([*rows[:-1], dict(rows[-1], duration=0)], {"tp": [0, 1]}, semantics)
+    assert zero[2]["busy"] == 6
     with pytest.raises(ValueError, match="Noncausal"):
-        rank_plan([dict(rows[0], parents=[2])], {"tp": [0]}, {"fx/0/a": {"parents": []}})
+        rank_plan([dict(rows[0], parents=[2])], {"tp": [0]}, semantics)
     with pytest.raises(ValueError, match="Unmatched"):
-        rank_plan(rows[:-1], {"tp": [0, 1]}, {"fx/0/a": {"parents": []}})
+        rank_plan(rows[:-1], {"tp": [0, 1]}, semantics)
 
 
 def test_ep_dispatch_accounts_for_distinct_replica_inputs():

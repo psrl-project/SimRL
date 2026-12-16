@@ -2,10 +2,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from rollout_program_fixtures import compile_bank
 
 from srl.cost.graph.evidence import digest, read, save
-from srl.cost.rollout.program.capture import bucket, features
-from srl.cost.rollout.program.coverage import MissingGraph, MissingPrice
+from srl.cost.rollout.program.capture import bucket, features, wall_time_ms
+from srl.cost.rollout.program.coverage import AmbiguousImplementation, MissingGraph, MissingPrice
 from srl.cost.rollout.program.layout import StepLayout
 from srl.cost.rollout.program.lower.bind import Anchor, _cadence
 from srl.cost.rollout.program.lower.physical import physical_graph
@@ -13,6 +14,12 @@ from srl.cost.rollout.program.pricing import WorkloadPrices
 from srl.cost.rollout.program.submission import SubmissionHistory, calibrate, select_non_jit_samples
 from srl.profiler.adapters.vllm.workload_calibration import collect_passes, validate_passes
 from srl.profiler.adapters.vllm.workload_capture import admission_plan, batches, engine_options, parser
+
+
+@pytest.mark.parametrize("elapsed_ms", [0, -1, float("nan"), float("inf")])
+def test_wall_time_requires_a_positive_finite_measurement(elapsed_ms):
+    with pytest.raises(ValueError, match="elapsed_ms"):
+        wall_time_ms(dict(elapsed_ms=elapsed_ms))
 
 
 def test_calibration_can_leave_a_live_decode_round_between_arrivals(tmp_path):
@@ -28,13 +35,13 @@ def test_calibration_can_leave_a_live_decode_round_between_arrivals(tmp_path):
 
 def prices(bank, submission=None):
     body = dict(
-        bank=bank,
-        prices={pid: [[[1, 1], 4]] for pid in bank["labels"]},
+        bank=compile_bank(bank),
+        prices={pid: [[[1, 1, "prefill", 1], 4]] for pid in bank["labels"]},
         domain={"tp": 1},
     )
     if submission:
         body["submission"] = submission
-    return WorkloadPrices(dict(schema="workload.prices.v1", body=body, sha256=digest(body)))
+    return WorkloadPrices(dict(schema="workload.prices.v4", body=body, sha256=digest(body)))
 
 
 def capture(block, symbol="triton_poi_fused_0", owner="fx/0/a", lane=0):
@@ -47,7 +54,7 @@ def capture(block, symbol="triton_poi_fused_0", owner="fx/0/a", lane=0):
         launches=[(0, "cudaLaunchKernel")],
         signatures=[["kernel", symbol, [512 // block, 1, 1], [block, 1, 1]]],
     )
-    graph, labels, _ = physical_graph(x, [[packet]], {0: {}}, pricing=False, bind_submissions=True)
+    graph, labels, _ = physical_graph(x, [[packet]], {0: {owner: {"operators": [["x", "linear"]]}}}, pricing=False)
     return x, graph, labels
 
 
@@ -62,12 +69,79 @@ def pair(**kw):
     return x, bank
 
 
+@pytest.mark.parametrize(("mode", "padded"), [("NONE", 10), ("FULL", 16)])
+def test_freeze_preserves_request_count_and_phase_before_pooling(tmp_path, monkeypatch, mode, padded):
+    from srl.cost.rollout.program import calibration
+
+    domain = dict(tp=1, ranks=[dict(rank=0, has_experts=False)])
+    definitions = {0: {"fx/a": dict(operators=[("out", "attention")])}}
+
+    def shape(*lengths, decode=False):
+        layout = [[0, q, q] for q in lengths]
+        if decode:
+            layout[-1] = [1, 1, 1]
+        return features(dict(layout=layout, dispatch=[mode, padded]))
+
+    a, b, mixed = shape(4, 3, 3), shape(4, 4, 1, 1), shape(4, 4, 1, 1, decode=True)
+    assert a[4:] == b[4:] == (10, 22, 4)
+    partial = features(dict(layout=[[0, 4, 4], [0, 3, 3], [0, 5, 3]], dispatch=[mode, padded]))
+    assert bucket(partial) == bucket(a) and partial == (*a, 2)
+
+    def observe(root, consume, routes):
+        for x, attention, logits in [(a, 8, 3), (b, 40, 3), (a, 12, 3), (mixed, 40, 8), (partial, 10, 1)]:
+            plan = [
+                dict(
+                    owner=owner,
+                    busy=us,
+                    parents=[0] if i else [],
+                    lane=0,
+                    channel=None,
+                    launches=[(i, "cudaLaunchKernel")],
+                    signatures=[("kernel", "opaque", (1,), (32,))],
+                )
+                for i, (owner, us) in enumerate([("fx/a", attention), ("runner/aten::mm", logits)])
+            ]
+            consume(x, [plan], definitions, None)
+        return []
+
+    monkeypatch.setattr(calibration, "observe", observe)
+    monkeypatch.setattr(calibration, "inventory", lambda p: dict(calls=[], domain=domain, sampled=p.name == "kernels"))
+    panel = calibration.freeze(tmp_path / "kernels", tmp_path / "clean")
+    save(tmp_path / "prices.json", panel)
+    for data in (panel, read(tmp_path / "prices.json")):
+        model = WorkloadPrices(data)
+        assert len(model.rows) == 1
+        for x in (a, partial):
+            model.prepare(x, "repeated")
+        estimates = [model.estimate(x, regime="repeated")[0] for x in (a, b, mixed, partial)]
+        assert estimates == pytest.approx([0.013, 0.043, 0.048, 0.011])
+
+
+def test_independent_exits_round_trip_in_physical_index_order():
+    # D is submitted before C, but C depends on the first ready branch.
+    owners = ["fx/A", "fx/B", "fx/D", "fx/C"]
+    plan = [
+        dict(
+            owner=owner, lane=lane, parents=parents, channel=None,
+            launches=[(0, "cudaGraphLaunch")], signatures=[["kernel", "mm", [1], [32]]],
+        )
+        for owner, lane, parents in zip(owners, [0, 1, 1, 0], [[], [], [1], [0]], strict=True)
+    ]
+    x = features(dict(layout=[[8, 4, 1]], dispatch=["FULL", 1]))
+    graph, labels, _ = physical_graph(x, [plan], [{name: {} for name in owners}], pricing=False)
+    key = digest(graph)
+    model = prices(dict(variants={bucket(x): [[list(x[4:]), key]]}, graphs={key: graph}, labels=labels))
+    restored = model.rows[key]
+    assert graph["ends"] == restored["ends"] == [[2, 3]]
+    assert digest(dict(restored, nodes=list(restored["nodes"]))) == key
+
+
 def test_retiling_keeps_whole_graph_and_price_identity():
     x, bank = pair()
     model = prices(bank)
     assert len(model.labels) == 2
     assert model.contract("a") == model.contract("b")
-    graph = model.graphs["b"]
+    graph = model.rows["b"]
     key = graph["nodes"][0][1][0][0]
     model.body["prices"][key][0][1] = 13
     assert model.estimate(x) == [0.013]
@@ -80,19 +154,46 @@ def test_retiling_keeps_whole_graph_and_price_identity():
         model.estimate(x)
 
 
+def test_partial_witness_only_resolves_the_observed_context():
+    x, bank = pair(symbol="other")
+    key = bucket(x)
+    bank["variants"][key] = [[[1, 20, 20], "a"], [[1, 24, 24], "b"]]
+    model = prices(bank)
+    witness = {"variants": {key: [[[1, 22, 22], "a"]]}}
+
+    def implementation(context):
+        step = features(dict(layout=[[context - 1, context, 1]], dispatch=["NONE", 1]))
+        return model._priced_nodes(step, witness)[0].key
+
+    assert implementation(22) == "a"
+    with pytest.raises(AmbiguousImplementation):
+        implementation(23)
+    assert implementation(24) == "b"
+
+
 @pytest.mark.parametrize("kw", [dict(symbol="other"), dict(lane=1), dict(owner="fx/0/b")])
 def test_incompatible_implementation_is_not_a_tiling_change(kw):
     x, bank = pair(**kw)
-    with pytest.raises(MissingGraph, match="ambiguous"):
-        prices(bank).estimate(x)
+    if "symbol" in kw:
+        with pytest.raises(MissingPrice, match="ambiguous") as error:
+            prices(bank).estimate(x)
+        assert not isinstance(error.value, MissingGraph), "Price ambiguity must not request a new graph."
+    else:
+        with pytest.raises(MissingGraph, match="Conflicting public dependencies"):
+            prices(bank)
 
 
 @pytest.mark.parametrize("field", ["release_slots", "ends", "launch_kinds", "expert_transfers"])
 def test_dependencies_remain_part_of_the_contract(field):
     x, bank = pair()
     bank["graphs"]["b"][field] = []
-    with pytest.raises(MissingGraph, match="ambiguous"):
-        prices(bank).estimate(x)
+    if field == "expert_transfers":
+        with pytest.raises(MissingPrice, match="ambiguous") as error:
+            prices(bank).estimate(x)
+        assert not isinstance(error.value, MissingGraph), "Price ambiguity must not request a new graph."
+    else:
+        with pytest.raises(ValueError):
+            prices(bank)
 
 
 def record(path, stage, offsets, *, late=False, monitored=True):
@@ -124,7 +225,7 @@ def test_paired_lifecycle_never_blends_jit_and_warm_samples(tmp_path):
     initial, primed = tmp_path / "initial", tmp_path / "primed"
     record(initial, "initial", [1500, 900], late=True)
     record(primed, "primed", [200, 30])
-    table = calibrate([initial, primed], bank, dict(tp=1))
+    table = calibrate([initial, primed], compile_bank(bank), dict(tp=1))
     model = prices(bank, table)
     assert table["price_states"][bucket(x)]["initial_startup"] == "jit_initial_startup"
     assert table["samples_per_rank"][bucket(x)]["a"] == [1]
@@ -148,10 +249,10 @@ def test_non_jit_selection_uses_clean_calibration_without_rescaling(tmp_path):
     save(tmp_path / "0/steps-rank0.json", read(a / "0/steps-rank0.json"))
     save(tmp_path / "0/times-rank0.json", {"0": 0.108})
     clean = dict(domain=dict(tp=1), calls=[dict(folder="0")])
-    table = calibrate([a, b], bank, clean["domain"])
+    table = calibrate([a, b], compile_bank(bank), clean["domain"])
     assert select_non_jit_samples(prices(bank, table), tmp_path, clean) == {}
     save(a / "0/compilation-rank0.json", dict(monitored=True, events={"0": []}))
-    table = calibrate([a, b], bank, clean["domain"])
+    table = calibrate([a, b], compile_bank(bank), clean["domain"])
     table["selection"] = select_non_jit_samples(prices(bank, table), tmp_path, clean)
     model = prices(bank, table)
     assert model.estimate(x, regime="startup") == [0.104]
@@ -178,7 +279,7 @@ def test_first_use_probe_stall_requires_consistent_joint_evidence(tmp_path, cond
     save(tmp_path / "0/steps-rank0.json", read(a / "0/steps-rank0.json"))
     save(tmp_path / "0/times-rank0.json", {"-1": 0.03, "0": 0.035})
     clean = dict(domain=dict(tp=1), calls=[dict(folder="0")])
-    table = calibrate([a, b], bank, clean["domain"])
+    table = calibrate([a, b], compile_bank(bank), clean["domain"])
     if condition == "different_layout":
         table["compilation"][-1]["layout_hash"] = digest([[1, 2, 1]])
     table["selection"] = select_non_jit_samples(prices(bank, table), tmp_path, clean)
@@ -206,7 +307,7 @@ def test_jit_first_use_needs_two_incompatible_probes_and_stable_repeats(tmp_path
     save(tmp_path / "0/steps-rank0.json", read(a / "0/steps-rank0.json"))
     save(tmp_path / "0/times-rank0.json", {"-1": 0.03, "0": 0.105 if condition == "cold" else 0.0243})
     clean = dict(domain=dict(tp=1), calls=[dict(folder="0")])
-    table = calibrate([a, b], bank, clean["domain"])
+    table = calibrate([a, b], compile_bank(bank), clean["domain"])
     if condition == "layout":
         table["compilation"][-1]["layout_hash"] = digest([[1, 2, 1]])
     table["selection"] = select_non_jit_samples(prices(bank, table), tmp_path, clean)
@@ -233,14 +334,14 @@ def test_pair_rejects_unmonitored_and_incomplete_runs(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     record(a, "initial", [100, 20])
     with pytest.raises(ValueError, match="Pair"):
-        calibrate([a], bank, dict(tp=1))
+        calibrate([a], compile_bank(bank), dict(tp=1))
     record(b, "primed", [100, 20], monitored=False)
     with pytest.raises(ValueError, match="active JIT monitor"):
-        calibrate([a, b], bank, dict(tp=1))
+        calibrate([a, b], compile_bank(bank), dict(tp=1))
     record(b, "primed", [100, 20])
     save(b / "1/compilation-rank0.json", dict(monitored=True, events={}))
     with pytest.raises(ValueError, match="compilation evidence"):
-        calibrate([a, b], bank, dict(tp=1))
+        calibrate([a, b], compile_bank(bank), dict(tp=1))
 
 
 @pytest.mark.parametrize("experts", [False, True])

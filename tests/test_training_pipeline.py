@@ -15,12 +15,12 @@ from srl.cost.training.megatron.program.adapter import MissingTrainingPrices, Pr
 from srl.cost.training.megatron.program.blocks import schedule, validate_inventory
 from srl.cost.training.megatron.program.fit import compile_program
 from srl.cost.training.megatron.program.library import TrainingLibrary
-from srl.cost.training.megatron.program.lower import Fragment, lower_fragment
+from srl.cost.training.megatron.program.lower import ScheduleUnit, lower_unit
 from srl.cost.training.megatron.program.pipeline import Exchange, Pipeline
-from srl.cost.training.megatron.program.pipeline.pricing import PipelinePrices
-from srl.cost.training.megatron.program.pricing import PriceSurface
+from srl.cost.training.megatron.program.pipeline.pricing import PipelinePrices, exchange_position
+from srl.cost.training.megatron.program.pricing import PriceSurface, price_position
 from srl.cost.training.megatron.program.runtime import TrainingProgram
-from srl.cost.training.megatron.program.schedule import ExecutionSchedule
+from srl.cost.training.megatron.program.schedule import ScheduleEvaluator
 from srl.cost.training.megatron.program.supplement import add_boundaries
 from srl.cost.training.megatron.program.timeline import Timeline
 from srl.cost.training.megatron.program.width import interpolate_width
@@ -43,11 +43,11 @@ def test_balanced_pipeline_time_and_bubble(pp, count):
     ranks = _inventory(pp, count)
     plan = Pipeline(ranks, count)
     blocks = schedule(count)
-    fragments = {}
+    units = {}
     for block in blocks:
         lines = [[dict(op=block.phase, layer=-1)] for _ in ranks]
-        fragments[block.key] = lower_fragment(block, lines, ranks)
-    timeline = Timeline(blocks, fragments, plan)
+        units[block.unit] = lower_unit(block.phase, lines, ranks)
+    timeline = Timeline(blocks, units, plan)
     costs = np.array([[float(n.family in ("forward", "backward")) for n in timeline.graph.nodes]])
     price = timeline.run(costs, explain=True)
     assert price["total_s"] == 2 * (count + pp - 1)
@@ -156,7 +156,7 @@ def test_independent_monotone_wire_widths_preserve_joint_trials(tmp_path):
     assert a.lower(_rows(8, width=80)).timeline is result.timeline is b.lower(_rows(16, width=128)).timeline
     assert a.topology == p.topology == b.topology
     assert a.identity != p.identity != b.identity
-    assert all(p.fragments[key] is part for key, part in a.fragments.items())
+    assert all(p.units[key] is part for key, part in a.units.items())
     assert p.surfaces is not a.surfaces and p.cache is not a.cache
     assert p.data == interpolate_width(a, b, 96).data
     assert result.estimate()["complete"]
@@ -210,9 +210,9 @@ def test_unseen_rectangular_widths_never_require_relowering(tmp_path, monkeypatc
     library = TrainingLibrary([base, _program(tmp_path / "b", 8)])
 
     def forbidden(*args, **kwargs):
-        pytest.fail("Resolving a new symbolic width attempted to lower a fragment.")
+        pytest.fail("Resolving a new symbolic width attempted to lower a unit.")
 
-    monkeypatch.setattr(runtime, "lower_fragment", forbidden)
+    monkeypatch.setattr(runtime, "lower_unit", forbidden)
     for width, length in ((4, 8), (6, 12), (8, 8), (7, 16), (5, 12)):
         rows = _rows(length, width=width)
         p = library.select(rows)
@@ -221,31 +221,32 @@ def test_unseen_rectangular_widths_never_require_relowering(tmp_path, monkeypatc
         assert not p.timelines
         assert p.schedules is base.schedules
     assert len(base.schedules) == 1
-    # No measured middle role is available from the two-microbatch captures.
-    missing = library.evaluate([_rows(8, width=6, count=4)])
-    assert not missing["complete"]
-    assert "schedule_role" in {r["kind"] for r in missing["requests"]}
+    assert library.evaluate([_rows(8, width=6, count=4)])["complete"]
 
 
 def test_longer_schedule_reuses_a_middle_position_without_breaking_joint_trials():
     ranks = _inventory(2, 4)
-    block = next(b for b in schedule(4) if b.key == "middle/forward")
-    fragment = lower_fragment(block, [[dict(op="forward", layer=-1)]] * 2, ranks)
+    block = next(b for b in schedule(4) if b.unit == "forward")
+    unit = lower_unit(block.phase, [[dict(op="forward", layer=-1)]] * 2, ranks)
     geometry = [(8, 1, 8, 64)] * 2
     spec = dict(
-        names=[node.name for node in fragment.graph.nodes],
+        names=[node.name for node in unit.graph.nodes],
         samples=[
             dict(step=j, micro=i, geometry=geometry, seconds=[10 * j + i, 10 * j + 2 * i])
             for j in range(3)
             for i in (1, 2)
         ],
     )
-    panel = PriceSurface("test", block, fragment, spec, 3)
+    panel = PriceSurface("test", block, unit, spec, 3)
     assert panel.quote(geometry, micro=1)[0].tolist() == [[1, 2], [11, 12], [21, 22]]
-    assert panel.quote(geometry, micro=15)[0].tolist() == [[2, 4], [12, 14], [22, 24]]
+    entry = next(b for b in schedule(17) if b.unit == "forward" and b.index == 15)
+    assert panel.quote(geometry, micro=entry.index)[2] == "absent"
+    position = price_position(entry, 17, 4)
+    assert position == 2
+    assert panel.quote(geometry, micro=position)[0].tolist() == [[2, 4], [12, 14], [22, 24]]
     spec["samples"].append(spec["samples"][0])
     with pytest.raises(ValueError, match="Duplicate microbatch"):
-        PriceSurface("test", block, fragment, spec, 3)
+        PriceSurface("test", block, unit, spec, 3)
 
 
 def test_pipeline_prices_validate_trials_and_transport(tmp_path):
@@ -262,7 +263,7 @@ def test_pipeline_prices_validate_trials_and_transport(tmp_path):
 
 
 def test_longer_pipeline_preserves_positions_when_the_price_file_is_reordered(tmp_path):
-    p = _program(tmp_path)
+    p = _program(tmp_path, count=3)
     data = deepcopy(p.data["pipeline"])
     duplex = next(r for r in data["samples"] if r["forward"] == 1)
     data["samples"] = [
@@ -272,10 +273,97 @@ def test_longer_pipeline_preserves_positions_when_the_price_file_is_reordered(tm
     ]
     prices = PipelinePrices(data, p.ranks, 3)
     layout = p.bind(_rows(8, count=4))
-    for f, expected in ((1, [1, 11, 21]), (2, [2, 12, 22]), (3, [2, 12, 22])):
-        op = Exchange(0, 1, f, f - 1)
-        times, method = prices._lookup(op, prices.describe(op, layout))
-        assert method == "exact" and times[:, 2].tolist() == expected
+    op = Exchange(0, 1, 3, 2)
+    assert prices._lookup(op, prices.describe(op, layout)) == (None, "absent")
+    columns, gaps, methods = prices.quote(p.identity, Pipeline(p.ranks, 4), layout)
+    assert {gap["block"] for gap in gaps.values()} == {"pp_forward", "pp_backward"}
+    assert methods == {"exact": 2, "reused": 1, "absent": 2}
+    assert [panel[:, 2].tolist() for panel in columns] == [[1, 11, 21], [2, 12, 22], [2, 12, 22]]
+
+
+def test_pipeline_positions_isolate_exact_prices_and_interpolation_endpoints(tmp_path):
+    program = _program(tmp_path, count=4)
+    data = deepcopy(program.data)
+    samples = data["pipeline"]["samples"]
+    samples[:] = [s for s in samples if not (s["forward"] == 2 and s["step"] == 0)]
+    partial = TrainingProgram(data)
+    for length, method in ((8, "exact"), (12, "interpolated")):
+        result = partial.predict(_rows(length, count=4), allow_approximation=True)
+        assert not result["complete"] and result["total_s"] is None
+        assert result["coverage"]["link_methods"] == {method: 4, "absent": 1}
+        (gap,) = result["unpriced"]
+        assert (gap["kind"], gap["forward"], gap["backward"]) == ("pipeline", 2, 1)
+        assert [t["shape"][0] for t in gap["tensors"]] == [length, length]
+    assert partial.predict(_rows(16, count=4)) == program.predict(_rows(16, count=4))
+
+
+def test_supplement_prices_only_the_requested_exchange_at_equal_shapes(tmp_path):
+    program = _program(tmp_path, count=4)
+    data = deepcopy(program.data)
+    samples = data["pipeline"]["samples"]
+    samples[:] = [s for s in samples if not (s["forward"] in (1, 2) and s["step"] == 0)]
+    partial = TrainingProgram(data)
+    rows = _rows(8, count=4)
+    gaps = partial.lower(rows).requests
+    assert [(g["forward"], g["backward"]) for g in gaps] == [(1, 0), (2, 1)]
+    assert gaps[0]["id"] != gaps[1]["id"]
+    for rank in (0, 1):
+        path = tmp_path / "cal" / f"windows-{rank}.json"
+        record = json.loads(path.read_text())
+        record["steps"] = [_sample(rank, 8, 1, clean=True, offset=20000, count=4)]
+        _write(path, record)
+    repaired = add_boundaries(partial, gaps[1:], tmp_path / "cal")
+    assert repaired.lower(rows).requests == gaps[:1]
+    assert len(repaired.data["pipeline"]["samples"]) == len(samples) + 1
+    complete = add_boundaries(partial, gaps, tmp_path / "cal")
+    assert complete.predict(rows) == program.predict(rows)
+
+
+def test_pipeline_position_reuse_selects_the_call_before_its_payload(tmp_path):
+    program = _program(tmp_path, count=4)
+    rows = _rows(12, count=6)
+    assert program.lower(rows).coverage["link_methods"] == {"interpolated": 4, "reused_interpolated": 3}
+    rows = _rows(8, count=6)
+    for rank in rows:
+        rank["microbatches"][4].update(lengths=[15], attention_lengths=[16], token_rows=16)
+    result = program.predict(rows)
+    assert not result["complete"]
+    assert result["coverage"]["link_methods"] == {"exact": 4, "absent": 2, "reused": 1}
+    assert {(g["forward"], g["backward"]) for g in result["unpriced"]} == {(3, 2)}
+    assert {tuple(t["shape"][0] for t in g["tensors"]) for g in result["unpriced"]} == {(16, 8), (8, 16)}
+
+
+def test_pipeline_positions_align_drains_and_keep_unseen_directions_missing():
+    assert exchange_position(Exchange(0, 1, None, 0), 2, 4) == Exchange(0, 1, None, 2)
+    assert exchange_position(Exchange(0, 1, None, 1), 2, 4) == Exchange(0, 1, None, 3)
+    assert exchange_position(Exchange(0, 1, 7, 4), 8, 4) == Exchange(0, 1, 3, 0)
+    assert exchange_position(Exchange(0, 1, 7, 4), 8, 3) is None
+    assert exchange_position(Exchange(0, 1, 2, None), 4, 2) is None
+    assert exchange_position(Exchange(0, 1, None, 1), 4, 2) is None
+
+
+def test_missing_duplex_in_the_calibration_schedule_requires_a_longer_capture(tmp_path):
+    program = _program(tmp_path, count=1)
+    gaps = program.lower(_rows(8, count=2)).requests
+    (wire,) = [gap for gap in gaps if gap["kind"] == "pipeline"]
+    assert (wire["forward"], wire["backward"]) == (1, 0)
+    assert wire["reason"] == "unobserved_exchange" and wire["num_microbatches"] == 2
+    with pytest.raises(ValueError, match="Calibrate a pipeline schedule"):
+        add_boundaries(program, [wire], tmp_path / "cal")
+
+
+def test_width_interpolation_cannot_move_a_repeated_duplex_to_an_earlier_position(tmp_path):
+    left = _program(tmp_path / "left", width=1, count=4)
+    data = deepcopy(_program(tmp_path / "right", width=3, count=4).data)
+    rows = data["pipeline"]["samples"]
+    rows[:] = [row for row in rows if row["forward"] != 3]
+    bank = TrainingLibrary([left, TrainingProgram(data)])
+    result = bank.evaluate([_rows(8, width=2, count=6)])
+    assert not result["complete"] and result["total_s"] is None
+    assert result["steps"][0]["coverage"]["link_methods"] == {"exact": 3, "absent": 3, "reused": 1}
+    (gap,) = result["requests"]
+    assert (gap["forward"], gap["backward"]) == (3, 2)
+    assert all(t["shape"] == [8, 2, 8] for t in gap["tensors"])
 
 
 @pytest.mark.parametrize("damage", ["shape", "missing", "peer", "direction", "schedule", "tied"])
@@ -309,9 +397,9 @@ def test_symbolic_bindings_share_only_invariant_width_data(tmp_path):
     a = _program(tmp_path / "a", 4)
     b = _program(tmp_path / "b", 8)
     middle = interpolate_width(a, b, 6)
-    for name, spec in middle.blocks.items():
-        assert spec["lines"] is a.blocks[name]["lines"]
-        assert spec["axes"] is not a.blocks[name]["axes"]
+    for name, spec in middle.specs.items():
+        assert spec["lines"] is a.specs[name]["lines"]
+        assert spec["axes"] is not a.specs[name]["axes"]
     assert a.data["deployment"]["micro_batch_size"] == 4
     assert a.ranks[0]["deployment"]["micro_batch_size"] == 4
     full = a.lower(_rows(8, width=4))
@@ -321,23 +409,23 @@ def test_symbolic_bindings_share_only_invariant_width_data(tmp_path):
     single = a.lower(rows)
     assert full.coverage["topology"] == single.coverage["topology"] == a.topology
     assert full.coverage["schedule_id"] != single.coverage["schedule_id"]
-    assert any(g["kind"] == "schedule_role" for g in single.requests)
+    assert not single.requests and single.estimate()["complete"]
 
 
-def test_all_pipeline_directions_and_named_roles():
+def test_all_pipeline_directions_and_schedule_entries():
     for pp in range(2, 17):
         for count in range(1, 20):
             plan = Pipeline(_inventory(pp, count), count)
             assert len(plan.positions) == 4 * count + 3
             for rank in range(pp):
-                roles = [x for x in plan.sequence(rank) if not isinstance(x, Exchange)]
-                assert Counter(roles) == Counter(plan.blocks)
+                entries = [x for x in plan.sequence(rank) if not isinstance(x, Exchange)]
+                assert Counter(entries) == Counter(plan.entries)
             for side in ("forward", "backward"):
                 sent = [(op.left, getattr(op, side)) for op in plan.exchanges if getattr(op, side) is not None]
                 assert sorted(sent) == [(r, m) for r in range(pp - 1) for m in range(count)]
 
 
-def _async_fragment(ranks):
+def _async_unit(ranks):
     nodes, ends = [], []
     for r in range(ranks):
         compute = Stream("compute", r)
@@ -350,16 +438,16 @@ def _async_fragment(ranks):
             KernelNode(end, compute, phase, duration_s=0, family="exit", depends_on=(issue,)),
         ))
         ends.append(end)
-    return Fragment(ExecutionGraph(tuple(nodes)), (None,) * len(nodes), tuple(ends))
+    return ScheduleUnit(ExecutionGraph(tuple(nodes)), (None,) * len(nodes), tuple(ends))
 
 
 @pytest.mark.parametrize(("pp", "count"), [(1, 1), (1, 8), (2, 1), (4, 2), (4, 4), (4, 9), (2, 65)])
 def test_each_visible_clock_matches_expanded_graph(pp, count):
     plan = Pipeline(_inventory(pp, count), count) if pp > 1 else None
     blocks = schedule(count)
-    fragments = {b.key: _async_fragment(pp) for b in blocks}
-    compact = ExecutionSchedule(blocks, fragments, plan)
-    reference = Timeline(blocks, fragments, plan)
+    units = {b.unit: _async_unit(pp) for b in blocks}
+    compact = ScheduleEvaluator(blocks, units, plan)
+    reference = Timeline(blocks, units, plan)
     rng = np.random.default_rng(45)
     prices = [rng.random((3, c.size)) for c in compact.calls] + [rng.random((3, 3)) for _ in compact.links]
     costs = np.concatenate(prices, axis=1)
@@ -369,8 +457,8 @@ def test_each_visible_clock_matches_expanded_graph(pp, count):
     clocks = compact.clocks(prices)
     index = {n.name: i for i, n in enumerate(reference.graph.nodes)}
     for j, block in enumerate(blocks):
-        fragment = fragments[block.key]
-        names = [f"{j}/{block.key}/{fragment.graph.nodes[n].name}" for n in fragment.ports.outputs]
+        unit = units[block.unit]
+        names = [f"{j}/{block.unit}/{unit.graph.nodes[n].name}" for n in unit.ports.outputs]
         np.testing.assert_allclose(clocks[list(compact.exits[j])], expected[[index[k] for k in names]], atol=1e-12)
     for op, link, parents in compact.links:
         np.testing.assert_allclose(clocks[link], expected[index[op.name]], atol=1e-12)
@@ -385,16 +473,30 @@ def test_each_visible_clock_matches_expanded_graph(pp, count):
 
 def test_regular_training_does_not_expand_steps(tmp_path, monkeypatch):
     program = _program(tmp_path)
+
     def forbidden(*args, **kwargs):
         pytest.fail("A normal prediction must not lower or expand an execution graph.")
+
     from srl.cost.training.megatron.program import runtime, timeline
 
-    monkeypatch.setattr(runtime, "lower_fragment", forbidden)
+    monkeypatch.setattr(runtime, "lower_unit", forbidden)
     monkeypatch.setattr(timeline, "assemble_pipeline", forbidden)
     monkeypatch.setattr(timeline, "assemble", forbidden)
     assert program.predict(_rows(12))["complete"]
     assert not program.timelines
-    assert program.predict(_rows(12, count=65))["complete"] is False
+    assert program.predict(_rows(12, count=65))["complete"]
+    assert program.cache_info()["expanded"] == 0
+
+
+def test_reused_local_units_cannot_cover_missing_duplex_prices(tmp_path):
+    data = deepcopy(_program(tmp_path).data)
+    data["pipeline"]["samples"] = [
+        s for s in data["pipeline"]["samples"] if s["forward"] is None or s["backward"] is None
+    ]
+    program = TrainingProgram(data)
+    result = program.predict(_rows(8, count=4))
+    assert result["total_s"] is None
+    assert {gap["kind"] for gap in result["unpriced"]} == {"pipeline"}
 
 
 def test_clock_cache_preserves_transactions_and_explicit_diagnostics(tmp_path):

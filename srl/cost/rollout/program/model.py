@@ -62,15 +62,16 @@ class ModelProgram:
             )
         return ranks
 
-    def validate(self, bank):
+    def validate(self, model):
+        bank = model.bank
         if bank.get("rejected"):
             raise ValueError("Unattributed device activity in a calibration panel.")
         labels = bank["labels"]
         if any(digest(label)[:24] != key for key, label in labels.items()):
             raise ValueError("Physical implementation label does not match its identity.")
         coverage = {}
-        for key, graph in bank["graphs"].items():
-            if digest(graph) != key:
+        for key, graph in model.rows.items():
+            if digest(dict(graph, nodes=list(graph["nodes"]))) != key:
                 raise ValueError("Physical graph does not match its content hash.")
             coverage[key] = verify_regions(graph, labels, self.ranks)
         return coverage

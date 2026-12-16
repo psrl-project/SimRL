@@ -52,6 +52,12 @@ class OperatorCostTable:
     def add(self, coordinate, durations, *, earliest=None):
         if coordinate in self._rows:
             raise ValueError("Duplicate operator price coordinate.")
+        row = self.row(durations, earliest=earliest)
+        self._rows[coordinate] = row
+        return row
+
+    def row(self, durations, *, earliest=None):
+        """Validate an operator vector without retaining a transient workload coordinate."""
         values = np.asarray(durations, dtype=np.float64)
         if values.shape != self.shape or np.isinf(values).any() or np.any(values < 0):
             raise ValueError("Invalid operator prices or incomplete participant set.")
@@ -67,9 +73,7 @@ class OperatorCostTable:
                 raise ValueError("Invalid operator completion bound.")
             earliest.setflags(write=False)
         values.setflags(write=False)
-        row = JointPrices(values, self.unit, missing, self.topology, earliest)
-        self._rows[coordinate] = row
-        return row
+        return JointPrices(values, self.unit, missing, self.topology, earliest)
 
     def __getitem__(self, coordinate):
         return self._rows[coordinate]
@@ -78,9 +82,8 @@ class OperatorCostTable:
         return coordinate in self._rows
 
     def lookup(self, coordinate, *, position=None):
-        """Use the original joint microbatch if available, otherwise the measured role."""
-        position_key = (coordinate, position)
-        key = position_key if position is not None and position_key in self._rows else coordinate
+        """Read the exact coordinate, including the position when supplied."""
+        key = coordinate if position is None else (coordinate, position)
         row = self._rows[key]
         if row.missing:
             raise ValueError(f"Unpriced operator columns {row.missing!r}.")
