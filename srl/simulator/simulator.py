@@ -126,6 +126,26 @@ def _drop_entries(queue: list[QueueEntry], kind: ComponentKind) -> None:
         heapq.heapify(queue)
 
 
+def _sticky_continue_target(
+    origin_id: int | None,
+    target_id: int,
+    tp_by_instance: dict[int, int],
+) -> int:
+    """The instance a sticky resume goes to.
+
+    Sticky keeps a resumed session on the instance it ran on, which is what preserves its
+    prefix cache. A target on another tensor-parallel degree is a decision the scheduler
+    priced with the re-prefill it costs, so it stands; inside one degree the session still
+    returns to where it ran. An unstated degree (`0`) compares equal to itself, so a fleet
+    that does not model TP stays fully sticky.
+    """
+    if origin_id is None:
+        return target_id
+    if tp_by_instance.get(origin_id, 0) != tp_by_instance.get(target_id, 0):
+        return target_id
+    return origin_id
+
+
 class Simulator:
     """
     Single or multi-instance simulation driver.
@@ -1428,6 +1448,7 @@ class Simulator:
                 instance_id=inst.instance_id,
                 total_kv_tokens=inst.kv_blocks * inst.block_size,
                 used_tokens=inst.blocks_used() * inst.block_size,
+                tp=inst.tp,
             )
             for inst in self.instances
         ]
@@ -1526,6 +1547,21 @@ class Simulator:
                 )
         return infos
 
+    def _note_policy_groups(self) -> None:
+        """Hand a group-aware scheduler the policy's exact blocking and lookahead sets.
+
+        Both hooks are optional: a scheduler that does not implement them is told nothing, and
+        a policy that cannot identify the sets leaves the base-class defaults, so neither side
+        has to know whether the other one cares.
+        """
+        scheduler = self.agent_proxy.scheduler
+        note_blocking = getattr(scheduler, "note_blocking_groups", None)
+        if callable(note_blocking):
+            note_blocking(self.policy.blocking_group_ids(self._state()))
+        note_lookahead = getattr(scheduler, "note_lookahead_groups", None)
+        if callable(note_lookahead):
+            note_lookahead(self.policy.lookahead_group_ids(self._state()))
+
     def _session_tick(self, t_event: float) -> None:
         """Ask `agent_proxy.scheduler` which sessions to hang and continue,
         and apply the answer.
@@ -1541,6 +1577,7 @@ class Simulator:
         and that delay is queueing, not the scheduler's decision.
         """
         instances, sessions = self._session_snapshot()
+        self._note_policy_groups()
         to_hang, to_continue = self.agent_proxy.scheduler.decide(instances, sessions)
         if self.router.enable_trajectory_sticky:
             # Sticky means a resumed session never changes instance. The
@@ -1549,13 +1586,19 @@ class Simulator:
             # fleet -- so replace every target with the session's own last
             # placement here, before `apply_continue` rewrites the request and
             # before the strategy is told where to put it. A session that never
-            # ran has no origin and keeps the scheduler's answer.
+            # ran has no origin and keeps the scheduler's answer, and so does a
+            # target on another tensor-parallel degree, which the scheduler
+            # priced with the re-prefill it costs.
             origin = {
                 info.session_id: info.instance_id
                 for info in sessions
                 if info.instance_id is not None
             }
-            to_continue = [(sid, origin.get(sid, iid)) for sid, iid in to_continue]
+            tp_by_instance = {cap.instance_id: cap.tp for cap in instances}
+            to_continue = [
+                (sid, _sticky_continue_target(origin.get(sid), iid, tp_by_instance))
+                for sid, iid in to_continue
+            ]
         hang_result = self.agent_proxy.apply_hang(to_hang)
         self._apply_deferred_hang_mode(hang_result.deferred)
 
@@ -1602,6 +1645,7 @@ class Simulator:
                 instance_id=inst.instance_id,
                 total_kv_tokens=inst.kv_blocks * inst.block_size,
                 used_tokens=inst.blocks_used() * inst.block_size,
+                tp=inst.tp,
             )
             for inst in self.instances
         ]

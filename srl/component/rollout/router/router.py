@@ -260,15 +260,13 @@ class Router:
         dwell a request behind one busy instance while others idle.
 
         Trajectory-sticky is the more specific of the two -- this exact
-        request's own last placement, not just its group's -- and it now
-        decides *before* the strategy: a strategy that already committed to a
-        different instance (an explicit per-request plan, a lane target, a
-        session pin) would otherwise silently override the flag, making every
-        arm measure one placement policy whatever the config said. The
-        strategy is still consulted, because several of them have side effects
-        on the attempt (consuming a `session_pinned` pin); only its answer is
-        discarded when the flag applies. For a request's very first placement
-        `req.instance_id` is still None, so the sticky check defers.
+        request's own last placement, not just its group's -- and it decides
+        before the strategy unless the scheduler wrote an explicit per-request
+        pin. An explicit pin is a hardware-tier decision that already priced the
+        re-prefill, so sticky must not silently override it. The strategy is
+        still consulted in every case, because several of them have side effects
+        on the attempt (consuming a `session_pinned` pin). For a request's very
+        first placement `req.instance_id` is still None, so sticky defers.
         """
         all_views = [(inst.instance_id, self._view(inst)) for inst in self._active_instances()]
         is_preempt_loopback = req.rid in self._preempt_loopbacks
@@ -281,13 +279,14 @@ class Router:
             )
             is None
         ]
+        has_explicit_pin = getattr(self.strategy, "has_pin", lambda _rid: False)(req.rid)
         allowed = narrow_candidates(
             self.strategy,
             req,
             [view for _, view in views],
             context,
         )
-        if self.enable_trajectory_sticky and req.instance_id is not None:
+        if self.enable_trajectory_sticky and req.instance_id is not None and not has_explicit_pin:
             narrowed = [pair for pair in views if pair[0] == req.instance_id]
             if narrowed:
                 return narrowed

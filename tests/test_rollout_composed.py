@@ -436,3 +436,25 @@ def test_the_closed_form_fast_path_is_off_by_default(database, ops):
     # by default and every decode segment integrates on the lattice.
     assert model._saturation_step_threshold == CLOSED_FORM_DISABLED
     assert not model._use_closed_form(16, 16 * 1_000_000.0)
+
+
+def test_a_mixed_step_prices_decode_attention_over_the_decoders_only(model):
+    """The decode kernel runs over the decoding requests alone; the prefilling ones are the
+    context query. Counting them in the decode batch reads its KV history once per prefilling
+    request, so a mixed step must price exactly as its two halves."""
+    n_d, n_p, depth, chunk = 40, 8, 24000, 1000
+    ctxsum = n_d * depth
+    sum_l2 = n_p * depth**2
+    prefill_ctx = n_p * depth
+    prefill_work = n_p * chunk * (depth - chunk / 2)
+    mixed = RolloutWorkload.from_step(
+        n_d + n_p * chunk, sum_l2, ctxsum, n_d + n_p, prefill_ctx, prefill_work, n_p
+    )
+    decode_only = RolloutWorkload.from_step(n_d, 0.0, ctxsum, n_d)
+    prefill_only = RolloutWorkload.from_step(
+        n_p * chunk, sum_l2, 0.0, n_p, prefill_ctx, prefill_work, n_p
+    )
+    assert model._attention_key(mixed, n_d + n_p)[1:] == (depth, n_d)
+    assert model._attention_seconds(mixed, n_d + n_p) == (
+        model._attention_seconds(decode_only, n_d) + model._attention_seconds(prefill_only, n_p)
+    )

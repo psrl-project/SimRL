@@ -436,13 +436,22 @@ class ComposedRollout(AggregateCostModel):
         """
         Return the integers `_attention_seconds` reads from a workload, and nothing else.
 
+        The last element is the batch the generation query runs over, which is the decoding
+        request count rather than `request_count`. The prefilling requests' attention is the
+        context query, so counting them in the decode kernel's batch reads its KV history
+        `(n_d + n_p) / n_d` times over. A caller that did not separate the two leaves the
+        prefilling count to the reduction, which is the same one the context query prices.
+
         The C++ engine derives the same key in `bindings.cc`, so a change here must be
         mirrored there.
         """
+        context = self._context_extent(workload)
+        prefill_count = context[1] if context is not None else 0
+        decode_requests = max(request_count - prefill_count, 1)
         generation = None
         if workload.ctxsum > 0:
-            generation = max(int(workload.ctxsum // request_count), 1)
-        return (self._context_extent(workload), generation, request_count)
+            generation = max(int(workload.ctxsum // decode_requests), 1)
+        return (context, generation, decode_requests)
 
     def _context_extent(self, workload: RolloutWorkload) -> tuple[int, int] | None:
         """
@@ -469,7 +478,7 @@ class ComposedRollout(AggregateCostModel):
         work = workload.prefill_work or workload.sum_l2 / 2.0
         return (max(int(round(math.sqrt(2.0 * work / count))), 1), count)
 
-    def _attention_from_key(self, context, generation, request_count: int) -> float:
+    def _attention_from_key(self, context, generation, decode_requests: int) -> float:
         """Return one layer's attention cost from its key, summed in `_attention_seconds`'s order."""
         seconds = 0.0
         if context is not None:
@@ -482,13 +491,13 @@ class ComposedRollout(AggregateCostModel):
         if generation is not None:
             seconds += self._database.query_attention(
                 self._ops.attention_query(
-                    "generation", batch_size=request_count, step=generation, backend=self._backend
+                    "generation", batch_size=decode_requests, step=generation, backend=self._backend
                 )
             )
         if seconds == 0.0:
             seconds = self._database.query_attention(
                 self._ops.attention_query(
-                    "generation", batch_size=request_count, step=1, backend=self._backend
+                    "generation", batch_size=decode_requests, step=1, backend=self._backend
                 )
             )
         return seconds
@@ -542,6 +551,8 @@ class ComposedRollout(AggregateCostModel):
         """Return one layer's attention cost, adding both phases for a mixed step."""
         seconds = 0.0
         context = self._context_extent(workload)
+        prefill_count = context[1] if context is not None else 0
+        decode_requests = max(request_count - prefill_count, 1)
         if context is not None:
             # The pair describes the prefilling set without reference to the decoding
             # one. Deriving it from `n_tokens / request_count` instead would count
@@ -553,17 +564,17 @@ class ComposedRollout(AggregateCostModel):
                 )
             )
         if workload.ctxsum > 0:
-            step = max(int(workload.ctxsum // request_count), 1)
+            step = max(int(workload.ctxsum // decode_requests), 1)
             seconds += self._database.query_attention(
                 self._ops.attention_query(
-                    "generation", batch_size=request_count, step=step, backend=self._backend
+                    "generation", batch_size=decode_requests, step=step, backend=self._backend
                 )
             )
         if seconds == 0.0:
             # A step with neither prompt nor context tokens still runs one attention call.
             seconds = self._database.query_attention(
                 self._ops.attention_query(
-                    "generation", batch_size=request_count, step=1, backend=self._backend
+                    "generation", batch_size=decode_requests, step=1, backend=self._backend
                 )
             )
         return seconds

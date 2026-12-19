@@ -153,6 +153,35 @@ class PSRLPolicy(StalenessPolicy):
 
         return None
 
+    def blocking_group_ids(self, st: SimState) -> tuple[int, ...]:
+        """Return the groups reserved in the buffer that blocks the next training step."""
+        if self._inventory is None:
+            return ()
+        buffer = self._inventory.buffers.get(st.train_version)
+        if buffer is None:
+            return ()
+        return tuple(
+            entry.entry_info.prompt_id
+            for entry in buffer.entries
+            if entry.category is EntryCategory.RESERVED and entry.entry_info is not None
+        )
+
+    def lookahead_group_ids(self, st: SimState) -> dict[int, tuple[int, ...]]:
+        """Return groups already reserved in the next buffers inside the staleness horizon."""
+        if self._inventory is None:
+            return {}
+        lookahead = {}
+        for version in range(st.train_version + 1, st.train_version + st.max_staleness + 1):
+            buffer = self._inventory.buffers.get(version)
+            if buffer is None:
+                continue
+            lookahead[version] = tuple(
+                entry.entry_info.prompt_id
+                for entry in buffer.entries
+                if entry.category is EntryCategory.RESERVED and entry.entry_info is not None
+            )
+        return lookahead
+
     def take_batch(self, st: SimState) -> list[Request] | None:
         chosen = self.peek_batch(st)
         if chosen is None:

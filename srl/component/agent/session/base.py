@@ -32,6 +32,10 @@ class InstanceCapacity:
     instance_id: int
     total_kv_tokens: int
     used_tokens: int
+    tp: int = 0
+    """The instance's tensor-parallel degree. 0 means "not stated" (a homogeneous fleet, or a
+    caller that does not model TP); a scheduler that routes to a heterogeneous fleet reads it
+    to tell a high-TP fast lane from a TP1 bulk slot."""
 
 
 @dataclass(frozen=True)
