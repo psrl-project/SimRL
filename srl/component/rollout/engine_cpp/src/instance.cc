@@ -791,23 +791,23 @@ std::tuple<std::vector<RequestPtr>, bool> RolloutInstance::advance_to(
     if (!waiting_.empty() || (scheduled_ && !running_.empty())) {
       if (steps >= max_steps) return {std::move(done), false};
       ++steps;
-      double dt = scheduled_ ? 0.0 : step_time_estimate();
       // Run the step even when it cannot finish before `t_limit`, and let the
       // clock overshoot. Snapping `t_local_` to the limit instead consumes the
       // interval without executing the work; with a tool return every fraction
-      // of a second aligning the fleet, a step whose estimate exceeded the gap
-      // never ran and an instance with a full waiting queue idled for the run.
-      // Scheduled pricing can reject a layout after KV allocation. Keep that
+      // of a second aligning the fleet, a step longer than the gap would never
+      // run and an instance with a full waiting queue idled for the run. The
+      // clock moves by the latency of the step that ran, the same `dt` the event
+      // path charges, so one instance keeps one clock whichever path advances
+      // it. Scheduled pricing can reject a layout after KV allocation. Keep that
       // iteration reversible and use its actual quote exactly once.
       if (scheduled_) open_log();
       std::vector<RequestPtr> newly;
+      double dt = 0.0;
       try {
         auto step = engine_step(version);
+        dt = step.first;
         newly = std::move(step.second);
-        if (scheduled_) {
-          dt = step.first;
-          commit_last_event();
-        }
+        if (scheduled_) commit_last_event();
       } catch (...) {
         if (scheduled_) undo_last_event();
         throw;

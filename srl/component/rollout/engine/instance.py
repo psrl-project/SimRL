@@ -1075,15 +1075,17 @@ class PythonRolloutInstance:
                 if steps >= max_steps:
                     return done, False
                 steps += 1
-                dt = self._step_time_estimate() if self._step_history is None else None
                 # Run the step even when it cannot finish before `t_limit`, and
                 # let the clock overshoot. Snapping `t_local` to `t_limit`
                 # instead would consume the interval without executing the work:
                 # with a tool return every fraction of a second aligning the
-                # fleet, a step whose estimate exceeded the gap never ran, and
-                # an instance with a full waiting queue could idle for the whole
-                # run while its own clock advanced.
-                if dt is None:
+                # fleet, a step longer than the gap would never run, and an
+                # instance with a full waiting queue could idle for the whole
+                # run while its own clock advanced. The clock moves by the
+                # latency of the step that ran, which is the same `dt` the event
+                # path charges, so one instance keeps one clock whichever path
+                # advances it.
+                if self._step_history is not None:
                     self._open_log()
                     try:
                         dt, newly = self._engine_step(version)
@@ -1092,7 +1094,7 @@ class PythonRolloutInstance:
                         raise
                     self.commit_last_event()
                 else:
-                    _, newly = self._engine_step(version)
+                    dt, newly = self._engine_step(version)
                 self.t_local += dt
                 done.extend(self._retire(newly))
                 if newly:

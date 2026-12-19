@@ -78,11 +78,11 @@ struct AttentionKey {
   int64_t prefill_reqs;
   bool has_generation;
   int64_t generation;
-  int64_t requests;
+  int64_t decode_requests;
   bool operator==(const AttentionKey& o) const {
     return has_context == o.has_context && seq_len == o.seq_len &&
            prefill_reqs == o.prefill_reqs && has_generation == o.has_generation &&
-           generation == o.generation && requests == o.requests;
+           generation == o.generation && decode_requests == o.decode_requests;
   }
 };
 struct AttentionKeyHash {
@@ -93,7 +93,7 @@ struct AttentionKeyHash {
     };
     mix(k.prefill_reqs);
     mix(k.generation);
-    mix(k.requests);
+    mix(k.decode_requests);
     mix((k.has_context ? 1 : 0) | (k.has_generation ? 2 : 0));
     return h;
   }
@@ -316,10 +316,14 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
             py_int(py_round(std::pow(extent_sum, 2.0) / t2)), 1);
       }
     }
+    // The generation query runs over the decoding requests only; the prefilling ones are
+    // the context query, so counting them here reads the decode kernel's KV history
+    // `(n_d + n_p) / n_d` times over. Mirrors `ComposedRollout._attention_key`.
+    akey.decode_requests = std::max<int64_t>(requests - akey.prefill_reqs, 1);
     if (ctxsum > 0) {
       akey.has_generation = true;
       akey.generation = std::max<int64_t>(
-          py_int(py_floordiv(ctxsum, static_cast<double>(requests))), 1);
+          py_int(py_floordiv(ctxsum, static_cast<double>(akey.decode_requests))), 1);
     }
 
     // A pure decode step has no prefilling extent; that is the same condition
@@ -353,7 +357,7 @@ class PyRolloutCostModel : public srl::engine::RolloutCostModel {
                                : py::object(py::none());
       py::object generation = key.has_generation ? py::object(py::int_(key.generation))
                                                  : py::object(py::none());
-      value = attention_fn_(context, generation, key.requests).cast<double>();
+      value = attention_fn_(context, generation, key.decode_requests).cast<double>();
     }
     if (attention_memo_.size() >= kMaxTermEntries) attention_memo_.clear();
     attention_memo_.emplace(key, value);
