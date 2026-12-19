@@ -178,6 +178,22 @@ class StalenessPolicy(ABC):
         """Consume and return the next training batch."""
         return self.peek_batch(st)
 
+    def blocking_group_ids(self, st: SimState) -> tuple[int, ...]:
+        """Groups the next training batch is still waiting on, or an empty tuple.
+
+        A policy that cannot identify them leaves the default, which keeps a group-aware
+        scheduler limited to what it can infer from the versions it sees.
+        """
+        return ()
+
+    def lookahead_group_ids(self, st: SimState) -> dict[int, tuple[int, ...]]:
+        """Groups reserved for later training versions, keyed by version.
+
+        A policy that cannot identify them leaves the default, which keeps scheduling limited
+        to the batch that currently blocks training.
+        """
+        return {}
+
     def can_sample(self, st: SimState) -> bool:
         """Whether a training batch may be taken now. False keeps generation running."""
         return True

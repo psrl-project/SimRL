@@ -526,12 +526,10 @@ class TestTrajectorySticky:
         router.dispatch(t=0.0)
         assert [inst.n_active for inst in instances] == [2, 2]
 
-    def test_it_outranks_a_strategy_that_names_a_different_instance(self):
-        """The flag decides before the strategy, so an explicit per-request
-        target (here `session_pinned`'s pin) cannot silently override it. A
-        strategy that pins is exactly the case the old check missed: it
-        narrowed to one candidate first, and the sticky filter then had
-        nothing left to narrow."""
+    def test_an_explicit_scheduler_pin_outranks_sticky(self):
+        """A pin the scheduler wrote is a decision that already priced the
+        move, so sticky must not send the request back to where it last ran.
+        The strategy still consumes the pin on the attempt that follows."""
         instances = _instances(2)
         router = _router(instances, strategy="session_pinned", enable_trajectory_sticky=True)
         req = _req(0)
@@ -543,7 +541,7 @@ class TestTrajectorySticky:
         router.strategy.set_pin(req.rid, 1)
         router.enqueue([req], t=1.0)
         router.dispatch(t=1.0)
-        assert req.instance_id == 0
+        assert req.instance_id == 1
 
 
 class TestPreemptLoopback:

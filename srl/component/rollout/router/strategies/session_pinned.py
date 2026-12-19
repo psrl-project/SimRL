@@ -57,6 +57,10 @@ class SessionPinnedStrategy:
         """Record a placement the scheduler (or the active-program rule) chose."""
         self._pins[rid] = instance_id
 
+    def has_pin(self, rid: int) -> bool:
+        """Whether the scheduler explicitly named this request's next placement."""
+        return rid in self._pins
+
     def pick_queued(
         self,
         window: list[Request],
