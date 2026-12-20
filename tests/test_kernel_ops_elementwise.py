@@ -59,15 +59,17 @@ class _FakeModelOps:
         self.projection_ops = (_FakeGemmOp(4096, 4096), _FakeGemmOp(4096, 11008))
         self.logits_op = _FakeGemmOp(151936, 4096)
 
-    def gemm_queries(self, token_count: int, request_count: int):
+    def gemm_queries(self, token_count: int, request_count: int, *, backend=None):
         """Return `(query, multiplier)` pairs for the projections plus the logits GEMM."""
         from srl.cost.kernel.database import GemmQuery
 
         pairs = [
-            (GemmQuery(m=token_count, n=op.n, k=op.k), self.num_layers)
+            (GemmQuery(m=token_count, n=op.n, k=op.k, backend=backend), self.num_layers)
             for op in self.projection_ops
         ]
-        pairs.append((GemmQuery(m=request_count, n=self.logits_op.n, k=self.logits_op.k), 1))
+        pairs.append(
+            (GemmQuery(m=request_count, n=self.logits_op.n, k=self.logits_op.k, backend=backend), 1)
+        )
         return tuple(pairs)
 
     def comm_queries(self, token_count: int, backend=None):

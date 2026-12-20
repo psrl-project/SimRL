@@ -36,8 +36,8 @@ def model():
     return ComposedRollout(db, ops, tensor_parallel=2, prefill_attention="chunk_work")
 
 
-def test_a_decode_step_reads_the_eager_collective_table(model) -> None:
-    """The graph table is measured but does not improve the composed step."""
+def test_a_decode_step_reads_the_eager_collective_table_by_default(model) -> None:
+    """The graph table is a construction choice, and the default stays eager."""
     assert model._decode_comm_backend is None
     # The graph rows are still cheaper in isolation; that is exactly why reading them was
     # tempting, and why the end-to-end number rather than the table decides.
@@ -48,6 +48,31 @@ def test_a_decode_step_reads_the_eager_collective_table(model) -> None:
         )
 
     assert comm_sum("vllm_graph") < comm_sum(None)
+
+
+def test_the_graph_table_is_reachable_through_the_constructor() -> None:
+    """The decode collective table reaches the price, and is bound at construction.
+
+    A model that switched tables after pricing anything would keep serving the old value out
+    of its own memo, because neither the term memo nor the predict cache is keyed on the
+    backend. Binding it at construction is what makes the switch observable.
+    """
+    from srl.cost.kernel.database import KernelDatabase
+    from srl.cost.kernel.model_ops import ModelOps
+    from srl.cost.rollout.composed import ComposedRollout
+
+    db = KernelDatabase.from_root(str(KERNEL_ROOT), gpu="h20")
+    ops = ModelOps.from_checkpoint(str(MODEL), tensor_parallel=2)
+    eager = ComposedRollout(db, ops, tensor_parallel=2, prefill_attention="chunk_work")
+    graph = ComposedRollout(
+        db,
+        ops,
+        tensor_parallel=2,
+        prefill_attention="chunk_work",
+        decode_comm_backend="vllm_graph",
+    )
+    assert graph._decode_comm_backend == "vllm_graph"
+    assert graph.step_time(8, 0.0, 8 * 9000, 8) < eager.step_time(8, 0.0, 8 * 9000, 8)
 
 
 def test_the_phase_still_keys_the_memo_even_when_both_read_one_table(model) -> None:

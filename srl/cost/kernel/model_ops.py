@@ -252,7 +252,7 @@ class ModelOps:
         return self._logits_op
 
     def gemm_queries(
-        self, token_count: int, request_count: int
+        self, token_count: int, request_count: int, *, backend: str | None = None
     ) -> tuple[tuple[GemmQuery, int], ...]:
         """
         Return the GEMM queries of one step, each with its multiplier.
@@ -263,6 +263,10 @@ class ModelOps:
             request_count (int): Sequences in the batch. The logits projection runs over this
                 many tokens, because vLLM computes logits only for each sequence's last
                 token.
+            backend (str | None): GEMM table to price against. `None` keeps the default, whose
+                rows were timed with one weight tensor replayed, so they are L2-resident. A
+                table measured with the cache evicted before each call prices what a real step
+                pays, because every layer reads its own weights.
 
         Returns:
             tuple[tuple[GemmQuery, int], ...]: `(query, multiplier)` pairs. The multiplier is
@@ -279,12 +283,18 @@ class ModelOps:
             # stay here: `fused_experts()` does not cover either.
             if op.name in ("expert_gate_up", "expert_down"):
                 continue
-            queries.append((GemmQuery(m=token_count, n=op.n, k=op.k), self._attention_layers))
+            queries.append(
+                (GemmQuery(m=token_count, n=op.n, k=op.k, backend=backend), self._attention_layers)
+            )
         for op in self._linear_projection_ops:
             if op.name in ("expert_gate_up", "expert_down"):
                 continue
-            queries.append((GemmQuery(m=token_count, n=op.n, k=op.k), self._gdn_layers))
-        queries.append((GemmQuery(m=request_count, n=self._logits_op.n, k=self._logits_op.k), 1))
+            queries.append(
+                (GemmQuery(m=token_count, n=op.n, k=op.k, backend=backend), self._gdn_layers)
+            )
+        queries.append(
+            (GemmQuery(m=request_count, n=self._logits_op.n, k=self._logits_op.k, backend=backend), 1)
+        )
         return tuple(queries)
 
     @property

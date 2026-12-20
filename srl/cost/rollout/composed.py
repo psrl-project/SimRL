@@ -148,20 +148,16 @@ from . import advance
 from .base import AggregateCostModel, RolloutWorkload
 from .segment import DEFAULT_STRIDE, LatticeIntegrator
 
-# The collective table a pure decode step reads. The `vllm_graph` backend holds timings
-# measured as a captured CUDA graph, and the premise for reading it is sound: a decode step
-# replays a full graph and pays no per-call dispatch.
+# The collective table a pure decode step reads is a constructor argument
+# (`decode_comm_backend`). The `vllm_graph` backend holds timings measured as a captured
+# CUDA graph, and the premise for reading it is sound: a decode step replays a full graph
+# and pays no per-call dispatch.
 #
-# The measurement does not support it yet. Against the TP2 baseline on 2026-11-12, reading
-# `vllm_graph` priced decode at 12.5% MRE (median predicted/measured 0.88) while the eager
-# `vllm` table priced it at 3.4%; the graph table is also the worse surface on its own
-# holdout (all_reduce 16.0% against 7.3%). Its rows are 0.28-0.47x the eager ones at decode
-# message sizes, so it is removing roughly three times the dispatch the step actually pays.
-# Until a trace of a real decode step shows which collective kernels run inside the graph
-# and how long they take there, the model reads the eager table for every phase. The graph
-# tables stay on disk for that experiment; `tests/test_composed_collective_phase.py` records
-# the numbers.
-_DECODE_COMM_BACKEND: str | None = None
+# The default stays eager because the two measurements disagree about small batches: the
+# table that wins at a large resident count loses at a small one, and the references behind
+# them were timed differently. `tests/test_composed_collective_phase.py` records both sides,
+# so a caller that knows its deployment's resident count picks its own table rather than
+# inheriting one.
 
 # Both names appear only in annotations, never at runtime, and `from __future__ import
 # annotations` keeps those lazy. Importing either eagerly would pull the parquet stack into
@@ -243,6 +239,8 @@ class ComposedRollout(AggregateCostModel):
         attention_backend: str | None = None,
         saturation_step_threshold: int = CLOSED_FORM_DISABLED,
         prefill_attention: str = "chunk_work",
+        decode_comm_backend: str | None = None,
+        gemm_backend: str | None = None,
     ) -> None:
         """
         Bind a perf table and an op list into a cost model.
@@ -263,6 +261,13 @@ class ComposedRollout(AggregateCostModel):
             prefill_attention (str): `mean_extent` prices the prefilling set as one mean-length request
                 batch and charges the cached prefix. `chunk_work` keeps the prefill
                 request count and prices the work the chunks actually do.
+            decode_comm_backend (str | None): Collective table a pure decode step reads.
+                `None` is the eagerly timed table; `vllm_graph` is the graph-timed one. Every
+                other phase reads the eager table.
+            gemm_backend (str | None): GEMM table every projection reads. `None` is the default
+                table, whose rows were timed with one weight tensor replayed and are therefore
+                L2-resident. A table measured with the cache evicted before each call prices
+                what a real step pays, because every layer reads its own weights.
 
         Raises:
             ValueError: If `tensor_parallel` disagrees with the degree `ops` was sharded for,
@@ -316,9 +321,11 @@ class ComposedRollout(AggregateCostModel):
         # last-bit change reorders simulation events (`tests/test_composed_term_memo.py`).
         self._gemm_comm_memo: dict[tuple[int, int, bool], float] = {}
         self._attention_memo: dict[tuple, float] = {}
-        # See `_DECODE_COMM_BACKEND`: the graph-timed collective table is measured but does
-        # not improve the composed step, so every phase reads the eager table.
-        self._decode_comm_backend: str | None = _DECODE_COMM_BACKEND
+        # One instance, one collective table: the term memos and the predict cache are keyed
+        # without it, so a model that switched tables after pricing anything would keep
+        # serving the old price out of its own memo.
+        self._decode_comm_backend: str | None = decode_comm_backend
+        self._gemm_backend: str | None = gemm_backend
 
     def step_time(
         self,
@@ -387,7 +394,9 @@ class ComposedRollout(AggregateCostModel):
         request_count = max(int(workload.request_count), 1)
         token_count = max(int(round(workload.n_tokens)), 1)
         total = 0.0
-        for query, multiplier in self._ops.gemm_queries(token_count, request_count):
+        for query, multiplier in self._ops.gemm_queries(
+            token_count, request_count, backend=self._gemm_backend
+        ):
             total += multiplier * self._database.query_gemm(query)
         comm_backend = self._decode_comm_backend if workload.phase == "decode" else None
         for query, multiplier in self._ops.comm_queries(token_count, backend=comm_backend):
@@ -405,16 +414,18 @@ class ComposedRollout(AggregateCostModel):
         A caller that keeps adding from this value performs the same float operations in the
         same order as the uncached path, so the result is bit-identical.
 
-        `decode` names the phase for the memo key and for the backend switch. With
-        `_DECODE_COMM_BACKEND` unset both phases read the same table, but the key still
-        keeps a future switch from serving a prefill value to a decode step.
+        `decode` names the phase for the memo key and for the backend switch. With no
+        `decode_comm_backend` set both phases read the same table, but the key still keeps a
+        per-phase switch from serving a prefill value to a decode step.
         """
         key = (token_count, request_count, decode)
         cached = self._gemm_comm_memo.get(key)
         if cached is not None:
             return cached
         total = 0.0
-        for query, multiplier in self._ops.gemm_queries(token_count, request_count):
+        for query, multiplier in self._ops.gemm_queries(
+            token_count, request_count, backend=self._gemm_backend
+        ):
             total += multiplier * self._database.query_gemm(query)
         comm_backend = self._decode_comm_backend if decode else None
         for query, multiplier in self._ops.comm_queries(token_count, backend=comm_backend):

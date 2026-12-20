@@ -26,7 +26,7 @@ class _Ops:
     def attention_query(self, phase, *, batch_size, seq_len=1, step=0, backend=None):
         return (phase, batch_size, seq_len, step)
 
-    def gemm_queries(self, tokens, requests):
+    def gemm_queries(self, tokens, requests, *, backend=None):
         return ()
 
     def comm_queries(self, tokens, *, backend=None):
