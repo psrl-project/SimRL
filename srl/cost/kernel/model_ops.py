@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ...profiler.hf import model_descriptor_from_yaml
 from ...profiler.kernel.grid.attention import rank_head_counts
-from ...profiler.kernel.grid.gdn import gdn_head_counts
+from ...profiler.kernel.grid.gdn import gdn_conv_width, gdn_head_counts
 from ...profiler.kernel.grid.gemm import (
     linear_attention_gemm_shapes,
     logits_gemm_shape,
@@ -29,7 +29,16 @@ from ...profiler.kernel.grid.gemm import (
 from ...profiler.kernel.grid.moe import moe_dims
 from ...profiler.kernel.utils.model_dims import model_head_dim
 from ...profiler.schema import ModelDescriptor, ProfileValidationError
-from .database import AttentionQuery, CommQuery, GdnQuery, GemmQuery, MoeQuery
+from .database import (
+    AttentionQuery,
+    CommQuery,
+    GdnConvQuery,
+    GdnNormQuery,
+    GdnQuery,
+    GdnStateQuery,
+    GemmQuery,
+    MoeQuery,
+)
 from .hardware import dtype_bytes
 
 
@@ -101,10 +110,12 @@ class ModelOps:
             self._attention_layers = self._num_layers // stride
             self._gdn_layers = self._num_layers - self._attention_layers
             self._gdn_heads = gdn_head_counts(model, tensor_parallel=tensor_parallel)
+            self._gdn_conv_width = gdn_conv_width(model)
         else:
             self._attention_layers = self._num_layers
             self._gdn_layers = 0
             self._gdn_heads = None
+            self._gdn_conv_width = 0
 
         # Routed MoE. One MoE block attaches to EVERY layer regardless of attention kind:
         # `families_moe.py`'s `_moe_mlp_shapes` is called from both `gemm_shapes` (softmax
@@ -218,6 +229,86 @@ class ModelOps:
             head_dim=head_dim,
             total_tokens=total_tokens,
             batch_size=batch_size,
+            backend=backend,
+        )
+
+    def _require_gdn(self) -> tuple[int, int, int]:
+        """Return this rank's GDN head geometry, refusing a model that has no GDN layers."""
+        if self._gdn_heads is None:
+            raise ProfileValidationError(
+                "This model has no gated-delta-net layers, so there is no GDN kernel to price. "
+                "A hybrid model declares `full_attention_interval` in its config."
+            )
+        return self._gdn_heads
+
+    def gdn_conv_query(self, *, batch_size: int, backend: str | None = None) -> GdnConvQuery:
+        """
+        Build the query for one causal convolution update on this rank.
+
+        Args:
+            batch_size (int): Requests decoding concurrently. One token each.
+            backend (str | None): Table backend, or None for the default.
+
+        Returns:
+            GdnConvQuery: Ready to pass to `KernelDatabase.query_gdn_conv`.
+
+        Raises:
+            ProfileValidationError: If this model has no gated-delta-net layers.
+        """
+        key_heads, value_heads, head_dim = self._require_gdn()
+        return GdnConvQuery(
+            num_key_heads=key_heads,
+            num_value_heads=value_heads,
+            head_dim=head_dim,
+            conv_width=self._gdn_conv_width,
+            batch_size=batch_size,
+            conv_dtype=self._dtype,
+            backend=backend,
+        )
+
+    def gdn_norm_query(self, *, num_tokens: int, backend: str | None = None) -> GdnNormQuery:
+        """
+        Build the query for one gated RMS normalisation call on this rank.
+
+        Args:
+            num_tokens (int): Tokens in the step, across the whole packed batch.
+            backend (str | None): Table backend, or None for the default.
+
+        Returns:
+            GdnNormQuery: Ready to pass to `KernelDatabase.query_gdn_norm`.
+
+        Raises:
+            ProfileValidationError: If this model has no gated-delta-net layers.
+        """
+        _key_heads, value_heads, head_dim = self._require_gdn()
+        return GdnNormQuery(
+            num_value_heads=value_heads,
+            head_dim=head_dim,
+            num_tokens=num_tokens,
+            norm_dtype=self._dtype,
+            backend=backend,
+        )
+
+    def gdn_state_query(self, *, num_requests: int, backend: str | None = None) -> GdnStateQuery:
+        """
+        Build the query for one prefill state preparation on this rank.
+
+        Args:
+            num_requests (int): Prefilling requests whose state is gathered and written back.
+            backend (str | None): Table backend, or None for the default.
+
+        Returns:
+            GdnStateQuery: Ready to pass to `KernelDatabase.query_gdn_state`.
+
+        Raises:
+            ProfileValidationError: If this model has no gated-delta-net layers.
+        """
+        _key_heads, value_heads, head_dim = self._require_gdn()
+        return GdnStateQuery(
+            num_value_heads=value_heads,
+            head_dim=head_dim,
+            num_requests=num_requests,
+            state_dtype=self._dtype,
             backend=backend,
         )
 

@@ -386,6 +386,9 @@ class ComposedRollout(AggregateCostModel):
         total += self._ops.attention_layers * self._memo_attention_seconds(workload, request_count)
         if self._ops.gdn_layers:
             total += self._ops.gdn_layers * self._gdn_seconds(workload, request_count)
+            total += self._ops.gdn_layers * self._gdn_aux_seconds(
+                workload, request_count, token_count
+            )
         total += self._moe_seconds(token_count)
         return total
 
@@ -404,8 +407,37 @@ class ComposedRollout(AggregateCostModel):
         total += self._ops.attention_layers * self._attention_seconds(workload, request_count)
         if self._ops.gdn_layers:
             total += self._ops.gdn_layers * self._gdn_seconds(workload, request_count)
+            total += self._ops.gdn_layers * self._gdn_aux_seconds(
+                workload, request_count, token_count
+            )
         total += self._moe_seconds(token_count)
         return total
+
+    def _gdn_aux_seconds(
+        self, workload: RolloutWorkload, request_count: int, token_count: int
+    ) -> float:
+        """
+        Return one gated-delta-net layer's auxiliary kernels for one step.
+
+        The convolution update fires once per decoding request, the gated norm once over every
+        token of the batch, and the state preparation only when a prefill is present, because a
+        decode step reads and writes the recurrent state inside the packed decode kernel that
+        `gdn_decode` already prices.
+        """
+        seconds = 0.0
+        if workload.ctxsum > 0:
+            seconds += self._database.query_gdn_conv(
+                self._ops.gdn_conv_query(batch_size=request_count, backend=self._backend)
+            )
+        seconds += self._database.query_gdn_norm(
+            self._ops.gdn_norm_query(num_tokens=token_count, backend=self._backend)
+        )
+        context = self._context_extent(workload)
+        if context is not None:
+            seconds += self._database.query_gdn_state(
+                self._ops.gdn_state_query(num_requests=context[1], backend=self._backend)
+            )
+        return seconds
 
     def _gemm_comm_sum(self, token_count: int, request_count: int, decode: bool = False) -> float:
         """

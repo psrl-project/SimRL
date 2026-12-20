@@ -84,6 +84,12 @@ FALLBACK_FLOORS_S: dict[str, dict[str, float]] = {
         # that. See `profiler/kernel/runner/gdn.py` for the evidence and the phase caveat.
         "gdn_context": 16e-6,
         "gdn_decode": 32e-6,
+        # PLACEHOLDER pending the first `gdn_aux` sweep and `srl-profile kernels fit-floor`
+        # run. Not a measurement: must be replaced before trusting a `gdn_aux` prediction at
+        # the batch sizes where the launch cost is the whole latency.
+        "gdn_conv_update": 2e-6,
+        "gdn_norm_gated": 2e-6,
+        "gdn_state_prep": 2e-6,
         # PLACEHOLDER pending the first real `moe` sweep + `srl-profile kernels fit-floor`
         # run. Not a measurement: must be replaced before trusting a `moe` prediction at
         # small token counts.
@@ -98,6 +104,9 @@ FALLBACK_FLOORS_S: dict[str, dict[str, float]] = {
     # uses, and `nccl` times `torch.distributed.all_reduce` as a control. Both need a floor,
     # because a launch cost dominates entirely at the message sizes a decode step produces.
     "nccl": dict(_COLLECTIVE_FALLBACK_S),
+    # The fused one-shot all-reduce a compiled vLLM step runs. `fit-floor` replaces this from
+    # the real sweep and may fit zero on its own, so it guards only a missing `floors.json`.
+    "flashinfer_oneshot": dict(_COLLECTIVE_FALLBACK_S),
     # `megatron` names the framework whose kernels are timed: TE's `FusedAdam` and its
     # `DotProductAttention`, which is what megatron-core calls. vLLM has neither.
     "megatron": {

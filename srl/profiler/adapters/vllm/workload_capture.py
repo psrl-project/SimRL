@@ -62,6 +62,13 @@ def parser():
     p.add_argument("--max-model-len", type=int)
     p.add_argument("--max-num-seqs", type=int)
     p.add_argument("--max-num-batched-tokens", type=int, help="vLLM scheduler token budget per step.")
+    p.add_argument("--gpu-memory-utilization", type=float, help="KV cache budget as a fraction of VRAM.")
+    p.add_argument("--load-format", help="vLLM weight loader; `dummy` skips the checkpoint read.")
+    p.add_argument("--dtype", help="vLLM model dtype; `auto` takes the checkpoint's.")
+    p.add_argument("--enable-prefix-caching", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--enable-chunked-prefill", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--async-scheduling", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--ignore-eos", action="store_true", help="Every request generates exactly --max-tokens.")
     p.add_argument("--out", required=True, type=Path)
     return p
 
@@ -79,7 +86,17 @@ def admission_plan(path, count, limit):
 
 
 def engine_options(args):
-    keys = ("max_model_len", "max_num_seqs", "max_num_batched_tokens")
+    keys = (
+        "max_model_len",
+        "max_num_seqs",
+        "max_num_batched_tokens",
+        "gpu_memory_utilization",
+        "load_format",
+        "dtype",
+        "enable_prefix_caching",
+        "enable_chunked_prefill",
+        "async_scheduling",
+    )
     return {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
 
 
@@ -87,6 +104,8 @@ def sampling_params(model, args, vllm):
     params = vllm.SamplingParams(temperature=0.0) if args.greedy else model.get_default_sampling_params()
     if args.max_tokens is not None:
         params.max_tokens = args.max_tokens
+    if args.ignore_eos:
+        params.ignore_eos = True
     return params
 
 

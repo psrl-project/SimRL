@@ -271,6 +271,14 @@ def _rows_for(raw: list[dict[str, Any]], op: str, latency_key: str) -> list[dict
     ]
 
 
+def _fi_kernel_source(raw: list[dict[str, Any]], op: str) -> str | None:
+    """Return the one FlashInfer backend a sweep used, or `None` when it spans several."""
+    labels = {row["fi_backend"] for row in raw if row["op"] == op and row.get("fi_backend")}
+    if len(labels) == 1:
+        return f"flashinfer_{labels.pop()}_oneshot_rmsnorm"
+    return None
+
+
 def _kernel_source(raw: list[dict[str, Any]], op: str) -> str:
     """Return the single dispatched backend for one op, or `mixed` when a sweep spans several."""
     labels = {
@@ -340,6 +348,8 @@ def profile_collective(
         "message_bytes": list(sweep.message_bytes),
         "warmup_iterations": config.measurement.warmup_iterations,
         "active_iterations": config.measurement.active_iterations,
+        "flashinfer_hidden_dim": sweep.flashinfer_hidden_dim,
+        "flashinfer_weight_bias": sweep.flashinfer_weight_bias,
     }
 
     raw: list[dict[str, Any]] = []
@@ -382,6 +392,22 @@ def profile_collective(
 
             writer = writer_factory("vllm_graph", str(vllm.__version__), _kernel_source(raw, op))
             written.append(writer.write(op, graph_rows))
+        # The fused one-shot all-reduce a compiled decode step runs, under its own backend
+        # label so the table that prices it cannot be confused with the dispatcher's.
+        fi_rows = _rows_for(raw, op, "fi_oneshot_latency_s")
+        if fi_rows:
+            import vllm
+
+            fi_source = _fi_kernel_source(raw, op)
+            if fi_source is None:
+                srl_logger.warning(
+                    f"The flashinfer sweep for {op!r} spans more than one backend, so no "
+                    f"flashinfer_oneshot table is written. A table whose rows disagree on "
+                    f"the kernel cannot be priced as one surface."
+                )
+            else:
+                writer = writer_factory("flashinfer_oneshot", str(vllm.__version__), fi_source)
+                written.append(writer.write(op, fi_rows))
         nccl_rows = _rows_for(raw, op, "nccl_latency_s")
         if nccl_rows:
             writer = writer_factory(

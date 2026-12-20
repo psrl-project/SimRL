@@ -96,6 +96,7 @@ def _build_composed_rollout(cfg: DictConfig, parallelism: Parallelism) -> Rollou
         attention_backend=cfg.get("attention_backend", "") or None,
         saturation_step_threshold=cfg.get("saturation_step_threshold", 1 << 62),
         prefill_attention=cfg.get("prefill_attention", "chunk_work"),
+        decode_comm_backend=cfg.get("decode_comm_backend", "") or None,
     )
 
 

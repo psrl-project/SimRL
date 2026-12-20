@@ -33,10 +33,12 @@ from .utils.timing import time_cuda_call, torch_dtype
 
 srl_logger = logging.getLogger(__file__)
 
-# Backend labels, in the order `CudaCommunicator.all_reduce` tries them. Measured on H20 at
-# world sizes 2, 4 and 8 (examples/profile/kernel/DISPATCH.md), `torch_all_reduce` never
+# Backend labels, in the order `CudaCommunicator.all_reduce` tries them, minus `qr_comm` and
+# `aiter_ar_comm`, which are both `None` on H20/CUDA and so never fire here. Measured on H20
+# at world sizes 2, 4 and 8 (examples/profile/kernel/DISPATCH.md), `torch_all_reduce` never
 # appears, which is why a NCCL-only table prices a kernel no server invokes.
 _SYMM_MEM = "symm_mem"
+_FLASHINFER = "flashinfer"
 _CUSTOM_ALL_REDUCE = "custom_all_reduce"
 _TORCH_SYMM_MEM = "torch_symm_mem"
 _PYNCCL = "pynccl"
@@ -49,7 +51,9 @@ def dispatched_backend(tensor: Any) -> str:
 
     Reads the live communicator's own predicates in the dispatcher's order rather than
     recomputing vLLM's size thresholds, so this cannot drift from the code under
-    measurement.
+    measurement. The dispatcher also tries `qr_comm` and `aiter_ar_comm` between symmetric
+    memory and the custom kernel, and both are `None` on H20/CUDA, so the labels here are
+    complete on this machine.
 
     Args:
         tensor (Any): The tensor about to be all-reduced, sized as the sweep point.
@@ -66,6 +70,10 @@ def dispatched_backend(tensor: Any) -> str:
     pynccl_comm = communicator.pynccl_comm
     if pynccl_comm is not None and should_nccl_symm_mem_allreduce(pynccl_comm.world_size, tensor):
         return _SYMM_MEM
+    # Read defensively, since a non-CUDA communicator does not carry this attribute.
+    fi_ar_comm = getattr(communicator, "fi_ar_comm", None)
+    if fi_ar_comm is not None and not fi_ar_comm.disabled and fi_ar_comm.should_use_fi_ar(tensor):
+        return _FLASHINFER
     ca_comm = communicator.ca_comm
     if ca_comm is not None and not ca_comm.disabled and ca_comm.should_custom_ar(tensor):
         return _CUSTOM_ALL_REDUCE
@@ -160,6 +168,103 @@ def _vllm_call(op: str, tensor: Any) -> Any:
     return None
 
 
+def _flashinfer_call(
+    tensor: Any,
+    *,
+    hidden_dim: int,
+    max_token_num: int,
+    weight_bias: float,
+) -> tuple[Any, str] | None:
+    """
+    Return `(call, backend)` for the fused all-reduce a compiled step runs, or `None`.
+
+    The reductions a decode step issues are not `CudaCommunicator.all_reduce` calls. With
+    `fuse_allreduce_rms` on, `AllReduceFusionPass` rewrites each all-reduce plus its
+    residual-add RMSNorm into `flashinfer_comm.allreduce_fusion`, which reaches the one-shot
+    fusion kernel with the norm fused rather than `vllm::cross_device_reduce_1stage`. The
+    arguments below are the ones `call_trtllm_fused_allreduce_norm` builds, including the
+    output aliasing its `norm_out is None` branch performs and the scale layout it selects
+    for an MNNVL workspace.
+
+    Two things still differ from the server. The workspace is built for `max_token_num`
+    tokens while the server builds it for its own token ceiling, so the Lamport buffer is a
+    different size. The residual and gamma are synthetic, and `rms_eps` is a fixed value
+    here where the server passes the model's.
+
+    Returns `None` unless the message splits into whole tokens at `hidden_dim`, the workspace
+    resolves to MNNVL, and FlashInfer's own AUTO strategy picks one-shot. The last condition
+    is what keeps a table named `flashinfer_oneshot` free of two-shot rows.
+
+    Args:
+        tensor (Any): The 1-D sweep tensor, sized as this measurement point.
+        hidden_dim (int): Hidden dimension the workspace is built for.
+        max_token_num (int): Token ceiling the workspace must cover.
+        weight_bias (float): Bias added to `rms_gamma`, as the model's norm variant needs.
+
+    Returns:
+        tuple[Any, str] | None: The zero-argument callable and the resolved backend name.
+    """
+    from vllm.distributed.device_communicators.flashinfer_all_reduce import (
+        PDL_ADVANCE_LAUNCH_TOKENS,
+        get_fi_ar_workspace,
+    )
+    from vllm.distributed.parallel_state import get_tp_group
+
+    elements = tensor.numel()
+    if hidden_dim <= 0 or elements % hidden_dim:
+        return None
+    num_tokens = elements // hidden_dim
+    group = get_tp_group().device_group
+    workspace = get_fi_ar_workspace(
+        world_size=dist.get_world_size(group),
+        rank=dist.get_rank(group),
+        max_token_num=max_token_num,
+        hidden_dim=hidden_dim,
+        dtype=tensor.dtype,
+        group=group,
+    )
+    if workspace is None or workspace.backend != "mnnvl":
+        return None
+    import flashinfer.comm as flashinfer_comm
+    from flashinfer.comm.trtllm_mnnvl_ar import MNNVLAllreduceFusionStrategy
+
+    strategy = MNNVLAllreduceFusionStrategy.select_strategy(
+        dist.get_world_size(group), num_tokens, hidden_dim, tensor.dtype
+    )
+    if strategy is not MNNVLAllreduceFusionStrategy.ONESHOT:
+        return None
+
+    inputs = tensor.view(num_tokens, hidden_dim)
+    residual = torch.zeros_like(inputs)
+    gamma = torch.ones(hidden_dim, dtype=tensor.dtype, device=inputs.device)
+
+    def call() -> None:
+        # `use_oneshot=None` is what the pass passes on this backend, since its own selector
+        # defers to FlashInfer for MNNVL, so the completion trigger below matches too.
+        flashinfer_comm.allreduce_fusion(
+            input=inputs,
+            workspace=workspace,
+            pattern=flashinfer_comm.AllReduceFusionPattern.kARResidualRMSNorm,
+            launch_with_pdl=True,
+            output=None,
+            residual_out=residual,
+            norm_out=inputs,
+            quant_out=None,
+            scale_out=None,
+            residual_in=residual,
+            rms_gamma=gamma,
+            rms_eps=1e-6,
+            scale_factor=None,
+            layout_code=flashinfer_comm.QuantizationSFLayout.SWIZZLED_128x4,
+            use_oneshot=None,
+            fp32_acc=True,
+            weight_bias=weight_bias,
+            trigger_completion_at_end=num_tokens > PDL_ADVANCE_LAUNCH_TOKENS,
+        )
+
+    return call, workspace.backend
+
+
 def _time_graph_capture(
     call: Any,
     *,
@@ -219,7 +324,8 @@ def _measure(
     """Time every (op, dtype, message size) point and return rank 0's rows.
 
     Args:
-        spec (dict[str, Any]): Ops, dtypes, message sizes, and iteration counts.
+        spec (dict[str, Any]): Ops, dtypes, message sizes, iteration counts, and the
+            optional FlashInfer keys that add the fused all-reduce table.
         rank (int): This process's global rank.
         world_size (int): Ranks in the group.
         dispatcher_available (bool): Whether vLLM's parallel state was built. False across
@@ -236,6 +342,22 @@ def _measure(
     for dtype_name in spec["dtypes"]:
         dtype = torch_dtype(dtype_name)
         element_bytes = torch.empty((), dtype=dtype).element_size()
+        fi_hidden_dim = spec.get("flashinfer_hidden_dim")
+        fi_weight_bias = float(spec.get("flashinfer_weight_bias", 0.0))
+        fi_max_tokens = (
+            0
+            if fi_hidden_dim is None
+            else max(int(size) for size in spec["message_bytes"])
+            // (fi_hidden_dim * element_bytes)
+        )
+        if fi_hidden_dim is not None and dispatcher_available:
+            # `get_fi_ar_workspace` caches one workspace per process and keys it on nothing,
+            # so a second dtype would reuse the first dtype's buffers.
+            from vllm.distributed.device_communicators.flashinfer_all_reduce import (
+                destroy_fi_ar_workspace,
+            )
+
+            destroy_fi_ar_workspace()
         for message_bytes in spec["message_bytes"]:
             elements = max(1, int(message_bytes) // element_bytes)
             tensor = torch.randn(elements, dtype=dtype, device="cuda")
@@ -254,6 +376,41 @@ def _measure(
                 vllm_latency_s = None
                 vllm_graph_latency_s = None
                 backend = None
+                fi_call = None
+                fi_backend = None
+                if (
+                    op == "all_reduce"
+                    and dispatcher_available
+                    and fi_hidden_dim is not None
+                    and fi_max_tokens > 0
+                ):
+                    built = _flashinfer_call(
+                        tensor,
+                        hidden_dim=fi_hidden_dim,
+                        max_token_num=fi_max_tokens,
+                        weight_bias=fi_weight_bias,
+                    )
+                    if built is not None:
+                        fi_call, fi_backend = built
+                fi_oneshot_latency_s = None
+                if fi_call is not None:
+                    dist.barrier()
+                    # Graph replay, not `time_cuda_call`: a fused call this small is
+                    # host-bound eagerly, and a decode step replays a captured graph.
+                    try:
+                        fi_oneshot_latency_s = _time_graph_capture(
+                            fi_call,
+                            warmup_iterations=warmup,
+                            active_iterations=active,
+                            device=torch.device("cuda", torch.cuda.current_device()),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+                        srl_logger.warning(
+                            f"Capturing the FlashInfer fused all-reduce at {message_bytes} "
+                            f"bytes failed ({exc}). No flashinfer_oneshot row is recorded for "
+                            f"that point, and a partial table clamps outside the points it "
+                            f"holds."
+                        )
                 if vllm_call is not None:
                     backend = dispatched_backend(tensor) if op == "all_reduce" else "dispatcher"
                     dist.barrier()
@@ -292,6 +449,12 @@ def _measure(
                                 if vllm_graph_latency_s is None
                                 else float(vllm_graph_latency_s)
                             ),
+                            "fi_oneshot_latency_s": (
+                                None
+                                if fi_oneshot_latency_s is None
+                                else float(fi_oneshot_latency_s)
+                            ),
+                            "fi_backend": fi_backend,
                             "dispatched_backend": backend,
                         }
                     )

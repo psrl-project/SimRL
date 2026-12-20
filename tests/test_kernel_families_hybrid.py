@@ -37,6 +37,7 @@ def _qwen35_dense_descriptor(
     linear_num_value_heads: int = 48,
     linear_key_head_dim: int = 128,
     linear_value_head_dim: int = 128,
+    linear_conv_kernel_dim: int = 4,
     architecture: str = "Qwen3_5ForConditionalGeneration",
 ) -> ModelDescriptor:
     """Build a minimal descriptor matching Qwen3.8-27B's architecture."""
@@ -49,6 +50,7 @@ def _qwen35_dense_descriptor(
         "linear_num_value_heads": linear_num_value_heads,
         "linear_key_head_dim": linear_key_head_dim,
         "linear_value_head_dim": linear_value_head_dim,
+        "linear_conv_kernel_dim": linear_conv_kernel_dim,
     }
     if attn_output_gate is not None:
         extra["attn_output_gate"] = attn_output_gate

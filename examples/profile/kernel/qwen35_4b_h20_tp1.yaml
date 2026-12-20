@@ -38,6 +38,14 @@ gdn:
   total_tokens: [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 49152]
   batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256]
 
+gdn_aux:
+  # The three kernels a gated-delta-net layer runs around the scan `gdn:` measures: the
+  # single-token causal convolution, the gated RMS norm, and the prefill path's recurrent
+  # state gather and write-back. One block feeds all three ops.
+  batch_sizes: [1, 2, 4, 8, 16, 32, 48, 64, 128, 256]
+  token_counts: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192]
+  num_requests: [1, 2, 4, 8, 16, 32, 64]
+
 gdn_training:
   # The HuggingFace gated-delta-net layer the FSDP trainer calls, packed into one row, through
   # `fla` and through the pure torch fallback.

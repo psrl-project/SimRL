@@ -65,6 +65,12 @@ class RolloutCostConfig:
     regressed on. `chunk_work` uses twice the causal chunk work, which equals that
     sum when nothing is cached and drops the cached prefix otherwise.
     """
+    decode_comm_backend: str = ""
+    """Collective table a decode step reads. Empty keeps the eager `vllm` table.
+
+    Named per phase rather than globally because the one-shot table is valid only below
+    FlashInfer's strategy boundary, and a prefill message is above it.
+    """
 
 
 @dataclass

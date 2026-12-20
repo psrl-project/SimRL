@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,6 +53,23 @@ class CollectiveSweep:
     dtypes: tuple[str, ...] = ("bfloat16",)
     """Dtypes to sweep. `float32` is required to price Megatron's fp32 gradient reduction."""
 
+    flashinfer_hidden_dim: int | None = None
+    """Hidden dimension of the FlashInfer fused all-reduce, or `None` to skip that table.
+
+    The fused kernel's grid is `(num_tokens, cluster_size)` over a workspace built for one
+    `hidden_dim`, so a row cannot be derived from `message_bytes` alone the way the
+    dispatcher's rows can. `None` keeps the sweep to the tables that need no extra axis, so
+    `message_bytes` stays the only axis column and every existing table still loads.
+    """
+
+    flashinfer_weight_bias: float = 0.0
+    """Bias the fusion pass adds to `rms_gamma`, matching the model's norm variant.
+
+    `0.0` is the plain RMSNorm the default patterns build and `1.0` is the `(1 + gamma)`
+    form the Gemma-style patterns build. It is a runtime argument, so both select the same
+    kernel instantiation.
+    """
+
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> CollectiveSweep:
         """
@@ -66,7 +84,8 @@ class CollectiveSweep:
         Raises:
             ProfileValidationError: If `message_bytes` is malformed, if a topology is not a
                 positive `[world_size, nodes]` pair that places ranks evenly, if the host
-                list is shorter than the widest topology needs, or if `dtypes` is empty.
+                list is shorter than the widest topology needs, if `dtypes` is empty, or if
+                a FlashInfer key is present with a value the fused kernel cannot take.
         """
         message_bytes = positive_int_tuple(
             value["message_bytes"], field="collective.message_bytes"
@@ -110,9 +129,22 @@ class CollectiveSweep:
         dtypes = tuple(str(item) for item in value.get("dtypes", ("bfloat16",)))
         if not dtypes:
             raise ProfileValidationError("collective.dtypes must be non-empty when present.")
+        raw_hidden = value.get("flashinfer_hidden_dim")
+        flashinfer_hidden_dim = None if raw_hidden is None else int(raw_hidden)
+        if flashinfer_hidden_dim is not None and flashinfer_hidden_dim <= 0:
+            raise ProfileValidationError(
+                "collective.flashinfer_hidden_dim must be positive when present."
+            )
+        flashinfer_weight_bias = float(value.get("flashinfer_weight_bias", 0.0))
+        if not math.isfinite(flashinfer_weight_bias):
+            raise ProfileValidationError(
+                "collective.flashinfer_weight_bias must be finite when present."
+            )
         return cls(
             message_bytes=message_bytes,
             topologies=tuple(topologies),
             hostnames=hostnames,
             dtypes=dtypes,
+            flashinfer_hidden_dim=flashinfer_hidden_dim,
+            flashinfer_weight_bias=flashinfer_weight_bias,
         )

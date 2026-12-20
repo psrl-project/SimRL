@@ -63,3 +63,19 @@ def gdn_head_counts(model: Any, *, tensor_parallel: int) -> tuple[int, int, int]
                 f"{name} ({value}) must be divisible by tensor_parallel ({tensor_parallel})."
             )
     return key_heads // tensor_parallel, value_heads // tensor_parallel, head_dim
+
+
+def gdn_conv_width(model: Any) -> int:
+    """
+    Return the causal convolution width of the gated-delta-net layer.
+
+    Args:
+        model (Any): A `ModelDescriptor` read from the checkpoint.
+
+    Returns:
+        int: `linear_conv_kernel_dim`, the layer's convolution width.
+
+    Raises:
+        ProfileValidationError: If the checkpoint does not declare it.
+    """
+    return _require(model, "linear_conv_kernel_dim")

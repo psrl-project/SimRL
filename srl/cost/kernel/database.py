@@ -736,13 +736,141 @@ class CommQuery:
         return (float(self.message_bytes),)
 
 
+@dataclass(frozen=True)
+class GdnConvQuery:
+    """One gated-delta-net causal convolution update to price.
+
+    The channel count is derived from the head geometry exactly as vLLM derives it
+    (`MambaStateShapeCalculator.gated_delta_net_state_shape`), so the query cannot disagree
+    with the sweep about which convolution was measured. `conv_width` and `conv_dtype` are
+    slice columns because the window length and the cache dtype are properties of the layer
+    and of the cache configuration rather than of the workload.
+    """
+
+    num_key_heads: int
+    num_value_heads: int
+    head_dim: int
+    conv_width: int
+    batch_size: int
+    conv_dtype: str = "bfloat16"
+    backend: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("num_key_heads", "num_value_heads", "head_dim", "batch_size"):
+            if getattr(self, name) <= 0:
+                raise KernelCoverageError(
+                    f"GDN conv {name} must be positive, got {getattr(self, name)!r}."
+                )
+        if self.conv_width < 2:
+            raise KernelCoverageError(
+                f"GDN conv conv_width must be at least 2, got {self.conv_width!r}."
+            )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return "gdn_conv_update"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in `GDN_CONV_UPDATE_OP.slice_columns` order."""
+        return (
+            self.num_key_heads,
+            self.num_value_heads,
+            self.head_dim,
+            self.conv_width,
+            canonical_dtype(self.conv_dtype),
+        )
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return interpolation coordinates in `GDN_CONV_UPDATE_OP.axis_columns` order."""
+        return (float(self.batch_size),)
+
+
+@dataclass(frozen=True)
+class GdnNormQuery:
+    """One gated RMS normalisation of a gated-delta-net layer to price."""
+
+    num_value_heads: int
+    head_dim: int
+    num_tokens: int
+    norm_dtype: str = "bfloat16"
+    backend: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("num_value_heads", "head_dim", "num_tokens"):
+            if getattr(self, name) <= 0:
+                raise KernelCoverageError(
+                    f"GDN norm {name} must be positive, got {getattr(self, name)!r}."
+                )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return "gdn_norm_gated"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in `GDN_NORM_GATED_OP.slice_columns` order."""
+        return (self.num_value_heads, self.head_dim, canonical_dtype(self.norm_dtype))
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return interpolation coordinates in `GDN_NORM_GATED_OP.axis_columns` order."""
+        return (float(self.num_tokens),)
+
+
+@dataclass(frozen=True)
+class GdnStateQuery:
+    """One gated-delta-net prefill state preparation to price.
+
+    `state_dtype` is a slice column rather than a constant: the cache dtype is a deployment
+    setting (`mamba_ssm_cache_dtype`), and a table measured at one dtype must not be read as
+    the other.
+    """
+
+    num_value_heads: int
+    head_dim: int
+    num_requests: int
+    state_dtype: str = "bfloat16"
+    backend: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("num_value_heads", "head_dim", "num_requests"):
+            if getattr(self, name) <= 0:
+                raise KernelCoverageError(
+                    f"GDN state {name} must be positive, got {getattr(self, name)!r}."
+                )
+
+    @property
+    def op_name(self) -> str:
+        """Return the parquet op name this query reads."""
+        return "gdn_state_prep"
+
+    @property
+    def slice_key(self) -> tuple[Any, ...]:
+        """Return the categorical key in `GDN_STATE_PREP_OP.slice_columns` order."""
+        return (self.num_value_heads, self.head_dim, canonical_dtype(self.state_dtype))
+
+    @property
+    def coords(self) -> tuple[float, ...]:
+        """Return interpolation coordinates in `GDN_STATE_PREP_OP.axis_columns` order."""
+        return (float(self.num_requests),)
+
+
 # Union of all concrete query types. Used in signatures that must not branch on the type.
 _AnyQuery = (
     GemmQuery
     | AttentionQuery
     | TrainingAttentionQuery
     | HfAttentionQuery
+    | GdnQuery
     | GdnTrainingQuery
+    | GdnScanQuery
+    | GdnConvQuery
+    | GdnNormQuery
+    | GdnStateQuery
     | ElementwiseQuery
     | HfElementwiseQuery
     | MoeQuery
@@ -900,6 +1028,51 @@ class KernelDatabase:
 
         Args:
             query (GdnQuery): Per-rank shape and phase.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_gdn_conv(self, query: GdnConvQuery) -> float:
+        """
+        Return the predicted latency in seconds of one gated-delta-net convolution update.
+
+        Args:
+            query (GdnConvQuery): Per-rank channel geometry and decode batch.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_gdn_norm(self, query: GdnNormQuery) -> float:
+        """
+        Return the predicted latency in seconds of one gated RMS normalisation call.
+
+        Args:
+            query (GdnNormQuery): Per-rank width and token count.
+
+        Returns:
+            float: `SOL(query) / interpolated utility`, in seconds.
+
+        Raises:
+            KernelCoverageError: If no table or slice covers the query.
+        """
+        return self._price(query)
+
+    def query_gdn_state(self, query: GdnStateQuery) -> float:
+        """
+        Return the predicted latency in seconds of one prefill state preparation.
+
+        Args:
+            query (GdnStateQuery): Per-rank state geometry and prefilling request count.
 
         Returns:
             float: `SOL(query) / interpolated utility`, in seconds.
