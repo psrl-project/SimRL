@@ -12,12 +12,16 @@
 namespace srl::engine {
 
 struct BlockHash {
-  bool is_shared;  // true = prompt block ("p"), false = private ("r")
-  int id;          // source_group_id or rid
-  int index;       // block index j
+  // true = prompt block ("p" / "sp"), false = private ("r" / "sr")
+  bool is_shared;
+  // true = linear-state snapshot ("sp" / "sr"), false = attention block
+  bool is_state;
+  int id;     // source_group_id or rid
+  int index;  // block index j
 
   bool operator==(const BlockHash& o) const {
-    return is_shared == o.is_shared && id == o.id && index == o.index;
+    return is_shared == o.is_shared && is_state == o.is_state &&
+           id == o.id && index == o.index;
   }
 };
 
@@ -30,6 +34,7 @@ struct BlockHashHasher {
     uint64_t x = (static_cast<uint64_t>(static_cast<uint32_t>(h.id)) << 32) |
                  static_cast<uint32_t>(h.index);
     if (h.is_shared) x ^= 0x9e3779b97f4a7c15ULL;
+    if (h.is_state) x ^= 0x517cc1b727220a95ULL;
     x ^= x >> 30;
     x *= 0xbf58476d1ce4e5b9ULL;
     x ^= x >> 27;

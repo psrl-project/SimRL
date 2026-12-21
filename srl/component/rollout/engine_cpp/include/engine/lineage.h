@@ -26,8 +26,10 @@ inline int block_count(const Request& req, int block_size) {
 // Hash id of full block `j` of this request's context. Blocks inside the prompt
 // key on source_group_id, the rest on rid. `block_size` must be positive.
 inline BlockHash block_hash_at(const Request& req, int block_size, int j) {
-  if (j < req.prompt_len / block_size) return {true, req.source_group_id, j};
-  return {false, req.rid, j};
+  if (j < req.prompt_len / block_size) {
+    return {true, false, req.source_group_id, j};
+  }
+  return {false, false, req.rid, j};
 }
 
 // Hash ids for full blocks [start, stop) of this request's context.
@@ -52,6 +54,33 @@ inline std::vector<BlockHash> block_hashes(const Request& req, int block_size,
   result.reserve(stop - start);
   for (int j = start; j < stop; ++j) {
     result.push_back(block_hash_at(req, block_size, j));
+  }
+  return result;
+}
+
+// Hash id of the linear-state snapshot at the end of block `j`.
+inline BlockHash state_block_hash_at(const Request& req, int block_size, int j) {
+  if ((j + 1) * block_size <= req.prompt_len) {
+    return {true, true, req.source_group_id, j};
+  }
+  return {false, true, req.rid, j};
+}
+
+// Hash ids for linear-state snapshots of blocks [start, stop).
+inline std::vector<BlockHash> state_block_hashes(const Request& req,
+                                                 int block_size, int start = 0,
+                                                 int stop = -1) {
+  if (block_size <= 0) {
+    throw std::invalid_argument(
+        "Expected block_size > 0, got " + std::to_string(block_size) + ".");
+  }
+  if (stop < 0) stop = block_count(req, block_size);
+  if (start < 0) start = 0;
+  if (start >= stop) return {};
+  std::vector<BlockHash> result;
+  result.reserve(stop - start);
+  for (int j = start; j < stop; ++j) {
+    result.push_back(state_block_hash_at(req, block_size, j));
   }
   return result;
 }

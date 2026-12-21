@@ -211,6 +211,12 @@ class SimConfig:
     kv_blocks: int = 100_000
     block_size: int = 16
     enable_prefix_caching: bool = True
+    mamba_cache_mode: str = "off"
+    """Mamba cache lifecycle for the linear-attention layers: off | none | align.
+
+    `off` leaves the linear-state group disabled. The CLI resolves the
+    configuration's `auto` into one of these three before building the run.
+    """
     max_concurrent: int | None = None
     max_concurrency: int | None = None
     reject_if_kv_full: bool = False

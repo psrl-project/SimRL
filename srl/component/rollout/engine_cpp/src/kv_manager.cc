@@ -2,6 +2,7 @@
 #include "engine/kv_manager.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
 
@@ -19,13 +20,26 @@ int blocks_for(int n_tokens, int block_size) {
 // --- Constructor ---
 
 KvCacheManager::KvCacheManager(int num_blocks, int block_size,
-                               bool enable_caching)
+                               bool enable_caching,
+                               std::string mamba_cache_mode)
     : block_size_(block_size),
       enable_caching_(enable_caching),
+      mamba_cache_mode_(std::move(mamba_cache_mode)),
       pool_(num_blocks, enable_caching) {
   if (block_size <= 0) {
     throw std::invalid_argument(
         "Expected block_size > 0, got " + std::to_string(block_size) + ".");
+  }
+  if (mamba_cache_mode_ != "off" && mamba_cache_mode_ != "none" &&
+      mamba_cache_mode_ != "align") {
+    throw std::invalid_argument(
+        "Expected mamba_cache_mode 'off', 'none' or 'align', got '" +
+        mamba_cache_mode_ + "'.");
+  }
+  if (mamba_cache_mode_ != "off") {
+    linear_ = std::make_unique<LinearStateManager>(pool_, block_size_,
+                                                   mamba_cache_mode_,
+                                                   enable_caching_);
   }
 }
 
@@ -44,12 +58,35 @@ KvState KvCacheManager::state() const {
             [](const auto& a, const auto& b) { return a.first < b.first; });
   out.n_cached.assign(n_cached_.begin(), n_cached_.end());
   std::sort(out.n_cached.begin(), out.n_cached.end());
+  out.mamba_cache_mode = mamba_cache_mode_;
+  if (linear_) {
+    std::vector<std::pair<int, std::vector<std::pair<int, int>>>> linear_held;
+    for (const auto& [rid, blocks] : linear_->held()) {
+      std::vector<std::pair<int, int>> entries;
+      entries.reserve(blocks.size());
+      for (const auto& [j, block] : blocks) {
+        entries.emplace_back(j, block->block_id);
+      }
+      linear_held.emplace_back(rid, std::move(entries));
+    }
+    std::sort(linear_held.begin(), linear_held.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    out.linear_held = std::move(linear_held);
+    out.linear_cached.assign(linear_->cached().begin(),
+                             linear_->cached().end());
+    std::sort(out.linear_cached.begin(), out.linear_cached.end());
+  }
   out.queries = queries;
   out.hits = hits;
   return out;
 }
 
 void KvCacheManager::restore(const KvState& state) {
+  if (state.mamba_cache_mode != mamba_cache_mode_) {
+    throw std::invalid_argument(
+        "KV state has mamba_cache_mode '" + state.mamba_cache_mode +
+        "' but the manager runs '" + mamba_cache_mode_ + "'.");
+  }
   // The pool first. A block that is free has no references, so a held list that
   // names one disagrees with the reference counts and is refused below.
   pool_.validate(state.pool);
@@ -71,6 +108,39 @@ void KvCacheManager::restore(const KvState& state) {
       ++holders[id];
     }
   }
+  std::unordered_set<int> linear_rids;
+  for (const auto& [rid, entries] : state.linear_held) {
+    if (!linear_rids.insert(rid).second) {
+      throw std::invalid_argument("Request " + std::to_string(rid) +
+                                  " holds linear state twice.");
+    }
+    std::unordered_set<int> indices;
+    for (const auto& [index, id] : entries) {
+      if (!indices.insert(index).second) {
+        throw std::invalid_argument(
+            "Request " + std::to_string(rid) +
+            " holds linear state index " + std::to_string(index) + " twice.");
+      }
+      if (index < 0) {
+        throw std::invalid_argument(
+            "Request " + std::to_string(rid) +
+            " holds a negative linear state index " + std::to_string(index) +
+            ".");
+      }
+      if (state.mamba_cache_mode == "none" &&
+          (entries.size() > 1 || index != 0)) {
+        throw std::invalid_argument(
+            "Request " + std::to_string(rid) +
+            " holds linear state blocks outside none mode's single block 0.");
+      }
+      if (id < 0 || id >= n) {
+        throw std::invalid_argument(
+            "Request " + std::to_string(rid) + " holds linear state block " +
+            std::to_string(id) + ", outside the pool.");
+      }
+      ++holders[id];
+    }
+  }
   for (int id = 0; id < n; ++id) {
     if (blocks[id].ref_cnt != holders[id]) {
       throw std::invalid_argument(
@@ -86,6 +156,21 @@ void KvCacheManager::restore(const KvState& state) {
                                   " has two cached counts.");
     }
   }
+  std::unordered_set<int> linear_cached_rids;
+  for (const auto& [rid, count] : state.linear_cached) {
+    if (!linear_cached_rids.insert(rid).second) {
+      throw std::invalid_argument("Request " + std::to_string(rid) +
+                                  " has two linear cached counts.");
+    }
+    if (count < 0) {
+      throw std::invalid_argument("Request " + std::to_string(rid) +
+                                  " has a negative linear cached count.");
+    }
+    if (mamba_cache_mode_ != "align") {
+      throw std::invalid_argument(
+          "Linear cached counts are only kept in align mode.");
+    }
+  }
   pool_.restore(state.pool);
 
   held_.clear();
@@ -96,41 +181,99 @@ void KvCacheManager::restore(const KvState& state) {
   }
   n_cached_.clear();
   for (const auto& [rid, count] : state.n_cached) n_cached_[rid] = count;
+  if (linear_) {
+    auto& held = linear_->held_;
+    auto& cached = linear_->cached_;
+    held.clear();
+    for (const auto& [rid, entries] : state.linear_held) {
+      auto& map = held[rid];
+      for (const auto& [index, id] : entries) {
+        map[index] = pool_.block(id);
+      }
+    }
+    cached.clear();
+    for (const auto& [rid, count] : state.linear_cached) cached[rid] = count;
+  }
   queries = state.queries;
   hits = state.hits;
 }
 
 // --- Read-only methods ---
 
-int KvCacheManager::blocks_held(const Request& req) const {
+int KvCacheManager::attention_held(const Request& req) const {
   auto it = held_.find(req.rid);
   return (it != held_.end()) ? static_cast<int>(it->second.size()) : 0;
 }
 
-int KvCacheManager::peek_hit_tokens(const Request& req) const {
-  if (!enable_caching_) return 0;
-  const int n_blocks = block_count(req, block_size_);
-  int n_hit = 0;
-  while (n_hit < n_blocks &&
-         pool_.cached_block(block_hash_at(req, block_size_, n_hit)) != nullptr) {
-    ++n_hit;
-  }
-  int tokens = n_hit * block_size_;
-  if (n_hit > 0 && tokens >= req.prompt_len + req.generated) {
-    tokens -= block_size_;
-  }
-  return tokens;
+int KvCacheManager::blocks_held(const Request& req) const {
+  int state = linear_ ? linear_->blocks_held(req) : 0;
+  return attention_held(req) + state;
 }
 
-bool KvCacheManager::can_allocate(
-    const Request& req, int n_tokens,
-    const std::vector<KvBlock*>& hit_blocks) const {
-  int needed = new_blocks_needed(req, n_tokens, hit_blocks);
+int KvCacheManager::hit_state_index(const PrefixHit& hit) const {
+  if (hit.state_block == nullptr) return -1;
+  return hit.tokens / block_size_ - 1;
+}
+
+PrefixHit KvCacheManager::preview_hit(const Request& req) const {
+  if (!enable_caching_) return PrefixHit{};
+
+  // A hash carries chained semantics, so the walk stops at the first miss.
+  std::vector<KvBlock*> hit;
+  for (const BlockHash& block_hash : block_hashes(req, block_size_)) {
+    KvBlock* block = pool_.cached_block(block_hash);
+    if (block == nullptr) break;
+    hit.push_back(block);
+  }
+
+  // A full hit must still leave one block of work to do.
+  if (!hit.empty() &&
+      static_cast<int>(hit.size()) * block_size_ >=
+          req.prompt_len + req.generated) {
+    hit.pop_back();
+  }
+
+  if (!linear_) {
+    PrefixHit out;
+    out.tokens = static_cast<int>(hit.size()) * block_size_;
+    out.attention_blocks = std::move(hit);
+    return out;
+  }
+  if (linear_->mode() == "none") return PrefixHit{};
+  auto found = linear_->find_hit(req, static_cast<int>(hit.size()));
+  if (!found.has_value()) return PrefixHit{};
+  int index = found->first;
+  KvBlock* state_block = found->second;
+  int k = index + 1;
+  hit.resize(static_cast<size_t>(k));
+  PrefixHit out;
+  out.attention_blocks = std::move(hit);
+  out.state_block = state_block;
+  out.tokens = k * block_size_;
+  return out;
+}
+
+int KvCacheManager::peek_hit_tokens(const Request& req) const {
+  return preview_hit(req).tokens;
+}
+
+bool KvCacheManager::can_allocate(const Request& req, int n_tokens,
+                                  const PrefixHit& hit) const {
+  int needed = new_blocks_needed(req, n_tokens, hit.attention_blocks);
   int revivable = 0;
-  for (KvBlock* b : hit_blocks) {
+  for (KvBlock* b : hit.attention_blocks) {
     if (b->ref_cnt == 0) ++revivable;
   }
-  return needed <= pool_.num_free_blocks() - revivable;
+  int free = pool_.num_free_blocks();
+  if (linear_) {
+    int start = req.prefilled + hit.tokens;
+    StatePlan plan = linear_->plan(req, start, start + n_tokens,
+                                   hit.state_block);
+    needed += plan.new_count;
+    revivable += plan.revivable;
+    free += plan.freed;
+  }
+  return needed <= free - revivable;
 }
 
 int KvCacheManager::new_blocks_needed(
@@ -139,7 +282,8 @@ int KvCacheManager::new_blocks_needed(
   int computed = req.prefilled +
                  static_cast<int>(hit_blocks.size()) * block_size_;
   int required = blocks_for(computed + n_tokens, block_size_);
-  return required - blocks_held(req) - static_cast<int>(hit_blocks.size());
+  return required - attention_held(req) -
+         static_cast<int>(hit_blocks.size());
 }
 
 HeldBlocksRestore KvCacheManager::capture_held(int rid) const {
@@ -174,17 +318,12 @@ HeldBlocksTruncate KvCacheManager::capture_held_length(int rid) const {
 // --- Template implementations ---
 
 template <typename Recorder>
-std::pair<std::vector<KvBlock*>, int>
-KvCacheManager::computed_blocks_impl(const Request& req, Recorder& rec) {
-  if (!enable_caching_) return {{}, 0};
+PrefixHit KvCacheManager::computed_blocks_impl(const Request& req,
+                                               Recorder& rec) {
+  if (!enable_caching_) return PrefixHit{};
 
   const int n_blocks = block_count(req, block_size_);
-  std::vector<KvBlock*> hit;
-  for (int j = 0; j < n_blocks; ++j) {
-    KvBlock* block = pool_.cached_block(block_hash_at(req, block_size_, j));
-    if (block == nullptr) break;
-    hit.push_back(block);
-  }
+  PrefixHit hit = preview_hit(req);
 
   // Capture diagnostic counters once per event for rollback.
   rec.record_once(
@@ -194,42 +333,50 @@ KvCacheManager::computed_blocks_impl(const Request& req, Recorder& rec) {
                               0.0, queries, false, hits};
       });
   queries += n_blocks;
-  hits += static_cast<int>(hit.size());
-
-  int tokens = static_cast<int>(hit.size()) * block_size_;
-  // A full hit must still leave one block of work to do.
-  if (!hit.empty() && tokens >= req.prompt_len + req.generated) {
-    hit.pop_back();
-    tokens -= block_size_;
-    --hits;
-  }
-  return {std::move(hit), tokens};
+  hits += static_cast<int>(hit.attention_blocks.size());
+  return hit;
 }
 
 template <typename Recorder>
 std::optional<std::vector<KvBlock*>> KvCacheManager::allocate_impl(
-    const Request& req, int n_tokens,
-    const std::vector<KvBlock*>& hit_blocks, Recorder& rec) {
-  if (!hit_blocks.empty() && !enable_caching_) {
+    const Request& req, int n_tokens, const PrefixHit& hit, Recorder& rec) {
+  if (!hit.attention_blocks.empty() && !enable_caching_) {
     throw std::invalid_argument(
         "Hit blocks passed while prefix caching is disabled.");
   }
-  if (!can_allocate(req, n_tokens, hit_blocks)) {
+  if (!can_allocate(req, n_tokens, hit)) {
     return std::nullopt;
   }
 
+  // Measure the tail before touching `hit.attention_blocks`: after the touch
+  // the request's held list already names them, and `new_blocks_needed`
+  // subtracts the hit from the pre-allocation held count.
+  int needed = new_blocks_needed(req, n_tokens, hit.attention_blocks);
+
   // The held list is only appended to below, so its length is enough to undo it.
   rec.record_once(
-      JournalKey::of(this, JournalKey::kHeldBlocks, static_cast<uint32_t>(req.rid)),
+      JournalKey::of(this, JournalKey::kHeldBlocks,
+                     static_cast<uint32_t>(req.rid)),
       [this, rid = req.rid]() -> UndoEntry { return capture_held_length(rid); });
 
-  pool_.touch(hit_blocks, rec);
+  // Reserve the attention hit blocks before the linear group allocates, or
+  // `new_blocks` could pop a free hit block off the free-list head and hand it
+  // to the new state, aliasing the two groups and evicting its attention hash.
+  pool_.touch(hit.attention_blocks, rec);
   auto& held = held_[req.rid];
-  for (KvBlock* b : hit_blocks) {
+  for (KvBlock* b : hit.attention_blocks) {
     held.push_back(b);
   }
 
-  int needed = new_blocks_needed(req, n_tokens, hit_blocks);
+  if (linear_) {
+    int start = req.prefilled + hit.tokens;
+    int state_index = hit_state_index(hit);
+    std::optional<int> index;
+    if (hit.state_block != nullptr) index = state_index;
+    linear_->allocate(req, start, start + n_tokens, index, hit.state_block,
+                      rec);
+  }
+
   std::vector<KvBlock*> fresh;
   if (needed > 0) {
     fresh = pool_.new_blocks(needed, rec);
@@ -240,12 +387,12 @@ std::optional<std::vector<KvBlock*>> KvCacheManager::allocate_impl(
 
   if (enable_caching_) {
     int computed = req.prefilled +
-                   static_cast<int>(hit_blocks.size()) * block_size_;
+                   static_cast<int>(hit.attention_blocks.size()) * block_size_;
     int n_full = (computed + n_tokens) / block_size_;
     auto cit = n_cached_.find(req.rid);
-    int n_cached =
-        (cit != n_cached_.end()) ? cit->second
-                                 : static_cast<int>(hit_blocks.size());
+    int n_cached = (cit != n_cached_.end())
+                       ? cit->second
+                       : static_cast<int>(hit.attention_blocks.size());
     if (n_cached < n_full) {
       auto hashes = block_hashes(req, block_size_, n_cached, n_full);
       pool_.cache_full_blocks(held, hashes, n_cached, n_full, rec, n_cached);
@@ -271,6 +418,9 @@ void KvCacheManager::free_impl(const Request& req, Recorder& rec) {
     pool_.free_blocks(rev, rec);
   }
   n_cached_.erase(req.rid);
+  if (linear_) {
+    linear_->free(req, rec);
+  }
 }
 
 template <typename Recorder>
@@ -278,21 +428,22 @@ void KvCacheManager::reset_hashes_impl(Recorder& rec) {
   if constexpr (std::is_same_v<Recorder, UndoLog>) {
     rec.record(CachedCountsRestore{this, n_cached_});
   }
+  if (linear_) {
+    linear_->reset_hashes(rec);
+  }
   pool_.reset_hashes(rec);
   n_cached_.clear();
 }
 
 // --- Public overloads: UndoLog ---
 
-std::pair<std::vector<KvBlock*>, int>
-KvCacheManager::computed_blocks(const Request& req, UndoLog& log) {
+PrefixHit KvCacheManager::computed_blocks(const Request& req, UndoLog& log) {
   return computed_blocks_impl(req, log);
 }
 
 std::optional<std::vector<KvBlock*>> KvCacheManager::allocate(
-    const Request& req, int n_tokens,
-    const std::vector<KvBlock*>& hit_blocks, UndoLog& log) {
-  return allocate_impl(req, n_tokens, hit_blocks, log);
+    const Request& req, int n_tokens, const PrefixHit& hit, UndoLog& log) {
+  return allocate_impl(req, n_tokens, hit, log);
 }
 
 void KvCacheManager::free(const Request& req, UndoLog& log) {
@@ -305,15 +456,13 @@ void KvCacheManager::reset_hashes(UndoLog& log) {
 
 // --- Public overloads: NullRecorder ---
 
-std::pair<std::vector<KvBlock*>, int>
-KvCacheManager::computed_blocks(const Request& req, NullRecorder& nr) {
+PrefixHit KvCacheManager::computed_blocks(const Request& req, NullRecorder& nr) {
   return computed_blocks_impl(req, nr);
 }
 
 std::optional<std::vector<KvBlock*>> KvCacheManager::allocate(
-    const Request& req, int n_tokens,
-    const std::vector<KvBlock*>& hit_blocks, NullRecorder& nr) {
-  return allocate_impl(req, n_tokens, hit_blocks, nr);
+    const Request& req, int n_tokens, const PrefixHit& hit, NullRecorder& nr) {
+  return allocate_impl(req, n_tokens, hit, nr);
 }
 
 void KvCacheManager::free(const Request& req, NullRecorder& nr) {

@@ -15,6 +15,7 @@ pybind11_add_module(_engine_cpp
   src/free_list.cc
   src/pool.cc
   src/kv_manager.cc
+  src/linear_state.cc
   src/replay.cc
   src/cost_model.cc
   src/instance.cc

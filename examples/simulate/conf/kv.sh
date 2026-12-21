@@ -4,9 +4,9 @@
 # Inputs: KV_MODEL_PATH, KV_PROBE, KV_GPU_MEMORY_UTILIZATION, KV_GPU_MEMORY_MIB,
 #         ROLLOUT_TP, GPU, KV_NON_KV_OVERHEAD_BYTES
 
-KV_OVERRIDES=()
+KV_OVERRIDES=("rollout.mamba_cache_mode=${MAMBA_CACHE_MODE:-auto}")
 if [[ -n "${KV_MODEL_PATH:-}" ]]; then
-    KV_OVERRIDES=(
+    KV_OVERRIDES+=(
         "rollout.kv_cache_sizing.model_path=${KV_MODEL_PATH}"
         "rollout.kv_cache_sizing.probe=${KV_PROBE:-true}"
         "rollout.kv_cache_sizing.gpu_memory_utilization=${KV_GPU_MEMORY_UTILIZATION:-0.9}"

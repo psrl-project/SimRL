@@ -58,6 +58,16 @@ rollout:
   block_size: 16
   enable_prefix_caching: true
 
+  # Mamba cache lifecycle for the linear-attention layers:
+  #   auto   off for a dense model, and align with prefix caching or none without
+  #          on a hybrid model
+  #   off    leave the linear-state group disabled
+  #   none   keep one linear state per sequence, freed on completion
+  #   align  checkpoint the linear state at block boundaries for prefix reuse
+  # An explicit none or align requires a hybrid model, and align requires
+  # enable_prefix_caching.
+  mamba_cache_mode: auto
+
   # Where kv_blocks should come from instead of the literal above. Leaving
   # model_path null keeps the literal.
   kv_cache_sizing:

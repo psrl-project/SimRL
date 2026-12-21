@@ -24,6 +24,7 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from ..._logging import srl_logger
 
@@ -31,7 +32,7 @@ DEFAULT_CACHE_PATH = Path.home() / ".cache" / "srl" / "kv_capacity.json"
 
 # Entries at another version are ignored rather than migrated: a capacity is
 # cheap to re-measure and expensive to get silently wrong.
-_CACHE_SCHEMA = 2
+_CACHE_SCHEMA = 3
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,8 @@ class KvCapacity:
     total_tokens: int
     source: str
     """`"probe"` when measured here, `"cache"` when read back."""
+    is_hybrid: bool = False
+    mamba_cache_mode: str | None = None
 
     @property
     def tokens_per_block(self) -> int:
@@ -148,10 +151,13 @@ if int(batched) > 0:
 if int(seqs) > 0:
     kwargs["max_num_seqs"] = int(seqs)
 llm = LLM(**kwargs)
-cache = llm.llm_engine.vllm_config.cache_config
+cc = llm.llm_engine.vllm_config.cache_config
+mc = llm.llm_engine.model_config
 print("SIMRL_KV_RESULT " + json.dumps({
-    "num_gpu_blocks": int(cache.num_gpu_blocks),
-    "block_size": int(cache.block_size),
+    "num_gpu_blocks": int(cc.num_gpu_blocks),
+    "block_size": int(cc.block_size),
+    "is_hybrid": bool(mc.is_hybrid),
+    "mamba_cache_mode": str(cc.mamba_cache_mode),
 }))
 """
 
@@ -221,6 +227,8 @@ def probe_kv_capacity(
             block_size=int(hit["block_size"]),
             total_tokens=int(hit["num_gpu_blocks"]) * int(hit["block_size"]),
             source="cache",
+            is_hybrid=bool(hit.get("is_hybrid", False)),
+            mamba_cache_mode=hit.get("mamba_cache_mode"),
         )
 
 
@@ -242,6 +250,10 @@ def probe_kv_capacity(
         max_num_seqs=max_num_seqs,
         timeout_s=timeout_s,
     )
+    if measured.get("mamba_cache_mode") == "all":
+        raise ValueError(
+            "mamba_cache_mode 'all' is not modelled. Qwen3.5 deployments use 'align'."
+        )
 
     entries[digest] = {**measured, "key": asdict(key)}
     _store_cache(cache_path, entries)
@@ -257,6 +269,8 @@ def probe_kv_capacity(
         block_size=measured["block_size"],
         total_tokens=measured["num_gpu_blocks"] * measured["block_size"],
         source="probe",
+        is_hybrid=bool(measured.get("is_hybrid", False)),
+        mamba_cache_mode=measured.get("mamba_cache_mode"),
     )
 
 
@@ -305,7 +319,7 @@ def _run_probe(
     max_num_batched_tokens: int,
     max_num_seqs: int,
     timeout_s: int,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Launch vLLM in a subprocess and read back its allocated block count."""
     command = [
         sys.executable,

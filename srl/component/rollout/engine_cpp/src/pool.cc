@@ -55,8 +55,10 @@ PoolState BlockPool::state() const {
   }
   std::sort(out.hash_map.begin(), out.hash_map.end(),
             [](const auto& a, const auto& b) {
-              return std::tie(a.first.is_shared, a.first.id, a.first.index) <
-                     std::tie(b.first.is_shared, b.first.id, b.first.index);
+              return std::tie(a.first.is_shared, a.first.is_state, a.first.id,
+                              a.first.index) <
+                     std::tie(b.first.is_shared, b.first.is_state, b.first.id,
+                              b.first.index);
             });
   out.eviction_count = eviction_count;
   return out;

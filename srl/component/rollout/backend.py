@@ -288,6 +288,7 @@ def _make_cpp_instance(cpp_cost, cfg: SimConfig, instance_id: int, tp: int = 1):
         reject_if_waiting=cfg.reject_if_waiting,
         reject_if_running_full=cfg.reject_if_running_full,
         enable_prefix_caching=cfg.enable_prefix_caching,
+        mamba_cache_mode=cfg.mamba_cache_mode,
     )
     # The same strategy object the native path builds, so both engines consult one `select`.
     inst.set_eviction(build_eviction(cfg.eviction_strategy))
@@ -353,6 +354,7 @@ def build_rollout_fleet(
                     reject_if_waiting=cfg.reject_if_waiting,
                     reject_if_running_full=cfg.reject_if_running_full,
                     enable_prefix_caching=cfg.enable_prefix_caching,
+                    mamba_cache_mode=cfg.mamba_cache_mode,
                     eviction=build_eviction(cfg.eviction_strategy),
                 )
             )

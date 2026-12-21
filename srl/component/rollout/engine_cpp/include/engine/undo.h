@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +22,7 @@ namespace srl::engine {
 class FreeBlockList;
 class BlockPool;
 class KvCacheManager;
+class LinearStateManager;
 
 // --- Journal entry types ---
 
@@ -203,6 +205,26 @@ struct CachedCountsRestore {
   void restore();
 };
 
+// Held-state restore for LinearStateManager: one request's state block map and
+// cached count.
+struct LinearHeldRestore {
+  LinearStateManager* manager;
+  int rid;
+  bool existed;
+  std::map<int, KvBlock*> old_held;
+  std::optional<int> old_cached;
+
+  void restore();
+};
+
+// Cached-counts restore for LinearStateManager after reset_hashes.
+struct LinearCachedRestore {
+  LinearStateManager* manager;
+  std::unordered_map<int, int> old_cached;
+
+  void restore();
+};
+
 // --- The variant type ---
 
 using UndoEntry = std::variant<
@@ -222,7 +244,9 @@ using UndoEntry = std::variant<
     HashMapBulkRestore,
     HeldBlocksRestore,
     HeldBlocksTruncate,
-    CachedCountsRestore
+    CachedCountsRestore,
+    LinearHeldRestore,
+    LinearCachedRestore
 >;
 
 // Identity of one piece of state a `record_once` entry protects: the object
@@ -237,6 +261,8 @@ struct JournalKey {
     kKvCounters = 2,
     kHeldBlocks = 3,
     kEvictionCount = 4,
+    kLinearHeld = 5,
+    kLinearCached = 6,
   };
   const void* owner;
   uint64_t part;

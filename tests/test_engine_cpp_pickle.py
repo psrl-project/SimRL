@@ -387,6 +387,7 @@ def test_a_pickled_instance_carries_every_constructor_argument():
         reject_if_waiting=True,
         reject_if_running_full=True,
         enable_prefix_caching=False,
+        mamba_cache_mode="align",
     )
     base = cpp.CppRolloutInstance(cost=cost, token_budget=1024, kv_blocks=120).__getstate__()["config"]
     assert set(base) == set(given)
@@ -816,6 +817,7 @@ _MEMBER_DISPOSITIONS = {
         "reject_if_waiting_": "pickled",
         "reject_if_running_full_": "pickled",
         "enable_prefix_caching_": "pickled",
+        "mamba_cache_mode_": "pickled",
         "kv_": "pickled",
         "t_local_": "pickled",
         "waiting_": "pickled",
@@ -832,9 +834,19 @@ _MEMBER_DISPOSITIONS = {
         "hits": "pickled",
         "block_size_": "rebuilt",
         "enable_caching_": "rebuilt",
+        "mamba_cache_mode_": "pickled",
         "pool_": "pickled",
+        "linear_": "pickled",
         "held_": "pickled",
         "n_cached_": "pickled",
+    },
+    ("linear_state.h", "LinearStateManager"): {
+        "pool_": "rebuilt",
+        "block_size_": "rebuilt",
+        "mode_": "rebuilt",
+        "enable_caching_": "rebuilt",
+        "held_": "pickled",
+        "cached_": "pickled",
     },
     ("pool.h", "BlockPool"): {
         "eviction_count": "pickled",

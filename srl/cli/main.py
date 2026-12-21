@@ -30,6 +30,8 @@ from ..cost.rollout import (
 )
 from ..cost.rollout.kv_cache import (
     KvCacheGeometry,
+    KvCacheLayout,
+    LinearStateSpec,
     kv_blocks_from_memory,
     parameter_bytes_from_checkpoint,
 )
@@ -785,31 +787,85 @@ def _rollout_dtype(rollout_cost: DictConfig | None) -> str:
     return str(rollout_cost.get("dtype", "bfloat16"))
 
 
+def _resolve_mamba_mode(
+    requested: str,
+    is_hybrid: bool | None,
+    prefix_caching: bool,
+) -> str:
+    """
+    Resolve the configured mamba cache mode against the model and prefix caching.
+
+    Args:
+        requested (str): `auto`, `off`, `none` or `align`.
+        is_hybrid (bool | None): Whether the model has linear-attention layers.
+            None when the model is unknown, as on the literal path.
+        prefix_caching (bool): Whether the engine reuses KV blocks.
+
+    Returns:
+        str: `off`, `none` or `align`.
+
+    Raises:
+        ValueError: If the mode is unknown, names a lifecycle on a dense model,
+            or requests `align` without prefix caching.
+    """
+    if requested == "auto":
+        if not is_hybrid:
+            return "off"
+        return "align" if prefix_caching else "none"
+    if requested == "off":
+        return "off"
+    if requested not in ("none", "align"):
+        raise ValueError(
+            f"Unknown mamba_cache_mode {requested!r}. Expected auto|off|none|align."
+        )
+    if is_hybrid is False:
+        raise ValueError(
+            "mamba_cache_mode requires a hybrid model. This model has no linear layers."
+        )
+    if requested == "align" and not prefix_caching:
+        raise ValueError("mamba_cache_mode 'align' requires enable_prefix_caching.")
+    return requested
+
+
+def _kv_layout(num_blocks: int, block_size: int, mode: str) -> KvCacheLayout:
+    """Package the resolved block geometry and linear-state lifecycle."""
+    linear_state = LinearStateSpec(mode=mode) if mode in ("none", "align") else None
+    return KvCacheLayout(
+        num_blocks=num_blocks,
+        block_size=block_size,
+        linear_state=linear_state,
+    )
+
+
 def resolve_kv_blocks(
     rollout: DictConfig,
     job: DictConfig | None = None,
     rollout_cost: DictConfig | None = None,
-) -> tuple[int, int]:
-    """Return the KV capacity as `(blocks, tokens_per_block)`.
+) -> KvCacheLayout:
+    """Return the KV capacity and its block geometry.
 
     `rollout.kv_blocks` is a literal placeholder by default. Naming a
     `kv_cache_sizing.model_path` derives the capacity the way vLLM would, from
     the model's KV geometry and the memory budget, which is what lets a
     configuration be simulated before anyone has run it.
 
-    The pair travels together because a block count is meaningless without the
-    page it was measured with. vLLM may answer with a different page size than
-    the one it was asked for -- a hybrid model pads its mamba pages to the
-    attention page -- so applying the measured count to the configured block
-    size would understate the cache by the ratio of the two.
+    The block count and page size travel together because a block count is
+    meaningless without the page it was measured with. vLLM may answer with a
+    different page size than the one it was asked for. A hybrid model pads its
+    mamba pages to the attention page, so applying the measured count to the
+    configured block size would understate the cache by the ratio of the two.
     """
     sizing = rollout.get("kv_cache_sizing", None)
-    if sizing is None:
-        return int(rollout.kv_blocks), int(rollout.block_size)
+    model_path = sizing.get("model_path", None) if sizing is not None else None
+    configured_block_size = int(rollout.get("block_size", 16))
+    requested_mode = str(rollout.get("mamba_cache_mode", "auto"))
+    prefix_caching = bool(rollout.get("enable_prefix_caching", True))
 
-    model_path = sizing.get("model_path", None)
     if not model_path:
-        return int(rollout.kv_blocks), int(rollout.block_size)
+        # Without a checkpoint the model's architecture is unknown, so only an
+        # explicit mode can name a linear-state lifecycle.
+        mode = _resolve_mamba_mode(requested_mode, None, prefix_caching)
+        return _kv_layout(int(rollout.kv_blocks), configured_block_size, mode)
 
     # Ask a real engine and cache the answer. The arithmetic below cannot derive
     # vLLM's measured peak-activation and non-torch memory, nor a hybrid model's
@@ -824,7 +880,7 @@ def resolve_kv_blocks(
             gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
             max_model_len=_max_model_len(job),
             dtype=_rollout_dtype(rollout_cost),
-            block_size=int(rollout.get("block_size", 16)),
+            block_size=configured_block_size,
             max_num_batched_tokens=int(rollout.get("token_budget", 0) or 0),
             max_num_seqs=int(rollout.get("max_concurrency", 0) or 0),
             gpu_name=str(sizing.get("gpu_name", "unknown")),
@@ -837,7 +893,6 @@ def resolve_kv_blocks(
             capacity.total_tokens,
             int(sizing.get("tp_size", 1)),
         )
-        configured_block_size = int(rollout.get("block_size", 16))
         if capacity.block_size != configured_block_size:
             srl_logger.info(
                 "The engine uses %d-token KV pages, not the configured %d; adopting the "
@@ -845,9 +900,15 @@ def resolve_kv_blocks(
                 capacity.block_size,
                 configured_block_size,
             )
-        return capacity.num_gpu_blocks, capacity.block_size
+        if capacity.mamba_cache_mode == "all":
+            raise ValueError(
+                "mamba_cache_mode 'all' is not modelled. Qwen3.5 deployments use 'align'."
+            )
+        mode = _resolve_mamba_mode(requested_mode, capacity.is_hybrid, prefix_caching)
+        return _kv_layout(capacity.num_gpu_blocks, capacity.block_size, mode)
 
     geometry = KvCacheGeometry.from_hf_config(model_path)
+    mode = _resolve_mamba_mode(requested_mode, geometry.is_hybrid, prefix_caching)
     # The checkpoint is authoritative for the weight footprint: a configured
     # `parameter_count` is a per-model constant that silently survives a model
     # change.
@@ -872,19 +933,21 @@ def resolve_kv_blocks(
                 configured / 1024**3,
                 weight_bytes_total / 1024**3,
             )
-    return (
-        kv_blocks_from_memory(
-            geometry,
-            gpu_memory_mib=int(sizing.get("gpu_memory_mib", 97_871)),
-            gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
-            parameter_count=int(parameter_count) if parameter_count else None,
-            weight_bytes_total=weight_bytes_total,
-            block_size=int(rollout.block_size),
-            tp_size=int(sizing.get("tp_size", 1)),
-            non_kv_overhead_bytes=int(sizing.get("non_kv_overhead_bytes", 0)),
-        ),
-        int(rollout.block_size),
+    tp_size = int(sizing.get("tp_size", 1))
+    blocks = kv_blocks_from_memory(
+        geometry,
+        gpu_memory_mib=int(sizing.get("gpu_memory_mib", 97_871)),
+        gpu_memory_utilization=float(sizing.get("gpu_memory_utilization", 0.9)),
+        parameter_count=int(parameter_count) if parameter_count else None,
+        weight_bytes_total=weight_bytes_total,
+        block_size=configured_block_size,
+        tp_size=tp_size,
+        non_kv_overhead_bytes=int(sizing.get("non_kv_overhead_bytes", 0)),
     )
+    # `kv_blocks_from_memory` divides by the unified block cost, so the layout
+    # must report the same aligned page size the engine would allocate.
+    unified_block_size = geometry.unified_block_size(configured_block_size, tp_size)
+    return _kv_layout(blocks, unified_block_size, mode)
 
 
 def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
@@ -924,7 +987,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         group_size=group_size,
         n_instances=rollout.n_instances,
     )
-    kv_blocks, kv_block_size = resolve_kv_blocks(rollout, cfg.job, cfg.rollout_cost)
+    kv_layout = resolve_kv_blocks(rollout, cfg.job, cfg.rollout_cost)
     sim_cfg = SimConfig(
         batch_size=job.batch_size,
         group_size=group_size,
@@ -953,8 +1016,9 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         training_optimizer=training.get("optimizer", "adam"),
         training_gpu_memory_bytes=None if memory_mib is None else mib_to_bytes(int(memory_mib)),
         token_budget=rollout.token_budget,
-        kv_blocks=kv_blocks,
-        block_size=kv_block_size,
+        kv_blocks=kv_layout.num_blocks,
+        block_size=kv_layout.block_size,
+        mamba_cache_mode=kv_layout.mamba_cache_mode,
         enable_prefix_caching=rollout.get("enable_prefix_caching", True),
         max_concurrency=rollout.get("max_concurrency", None),
         max_active_trajectories=rollout.get("max_active_trajectories", 0),

@@ -6,6 +6,7 @@ import pytest
 
 from srl.component.rollout.engine import Request
 from srl.component.rollout.engine.kv import (
+    EMPTY_HIT,
     BlockPool,
     FreeBlockList,
     KvBlock,
@@ -474,9 +475,8 @@ class TestBlockPoolUndo:
 class TestComputedBlocks:
     def test_a_cold_manager_hits_nothing(self):
         mgr = KvCacheManager(num_blocks=100, block_size=16)
-        blocks, tokens = mgr.computed_blocks(_req(rid=1, prompt_len=150, source_group_id=42))
-        assert blocks == []
-        assert tokens == 0
+        hit = mgr.computed_blocks(_req(rid=1, prompt_len=150, source_group_id=42))
+        assert hit == EMPTY_HIT
 
     def test_a_sibling_hits_every_shared_prompt_block(self):
         """prompt_len=150 shares 9 full blocks, so 144 of 150 prompt tokens are
@@ -485,12 +485,12 @@ class TestComputedBlocks:
         per response'."""
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         first = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(first, n_tokens=150, hit_blocks=[])
+        mgr.allocate(first, n_tokens=150, hit=EMPTY_HIT)
 
         sibling = _req(rid=2, prompt_len=150, source_group_id=42)
-        blocks, tokens = mgr.computed_blocks(sibling)
-        assert len(blocks) == 9
-        assert tokens == 144
+        hit = mgr.computed_blocks(sibling)
+        assert len(hit.attention_blocks) == 9
+        assert hit.tokens == 144
 
     def test_hits_stop_at_the_first_miss(self):
         """Hashes carry chained semantics, so a miss at block j means content
@@ -498,13 +498,11 @@ class TestComputedBlocks:
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         # Cache only a 32-token prefix of group 42.
         short = _req(rid=1, prompt_len=32, source_group_id=42)
-        mgr.allocate(short, n_tokens=32, hit_blocks=[])
+        mgr.allocate(short, n_tokens=32, hit=EMPTY_HIT)
 
-        blocks, tokens = mgr.computed_blocks(
-            _req(rid=2, prompt_len=160, source_group_id=42)
-        )
-        assert len(blocks) == 2
-        assert tokens == 32
+        hit = mgr.computed_blocks(_req(rid=2, prompt_len=160, source_group_id=42))
+        assert len(hit.attention_blocks) == 2
+        assert hit.tokens == 32
 
     def test_a_full_hit_hands_the_last_block_back(self):
         """vLLM's own edge case
@@ -514,18 +512,18 @@ class TestComputedBlocks:
         block_size."""
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         first = _req(rid=1, prompt_len=160, source_group_id=42)
-        mgr.allocate(first, n_tokens=160, hit_blocks=[])
+        mgr.allocate(first, n_tokens=160, hit=EMPTY_HIT)
 
         sibling = _req(rid=2, prompt_len=160, source_group_id=42)
-        blocks, tokens = mgr.computed_blocks(sibling)
-        assert len(blocks) == 9, "ten blocks match, but the last is handed back"
-        assert tokens == 144
-        assert sibling.prompt_len - tokens == 16
+        hit = mgr.computed_blocks(sibling)
+        assert len(hit.attention_blocks) == 9, "ten blocks match, but the last is handed back"
+        assert hit.tokens == 144
+        assert sibling.prompt_len - hit.tokens == 16
 
     def test_counters_track_queries_and_hits_in_blocks(self):
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         first = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(first, n_tokens=150, hit_blocks=[])
+        mgr.allocate(first, n_tokens=150, hit=EMPTY_HIT)
         mgr.computed_blocks(_req(rid=2, prompt_len=150, source_group_id=42))
         assert mgr.queries == 9, "Only the sibling queried. Allocate does not."
         assert mgr.hits == 9
@@ -533,17 +531,16 @@ class TestComputedBlocks:
     def test_disabled_caching_never_hits(self):
         mgr = KvCacheManager(num_blocks=100, block_size=16, enable_caching=False)
         first = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(first, n_tokens=150, hit_blocks=[])
-        blocks, tokens = mgr.computed_blocks(_req(rid=2, prompt_len=150, source_group_id=42))
-        assert blocks == []
-        assert tokens == 0
+        mgr.allocate(first, n_tokens=150, hit=EMPTY_HIT)
+        hit = mgr.computed_blocks(_req(rid=2, prompt_len=150, source_group_id=42))
+        assert hit == EMPTY_HIT
 
     def test_peek_does_not_move_the_counters(self):
         """`_step_time_estimate` predicts a step without performing it, so it
         must not perturb the counters compared against vllm:prefix_cache_*."""
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         first = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(first, n_tokens=150, hit_blocks=[])
+        mgr.allocate(first, n_tokens=150, hit=EMPTY_HIT)
         before = (mgr.queries, mgr.hits)
         tokens = mgr.peek_hit_tokens(_req(rid=2, prompt_len=150, source_group_id=42))
         assert tokens == 144
@@ -554,32 +551,31 @@ class TestAllocation:
     def test_allocation_accounts_occupancy(self):
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         req = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(req, n_tokens=150, hit_blocks=[])
+        mgr.allocate(req, n_tokens=150, hit=EMPTY_HIT)
         assert mgr.num_used_blocks == 10, "ceil(150/16)"
         assert mgr.blocks_held(req) == 10
 
     def test_a_hit_sibling_only_allocates_its_own_tail(self):
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         first = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(first, n_tokens=150, hit_blocks=[])
+        mgr.allocate(first, n_tokens=150, hit=EMPTY_HIT)
         used_after_first = mgr.num_used_blocks
 
         sibling = _req(rid=2, prompt_len=150, source_group_id=42)
-        hit_blocks, hit_tokens = mgr.computed_blocks(sibling)
-        sibling.prefilled = hit_tokens
-        mgr.allocate(sibling, n_tokens=sibling.prompt_len - hit_tokens, hit_blocks=hit_blocks)
+        hit = mgr.computed_blocks(sibling)
+        mgr.allocate(sibling, n_tokens=sibling.prompt_len - hit.tokens, hit=hit)
         assert mgr.num_used_blocks == used_after_first + 1, "only the private tail block"
 
     def test_can_allocate_refuses_what_does_not_fit(self):
         mgr = KvCacheManager(num_blocks=4, block_size=16)
         req = _req(rid=1, prompt_len=150, source_group_id=42)
-        assert not mgr.can_allocate(req, n_tokens=150, hit_blocks=[])
-        assert mgr.allocate(req, n_tokens=150, hit_blocks=[]) is None
+        assert not mgr.can_allocate(req, n_tokens=150, hit=EMPTY_HIT)
+        assert mgr.allocate(req, n_tokens=150, hit=EMPTY_HIT) is None
 
     def test_free_releases_everything_the_request_held(self):
         mgr = KvCacheManager(num_blocks=100, block_size=16)
         req = _req(rid=1, prompt_len=150, source_group_id=42)
-        mgr.allocate(req, n_tokens=150, hit_blocks=[])
+        mgr.allocate(req, n_tokens=150, hit=EMPTY_HIT)
         mgr.free(req)
         assert mgr.num_used_blocks == 0
         assert mgr.blocks_held(req) == 0
@@ -590,9 +586,9 @@ class TestAllocation:
         as they did when first filled, so they hit."""
         mgr = KvCacheManager(num_blocks=1000, block_size=16)
         req = _req(rid=5, prompt_len=160, source_group_id=42, generated=320)
-        mgr.allocate(req, n_tokens=480, hit_blocks=[])
+        mgr.allocate(req, n_tokens=480, hit=EMPTY_HIT)
         mgr.free(req)
 
         req.prefilled = 0
-        blocks, tokens = mgr.computed_blocks(req)
-        assert tokens == 464, "30 full blocks hit, less the handed-back last one"
+        hit = mgr.computed_blocks(req)
+        assert hit.tokens == 464, "30 full blocks hit, less the handed-back last one"

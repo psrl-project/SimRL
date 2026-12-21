@@ -401,13 +401,14 @@ srl::engine::RolloutInstance::EvictionFn make_eviction_fn(const py::object& stra
 }
 
 py::object hash_to_py(const srl::engine::BlockHash& h) {
-  return py::make_tuple(h.is_shared, h.id, h.index);
+  return py::make_tuple(h.is_shared, h.id, h.index, h.is_state);
 }
 
 srl::engine::BlockHash hash_from_py(const py::handle& obj) {
   auto t = py::cast<py::tuple>(obj);
-  if (t.size() != 3) throw std::invalid_argument("A block hash is a triple.");
-  return {t[0].cast<bool>(), t[1].cast<int>(), t[2].cast<int>()};
+  if (t.size() != 4) throw std::invalid_argument("A block hash is a 4-tuple.");
+  return {t[0].cast<bool>(), t[3].cast<bool>(), t[1].cast<int>(),
+          t[2].cast<int>()};
 }
 
 // Every key the saved KV state carries. Maps are lists of pairs, so a duplicate key
@@ -431,6 +432,21 @@ py::dict kv_state_to_py(const srl::engine::KvState& kv) {
   out["eviction_count"] = kv.pool.eviction_count;
   out["held"] = held;
   out["n_cached"] = n_cached;
+  out["mamba_cache_mode"] = kv.mamba_cache_mode;
+  py::list linear_held;
+  for (const auto& [rid, entries] : kv.linear_held) {
+    py::list items;
+    for (const auto& [index, id] : entries) {
+      items.append(py::make_tuple(index, id));
+    }
+    linear_held.append(py::make_tuple(rid, items));
+  }
+  out["linear_held"] = linear_held;
+  py::list linear_cached;
+  for (const auto& [rid, n] : kv.linear_cached) {
+    linear_cached.append(py::make_tuple(rid, n));
+  }
+  out["linear_cached"] = linear_cached;
   out["queries"] = kv.queries;
   out["hits"] = kv.hits;
   return out;
@@ -459,6 +475,20 @@ srl::engine::KvState kv_state_from_py(const py::dict& d) {
     auto t = py::cast<py::tuple>(item);
     kv.n_cached.emplace_back(t[0].cast<int>(), t[1].cast<int>());
   }
+  kv.mamba_cache_mode = d["mamba_cache_mode"].cast<std::string>();
+  for (auto item : d["linear_held"]) {
+    auto t = py::cast<py::tuple>(item);
+    std::vector<std::pair<int, int>> entries;
+    for (auto entry : t[1]) {
+      auto e = py::cast<py::tuple>(entry);
+      entries.emplace_back(e[0].cast<int>(), e[1].cast<int>());
+    }
+    kv.linear_held.emplace_back(t[0].cast<int>(), std::move(entries));
+  }
+  for (auto item : d["linear_cached"]) {
+    auto t = py::cast<py::tuple>(item);
+    kv.linear_cached.emplace_back(t[0].cast<int>(), t[1].cast<int>());
+  }
   kv.queries = d["queries"].cast<int>();
   kv.hits = d["hits"].cast<int>();
   return kv;
@@ -479,6 +509,7 @@ py::dict instance_config_to_py(const srl::engine::RolloutInstance& inst) {
   out["reject_if_waiting"] = inst.reject_if_waiting();
   out["reject_if_running_full"] = inst.reject_if_running_full();
   out["enable_prefix_caching"] = inst.enable_prefix_caching();
+  out["mamba_cache_mode"] = inst.mamba_cache_mode();
   return out;
 }
 
@@ -520,7 +551,8 @@ std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_sets
       config["instance_id"].cast<int>(), config["tp"].cast<int>(),
       config["reject_if_kv_full"].cast<bool>(), config["reject_if_waiting"].cast<bool>(),
       config["reject_if_running_full"].cast<bool>(),
-      config["enable_prefix_caching"].cast<bool>());
+      config["enable_prefix_caching"].cast<bool>(),
+      config["mamba_cache_mode"].cast<std::string>());
   srl::engine::InstanceState st;
   st.t_local = state["t_local"].cast<double>();
   st.n_preemptions = state["n_preemptions"].cast<int>();
@@ -867,6 +899,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def(py::init([](std::shared_ptr<srl::engine::EngineCost> cost,
                        int token_budget, int kv_blocks, int block_size,
                        int max_concurrency, bool enable_prefix_caching,
+                       std::string mamba_cache_mode,
                        int instance_id, int tp, int max_running,
                        int chunk_cap, bool reject_if_kv_full,
                        bool reject_if_waiting,
@@ -875,11 +908,12 @@ PYBIND11_MODULE(_engine_cpp, m) {
                  std::move(cost), token_budget, kv_blocks, block_size,
                  max_running, max_concurrency, chunk_cap, instance_id, tp,
                  reject_if_kv_full, reject_if_waiting, reject_if_running_full,
-                 enable_prefix_caching);
+                 enable_prefix_caching, std::move(mamba_cache_mode));
            }),
            py::arg("cost"), py::arg("token_budget"), py::arg("kv_blocks"),
            py::arg("block_size") = 16, py::arg("max_concurrency") = -1,
            py::arg("enable_prefix_caching") = true,
+           py::arg("mamba_cache_mode") = "off",
            py::arg("instance_id") = 0, py::arg("tp") = 1,
            py::arg("max_running") = -1, py::arg("chunk_cap") = -1,
            py::arg("reject_if_kv_full") = false,
@@ -906,20 +940,35 @@ PYBIND11_MODULE(_engine_cpp, m) {
              out["n_cached"] = n_cached;
              py::dict hashes;
              for (const auto& [h, b] : pool.hash_map()) {
-               hashes[py::make_tuple(h.is_shared, h.id, h.index)] = b->block_id;
+               hashes[hash_to_py(h)] = b->block_id;
              }
              out["hash_map"] = hashes;
              py::list blocks;
              for (const auto& b : pool.blocks()) {
                py::object hash = py::none();
                if (b.block_hash.has_value()) {
-                 const auto& h = *b.block_hash;
-                 hash = py::make_tuple(h.is_shared, h.id, h.index);
+                 hash = hash_to_py(*b.block_hash);
                }
                blocks.append(py::make_tuple(b.ref_cnt, hash));
              }
              out["blocks"] = blocks;
              out["eviction_count"] = pool.eviction_count;
+             py::dict linear_held;
+             py::dict linear_cached;
+             if (const auto* linear = kv.linear()) {
+               for (const auto& [rid, held_map] : linear->held()) {
+                 py::list items;
+                 for (const auto& [index, block] : held_map) {
+                   items.append(py::make_tuple(index, block->block_id));
+                 }
+                 linear_held[py::int_(rid)] = items;
+               }
+               for (const auto& [rid, n] : linear->cached()) {
+                 linear_cached[py::int_(rid)] = n;
+               }
+             }
+             out["linear_held"] = linear_held;
+             out["linear_cached"] = linear_cached;
              return out;
            })
       // Test only. Points one free-list link of `block_id` at `target_id`, which
@@ -964,6 +1013,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
           [](const srl::engine::RolloutInstance& self) {
             return self.block_size();
           })
+      .def_property_readonly("mamba_cache_mode",
+                             &srl::engine::RolloutInstance::mamba_cache_mode)
       .def_property_readonly("n_preemptions",
                              &srl::engine::RolloutInstance::n_preemptions)
       .def_property_readonly("kv_queries",

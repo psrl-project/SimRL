@@ -129,7 +129,8 @@ class RolloutInstance {
                 bool reject_if_kv_full = false,
                 bool reject_if_waiting = false,
                 bool reject_if_running_full = false,
-                bool enable_prefix_caching = true);
+                bool enable_prefix_caching = true,
+                std::string mamba_cache_mode = "off");
 
   // --- Public accessors ---
 
@@ -165,6 +166,11 @@ class RolloutInstance {
   bool reject_if_waiting() const { return reject_if_waiting_; }
   bool reject_if_running_full() const { return reject_if_running_full_; }
   bool enable_prefix_caching() const { return enable_prefix_caching_; }
+  const std::string& mamba_cache_mode() const { return mamba_cache_mode_; }
+  // State blocks a new request may transiently hold at its peak.
+  int state_peak() const;
+  // Blocks one decode token needs when it crosses a block boundary.
+  int boundary_cost() const;
   const std::shared_ptr<EngineCost>& cost() const { return cost_; }
   int n_preemptions() const { return n_preemptions_; }
   int kv_queries() const { return kv_.queries; }
@@ -249,20 +255,32 @@ class RolloutInstance {
   bool can_schedule_new() const;
   void promote_ready();
   std::pair<std::vector<RequestPtr>, bool> decode_running_once(int version);
-  int prefill_chunk(const Request& req, int prefilled, int budget,
-                    int free) const;
+  int prefill_chunk(const Request& req, int prefilled, int budget, int free,
+                    int state_held, int state_freed) const;
   // The cached prefix `req` could reuse right now, or nothing. Non-mutating in
   // the request: the admission gate needs the answer before it decides, and
   // vLLM reaches it the same way with one `get_computed_blocks` call whose
   // result is then handed to `allocate_slots`.
-  std::pair<std::vector<KvBlock*>, int> prefix_hit_lookup(const RequestPtr& req);
+  PrefixHit prefix_hit_lookup(const RequestPtr& req);
   // `lookup` lets the caller pass an already-computed answer so the prefix
   // cache's query/hit counters advance once per admission, not twice.
   int apply_prefix_hit(const RequestPtr& req,
-                       const std::pair<std::vector<KvBlock*>, int>* lookup = nullptr);
+                       const PrefixHit* lookup = nullptr);
   std::pair<double, std::vector<RequestPtr>> engine_step(int version);
   std::pair<int, double> decode_batch() const;
   std::optional<int> kv_exhaustion_steps() const;
+  // Simulate the first decode steps exactly, until state sharing is gone.
+  // Returns (failed_step, occupancy_at_limit, limit).
+  struct AlignPrefix {
+    std::optional<int> failed_step;
+    int occupancy = 0;
+    int limit = 0;
+  };
+  AlignPrefix align_prefix_decode(int cap) const;
+  // Steps where `req`'s blocks change under sequential decode, as
+  // (step, start) pairs.
+  std::vector<std::pair<int, int>> align_decode_steps(const Request& req,
+                                                      int p0, int k) const;
   EngineEvent iteration_event(int version);
   void decode_segment(int version, int k);
   EngineEvent decode_segment_event(int version);
@@ -297,6 +315,7 @@ class RolloutInstance {
   bool reject_if_waiting_;
   bool reject_if_running_full_;
   bool enable_prefix_caching_;
+  std::string mamba_cache_mode_;
 
   mutable KvCacheManager kv_;
   double t_local_ = 0.0;

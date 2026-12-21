@@ -114,3 +114,25 @@ def block_hashes(
     return [("p", group_id, j) for j in range(start, shared_blocks)] + [
         ("r", rid, j) for j in range(shared_blocks, stop)
     ]
+
+
+def state_block_hash_at(req: "Request", block_size: int, j: int) -> Hashable:
+    """Hash id of the linear-state snapshot at the end of block `j`."""
+    if (j + 1) * block_size <= req.prompt_len:
+        return ("sp", req.source_group_id, j)
+    return ("sr", req.rid, j)
+
+
+def state_block_hashes(
+    req: "Request", block_size: int, start: int = 0, stop: int | None = None
+) -> list[Hashable]:
+    """Hash ids for linear-state snapshots of blocks `[start, stop)`."""
+    if block_size <= 0:
+        raise ValueError(f"Expected block_size > 0, got {block_size!r}.")
+    n_blocks = (req.prompt_len + req.generated) // block_size
+    if stop is None:
+        stop = n_blocks
+    start = max(start, 0)
+    if start >= stop:
+        return []
+    return [state_block_hash_at(req, block_size, j) for j in range(start, stop)]

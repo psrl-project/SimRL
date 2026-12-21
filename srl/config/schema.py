@@ -497,6 +497,14 @@ class RolloutConfig:
     block accounting and simply records no hashes, so nothing can hit. It is a
     data state rather than a second code path.
     """
+    mamba_cache_mode: str = "auto"
+    """Mamba cache lifecycle for the linear-attention layers: auto | off | none | align.
+
+    `auto` resolves to `off` for a dense model, and on a hybrid model to `align`
+    with prefix caching or `none` without. An explicit `none` or `align` requires
+    a hybrid model, and `align` requires `enable_prefix_caching`. `off` leaves the
+    linear-state group disabled.
+    """
     max_concurrency: int | None = None
     max_inflight: int | None = None
     """Cap on concurrently generating prompt groups the policy may admit."""

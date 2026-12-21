@@ -7,6 +7,7 @@
 #include "engine/free_list.h"
 #include "engine/instance.h"
 #include "engine/kv_manager.h"
+#include "engine/linear_state.h"
 #include "engine/pool.h"
 
 namespace srl::engine {
@@ -167,6 +168,23 @@ void CachedCountsRestore::restore() {
   for (auto& [k, v] : old_counts) {
     manager->n_cached_[k] = v;
   }
+}
+
+void LinearHeldRestore::restore() {
+  if (existed) {
+    manager->held_[rid] = std::move(old_held);
+  } else {
+    manager->held_.erase(rid);
+  }
+  if (old_cached.has_value()) {
+    manager->cached_[rid] = old_cached.value();
+  } else {
+    manager->cached_.erase(rid);
+  }
+}
+
+void LinearCachedRestore::restore() {
+  manager->cached_ = std::move(old_cached);
 }
 
 }  // namespace srl::engine

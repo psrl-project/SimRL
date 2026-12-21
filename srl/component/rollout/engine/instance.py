@@ -10,7 +10,7 @@ import math
 
 from ....cost.rollout import RolloutCostModel, ScheduledCostModel, ScheduledRequest, advance
 from .event import ComponentKind, EngineEvent, EventKind
-from .kv import KvBlock, KvCacheManager
+from .kv import EMPTY_HIT, KvBlock, KvCacheManager, PrefixHit
 from .request import ReqStatus, Request
 from .snapshot import record_request
 from .state import InstanceLoad, StepStat
@@ -39,6 +39,7 @@ class PythonRolloutInstance:
         reject_if_waiting: bool = False,
         reject_if_running_full: bool = False,
         enable_prefix_caching: bool = True,
+        mamba_cache_mode: str = "off",
         eviction=None,
     ):
         self.cost = cost
@@ -66,6 +67,7 @@ class PythonRolloutInstance:
         candidate to split a heterogeneous multi-TP elastic fleet into tiers.
         """
         self.enable_prefix_caching = enable_prefix_caching
+        self.mamba_cache_mode = mamba_cache_mode
         self.eviction = eviction
         """Which resident pays when the pool cannot fund a decode step.
 
@@ -81,6 +83,7 @@ class PythonRolloutInstance:
             num_blocks=kv_blocks,
             block_size=block_size,
             enable_caching=enable_prefix_caching,
+            mamba_cache_mode=mamba_cache_mode,
         )
 
         self.t_local: float = 0.0
@@ -142,6 +145,18 @@ class PythonRolloutInstance:
     def free_blocks(self) -> int:
         return self.kv.num_free_blocks
 
+    def _state_peak(self) -> int:
+        """State blocks a new request may transiently hold at its peak."""
+        if self.mamba_cache_mode == "align":
+            return 2
+        if self.mamba_cache_mode == "none":
+            return 1
+        return 0
+
+    def _boundary_cost(self) -> int:
+        """Blocks one decode token needs when it crosses a block boundary."""
+        return 1 + (1 if self.mamba_cache_mode == "align" else 0)
+
     def committed_blocks(self) -> int:
         """Blocks the resident requests need for the context they already hold.
 
@@ -152,7 +167,12 @@ class PythonRolloutInstance:
         the same sum `add_request` reserves on.
         """
         committed = sum(r.ctx for r in self.waiting + self.running)
-        return blocks_for(committed, self.block_size)
+        state = (
+            len(self.waiting) + len(self.running)
+            if self.mamba_cache_mode != "off"
+            else 0
+        )
+        return blocks_for(committed, self.block_size) + state
 
     @property
     def has_speculation(self) -> bool:
@@ -163,7 +183,7 @@ class PythonRolloutInstance:
         """Tokens a prefix cache hit would cover, without recording a query."""
         return self.kv.peek_hit_tokens(req)
 
-    def _prefix_hit_lookup(self, req: Request) -> tuple[list[KvBlock], int]:
+    def _prefix_hit_lookup(self, req: Request) -> PrefixHit:
         """The cached prefix `req` could reuse right now, or nothing.
 
         The same lookup `_apply_prefix_hit` performs, exposed so the admission
@@ -180,20 +200,20 @@ class PythonRolloutInstance:
             req: A request about to be admitted, with `prefilled == 0`.
 
         Returns:
-            The hit blocks and the tokens they cover; `([], 0)` when nothing is
-            reusable.
+            The hit blocks, state snapshot and token count. Returns `EMPTY_HIT`
+            when nothing is reusable.
         """
         if not self.enable_prefix_caching or req.prefilled > 0:
-            return [], 0
-        hit_blocks, hit_tokens = self.kv.computed_blocks(req, recorder=self._recorder)
-        if hit_tokens <= 0:
-            return [], 0
-        if not self.kv.can_allocate(req, n_tokens=1, hit_blocks=hit_blocks):
-            return [], 0
-        return hit_blocks, hit_tokens
+            return EMPTY_HIT
+        hit = self.kv.computed_blocks(req, recorder=self._recorder)
+        if hit.tokens <= 0:
+            return EMPTY_HIT
+        if not self.kv.can_allocate(req, n_tokens=1, hit=hit):
+            return EMPTY_HIT
+        return hit
 
     def _apply_prefix_hit(
-        self, req: Request, lookup: tuple[list[KvBlock], int] | None = None
+        self, req: Request, lookup: PrefixHit | None = None
     ) -> int:
         """Advance `req.prefilled` over whatever the cache already holds.
 
@@ -212,20 +232,20 @@ class PythonRolloutInstance:
         if not self.enable_prefix_caching or req.prefilled > 0:
             return 0
         if lookup is not None:
-            hit_blocks, hit_tokens = lookup
+            hit = lookup
         else:
-            hit_blocks, hit_tokens = self.kv.computed_blocks(req, recorder=self._recorder)
-        if hit_tokens <= 0:
+            hit = self.kv.computed_blocks(req, recorder=self._recorder)
+        if hit.tokens <= 0:
             return 0
-        if not self.kv.can_allocate(req, n_tokens=1, hit_blocks=hit_blocks):
+        if not self.kv.can_allocate(req, n_tokens=1, hit=hit):
             return 0
-        self.kv.allocate(req, n_tokens=0, hit_blocks=hit_blocks, recorder=self._recorder)
+        self.kv.allocate(req, n_tokens=0, hit=hit, recorder=self._recorder)
         self._recorder.record_attrs_once(
             ("hit", id(req)), req, "prefilled", "prefix_hit_tokens"
         )
-        req.prefilled = hit_tokens
-        req.prefix_hit_tokens += hit_tokens
-        return hit_tokens
+        req.prefilled = hit.tokens
+        req.prefix_hit_tokens += hit.tokens
+        return hit.tokens
 
     def _open_log(self) -> None:
         """Open an undo log for the event about to run, registering what this
@@ -303,7 +323,7 @@ class PythonRolloutInstance:
         (concurrency / waiting / reserved-KV gates). Raises if the request can
         never fit in this instance's KV cache, even when empty.
         """
-        need = blocks_for(req.prompt_len + req.target_len, self.block_size)
+        need = blocks_for(req.prompt_len + req.target_len, self.block_size) + self._state_peak()
         if need > self.kv_blocks:
             raise ValueError(
                 f"Request {req.rid} needs {need} KV blocks "
@@ -374,8 +394,9 @@ class PythonRolloutInstance:
         stepped: list[Request] = []
         blocked = False
         # `blocks_for(p + 1) - blocks_for(p) == 1` exactly when
-        # `p % block_size == 0`, which is the `grows` flag below. Tracking free
-        # blocks incrementally avoids recomputing the occupancy sum per request.
+        # `p % block_size == 0`, which is the `grows` flag below. A boundary
+        # crossing also allocates a state block in align mode, which
+        # `_boundary_cost` accounts for.
         oldest = (
             min(self.running, key=lambda r: (r.dispatch_time, r.rid))
             if self.running
@@ -384,10 +405,19 @@ class PythonRolloutInstance:
         free = self.free_blocks()
         for r in decoding:
             grows = (r.prefilled % self.block_size) == 0
-            if grows and free <= 0 and r is not oldest:
+            needed = self._boundary_cost() if grows else 0
+            # Stale state snapshots this allocation will prune return to the
+            # free list, so the gate credits them exactly as the slow path and
+            # the twin do.
+            freed = 0
+            if self.mamba_cache_mode == "align" and self.kv.linear is not None:
+                freed = self.kv.linear.freed_by_prune(r, r.prefilled)
+            if grows and free + freed < needed and r is not oldest:
                 blocked = True
                 continue
-            if self.kv.allocate(r, n_tokens=1, hit_blocks=[], recorder=self._recorder) is None:
+            if self.kv.allocate(
+                r, n_tokens=1, hit=EMPTY_HIT, recorder=self._recorder
+            ) is None:
                 # The `grows`/`free` test above approximates pool capacity. The
                 # pool itself is the authority, so skip rather than advance past
                 # what it granted.
@@ -395,17 +425,24 @@ class PythonRolloutInstance:
                 continue
             r.add_tokens(version, 1)
             r.prefilled += 1
-            if grows:
-                free -= 1
+            free = self.free_blocks()
             stepped.append(r)
         return stepped, blocked
 
-    def _prefill_chunk(self, req: Request, prefilled: int, budget: int, free: int) -> int:
+    def _prefill_chunk(
+        self,
+        req: Request,
+        prefilled: int,
+        budget: int,
+        free: int,
+        state_held: int,
+        state_freed: int,
+    ) -> int:
         """Tokens of `req` the next prefill would compute, or 0 for none.
 
         The one place chunk sizing lives, so the step and its non-mutating twin
-        cannot answer differently. Reads the pool but never writes, which is
-        what lets `_step_time_estimate` call it.
+        cannot answer differently. Uses the caller's free tally rather than the
+        live pool, which the twin has not mutated yet.
 
         Args:
             req: The request about to be prefilled.
@@ -413,22 +450,35 @@ class PythonRolloutInstance:
                 rather than reading `req.prefilled`, which it must not advance.
             budget: Tokens the step has left.
             free: Blocks the caller believes are free, as a running tally.
+            state_held: State blocks the request currently holds. None mode
+                charges one on the first allocation.
+            state_freed: Align mode state blocks the allocation would actually
+                return to the free list. Shared snapshots lose only a reference,
+                so they cannot fund the chunk.
 
         Returns:
-            The chunk size, clamped by the budget, the chunk cap, the blocks
-            the tally allows, and finally by what the pool will actually grant.
+            The chunk size, clamped by the budget, the chunk cap, and the
+            blocks the tally allows.
         """
+        B = self.block_size
         chunk = min(req.prompt_len + req.generated - prefilled, budget)
         if self.chunk_cap:
             chunk = min(chunk, self.chunk_cap)
-        have = blocks_for(prefilled, self.block_size)
-        chunk = min(chunk, (have + max(0, free)) * self.block_size - prefilled)
-        # The pool is the authority on capacity, not the running `free` tally:
-        # a hit may have revived blocks, and the tally cannot see sharing.
-        # Shrinking here rather than advancing past what the pool grants is
-        # what stops the two from disagreeing and overcommitting the cache.
-        while chunk > 0 and not self.kv.can_allocate(req, chunk, []):
-            chunk -= self.block_size
+        if chunk <= 0:
+            return 0
+        lo = blocks_for(prefilled, B)
+        free_eff = max(0, free)
+        if self.mamba_cache_mode == "align":
+            if prefilled > 0:
+                free_eff += max(0, state_freed)
+            allowed = free_eff // 2
+        elif self.mamba_cache_mode == "none":
+            allowed = free_eff - (0 if state_held > 0 else 1)
+        else:
+            allowed = free_eff
+        if allowed < 0:
+            return 0
+        chunk = min(chunk, (lo + allowed) * B - prefilled)
         return max(0, chunk)
 
     def _quote(self, rows: list[ScheduledRequest]):
@@ -520,8 +570,8 @@ class PythonRolloutInstance:
                 lookup = self._prefix_hit_lookup(req)
                 if self.running or admitted_blocks:
                     want = req.prompt_len + req.generated
-                    served = blocks_for(lookup[1], self.block_size)
-                    need_blocks = blocks_for(want, self.block_size) - served
+                    served = blocks_for(lookup.tokens, self.block_size)
+                    need_blocks = blocks_for(want, self.block_size) - served + self._state_peak()
                     if need_blocks > self.free_blocks() - admitted_blocks:
                         break
                     admitted_blocks += need_blocks
@@ -532,18 +582,31 @@ class PythonRolloutInstance:
             if need <= 0:
                 finished_prefill.append(req)
                 continue
-            have = blocks_for(req.prefilled, self.block_size)
-            chunk = self._prefill_chunk(req, req.prefilled, budget, free)
+            linear = self.kv.linear
+            if linear is not None:
+                state_held = linear.blocks_held(req)
+                state_freed = linear.freed_by_prune(req, req.prefilled)
+            else:
+                state_held = 0
+                state_freed = 0
+            chunk = self._prefill_chunk(
+                req,
+                req.prefilled,
+                budget,
+                free,
+                state_held,
+                state_freed,
+            )
             if chunk <= 0:
                 break
             granted = self.kv.allocate(
-                req, n_tokens=chunk, hit_blocks=[], recorder=self._recorder
+                req, n_tokens=chunk, hit=EMPTY_HIT, recorder=self._recorder
             )
             assert granted is not None, (
                 f"KV pool refused {chunk} prefill tokens for request {req.rid} "
-                f"after can_allocate approved them."
+                f"though the free-block tally priced them as fitting."
             )
-            free -= blocks_for(req.prefilled + chunk, self.block_size) - have
+            free = self.free_blocks()
             # A chunk attends over the keys already written for this request as
             # well as its own, so the extent is `prefilled + chunk`. Charging
             # `chunk` alone prices a resume as if its context were absent, which
@@ -654,6 +717,70 @@ class PythonRolloutInstance:
         after = self.cost.step_time(n_d + 1, 0, ctxsum + req.ctx, n_d + 1)
         return max(0.0, after - before)
 
+    def _align_prefix_decode(self, cap: int) -> tuple[int | None, int, int]:
+        """Simulate the first decode steps exactly, until state sharing is gone.
+
+        State blocks can be shared with waiting requests until a running
+        request's first boundary crossing prunes them. Simulating up to that
+        point keeps occupancy exact, including blocks whose release does not
+        free the pool.
+
+        Args:
+            cap: Longest remaining request, the furthest step worth checking.
+
+        Returns:
+            `(failed_step, occupancy_at_limit, limit)`. `failed_step` is None
+            when the prefix succeeds. Steps after `limit` are steady.
+        """
+        B = self.block_size
+        linear = self.kv.linear
+        holders: dict[int, int] = {}
+        for req in (*self.waiting, *self.running):
+            for block in linear.held_blocks(req):
+                bid = block.block_id
+                holders[bid] = holders.get(bid, 0) + 1
+        held_maps: list[dict[int, int]] = []
+        shared_tcs: list[int] = []
+        for req in self.running:
+            indices = linear.held_indices(req)
+            blocks = linear.held_blocks(req)
+            held = dict(zip(indices, blocks))
+            held_maps.append({j: block.block_id for j, block in held.items()})
+            p = req.prefilled
+            if p > 0:
+                retained = held.get(blocks_for(p, B) - 1)
+                if retained is not None and holders[retained.block_id] > 1:
+                    tc = (1 - p) % B
+                    shared_tcs.append(tc if tc > 0 else B)
+        limit = min(cap, max(shared_tcs) + 1 if shared_tcs else 1)
+        occupancy = self.blocks_used()
+        for step in range(1, limit + 1):
+            for i, req in enumerate(self.running):
+                p = req.prefilled + step - 1
+                held = held_maps[i]
+                threshold = linear.prune_threshold(p)
+                prunable = [j for j in held if j < threshold]
+                crossing = (p % B) == 0
+                attn_new = 1 if crossing else 0
+                state_new = 1 if crossing else 0
+                needed = attn_new + state_new
+                if needed > (self.kv_blocks - occupancy) + len(prunable):
+                    return step, occupancy, limit
+                for j in prunable:
+                    bid = held.pop(j)
+                    holders[bid] -= 1
+                    if holders[bid] == 0:
+                        occupancy -= 1
+                if needed > self.kv_blocks - occupancy:
+                    return step, occupancy, limit
+                if state_new:
+                    fresh = -(step * len(self.running) + i + 1)
+                    held[blocks_for(p, B)] = fresh
+                    holders[fresh] = 1
+                    occupancy += 1
+                occupancy += attn_new
+        return None, occupancy, limit
+
     def _kv_exhaustion_steps(self) -> int | None:
         """
         Steps of decode until this instance would exceed its KV budget.
@@ -663,6 +790,7 @@ class PythonRolloutInstance:
         request finishes before that happens.
         """
         B = self.block_size
+        n_run = len(self.running)
         # `blocks_for(p) == p // B + blocks_for(p % B)`, so the running batch's
         # growth over k steps is `sum(count * blocks_for(residue + k)) - base`,
         # bucketed by residue modulo B, independent of how many requests there
@@ -682,31 +810,73 @@ class PythonRolloutInstance:
         residues = [0] * B
         for r in self.running:
             residues[r.prefilled % B] += 1
-        base = self.blocks_used()
-        if base > self.kv_blocks:
+        if self.blocks_used() > self.kv_blocks:
             return 0
-
         cap = max((r.remaining for r in self.running), default=0)
         if cap == 0:
             return None
-
-        # blocks(k) is periodic-linear rather than merely monotone:
-        #     blocks(k + B) == blocks(k) + len(running)   (each request rolls one block)
-        #     blocks(s + 1) - blocks(s) == residues[(B - s) % B]
-        # So for each phase s in [0, B) the overflow point is the first term of an
-        # arithmetic progression above the budget, which is one division. Taking the
-        # min over the B phases is the exact answer: no search, and cost depends on
-        # block_size alone, not on cap or the batch size.
-        n_run = len(self.running)
         target = self.kv_blocks + 1
+        align = self.mamba_cache_mode == "align"
+
+        attn_cum = [0] * B
+        for s in range(1, B):
+            attn_cum[s] = attn_cum[s - 1] + residues[(1 - s) % B]
+        crossing_at = [residues[(1 - s) % B] for s in range(B)]
+        state_extra = crossing_at if align else [0] * B
+
+        if align:
+            failed, occupancy, limit = self._align_prefix_decode(cap)
+            if failed is not None:
+                return failed
+            if limit >= cap:
+                return None
+            min_t = limit + 1
+            qT, sT = divmod(limit, B)
+            base = occupancy - (qT * n_run + attn_cum[sT] + state_extra[sT])
+            # Peak occupancy inside a steady step, relative to occupancy(t - 1).
+            # A crossing request takes two blocks and the request one phase
+            # later prunes one, so a crossing processed before a prune needs
+            # the headroom that prune has not released yet.
+            phase_cum = [0] * B
+            phase_peak = [0] * B
+            for r in self.running:
+                residue = r.prefilled % B
+                cross_phase = (1 - residue) % B
+                prune_phase = (2 - residue) % B
+                if prune_phase == cross_phase:
+                    moves = ((cross_phase, 1),)
+                else:
+                    moves = ((prune_phase, -1), (cross_phase, 2))
+                for phase, delta in moves:
+                    phase_cum[phase] += delta
+                    if phase_cum[phase] > phase_peak[phase]:
+                        phase_peak[phase] = phase_cum[phase]
+        else:
+            base = self.blocks_used()
+            min_t = 1
+            phase_peak = crossing_at
+
+        # blocks(t) is periodic-linear rather than merely monotone:
+        #     blocks(t + B) == blocks(t) + len(running)   (each request rolls one block)
+        # For each phase the overflow point is the first term of an arithmetic
+        # progression above the budget, which is one division. Taking the min
+        # over the B phases is the exact answer: no search, and cost depends on
+        # block_size alone, not on cap or the batch size.
         best = cap + 1
-        blocks_s = base
         for s in range(B):
-            need = target - blocks_s
-            steps = s if need <= 0 else -(-need // n_run) * B + s
-            if steps < best:
-                best = steps
-            blocks_s += residues[(B - s) % B]
+            q_min = max(0, (min_t - s + B - 1) // B)
+            if s == 0:
+                fixed = base + attn_cum[B - 1] + state_extra[B - 1]
+                need = target - (fixed + phase_peak[0])
+                q = 0 if need <= 0 else -(-need // n_run)
+                q = max(q_min, q + 1)
+            else:
+                fixed = base + attn_cum[s - 1] + state_extra[s - 1]
+                need = target - (fixed + phase_peak[s])
+                q = q_min if need <= 0 else max(q_min, -(-need // n_run))
+            t = q * B + s
+            if t < best:
+                best = t
         return best if best <= cap else None
 
     def _step_time_estimate(self) -> float:
@@ -724,21 +894,60 @@ class PythonRolloutInstance:
         prefill_tokens = 0
         prefill_work = 0.0
         free = self.free_blocks()
+        held_state: dict[int, int] = {}
+        linear = self.kv.linear
+        if linear is not None:
+            for req in (*self.waiting, *self.running):
+                held_state[id(req)] = linear.blocks_held(req)
+        # Net reference-count change this replayed step has already applied to
+        # each state block, keyed by block id. The twin does not mutate the
+        # pool, so a snapshot shared by two holders would otherwise report
+        # `ref_cnt == 1` to both prunes and its freeing would be credited twice.
+        state_ref_delta: dict[int, int] = {}
+
+        def _pruned(req: Request, start: int) -> list[KvBlock]:
+            if linear is None or self.mamba_cache_mode != "align":
+                return []
+            return list(linear.prunable_blocks(req, start))
+
+        def _freed(blocks: list[KvBlock]) -> int:
+            return sum(
+                1
+                for b in blocks
+                if b.ref_cnt + state_ref_delta.get(b.block_id, 0) == 1
+            )
+
         # Replay the decode pass's block demand, so the gates below see the pool and the
         # blocked flag of this step rather than the previous one.
         decode_blocked = False
         if self._step_history is not None:
             scheduled = []
         for r in self.running[:n_decode]:
-            if r.prefilled % self.block_size == 0:
-                if free <= 0:
-                    decode_blocked = True
-                    if self._step_history is not None:
-                        continue
+            p = r.prefilled
+            grows = (p % self.block_size) == 0
+            needed = self._boundary_cost() if grows else 0
+            pruned = _pruned(r, p)
+            freed = _freed(pruned)
+            blocked = False
+            if grows:
+                if free + freed < needed:
+                    blocked = True
                 else:
-                    free -= 1
+                    free -= needed
+                    free += freed
+            else:
+                free += freed
+            if blocked:
+                decode_blocked = True
+                if self._step_history is not None:
+                    continue
+            else:
+                for b in pruned:
+                    state_ref_delta[b.block_id] = (
+                        state_ref_delta.get(b.block_id, 0) - 1
+                    )
             if self._step_history is not None:
-                scheduled.append((r.rid, r.prefilled, r.prompt_len, 1))
+                scheduled.append((r.rid, p, r.prompt_len, 1))
         effective: dict[int, int] = {}  # id(req) -> effective prefilled
         n_prefill_reqs = 0
         admitted_blocks = 0
@@ -764,7 +973,8 @@ class PythonRolloutInstance:
                 # The peek sits above the gate: the real step charges the
                 # sequence net of what the cache serves, so pricing it at full
                 # length would refuse a step the real one takes.
-                eff = self.kv.peek_hit_tokens(req)
+                hit = self.kv.preview_hit(req)
+                eff = hit.tokens
                 effective[id(req)] = eff
                 if self.running or admitted_blocks:
                     want = req.prompt_len + req.generated
@@ -775,7 +985,11 @@ class PythonRolloutInstance:
                     # The twin then admitted one request more than the step
                     # does, pricing 12800 tokens against a real 5452.
                     served = blocks_for(eff, self.block_size)
-                    need_blocks = blocks_for(want, self.block_size) - served
+                    need_blocks = (
+                        blocks_for(want, self.block_size)
+                        - served
+                        + self._state_peak()
+                    )
                     if need_blocks > free - admitted_blocks:
                         break
                     admitted_blocks += need_blocks
@@ -785,16 +999,47 @@ class PythonRolloutInstance:
                 # room is still free, and the twin then prices a chunk the step
                 # cannot take: 12800 tokens against a real 1024 on a 5296-token
                 # hit, which is 362% of the step.
-                free -= blocks_for(eff, self.block_size)
+                free -= blocks_for(eff, self.block_size) + (
+                    1 if hit.state_block is not None else 0
+                )
+                if hit.state_block is not None:
+                    held_state[id(req)] = 1
+                    state_ref_delta[hit.state_block.block_id] = (
+                        state_ref_delta.get(hit.state_block.block_id, 0) + 1
+                    )
             eff = effective.get(id(req), req.prefilled)
             need = req.prompt_len + req.generated - eff
             if need <= 0:
                 continue
             have = blocks_for(eff, self.block_size)
-            chunk = self._prefill_chunk(req, eff, budget, free)
+            pruned = _pruned(req, eff)
+            state_freed = _freed(pruned)
+            chunk = self._prefill_chunk(
+                req, eff, budget, free, held_state.get(id(req), 0), state_freed
+            )
             if chunk <= 0:
                 break
-            free -= blocks_for(eff + chunk, self.block_size) - have
+            for b in pruned:
+                state_ref_delta[b.block_id] = state_ref_delta.get(b.block_id, 0) - 1
+            pre = held_state.get(id(req), 0)
+            if linear is None:
+                new_state = 0
+            elif self.mamba_cache_mode == "none":
+                post = 1
+                new_state = post - pre
+                held_state[id(req)] = post
+            else:
+                lo = blocks_for(eff, self.block_size)
+                hi = blocks_for(eff + chunk, self.block_size)
+                post = (1 if eff > 0 else 0) + (hi - lo)
+                new_state = hi - lo
+                held_state[id(req)] = post
+            free -= (
+                blocks_for(eff + chunk, self.block_size)
+                - have
+                + new_state
+                - state_freed
+            )
             effective[id(req)] = eff + chunk
             # Mirrors `_engine_step`: the chunk attends over the keys
             # already written for this request as well as its own.
@@ -853,6 +1098,34 @@ class PythonRolloutInstance:
             t=self.t_local,
         )
 
+    def _align_decode_steps(self, req: Request, p0: int, k: int) -> list[tuple[int, int]]:
+        """Steps where `req`'s blocks change under sequential decode.
+
+        Returns `(step, start)` pairs, where `start` is `req.prefilled` before
+        that step. Only a block crossing or a state snapshot prune touches the
+        pool, so replaying just those steps matches the per-token loop without
+        walking all `k`.
+        """
+        B = self.block_size
+        linear = self.kv.linear
+        if linear is not None:
+            indices = linear.held_indices(req)
+            threshold = linear.prune_threshold(p0)
+        else:
+            indices = ()
+            threshold = max(0, blocks_for(p0, B) - 1)
+        first_held = indices[0] if indices else blocks_for(p0, B)
+        steps: set[int] = set()
+        if first_held < threshold:
+            steps.add(1)
+        s = 1 + ((-p0) % B)
+        while s <= k:
+            steps.add(s)
+            if s + 1 <= k:
+                steps.add(s + 1)
+            s += B
+        return [(s, p0 + s - 1) for s in sorted(steps)]
+
     def _decode_segment(self, version: int, k: int) -> None:
         """Advance every running request by `k` decode tokens.
 
@@ -867,17 +1140,57 @@ class PythonRolloutInstance:
                 the pool granted would leave the two disagreeing, which is the
                 bug this assert exists to catch rather than to tolerate.
         """
-        for r in self.running:
+        if k <= 0:
+            return
+        if self.mamba_cache_mode != "align":
+            for r in self.running:
+                granted = self.kv.allocate(
+                    r, n_tokens=k, hit=EMPTY_HIT, recorder=self._recorder
+                )
+                assert granted is not None, (
+                    f"KV pool refused {k} decode tokens for request {r.rid} "
+                    f"(prefilled={r.prefilled}, free={self.free_blocks()}). The step "
+                    f"count must be one the pool can satisfy for every request."
+                )
+                r.add_tokens(version, k)
+                r.prefilled += k
+            return
+
+        # Align mode prunes snapshots as decode crosses boundaries. One call
+        # for all k tokens would hold a snapshot per boundary at once, so
+        # replay only the steps that change blocks, in the per-token order.
+        starts = {id(r): r.prefilled for r in self.running}
+        events = [
+            (step, order, r, start)
+            for order, r in enumerate(self.running)
+            for step, start in self._align_decode_steps(r, starts[id(r)], k)
+        ]
+        events.sort(key=lambda event: (event[0], event[1]))
+        for _, _, r, start in events:
+            r.prefilled = start
             granted = self.kv.allocate(
-                r, n_tokens=k, hit_blocks=[], recorder=self._recorder
+                r, n_tokens=1, hit=EMPTY_HIT, recorder=self._recorder
             )
             assert granted is not None, (
-                f"KV pool refused {k} decode tokens for request {r.rid} "
+                f"KV pool refused a decode token for request {r.rid} "
                 f"(prefilled={r.prefilled}, free={self.free_blocks()}). The step "
                 f"count must be one the pool can satisfy for every request."
             )
+            r.prefilled = start + 1
+        for r in self.running:
+            p0 = starts[id(r)]
+            remaining = p0 + k - r.prefilled
+            if remaining > 0:
+                granted = self.kv.allocate(
+                    r, n_tokens=remaining, hit=EMPTY_HIT, recorder=self._recorder
+                )
+                assert granted is not None, (
+                    f"KV pool refused {remaining} decode tokens for request {r.rid} "
+                    f"(prefilled={r.prefilled}, free={self.free_blocks()}). The step "
+                    f"count must be one the pool can satisfy for every request."
+                )
+            r.prefilled = p0 + k
             r.add_tokens(version, k)
-            r.prefilled += k
 
     def _decode_segment_event(self, version: int) -> EngineEvent:
         """Advance one full decode segment (until completion or KV exhaustion) and return the event."""
@@ -1170,10 +1483,10 @@ class PythonRolloutInstance:
     def _deadlocked(self) -> bool:
         """Whether the pool is too full for the batch to make progress.
 
-        A request sitting exactly on a block boundary needs a new block for its
-        next token. One mid-block does not. So with no free blocks the step's
-        decode throughput is only the mid-block requests, and the boundary ones
-        are stalled.
+        A request sitting exactly on a block boundary needs `_boundary_cost`
+        blocks for its next token: one attention block, plus a state block in
+        align mode. One mid-block does not. So with less than a full boundary
+        cost free, the boundary-sitting requests are stalled.
 
         The test is whether the pool actually refused a decode token, not
         whether some request *could* need one. Asking the latter makes a full
@@ -1183,7 +1496,7 @@ class PythonRolloutInstance:
         `_decode_running_once` already reports the real answer, since it is the
         code that asks the pool for those blocks.
         """
-        if not self.running or self.free_blocks() > 0:
+        if not self.running or self.free_blocks() >= self._boundary_cost():
             return False
         prefill_blocked = any(
             r.prompt_len + r.generated - r.prefilled > 0 for r in self.waiting
@@ -1242,8 +1555,8 @@ class PythonRolloutInstance:
         vLLM preempts inside `allocate_slots`'s retry loop, so one scheduler
         step evicts as many requests as the allocation needs rather than one
         (`v1/core/sched/scheduler.py`, the `while True` around `allocate_slots`).
-        The headroom asked for is one block per resident sitting on a block
-        boundary, which is what the next decode step consumes.
+        The headroom asked for is the boundary cost per resident sitting on a
+        block boundary, which is what the next decode step consumes.
 
         Returns:
             The requests evicted, in eviction order.
@@ -1251,9 +1564,10 @@ class PythonRolloutInstance:
         evicted: list[Request] = []
         while self.running:
             needed = sum(
-                1
-                for r in self.running
+                self._boundary_cost()
                 if (r.prefilled % self.block_size) == 0
+                else 0
+                for r in self.running
             )
             if self.free_blocks() >= needed:
                 break

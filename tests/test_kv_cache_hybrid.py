@@ -15,6 +15,8 @@ import pytest
 
 from srl.cost.rollout.kv_cache import (
     KvCacheGeometry,
+    KvCacheLayout,
+    LinearStateSpec,
     kv_blocks_from_memory,
     parameter_bytes_from_checkpoint,
 )
@@ -133,8 +135,15 @@ class TestProbeCache:
         cache.write_text(
             json.dumps(
                 {
-                    "schema": 2,
-                    "entries": {key.digest(): {"num_gpu_blocks": 409, "block_size": 1056}},
+                    "schema": 3,
+                    "entries": {
+                        key.digest(): {
+                            "num_gpu_blocks": 409,
+                            "block_size": 1056,
+                            "is_hybrid": True,
+                            "mamba_cache_mode": "align",
+                        }
+                    },
                 }
             )
         )
@@ -143,16 +152,25 @@ class TestProbeCache:
         assert got.source == "cache"
         assert got.num_gpu_blocks == 409
         assert got.total_tokens == 409 * 1056
+        assert got.is_hybrid is True
+        assert got.mamba_cache_mode == "align"
 
     def test_a_miss_probes_and_writes_back(self, tmp_path, monkeypatch):
         model = _write_checkpoint(tmp_path / "model", total_size=1000)
         cache = tmp_path / "kv.json"
         monkeypatch.setattr(
             "srl.cost.rollout.kv_probe._run_probe",
-            lambda *a, **k: {"num_gpu_blocks": 777, "block_size": 16},
+            lambda *a, **k: {
+                "num_gpu_blocks": 777,
+                "block_size": 528,
+                "is_hybrid": True,
+                "mamba_cache_mode": "align",
+            },
         )
         first = probe_kv_capacity(model, cache_path=cache)
         assert first.source == "probe"
+        assert first.is_hybrid is True
+        assert first.mamba_cache_mode == "align"
 
         monkeypatch.setattr(
             "srl.cost.rollout.kv_probe._run_probe",
@@ -161,11 +179,32 @@ class TestProbeCache:
         second = probe_kv_capacity(model, cache_path=cache)
         assert second.source == "cache"
         assert second.num_gpu_blocks == first.num_gpu_blocks
+        assert second.is_hybrid is True
+        assert second.mamba_cache_mode == "align"
+
+    def test_a_probe_reporting_mode_all_is_refused(self, tmp_path, monkeypatch):
+        """vLLM's `all` caches a mamba state at every block boundary, which the
+        simulator does not model."""
+        model = _write_checkpoint(tmp_path / "model", total_size=1000)
+        cache = tmp_path / "kv.json"
+        monkeypatch.setattr(
+            "srl.cost.rollout.kv_probe._run_probe",
+            lambda *a, **k: {
+                "num_gpu_blocks": 777,
+                "block_size": 528,
+                "is_hybrid": True,
+                "mamba_cache_mode": "all",
+            },
+        )
+        with pytest.raises(ValueError, match="not modelled"):
+            probe_kv_capacity(model, cache_path=cache)
+        assert not cache.exists()
 
     @pytest.mark.parametrize(
         "contents",
         [
-            pytest.param('{"schema": 1, "entries": {"k": {}}}', id="stale-schema"),
+            pytest.param('{"schema": 1, "entries": {"k": {}}}', id="stale-schema-1"),
+            pytest.param('{"schema": 2, "entries": {"k": {}}}', id="stale-schema-2"),
             pytest.param("{ not json", id="corrupt"),
         ],
     )
@@ -229,6 +268,87 @@ class TestFallbackArithmetic:
         assert parameter_bytes_from_checkpoint(tmp_path) is None
 
 
+_QWEN35_9B = {
+    "num_hidden_layers": 32,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 4,
+    "head_dim": 256,
+    "hidden_size": 2048,
+    "full_attention_interval": 4,
+    "linear_num_key_heads": 16,
+    "linear_num_value_heads": 32,
+    "linear_key_head_dim": 128,
+    "linear_value_head_dim": 128,
+    "linear_conv_kernel_dim": 4,
+    "mamba_ssm_dtype": "float32",
+    "torch_dtype": "bfloat16",
+}
+
+
+class TestHybridGeometry:
+    def test_parses_linear_layers_and_state_bytes(self, tmp_path):
+        (tmp_path / "config.json").write_text(json.dumps(_QWEN35_9B))
+        g = KvCacheGeometry.from_hf_config(tmp_path)
+        assert g.num_layers == 8
+        assert g.num_linear_layers == 24
+        assert g.is_hybrid
+        # 32 v-heads * 128 * 128 * 4 bytes + conv (2*16*128 + 32*128) * 3 * 2 bytes
+        assert g.linear_state_page_bytes(tp_size=1) == 32 * 128 * 128 * 4 + (2 * 16 * 128 + 32 * 128) * 3 * 2
+
+    def test_unified_block_size_matches_the_measured_page(self, tmp_path):
+        (tmp_path / "config.json").write_text(json.dumps(_QWEN35_9B))
+        g = KvCacheGeometry.from_hf_config(tmp_path)
+        assert g.unified_block_size(16, tp_size=1) == 528
+
+    def test_a_dense_model_has_no_linear_group(self, tmp_path):
+        (tmp_path / "config.json").write_text(json.dumps({
+            "num_hidden_layers": 32, "num_attention_heads": 32,
+            "num_key_value_heads": 8, "hidden_size": 4096,
+        }))
+        g = KvCacheGeometry.from_hf_config(tmp_path)
+        assert not g.is_hybrid
+        assert g.unified_block_size(16) == 16
+
+    def test_bytes_per_block_charges_the_larger_layer_group(self, tmp_path):
+        (tmp_path / "config.json").write_text(json.dumps(_QWEN35_9B))
+        g = KvCacheGeometry.from_hf_config(tmp_path)
+        # 528-token unified block * 4096 B per token * max(8 full, 24 linear) layers.
+        assert g.bytes_per_block(16, tp_size=1) == 528 * 4096 * 24
+
+    def test_layer_types_take_precedence_over_interval(self, tmp_path):
+        config = {
+            "num_hidden_layers": 4,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 4,
+            "hidden_size": 256,
+            "full_attention_interval": 2,
+            "layer_types": [
+                "linear_attention",
+                "full_attention",
+                "linear_attention",
+                "full_attention",
+            ],
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        g = KvCacheGeometry.from_hf_config(tmp_path)
+        assert g.num_layers == 2
+        assert g.num_linear_layers == 2
+
+
+class TestKvCacheLayout:
+    def test_a_dense_layout_has_no_mamba_cache(self):
+        layout = KvCacheLayout(num_blocks=10, block_size=16)
+        assert layout.mamba_cache_mode == "off"
+
+    def test_a_linear_state_exposes_its_mode(self):
+        layout = KvCacheLayout(
+            num_blocks=10,
+            block_size=528,
+            linear_state=LinearStateSpec(mode="align"),
+        )
+        assert layout.mamba_cache_mode == "align"
+
+
 class TestHybridLayerCount:
     """Only full-attention layers hold a KV cache. The rest hold mamba state."""
 
@@ -285,6 +405,8 @@ class TestSimulatorCapacityWiring:
                 block_size=528,
                 total_tokens=8166 * 528,
                 source="probe",
+                is_hybrid=True,
+                mamba_cache_mode="align",
             ),
         )
         rollout = OmegaConf.create(
@@ -294,9 +416,13 @@ class TestSimulatorCapacityWiring:
                 "kv_cache_sizing": {"model_path": "/nonexistent", "probe": True},
             }
         )
-        blocks, block_size = cli.resolve_kv_blocks(rollout)
-        assert (blocks, block_size) == (8166, 528)
-        assert blocks * block_size == 4_311_648
+        layout = cli.resolve_kv_blocks(rollout)
+        assert (layout.num_blocks, layout.block_size, layout.mamba_cache_mode) == (
+            8166,
+            528,
+            "align",
+        )
+        assert layout.num_blocks * layout.block_size == 4_311_648
 
     def test_the_literal_path_keeps_the_configured_page(self):
         from omegaconf import OmegaConf
@@ -304,4 +430,159 @@ class TestSimulatorCapacityWiring:
         from srl.cli import main as cli
 
         rollout = OmegaConf.create({"kv_blocks": 4096, "block_size": 64})
-        assert cli.resolve_kv_blocks(rollout) == (4096, 64)
+        layout = cli.resolve_kv_blocks(rollout)
+        assert (layout.num_blocks, layout.block_size, layout.mamba_cache_mode) == (4096, 64, "off")
+
+
+class TestModeResolution:
+    def _rollout(self, **extra):
+        from omegaconf import OmegaConf
+
+        base = {"kv_blocks": 4096, "block_size": 16}
+        base.update(extra)
+        return OmegaConf.create(base)
+
+    def test_auto_is_off_without_model_information(self):
+        from srl.cli import main as cli
+
+        layout = cli.resolve_kv_blocks(self._rollout(mamba_cache_mode="auto"))
+        assert layout.mamba_cache_mode == "off"
+        assert layout.block_size == 16
+
+    def test_auto_is_align_for_a_hybrid_probe_with_prefix_caching(self, monkeypatch):
+        from srl.cli import main as cli
+        from srl.cost.rollout.kv_probe import KvCapacity
+
+        monkeypatch.setattr(
+            cli,
+            "probe_kv_capacity",
+            lambda *a, **k: KvCapacity(
+                num_gpu_blocks=8166,
+                block_size=528,
+                total_tokens=8166 * 528,
+                source="probe",
+                is_hybrid=True,
+                mamba_cache_mode="align",
+            ),
+        )
+        layout = cli.resolve_kv_blocks(
+            self._rollout(
+                kv_cache_sizing={"model_path": "/x", "probe": True},
+                enable_prefix_caching=True,
+            )
+        )
+        assert (layout.num_blocks, layout.block_size, layout.mamba_cache_mode) == (
+            8166,
+            528,
+            "align",
+        )
+
+    def test_auto_is_none_for_a_hybrid_probe_without_prefix_caching(self, monkeypatch):
+        from srl.cli import main as cli
+        from srl.cost.rollout.kv_probe import KvCapacity
+
+        monkeypatch.setattr(
+            cli,
+            "probe_kv_capacity",
+            lambda *a, **k: KvCapacity(
+                num_gpu_blocks=8166,
+                block_size=528,
+                total_tokens=8166 * 528,
+                source="probe",
+                is_hybrid=True,
+                mamba_cache_mode="align",
+            ),
+        )
+        layout = cli.resolve_kv_blocks(
+            self._rollout(
+                kv_cache_sizing={"model_path": "/x", "probe": True},
+                enable_prefix_caching=False,
+            )
+        )
+        assert layout.mamba_cache_mode == "none"
+
+    def test_an_explicit_mode_on_a_dense_model_raises(self, monkeypatch):
+        from srl.cli import main as cli
+        from srl.cost.rollout.kv_probe import KvCapacity
+
+        monkeypatch.setattr(
+            cli,
+            "probe_kv_capacity",
+            lambda *a, **k: KvCapacity(
+                num_gpu_blocks=31279,
+                block_size=16,
+                total_tokens=31279 * 16,
+                source="probe",
+                is_hybrid=False,
+                mamba_cache_mode="none",
+            ),
+        )
+        with pytest.raises(ValueError, match="hybrid"):
+            cli.resolve_kv_blocks(
+                self._rollout(
+                    kv_cache_sizing={"model_path": "/x", "probe": True},
+                    mamba_cache_mode="align",
+                )
+            )
+
+    def test_a_probe_reporting_mode_all_raises(self, monkeypatch):
+        from srl.cli import main as cli
+        from srl.cost.rollout.kv_probe import KvCapacity
+
+        monkeypatch.setattr(
+            cli,
+            "probe_kv_capacity",
+            lambda *a, **k: KvCapacity(
+                num_gpu_blocks=8166,
+                block_size=528,
+                total_tokens=8166 * 528,
+                source="probe",
+                is_hybrid=True,
+                mamba_cache_mode="all",
+            ),
+        )
+        with pytest.raises(ValueError, match="not modelled"):
+            cli.resolve_kv_blocks(
+                self._rollout(kv_cache_sizing={"model_path": "/x", "probe": True})
+            )
+
+    def test_align_without_prefix_caching_raises(self):
+        from srl.cli import main as cli
+
+        with pytest.raises(ValueError, match="enable_prefix_caching"):
+            cli.resolve_kv_blocks(
+                self._rollout(mamba_cache_mode="align", enable_prefix_caching=False)
+            )
+
+    def test_an_unknown_mode_raises(self):
+        from srl.cli import main as cli
+
+        with pytest.raises(ValueError, match="auto\\|off\\|none\\|align"):
+            cli.resolve_kv_blocks(self._rollout(mamba_cache_mode="bogus"))
+
+    def test_an_explicit_literal_mode_is_kept(self):
+        from srl.cli import main as cli
+
+        layout = cli.resolve_kv_blocks(self._rollout(mamba_cache_mode="align"))
+        assert (layout.num_blocks, layout.block_size, layout.mamba_cache_mode) == (
+            4096,
+            16,
+            "align",
+        )
+
+    def test_fallback_uses_the_unified_page_and_hybrid_mode(self, tmp_path):
+        from srl.cli import main as cli
+
+        (tmp_path / "config.json").write_text(json.dumps(_QWEN35_9B))
+        (tmp_path / "model.safetensors.index.json").write_text(
+            json.dumps({"metadata": {"total_size": 10**9}})
+        )
+        layout = cli.resolve_kv_blocks(
+            self._rollout(
+                kv_cache_sizing={"model_path": str(tmp_path), "probe": False},
+                enable_prefix_caching=True,
+            )
+        )
+        assert layout.block_size == 528
+        assert layout.mamba_cache_mode == "align"
+        assert layout.num_blocks > 0

@@ -154,6 +154,8 @@ result = {
     "tokens_per_block": tokens_per_block,
     "intercept_blocks": intercept,
     "capacity_tokens": capacity,
+    "mamba_cache_mode": config.get("mamba_cache_mode", "unknown"),
+    "enable_prefix_caching": config.get("enable_prefix_caching", "unknown"),
     "samples": samples,
     "method": "peak vllm:kv_cache_usage_perc against a request of known length",
 }

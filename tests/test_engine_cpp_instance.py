@@ -8,8 +8,8 @@ import pytest
 
 try:
     from srl._engine_cpp import (
-        CppRolloutInstance,
         CppRequest,
+        CppRolloutInstance,
         UnifiedRooflineCostModel,
     )
     HAS_CPP = True
@@ -77,7 +77,8 @@ def _event_kind_name(ev):
 
 @pytest.mark.parametrize("kv_blocks", [200, 600, 2000])
 @pytest.mark.parametrize("caching", [True, False])
-def test_cpp_matches_python_event_by_event(kv_blocks, caching):
+@pytest.mark.parametrize("mamba_cache_mode", ["off", "none", "align"])
+def test_cpp_matches_python_event_by_event(kv_blocks, caching, mamba_cache_mode):
     rng = random.Random(kv_blocks)
     max_concurrency = rng.choice([8, 64, 1024])
     token_budget = rng.choice([2048, 4096, 12800])
@@ -89,6 +90,7 @@ def test_cpp_matches_python_event_by_event(kv_blocks, caching):
         block_size=16,
         max_concurrency=max_concurrency,
         enable_prefix_caching=caching,
+        mamba_cache_mode=mamba_cache_mode,
     )
     cpp_inst = CppRolloutInstance(
         cost=_cpp_cost(),
@@ -97,6 +99,7 @@ def test_cpp_matches_python_event_by_event(kv_blocks, caching):
         block_size=16,
         max_concurrency=max_concurrency,
         enable_prefix_caching=caching,
+        mamba_cache_mode=mamba_cache_mode,
     )
 
     budget = kv_blocks * 16 // 2
@@ -157,7 +160,8 @@ def test_cpp_matches_python_event_by_event(kv_blocks, caching):
 
 @pytest.mark.parametrize("kv_blocks", [200, 600])
 @pytest.mark.parametrize("caching", [False])
-def test_cpp_undo_matches_python_undo(kv_blocks, caching):
+@pytest.mark.parametrize("mamba_cache_mode", ["off", "none", "align"])
+def test_cpp_undo_matches_python_undo(kv_blocks, caching, mamba_cache_mode):
     rng = random.Random(kv_blocks)
 
     py_inst = PythonRolloutInstance(
@@ -167,6 +171,7 @@ def test_cpp_undo_matches_python_undo(kv_blocks, caching):
         block_size=16,
         max_concurrency=64,
         enable_prefix_caching=caching,
+        mamba_cache_mode=mamba_cache_mode,
     )
     cpp_inst = CppRolloutInstance(
         cost=_cpp_cost(),
@@ -175,6 +180,7 @@ def test_cpp_undo_matches_python_undo(kv_blocks, caching):
         block_size=16,
         max_concurrency=64,
         enable_prefix_caching=caching,
+        mamba_cache_mode=mamba_cache_mode,
     )
 
     budget = kv_blocks * 16 // 2
@@ -208,6 +214,7 @@ def test_cpp_undo_matches_python_undo(kv_blocks, caching):
         py_ev = py_inst.advance_one_event(version=0)
         cpp_ev = cpp_inst.advance_one_event(version=0)
         if py_ev is None:
+            assert cpp_ev is None, f"C++ advanced while Python stopped at step {step}."
             break
 
         py_inst.undo_last_event()
@@ -276,3 +283,45 @@ def test_cpp_advance_module_matches_python():
     remaining = [10, 5, 8, 5, 12]
     assert next_completion(remaining) == advance.next_completion(remaining)
     assert next_completion([]) == advance.next_completion([])
+
+
+def test_align_mode_hits_do_not_alias_with_state_allocation():
+    """A free hit block at the free-list head must be reserved before the state
+    group allocates, or both groups hold the same block and the hash is evicted."""
+    inst = CppRolloutInstance(
+        cost=_cpp_cost(),
+        token_budget=4096,
+        kv_blocks=16,
+        block_size=16,
+        max_concurrency=64,
+        enable_prefix_caching=True,
+        mamba_cache_mode="align",
+    )
+
+    def req(rid, prompt, group):
+        return CppRequest(
+            rid=rid,
+            prompt_len=prompt,
+            target_len=1,
+            v_traj=0,
+            group_id=group,
+            source_group_id=group,
+        )
+
+    for rid, prompt, group in [(1, 80, 7), (2, 48, 9)]:
+        inst.add_request(req(rid, prompt, group), t=float(rid))
+        while inst.waiting or inst.running:
+            inst.advance_one_event(version=0)
+            inst.commit_last_event()
+    inst.add_request(req(3, 96, 7), t=3.0)
+    inst.advance_one_event(version=0)
+    inst.commit_last_event()
+    assert inst.kv_hits == 5
+
+    state = inst.debug_kv_state()
+    attn = set(state["held"].get(3, ()))
+    linear = {block_id for _, block_id in state["linear_held"].get(3, ())}
+    assert attn and linear
+    assert attn.isdisjoint(linear), "A block belongs to both attention and state."
+    for index in range(5):
+        assert (True, 7, index, False) in state["hash_map"], "An attention hit hash was evicted."

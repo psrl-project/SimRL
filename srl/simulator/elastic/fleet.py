@@ -80,5 +80,6 @@ def _new_instance(
         reject_if_waiting=cfg.reject_if_waiting,
         reject_if_running_full=cfg.reject_if_running_full,
         enable_prefix_caching=cfg.enable_prefix_caching,
+        mamba_cache_mode=cfg.mamba_cache_mode,
         eviction=eviction,
     )

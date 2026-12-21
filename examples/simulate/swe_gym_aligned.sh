@@ -400,6 +400,7 @@ export ROLLOUT_ARTIFACT="${ROLLOUT_ARTIFACT:-${ROOT_DIR}/outputs/cost/qwen35_4b/
 # utilization (gen_actor_rollout_ref.rollout.gpu_memory_utilization=0.8).
 export KV_MODEL_PATH="${KV_MODEL_PATH:-${MODEL_PATH}}"
 export KV_GPU_MEMORY_UTILIZATION="${KV_GPU_MEMORY_UTILIZATION:-0.8}"
+export MAMBA_CACHE_MODE="${MAMBA_CACHE_MODE:-auto}"
 
 export WORKLOAD=agentic_trace
 export OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/outputs/simulate/swe_gym_aligned}"

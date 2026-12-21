@@ -18,14 +18,17 @@
 #
 # KV POOL. `rollout.kv_blocks` is the denominator of every simulated KV
 # utilization, and this model makes it easy to get wrong: Qwen3.5-9B is hybrid
-# (8 full-attention layers, 24 linear-attention), vLLM's printed
-# "GPU KV cache size" is a concurrency-derived figure, and one usage block
-# covers many context tokens. The defaults below are for the 2026-11-12 run,
-# whose rollout host reported 2,664,696 tokens while its gauge quantized at
-# 1/7,962 blocks (about 526 context tokens per block, so ~4.19M tokens of
-# context). Point KV_CALIBRATE_DIR at a run's telemetry directory to derive the
-# block count from that run's own gauge instead; the quantum in
-# stats_r*.jsonl is 1/num_gpu_blocks exactly.
+# (8 full-attention layers, 24 linear-attention), so the KV pool is a unified
+# page covering attention and linear-state blocks. The defaults below are the
+# measured probe capacity: 7,904 blocks of 528 tokens (about 4.17M tokens).
+# Point KV_CALIBRATE_DIR at a run's telemetry directory to derive the block
+# count from that run's own gauge instead; the quantum in stats_r*.jsonl is
+# 1/num_gpu_blocks exactly.
+#
+# MAMBA CACHE. The deployment enables prefix caching, so `auto` would resolve to
+# `align` for a hybrid model. This script does not set KV_MODEL_PATH, so the
+# model architecture is unknown and `auto` resolves to `off`; pass
+# MAMBA_CACHE_MODE=align explicitly to run the linear-state lifecycle.
 #
 # TRAINING COST is a measured constant: the fitted Megatron artifact for this
 # mesh does not exist (the training mesh is CP2, which the hydraulis model
@@ -39,8 +42,8 @@
 #
 # KV_PROBE_FILE comes from examples/profile/kv/kv_capacity.sh, which measures the
 # real engine's context capacity. KV_CALIBRATE_DIR instead infers the block count
-# from a finished run's usage quantum and applies the measured tokens-per-block
-# constant; prefer the probe when you can spare two GPUs for five minutes.
+# from a finished run's usage quantum and uses that count directly; prefer the
+# probe when you can spare two GPUs for five minutes.
 #
 # Everything can be overridden through the usual simulate.sh environment
 # variables; EXTRA_OVERRIDES is appended last.
@@ -105,7 +108,7 @@ export MAX_OFF_POLICY_THRESHOLD="${MAX_OFF_POLICY_THRESHOLD:-3}"
 export MAX_OFF_POLICY_STRATEGY="${MAX_OFF_POLICY_STRATEGY:-drop}"
 
 export JOB_MAX_MODEL_LEN="${JOB_MAX_MODEL_LEN:-262144}"
-export ROLLOUT_BLOCK_SIZE="${ROLLOUT_BLOCK_SIZE:-16}"
+export ROLLOUT_BLOCK_SIZE="${ROLLOUT_BLOCK_SIZE:-528}"
 # No engine-side sequence cap: the deployment passes --max-num-seqs 256, but this
 # study varies the placement policy, and an artifact cap would decide how many
 # requests an instance may hold before the policy is consulted. The KV pool is
@@ -114,11 +117,6 @@ export ROLLOUT_MAX_CONCURRENCY="${ROLLOUT_MAX_CONCURRENCY:-null}"
 # No container-pool limb either: every admitted trajectory holds a slot, so a cap
 # here would gate admission independently of both KV and the router. Zero disables.
 export MAX_ACTIVE_TRAJECTORIES="${MAX_ACTIVE_TRAJECTORIES:-0}"
-
-# Context tokens covered by one usage block on this model. Measured on a clean
-# 8-GPU host with the deployment's engine args: blocks(C) = C/526 + 6 across
-# 20k-150k token prompts.
-TOKENS_PER_BLOCK="${TOKENS_PER_BLOCK:-526}"
 
 kv_blocks_from_gauge() {
     local dir="$1"
@@ -149,16 +147,27 @@ PY
 
 if [[ -n "${KV_PROBE_FILE:-}" ]]; then
     # A measured capacity wins: it comes from the real deployment's own usage gauge
-    # (examples/profile/kv/kv_capacity.sh), not from a per-block assumption.
-    capacity="$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1]))['capacity_tokens']))" "${KV_PROBE_FILE}")"
-    KV_BLOCKS=$(( capacity / ROLLOUT_BLOCK_SIZE ))
-    echo "KV pool: measured capacity ${capacity} tokens -> kv_blocks=${KV_BLOCKS} (${KV_PROBE_FILE})"
+    # (examples/profile/kv/kv_capacity.sh), not from a per-block assumption. The
+    # unified block count is used directly; capacity_tokens / block_size is only
+    # the fallback for an older file without num_gpu_blocks.
+    KV_BLOCKS="$(python3 - "${KV_PROBE_FILE}" "${ROLLOUT_BLOCK_SIZE}" <<'PY'
+import json
+import sys
+
+path, default_block_size = sys.argv[1], int(sys.argv[2])
+data = json.load(open(path))
+if data.get("num_gpu_blocks"):
+    print(int(data["num_gpu_blocks"]))
+else:
+    print(int(data["capacity_tokens"]) // default_block_size)
+PY
+)"
+    echo "KV pool: measured capacity ${KV_PROBE_FILE} -> kv_blocks=${KV_BLOCKS} (${ROLLOUT_BLOCK_SIZE}-token blocks)"
 elif [[ -n "${KV_CALIBRATE_DIR:-}" ]]; then
-    num_blocks="$(kv_blocks_from_gauge "${KV_CALIBRATE_DIR}")"
-    KV_BLOCKS=$(( num_blocks * TOKENS_PER_BLOCK / ROLLOUT_BLOCK_SIZE ))
-    echo "KV pool: ${num_blocks} gauge blocks x ${TOKENS_PER_BLOCK} tokens -> kv_blocks=${KV_BLOCKS}"
+    KV_BLOCKS="$(kv_blocks_from_gauge "${KV_CALIBRATE_DIR}")"
+    echo "KV pool: ${KV_BLOCKS} gauge blocks -> kv_blocks=${KV_BLOCKS}"
 else
-    KV_BLOCKS="${KV_BLOCKS:-261875}"
+    KV_BLOCKS="${KV_BLOCKS:-7904}"
 fi
 
 # Only the fitted model has an `allow_context_parallel` key; the fixed/linear
@@ -173,6 +182,7 @@ export EXTRA_OVERRIDES="workload.trace.path=${TRACE} \
 job.max_model_len=${JOB_MAX_MODEL_LEN} \
 rollout.kv_blocks=${KV_BLOCKS} \
 rollout.block_size=${ROLLOUT_BLOCK_SIZE} \
+rollout.mamba_cache_mode=${MAMBA_CACHE_MODE:-auto} \
 rollout.max_concurrency=${ROLLOUT_MAX_CONCURRENCY} \
 rollout.max_active_trajectories=${MAX_ACTIVE_TRAJECTORIES} \
 policy.num_warmup_batches=${NUM_WARMUP_BATCHES} \

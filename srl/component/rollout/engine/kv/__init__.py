@@ -12,14 +12,22 @@ not commit.
 
 from .block import KvBlock
 from .free_list import FreeBlockList
-from .lineage import block_hashes
+from .hit import EMPTY_HIT, PrefixHit
+from .lineage import block_hashes, state_block_hash_at, state_block_hashes
+from .linear_state import LinearStateManager, StatePlan
 from .manager import KvCacheManager
 from .pool import BlockPool
 
 __all__ = [
     "BlockPool",
+    "EMPTY_HIT",
     "FreeBlockList",
     "KvBlock",
     "KvCacheManager",
+    "LinearStateManager",
+    "PrefixHit",
+    "StatePlan",
     "block_hashes",
+    "state_block_hash_at",
+    "state_block_hashes",
 ]
