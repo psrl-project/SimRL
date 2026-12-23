@@ -10,6 +10,7 @@ from . import (  # noqa: F401
     kv_cache_aware,
     length_aware,
     length_lane,
+    placement_probe,
     prefix_aware,
     random_choice,
     request_num_balance,

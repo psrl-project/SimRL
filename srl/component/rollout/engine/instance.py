@@ -163,8 +163,12 @@ class PythonRolloutInstance:
         Counts queued requests too, which is the point: one that has not been
         prefilled holds no blocks yet but is going to, and a router comparing
         raw `free_blocks` across instances would see no difference between an
-        empty instance and one with a hundred requests about to start. This is
-        the same sum `add_request` reserves on.
+        empty instance and one with a hundred requests about to start.
+
+        The state term charges one block per resident, while `add_request`
+        reserves `_state_peak()`, which is two under `mamba_cache_mode="align"`.
+        A strategy sizing a projected footprint from this number therefore
+        understates the state reservation by one block per resident under align.
         """
         committed = sum(r.ctx for r in self.waiting + self.running)
         state = (

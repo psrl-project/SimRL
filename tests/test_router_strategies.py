@@ -71,6 +71,7 @@ class TestPopDecisionTrace:
 class TestRegistry:
     def test_every_built_in_strategy_is_registered(self):
         assert set(STRATEGY_REGISTRY) == {
+            "placement_probe",
             "request_num_balance",
             "round_robin",
             "random",
@@ -464,3 +465,50 @@ class TestSessionPinnedStrategy:
         strategy = build_strategy("session_pinned")
         assert strategy.allow_version_bypass(None, None) is True
         assert strategy.allow_version_bypass(_req(rid=1), None) is True
+
+
+class TestPlacementProbe:
+    def test_it_picks_what_request_num_balance_picks(self):
+        probe = build_strategy("placement_probe")
+        views = [_view(0, n_running=5), _view(1, n_running=2), _view(2, n_running=9)]
+        assert probe.select(_req(), views) == build_strategy("request_num_balance").select(_req(), views)
+
+    def test_it_counts_placements_and_candidate_sets(self):
+        probe = build_strategy("placement_probe")
+        probe.select(_req(), [_view(0), _view(1)])
+        probe.select(_req(), [_view(0)])
+        stats = probe.stats()
+        assert stats["placements"] == 2
+        assert stats["multi_candidate"] == 1
+        assert stats["candidate_histogram"] == {2: 1, 1: 1}
+
+    def test_a_publish_resets_the_cycle_counter(self):
+        probe = build_strategy("placement_probe")
+        probe.select(_req(), [_view(0)])
+        probe.select(_req(), [_view(0)])
+        probe.observe_train_cycle(1, 10.0)
+        probe.select(_req(), [_view(0)])
+        stats = probe.stats()
+        assert stats["publishes"] == 1
+        # The key is the 1-based index of the placement within its cycle, so the two
+        # placements before the publish are the 1st and 2nd, and the one after it is a 1st again.
+        assert stats["placements_since_publish_histogram"] == {1: 2, 2: 1}
+        assert stats["max_placements_in_one_cycle"] == 2
+
+    def test_it_records_what_the_candidates_would_hit(self):
+        probe = build_strategy("placement_probe")
+        probe.select(_req(), [_view(0, hit=0), _view(1, hit=64)])
+        probe.select(_req(), [_view(0, hit=0)])
+        hits = probe.hit_stats()
+        assert hits["placements"] == 2
+        assert hits["placements_with_zero_best_hit"] == 1
+        assert hits["best_hit_tokens_total"] == 64
+
+    def test_its_trace_is_foldable(self):
+        """`_fold_route_decision` raises on an unknown branch, so the probe's trace must name one."""
+        probe = build_strategy("placement_probe")
+        probe.select(_req(), [_view(0), _view(1)])
+        trace = pop_decision_trace(probe)
+        assert trace["branch"] == "no_score_fallback"
+        assert trace["best_hit_tokens"] == 0
+        assert trace["chosen_matched_tokens"] == 0

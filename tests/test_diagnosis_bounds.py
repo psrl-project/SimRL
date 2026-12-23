@@ -129,3 +129,30 @@ def test_colocated_handovers_enter_the_bound_as_fixed_time(tmp_path):
     assert colocated_bound.span == pytest.approx(base.span + 3.0), (
         "The colocated bound must be the disaggregated bound plus the three 1.0 s handovers."
     )
+
+
+def test_binding_free_is_never_weaker_than_tail_only(tmp_path):
+    """Charging the binding request nothing cannot give a longer span than pricing it solo."""
+    from srl.diagnosis.bounds import span_binding_free
+
+    store = run_mixed(tmp_path)
+    timelines, found, pricer = _setup(store)
+    tail = span_tail_only(timelines, found, pricer, {0: 1, 1: 1})
+    free = span_binding_free(timelines, found)
+    assert free.span <= tail.span + 1e-9, (
+        f"span_binding_free is weaker than span_tail_only: free={free.span!r} tail={tail.span!r}."
+    )
+    assert free.assumptions, "span_binding_free carries no stated assumptions."
+
+
+def test_binding_free_is_never_longer_than_the_run(tmp_path):
+    """The chain keeps every other member's observed finish, so it cannot outrun the run."""
+    from srl.diagnosis.bounds import span_binding_free
+
+    store = run_mixed(tmp_path)
+    timelines, found, pricer = _setup(store)
+    observed = max(step.end for step in found)
+    free = span_binding_free(timelines, found)
+    assert free.span <= observed + 1e-6, (
+        f"span_binding_free exceeds the observed span {observed!r}: {free.span!r}."
+    )

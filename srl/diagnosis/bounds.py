@@ -179,3 +179,57 @@ def span_tail_only(
             "the consumed set and every training step duration are unchanged",
         ),
     )
+
+
+def span_binding_free(
+    timelines: dict[int, RequestTimeline],
+    steps_: list[StepWait],
+) -> Bound:
+    """
+    Price a run in which each step's binding request costs nothing at all.
+
+    Every other member keeps its observed finish time, so the step still waits for the
+    second-slowest member; the binding one is simply free and instant. That is the counterfactual
+    `workflow/analysis/memory/lessons.md` (2026-10-22) names as the clamp-free alternative to
+    `span_tail_only`: a chain that makes a chosen subset infinitely fast and free and charges it
+    nothing.
+
+    No pricer is needed, and no solo price is charged anywhere, so the rebuilt chain cannot come
+    out longer than the run and the result is not clamped to the observed span. Read a headroom
+    near 1.0 from `span_tail_only` or `span_solo_all` as an artefact until this bound agrees.
+
+    Args:
+        timelines (dict[int, RequestTimeline]): Reconstructed timelines.
+        steps_ (list[StepWait]): Training steps in version order.
+
+    Returns:
+        Bound: The counterfactual span and `observed / bound`.
+    """
+    by_group = group_by_group_id(timelines)
+
+    clock = 0.0
+    for step in steps_:
+        members = [line for gid in step.group_ids for line in by_group.get(gid, ())]
+        if members:
+            finishes = []
+            for line in members:
+                if line.rid == step.binding_rid:
+                    finishes.append(_start(clock, line))
+                else:
+                    finishes.append(line.complete_time)
+            ready = max(finishes)
+        else:
+            ready = clock
+        clock = max(clock, ready) + step.train_seconds
+    observed = _observed_span(steps_)
+    return Bound(
+        name="span_binding_free",
+        span=clock,
+        headroom=observed / clock if clock > 0 else 1.0,
+        assumptions=(
+            "each step's binding request costs nothing at all, which no scheduler can achieve",
+            "every other member keeps its observed finish time, so the step waits for the second-slowest",
+            "the consumed set and every training step duration are unchanged",
+            "nothing is clamped to the observed span, so the result is the raw chain",
+        ),
+    )
