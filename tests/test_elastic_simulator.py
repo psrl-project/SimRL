@@ -76,6 +76,46 @@ def _read(sim: Simulator, name: str) -> list[dict]:
     return list(sim.telemetry.store.iter(name))
 
 
+def _colocated_sim(planner, store: JsonlStore) -> Simulator:
+    """Three TP1 rollout instances and a TP3 training role claiming the same three resources."""
+    sim = Simulator(
+        rollout_cost=COST,
+        training_cost=TrainingCostModel(_FixedTrainingLatency(), FixedTrainingMemory(0)),
+        policy=VerlV1Policy(num_warmup_batches=2.0),
+        cfg=SimConfig(
+            batch_size=3,
+            n_versions=4,
+            n_instances=3,
+            training_tp=3,
+            shared_gpus=3,
+            workload=GroupedWorkload.from_lengths([128], uniform(64, 40, 200, seed=3)),
+        ),
+        store=store,
+        backend="native",
+    )
+    sim._elastic_planner = planner
+    return sim
+
+
+def _what_training_leaves_free(state) -> set[Role]:
+    """The target a planner composes when it drops every proposed role training's claim touches."""
+    assignment = state.assignment
+    taken = assignment.claims_of(TRAINING)
+    proposed = state.desired.roles | {TRAINING}
+    keep = {role for role in proposed if not assignment.claims_of(role) & taken}
+    return keep | {TRAINING}
+
+
+class _AlwaysPlan:
+    """Answers with the placement its callable proposes every time it is asked."""
+
+    def __init__(self, propose) -> None:
+        self._propose = propose
+
+    def plan(self, table, state):
+        return ElasticPlan(Placement.from_roles(state.assignment, self._propose(state)))
+
+
 def test_a_plan_sleeps_the_roles_it_drops_and_keeps_the_rest(tmp_path):
     store = JsonlStore(tmp_path / "logs", overwrite=True)
     sim = _sim(_OncePlan(lambda state: {rid(0), rid(2), TRAINING}), store=store)
@@ -130,4 +170,40 @@ def test_no_planner_means_the_seam_is_never_consulted(tmp_path):
     sim._elastic_planner = None
 
     assert sim._maybe_elastic("commit") is False
+    store.close()
+
+
+def test_a_plan_that_would_sleep_every_rollout_role_is_refused(tmp_path):
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    sim = _colocated_sim(_OncePlan(_what_training_leaves_free), store=store)
+    serving = sim.coordinator.placement.rollout_roles()
+    assert serving == frozenset({rid(0), rid(1), rid(2)})
+
+    with pytest.raises(ValueError, match="every rollout role"):
+        sim._maybe_elastic("commit")
+
+    assert sim.coordinator.placement.rollout_roles() == serving
+    assert not [row for row in _read(sim, "transition") if row["reason"] == "reshape"]
+    store.close()
+
+
+def test_a_run_whose_planner_empties_the_rollout_fleet_fails_loudly(tmp_path):
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    sim = _colocated_sim(_AlwaysPlan(_what_training_leaves_free), store=store)
+
+    with pytest.raises(ValueError, match="every rollout role"):
+        sim.run()
+    store.close()
+
+
+def test_a_colocated_training_step_may_still_sleep_every_rollout_role(tmp_path):
+    """The training boundary's own take is not a plan, so the fleet still sleeps for a step."""
+    store = JsonlStore(tmp_path / "logs", overwrite=True)
+    sim = _colocated_sim(None, store=store)
+    transition = sim.coordinator.plan_serving(frozenset({TRAINING}))
+    sim.coordinator.apply(transition, sim.t)
+
+    sim._check_placement(Placement.from_roles(sim.coordinator.assignment, {TRAINING}))
+
+    assert not sim.coordinator.placement.rollout_roles()
     store.close()

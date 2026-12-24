@@ -24,6 +24,15 @@ class ReqStatus(Enum):
     DROPPED = "dropped"
 
 
+NO_GROUP_ID = -1
+"""The `group_id` of a request that was never given one.
+
+The simulator mints group ids from a counter that starts at zero and only increases, so no real
+group can hold this value. Ask `same_group` rather than comparing ids, since two ungrouped
+requests share it.
+"""
+
+
 @dataclass
 class Segment:
     """
@@ -50,12 +59,14 @@ class Request:
     prompt_len: int
     target_len: int
     v_traj: int
-    group_id: int = 0
+    group_id: int = NO_GROUP_ID
     """Monotonic key for the prompt group this response belongs to.
 
     Not the workload's own group id: a workload shorter than the run repeats, so
     its ids recur and two distinct groups would be treated as one. See
     `source_group_id` for the provenance.
+
+    `NO_GROUP_ID` marks a request that was never given a group.
     """
     group_index: int = 0
     """Position within the group, `0..group_size-1`."""
@@ -132,3 +143,13 @@ class Request:
     def staleness_reported(self) -> int:
         assert self.consume_version is not None, "Request was never consumed."
         return self.consume_version - self.v_max
+
+
+def same_group(a: Request, b: Request) -> bool:
+    """Whether two requests are responses to the same prompt.
+
+    Reads only `group_id`, so it answers the same for the C++ engine's request, which shares
+    the field but carries no method. Two requests that were never given a group are not
+    siblings of each other.
+    """
+    return a.group_id != NO_GROUP_ID and a.group_id == b.group_id

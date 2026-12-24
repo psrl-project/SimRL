@@ -2,11 +2,12 @@
 
 from .event import ComponentKind, EngineEvent, EventKind
 from .instance import PythonRolloutInstance, blocks_for
-from .request import ReqStatus, Request, Segment
+from .request import NO_GROUP_ID, ReqStatus, Request, Segment, same_group
 from .snapshot import record_request
 from .state import InstanceLoad, InstanceView, StepStat, TrajView, traj_view
 
 __all__ = [
+    "NO_GROUP_ID",
     "ComponentKind",
     "EngineEvent",
     "EventKind",
@@ -20,5 +21,6 @@ __all__ = [
     "TrajView",
     "blocks_for",
     "record_request",
+    "same_group",
     "traj_view",
 ]

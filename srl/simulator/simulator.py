@@ -543,18 +543,32 @@ class Simulator:
         return self._apply_diff(transition)
 
     def _check_placement(self, placement: Placement) -> None:
-        """Refuse a plan whose placement disagrees with the catalogue.
+        """Refuse a plan whose placement disagrees with the catalogue or empties the rollout fleet.
 
         A `Placement` is resource-disjoint by construction but can be hand-built, so a planner
         could name a role the catalogue does not hold, or give one only part of its claim.
         Either would leave an instance serving a claim the engine no longer matches.
 
+        A plan that drops the last rollout role while the coordinator still wants rollout serving
+        would strand the fleet: only the training boundary hands GPUs back, and it wakes what its
+        own take put to sleep, so nothing would wake these again. A colocated training step
+        sleeps the whole fleet the same way, and that is the boundary's own transition rather
+        than a plan, so it never reaches here.
+
         Raises:
-            ValueError: If an awake role is unknown or holds a resource set other than its claim.
+            ValueError: If an awake role is unknown, holds a resource set other than its claim,
+                or the plan leaves no rollout role awake while the coordinator still wants one.
         """
         if not placement.is_consistent(self.coordinator.assignment):
             named = sorted(str(role) for role in placement.roles)
             raise ValueError(f"Elastic plan is not consistent with the catalogue: {named!r}.")
+        serving = self.coordinator.placement.rollout_roles()
+        if serving and not placement.rollout_roles():
+            awake = sorted(str(role) for role in serving)
+            raise ValueError(
+                f"Elastic plan would sleep every rollout role while {awake!r} is still wanted "
+                "awake, and nothing would wake them again."
+            )
 
     def _apply_diff(self, transition: Transition) -> bool:
         """Apply one placement difference, sleeping and waking in one transition.

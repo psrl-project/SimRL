@@ -183,7 +183,7 @@ class _KeepPolicy(StalenessPolicy):
 
 def test_discard_of_a_done_group_removes_the_ledger_entry() -> None:
     sim = _sim(_KeepPolicy(), batch_size=1, n_versions=1)
-    req = Request(rid=0, prompt_len=10, target_len=20, v_traj=0, complete_time=1.0)
+    req = Request(rid=0, prompt_len=10, target_len=20, v_traj=0, group_id=0, complete_time=1.0)
     sim._ingress_group_credits = 0
     sim._ledger.begin([req], version=0, now=0.0)
     sim._ledger.complete(req)
@@ -195,7 +195,7 @@ def test_discard_of_a_done_group_removes_the_ledger_entry() -> None:
 
 def test_recollecting_a_committed_completion_keeps_one_entry() -> None:
     sim = _sim(_KeepPolicy(), batch_size=1, n_versions=1)
-    req = Request(rid=0, prompt_len=10, target_len=20, v_traj=0, complete_time=1.0)
+    req = Request(rid=0, prompt_len=10, target_len=20, v_traj=0, group_id=0, complete_time=1.0)
     sim._ingress_group_credits = 0
     sim._ledger.begin([req], version=0, now=0.0)
 

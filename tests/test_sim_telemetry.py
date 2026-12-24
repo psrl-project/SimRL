@@ -20,7 +20,7 @@ def _make_instance(kv_blocks: int = 1000) -> PythonRolloutInstance:
 
 
 def _make_request(rid: int = 0) -> Request:
-    return Request(rid=rid, prompt_len=512, target_len=50, v_traj=0, admit_time=0.0)
+    return Request(rid=rid, prompt_len=512, target_len=50, v_traj=0, group_id=0, admit_time=0.0)
 
 
 def _workload(group_size: int) -> GroupedWorkload:
