@@ -34,8 +34,11 @@ double elapsed(double F, double alpha, double beta, int k) {
   if (n > 0) {
     // tri = n * (n - 1) / 2, using integer division.
     long long tri = static_cast<long long>(n) * (n - 1) / 2;
-    total += static_cast<double>(n) * (alpha + beta * k0) +
-             beta * static_cast<double>(tri);
+    // Same association as `advance.elapsed` in Python: `total + n * (...) +
+    // beta * tri` groups left to right, and the two groupings can differ by one
+    // ulp, which the event-by-event equivalence tests see in `t_local`.
+    total = total + static_cast<double>(n) * (alpha + beta * k0) +
+            beta * static_cast<double>(tri);
   }
   return total;
 }

@@ -460,7 +460,10 @@ class Router:
 
         Only preempted requests are reclaimed, never ones mid-prefill: those
         hold blocks without decoding, and moving them would throw away prefill
-        the instance has already paid for.
+        the instance has already paid for. The Python engine keeps a mid-prefill
+        request in `running` instead, so `n_waiting` counts exactly what vLLM's
+        threshold counts, and the `prefilled` test below only still screens the
+        C++ instance.
         """
         if self.max_waiting_after_preempt is None:
             return []
@@ -470,7 +473,7 @@ class Router:
             if overflow <= 0:
                 continue
             victims = [
-                req for req in reversed(inst.waiting)
+                req for req in reversed(list(inst.waiting))
                 if req.num_preemptions > 0 and req.prefilled == 0
             ][:overflow]
             if victims:

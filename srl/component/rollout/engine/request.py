@@ -80,6 +80,10 @@ class Request:
     """
     admit_time: float = 0.0
     dispatch_time: float = 0.0
+    priority: int = 0
+    """Scheduling priority. Lower values are served first, matching vLLM's `Request.priority`."""
+    arrival_time: float = 0.0
+    """Arrival timestamp used to tie-break equal priorities, matching vLLM's `Request.arrival_time`."""
     segments: list[Segment] = field(default_factory=list)
     generated: int = 0
     prefilled: int = 0
@@ -103,6 +107,15 @@ class Request:
 
     Accumulates across resumptions, so a request interrupted by a weight update
     and re-prefilled records what the cache saved each time.
+    """
+    shared_prefix_boundary: int = 0
+    """Token position whose linear state must be snapshotted for later requests.
+
+    vLLM's Marconi-style pinning (`vllm/v1/request.py:188`,
+    `vllm/v1/core/kv_cache_manager.py:268`): when the attention group hit a longer
+    prefix than the reconciled hybrid hit, the scheduler stops a prefill chunk
+    here so the state at this position is cached and the next request sharing
+    the prompt can resume from it. 0 means no junction to pin.
     """
     deadline_buffer: int = 0
     """The training buffer index this request's group must reach before its deadline.
@@ -136,6 +149,20 @@ class Request:
         self.segments[-1].tokens += n
         self.generated += n
 
+    def undo_tokens(self, n: int) -> None:
+        """Take back the last `n` tokens `add_tokens` granted, within one event."""
+        if n <= 0:
+            return
+        self.generated -= n
+        remaining = n
+        while remaining > 0:
+            tail = self.segments[-1]
+            taken = min(tail.tokens, remaining)
+            tail.tokens -= taken
+            remaining -= taken
+            if tail.tokens == 0:
+                self.segments.pop()
+
     def staleness_true(self) -> int:
         assert self.consume_version is not None, "Request was never consumed."
         return self.consume_version - self.v_min
@@ -143,6 +170,20 @@ class Request:
     def staleness_reported(self) -> int:
         assert self.consume_version is not None, "Request was never consumed."
         return self.consume_version - self.v_max
+
+
+def is_decoding(req: Request) -> bool:
+    """Whether every token of `req`'s context has its KV computed.
+
+    vLLM's `num_computed_tokens >= num_tokens` test. A request below it is
+    mid-prefill even while it sits in the running queue next to the decode
+    batch, which is where vLLM keeps it from the moment it is admitted.
+
+    Lives with the data model rather than with the scheduler because the
+    forecast projection and `traj_view` ask the same question, and
+    `engine/state.py` cannot import the instance it is imported by.
+    """
+    return req.prefilled >= req.prompt_len + req.generated
 
 
 def same_group(a: Request, b: Request) -> bool:

@@ -168,7 +168,7 @@ def test_the_digest_is_order_independent_within_a_container():
 
 
 def test_reordering_an_instances_waiting_queue_moves_the_digest():
-    """`_promote_ready` and the preemption walk both read `waiting` first to last."""
+    """The step loop admits from the head of `waiting` and preemption prepends to it."""
     sim = _advanced_sim(2)
     inst = next(i for i in sim.instances if len(i.waiting) > 1)
     before = state_digest(sim)
@@ -550,6 +550,8 @@ _SCALAR_FIELDS = (
     "instance_id",
     "admit_time",
     "dispatch_time",
+    "arrival_time",
+    "priority",
     "generated",
     "prefilled",
     "complete_time",
@@ -560,6 +562,7 @@ _SCALAR_FIELDS = (
     "router_enqueue_time",
     "reprefill_tokens",
     "prefix_hit_tokens",
+    "shared_prefix_boundary",
 )
 
 

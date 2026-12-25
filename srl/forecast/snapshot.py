@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..component.rollout.engine import blocks_for, traj_view
+from ..component.rollout.engine import blocks_for, is_decoding, traj_view
 
 if TYPE_CHECKING:
     from ..component.rollout.engine import TrajView
@@ -158,12 +158,23 @@ class InstanceState:
             remaining (Callable[[TrajView], float]): Predicted decode tokens left for a request.
             chunk_cap (int | None): The instance's prefill chunk cap, None when unset.
         """
+        # The engine keeps in-flight prefills in `running`, as vLLM does, while
+        # the forecast replays prefill and decode as separate phases. So the
+        # projection splits on what the forward pass actually does with a
+        # request: `waiting` is everything still owing prefill and `running` is
+        # the decode batch alone. In-flight prefills lead the queue because the
+        # engine serves them from its running loop, before it admits anything.
+        prefilling = [r for r in inst.running if not is_decoding(r)]
         waiting = []
-        for req in inst.waiting:
+        for req in (*prefilling, *inst.waiting):
             view = traj_view(req)
             hit = inst.peek_hit_tokens(req) if view.prefilled == 0 else 0
             waiting.append(Resident.from_traj(view, remaining(view), hit=hit))
-        running = [Resident.from_traj(v, remaining(v)) for v in map(traj_view, inst.running)]
+        running = [
+            Resident.from_traj(view, remaining(view))
+            for view in (traj_view(r) for r in inst.running)
+            if view.running
+        ]
         return cls(
             cost=cost,
             block_size=inst.block_size,

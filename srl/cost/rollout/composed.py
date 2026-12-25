@@ -298,16 +298,14 @@ class ComposedRollout(AggregateCostModel):
         # otherwise print TP1 on every row. Fitted artifacts carry their topology as
         # `parallelism`; this model's topology is the single degree it was built for.
         self.parallelism = Parallelism(tp=tensor_parallel)
-        # Bounded memo on `predict`. Two sources of duplication arise in `advance_to`:
-        # (1) `decode_steps_within` and `decode_segment_time` each build a fresh integrator
-        #     for the same `(n_d, ctxsum)`, so identical `(n_d, ctxsum, offset)` triples
-        #     are evaluated twice: a 1.75x measured redundancy on a real run_until.
-        #     Not memoizing at the integrator level is intentional: each event sees a fresh
-        #     ctxsum, so an integrator cache would grow unbounded with near-zero hit rate.
-        # (2) `_step_time_estimate` and `_engine_step` both call `step_time` on
-        #     the same batch state, doubling prefill predict calls.
-        # Keying on the full frozen `RolloutWorkload` (a hashable dataclass) covers both
-        # sites with one mechanism. The cap keeps memory O(1) over an unbounded simulation.
+        # Bounded memo on `predict`. `decode_steps_within` and `decode_segment_time` each
+        # build a fresh integrator for the same `(n_d, ctxsum)`, so identical
+        # `(n_d, ctxsum, offset)` triples are evaluated twice inside `advance_to`: a 1.75x
+        # measured redundancy on a real run_until. Not memoizing at the integrator level is
+        # intentional: each event sees a fresh ctxsum, so an integrator cache would grow
+        # unbounded with near-zero hit rate.
+        # Keying on the full frozen `RolloutWorkload` (a hashable dataclass) covers that
+        # site with one mechanism. The cap keeps memory O(1) over an unbounded simulation.
         self._predict_cache: dict[RolloutWorkload, float] = {}
         # Sized so one segment's lattice nodes fit, or arbitrary eviction would thrash and lose
         # the deduplication this exists for. A segment spans at most `_SEGMENT_CAP // stride + 2`
@@ -340,9 +338,10 @@ class ComposedRollout(AggregateCostModel):
         """
         Adapt the simulator's compact step arguments to `RolloutWorkload`, with caching.
 
-        Overrides the base class to add the bounded memo. `advance_to` calls
-        `_step_time_estimate` and `_engine_step` in sequence on the same batch
-        state, so both resolve to an identical `RolloutWorkload`, and the second call is free.
+        Overrides the base class to add the bounded memo. `decode_steps_within` and
+        `decode_segment_time` resolve to the same `RolloutWorkload` for identical
+        `(n_d, ctxsum, offset)` triples within one `advance_to` call, so the second
+        resolution is free.
         """
         workload = RolloutWorkload.from_step(
             n_tokens, t2, ctxsum, n_reqs, prefill_ctx, prefill_work, prefill_reqs

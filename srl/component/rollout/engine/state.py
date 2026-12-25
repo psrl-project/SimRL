@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
+from .request import is_decoding
+
 if TYPE_CHECKING:
     from .request import Request
 
@@ -57,13 +59,15 @@ class StepStat:
     n_running_after: int = 0
     """Requests in the running queue once this entry's work is applied.
 
-    Read after `_engine_step`'s `finished_prefill` promotion, not before it:
-    the point of the field is to show how many requests entered the batch in
-    this entry, and a value stamped before the promotion reports zero for every
-    admission step.
+    vLLM's `num_running_reqs`, so it counts a request still being chunk
+    prefilled: the engine appends it to `running` at admission and only the
+    `is_decoding` predicate tells the decode batch from the prefills.
     """
     n_waiting_after: int = 0
-    """Requests still queued once this entry's work is applied."""
+    """Requests still queued once this entry's work is applied.
+
+    Un-admitted and preempted requests only. None of them holds a KV block.
+    """
 
     def __post_init__(self) -> None:
         if self.saturated and self.saturated_steps == 0:
@@ -179,5 +183,8 @@ def traj_view(req) -> TrajView:
         rid=req.rid,
         group_id=req.group_id,
         prefilled=req.prefilled,
-        running=req.status.name == "RUNNING",
+        # Not the status: an in-flight prefill is RUNNING from the moment it is
+        # admitted, which is vLLM's queue membership rather than what the
+        # forward pass does with it.
+        running=is_decoding(req),
     )

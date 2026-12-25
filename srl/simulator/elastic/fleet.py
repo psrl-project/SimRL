@@ -82,4 +82,5 @@ def _new_instance(
         enable_prefix_caching=cfg.enable_prefix_caching,
         mamba_cache_mode=cfg.mamba_cache_mode,
         eviction=eviction,
+        scheduling_policy=cfg.scheduling_policy,
     )

@@ -35,7 +35,6 @@ def full_state(inst: PythonRolloutInstance) -> dict:
         "running": [r.rid for r in inst.running],
         "completed": [r.rid for r in inst.completed],
         "n_preemptions": inst.n_preemptions,
-        "last_decode_blocked": inst._last_decode_blocked,
         # The pool internals telemetry never records.
         "free_list_order": pool.free_list_ids(),
         "num_free": pool.num_free_blocks,

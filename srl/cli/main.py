@@ -1020,6 +1020,7 @@ def build_simulator(cfg: DictConfig, store: JsonlStore | None) -> Simulator:
         block_size=kv_layout.block_size,
         mamba_cache_mode=kv_layout.mamba_cache_mode,
         enable_prefix_caching=rollout.get("enable_prefix_caching", True),
+        scheduling_policy=rollout.get("scheduling_policy", "fcfs"),
         max_concurrency=rollout.get("max_concurrency", None),
         max_active_trajectories=rollout.get("max_active_trajectories", 0),
         session_scheduler=rollout.get("session_scheduler", "passthrough"),

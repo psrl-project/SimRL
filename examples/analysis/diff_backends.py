@@ -141,8 +141,8 @@ def first_difference(a_dir: Path, b_dir: Path):
     best = None
     for s in streams:
         pa, pb = a_dir / s, b_dir / s
-        ra = [json.loads(l) for l in pa.open()] if pa.exists() else []
-        rb = [json.loads(l) for l in pb.open()] if pb.exists() else []
+        ra = [json.loads(line) for line in pa.open()] if pa.exists() else []
+        rb = [json.loads(line) for line in pb.open()] if pb.exists() else []
         for i in range(max(len(ra), len(rb))):
             x = ra[i] if i < len(ra) else None
             y = rb[i] if i < len(rb) else None
@@ -186,7 +186,22 @@ CASES = {
     "groups": dict(kv_blocks=300, token_budget=256, n_instances=2, group_size=4),
     "groups_sticky": dict(kv_blocks=300, token_budget=256, n_instances=2, group_size=4,
                           enable_group_sticky=True),
+    # A hybrid model's linear-state group. `align` is the only mode that holds
+    # snapshots, so it is the only one where a hit needs both groups cached.
+    "align_groups": dict(kv_blocks=300, token_budget=256, n_instances=2, group_size=4,
+                         mamba_cache_mode="align"),
+    "align_tight": dict(kv_blocks=120, token_budget=512, group_size=4,
+                        mamba_cache_mode="align"),
     "evict_longest": dict(kv_blocks=120, token_budget=512, eviction_strategy="longest_ctx"),
+    # A tight pool and a small chunk together, so the whole prompt costs several
+    # chunks and `full_sequence_must_fit` decides admissions the chunk alone won.
+    "reserve_full_isl": dict(kv_blocks=120, token_budget=64),
+    # Nothing sets `Request.priority`, so PRIORITY falls to `(arrival_time, rid)`,
+    # the dispatch that queued each request. These two reorder anyway.
+    "priority": dict(kv_blocks=300, token_budget=256, n_instances=2,
+                     router_sort_key="short_length", scheduling_policy="priority"),
+    "priority_evict": dict(kv_blocks=120, token_budget=512, scheduling_policy="priority",
+                           eviction_strategy="longest_ctx"),
     "route_rr": dict(kv_blocks=300, token_budget=256, n_instances=3,
                      routing_strategy="round_robin"),
     "route_kv": dict(kv_blocks=300, token_budget=256, n_instances=3,

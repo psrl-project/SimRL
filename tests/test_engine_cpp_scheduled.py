@@ -62,7 +62,7 @@ def test_scheduled_rows_mixed_quote_lookahead_and_undo(backend):
     assert engine.add_request(a, t=0.0) and engine.add_request(b, t=0.0)
     first = ((1, 0, 4, 4), (2, 0, 8, 2))
     expected, history = model.scheduled_time(first, ())
-    assert engine._step_time_estimate() == expected and engine._step_history == ()
+    assert engine._step_history == ()
     assert engine.advance_one_event(0).t == expected
     engine.commit_last_event()
     assert engine._step_history == history and sibling._step_history == ()
@@ -71,7 +71,7 @@ def test_scheduled_rows_mixed_quote_lookahead_and_undo(backend):
     decode, _ = model.scheduled_time(mixed[:1], history)
     delta, _ = model.scheduled_time([mixed[0], (2, 8, 8, 1)], history)
     assert engine.step_time_delta(b) == delta - decode
-    assert engine._step_time_estimate() == elapsed and engine._step_history == history
+    assert engine._step_history == history
     event = engine.advance_one_event(0)
     assert event.t == expected + elapsed and engine._step_history == after
     assert engine.step_stats[-1].dt_prefill == elapsed - decode

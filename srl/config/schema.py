@@ -497,6 +497,14 @@ class RolloutConfig:
     block accounting and simply records no hashes, so nothing can hit. It is a
     data state rather than a second code path.
     """
+    scheduling_policy: str = "fcfs"
+    """`fcfs` | `priority`, matching vLLM's `Scheduler.policy`.
+
+    `fcfs` serves `waiting` in arrival order and evicts the back of `running`.
+    `priority` serves `waiting` by `(priority, arrival_time, rid)` and evicts
+    the resident ranked worst by that same key, overriding any configured
+    `eviction` strategy, which vLLM's own `priority` branch has no hook for.
+    """
     mamba_cache_mode: str = "auto"
     """Mamba cache lifecycle for the linear-attention layers: auto | off | none | align.
 

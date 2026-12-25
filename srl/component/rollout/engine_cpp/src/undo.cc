@@ -9,6 +9,7 @@
 #include "engine/kv_manager.h"
 #include "engine/linear_state.h"
 #include "engine/pool.h"
+#include "engine/queue.h"
 
 namespace srl::engine {
 
@@ -51,6 +52,7 @@ RequestSnapshot RequestSnapshot::capture(const RequestPtr& r) {
       r->num_aborts,
       r->reprefill_tokens,
       r->prefix_hit_tokens,
+      r->shared_prefix_boundary,
       r->segments.empty() ? 0 : r->segments.back().tokens,
       r->segments.size(),
   };
@@ -65,6 +67,7 @@ void RequestSnapshot::restore() {
   req->num_aborts = num_aborts;
   req->reprefill_tokens = reprefill_tokens;
   req->prefix_hit_tokens = prefix_hit_tokens;
+  req->shared_prefix_boundary = shared_prefix_boundary;
   req->segments.resize(seg_count);
   if (!req->segments.empty()) {
     req->segments.back().tokens = seg_tail_tokens;
@@ -88,11 +91,9 @@ void FieldSnapshot3::restore() {
     }
     case Kind::kInstanceScalars: {
       auto* inst = static_cast<RolloutInstance*>(target);
-      // Fields stored: d0 = t_local_, i0 = n_preemptions_,
-      // b0 = last_decode_blocked_.
+      // Fields stored: d0 = t_local_, i0 = n_preemptions_.
       inst->t_local_ = d0;
       inst->n_preemptions_ = i0;
-      inst->last_decode_blocked_ = b0;
       break;
     }
   }
@@ -101,7 +102,8 @@ void FieldSnapshot3::restore() {
 void VectorRestore::restore() {
   auto* inst = static_cast<RolloutInstance*>(instance);
   if (which == Which::kWaiting) {
-    inst->waiting_ = std::move(old_list);
+    inst->waiting_ = create_request_queue(inst->scheduling_policy_);
+    for (const auto& req : old_list) inst->waiting_->add_request(req);
   } else {
     inst->running_ = std::move(old_list);
   }

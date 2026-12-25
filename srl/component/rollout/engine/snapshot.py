@@ -23,6 +23,7 @@ _REQUEST_FIELDS = (
     "num_aborts",
     "reprefill_tokens",
     "prefix_hit_tokens",
+    "shared_prefix_boundary",
 )
 """What an *event* mutates, and therefore what must roll back.
 

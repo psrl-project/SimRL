@@ -114,6 +114,17 @@ class TestBuildRolloutFleet:
         with pytest.raises(ValueError, match="latest_deadline"):
             build_rollout_fleet(cfg, _cost(), "cpp")
 
+    @requires_cpp
+    def test_the_cpp_backend_carries_a_priority_scheduling_policy(self):
+        """The constructor's `scheduling_policy` knob, so both engines place the
+        waiting queue the same way."""
+        cfg = SimConfig(n_instances=1, scheduling_policy="priority")
+        assert python_engine_only_components(cfg) == []
+        fleet, _, resolved = build_rollout_fleet(cfg, _cost(), "cpp")
+        assert resolved == "cpp"
+        assert isinstance(fleet[0], CppRolloutInstance)
+        assert fleet[0].scheduling_policy == "priority"
+
     def test_every_accepted_backend_name_builds_or_refuses_for_a_stated_reason(self):
         for name in BACKENDS:
             fleet, _, resolved = build_rollout_fleet(SimConfig(n_instances=1), _cost(), name)

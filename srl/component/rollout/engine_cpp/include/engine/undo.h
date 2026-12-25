@@ -35,7 +35,7 @@ struct FieldSnapshot3 {
   // Simpler approach: store typed old values for the known field combos.
   // Since every call site is known, we use an enum to tag which fields.
   enum class Kind : uint8_t {
-    kInstanceScalars,     // t_local_, n_preemptions_, last_decode_blocked_
+    kInstanceScalars,     // t_local_, n_preemptions_
     kCounters,            // queries, hits (KvCacheManager)
     kEvictionCount,       // eviction_count (BlockPool)
   };
@@ -89,6 +89,7 @@ struct RequestSnapshot {
   int num_aborts;
   int reprefill_tokens;
   int prefix_hit_tokens;
+  int shared_prefix_boundary;
   // Last segment tail token count (if segments existed).
   int seg_tail_tokens;
   size_t seg_count;

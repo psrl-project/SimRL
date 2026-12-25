@@ -112,6 +112,8 @@ class SimTelemetry:
 
         t = inst.t_local
         kv_used = inst.blocks_used()
+        # vLLM's own `num_running_reqs`: the decode batch plus the in-flight
+        # prefills, which the engine holds in one queue.
         n_running = inst.n_running
         n_waiting = inst.n_waiting
 

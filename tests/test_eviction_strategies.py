@@ -91,15 +91,15 @@ class TestEngineUsesTheStrategy:
         )
 
     def test_the_default_matches_the_engine_s_own_order(self):
-        """No strategy configured must reproduce the measured baseline exactly."""
+        """No strategy configured must reproduce vLLM's own `running.pop()`."""
         inst = self._instance(None)
-        victims = [_req(i, dispatch_time=float(i)) for i in range(3)]
-        assert inst._pick_victim(victims) is victims[-1]
+        inst.running = [_req(i, dispatch_time=float(i)) for i in range(3)]
+        assert inst._choose_victim(inst.running[0]) is inst.running[-1]
 
     def test_a_configured_strategy_decides_instead(self):
         inst = self._instance(build_eviction("longest_ctx"))
-        victims = [_req(i, generated=g) for i, g in enumerate([10, 5000, 20])]
-        assert inst._pick_victim(victims) is victims[1]
+        inst.running = [_req(i, generated=g) for i, g in enumerate([10, 5000, 20])]
+        assert inst._choose_victim(inst.running[0]) is inst.running[1]
 
     def test_a_strategy_returning_none_falls_back(self):
         """Declining to rank is allowed, and must not break the engine."""
@@ -111,5 +111,5 @@ class TestEngineUsesTheStrategy:
                 return None
 
         inst = self._instance(Abstains())
-        victims = [_req(i, dispatch_time=float(i)) for i in range(3)]
-        assert inst._pick_victim(victims) is victims[-1]
+        inst.running = [_req(i, dispatch_time=float(i)) for i in range(3)]
+        assert inst._choose_victim(inst.running[0]) is inst.running[-1]

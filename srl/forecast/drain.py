@@ -393,7 +393,6 @@ class _Drain:
         free_after_decode = st.kv_blocks - self.used - grow
         free = free_after_decode
         in_batch = n_d + sum(1 for w in self.waiting if w.prefilled > 0)
-        admitted = 0
         # Each entry is `(request, tokens computed once any prefix hit applies, chunk)`.
         plan: list[tuple[_Queued, int, int]] = []
         joiners: list[_Queued] = []
@@ -403,26 +402,31 @@ class _Drain:
         for w in self.waiting:
             if budget <= 0:
                 break
+            fresh = w.prefilled == 0
             start = w.prefilled
-            if start == 0:
+            if fresh:
                 if st.max_concurrency is not None and in_batch >= st.max_concurrency:
                     break
-                if n_d or admitted:
-                    need_blocks = blocks_for(w.ctx, b)
-                    if need_blocks > free - admitted:
-                        break
-                    admitted += need_blocks
-                in_batch += 1
                 start = self._prefix_hit(w, overlay)
-                free -= blocks_for(start, b)
-            have = blocks_for(start, b)
+            have = blocks_for(w.prefilled, b)
             chunk = min(w.ctx - start, budget)
             if st.chunk_cap:
                 chunk = min(chunk, st.chunk_cap)
-            chunk = min(chunk, (have + max(0, free)) * b - start)
-            if chunk <= 0:
-                plan.append((w, start, 0))
+            # The engine asks the pool for the whole chunk or for nothing:
+            # `allocate_slots` refuses rather than handing back a smaller one.
+            if chunk <= 0 or blocks_for(start + chunk, b) - have > max(0, free):
+                if not fresh:
+                    # An admitted request is prefilled from the engine's running
+                    # loop, where a refused allocation preempts it on the spot.
+                    # Preemption is not modelled, so the replay stops here.
+                    return False
                 break
+            # The engine's waiting loop reserves the whole remaining context, not
+            # just this chunk (`full_sequence_must_fit`), so admission waits.
+            if fresh and blocks_for(w.ctx, b) - have > max(0, free):
+                break
+            if fresh:
+                in_batch += 1
             free -= blocks_for(start + chunk, b) - have
             extent = start + chunk
             prefill_ctx += extent

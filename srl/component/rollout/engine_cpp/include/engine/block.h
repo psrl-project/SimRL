@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 
 #include "ankerl/unordered_dense.h"
 
@@ -74,5 +75,8 @@ struct KvBlock {
 // is insertion order with erased slots refilled from the back; nothing may depend
 // on it, and `BlockPool::state()` sorts for that reason.
 using BlockHashMap = ankerl::unordered_dense::map<BlockHash, KvBlock*, BlockHashHasher>;
+
+// A plain set of hashes, used for the snapshots one scheduler step published.
+using BlockHashSet = std::unordered_set<BlockHash, BlockHashHasher>;
 
 }  // namespace srl::engine

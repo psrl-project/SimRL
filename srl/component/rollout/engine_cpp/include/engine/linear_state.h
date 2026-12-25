@@ -24,6 +24,16 @@
 
 namespace srl::engine {
 
+// Where a snapshot lookup landed: a block to adopt, or a deferral. `deferred`
+// means the snapshot at `index` was published earlier in this same scheduler
+// step, so it carries no `block` and the request cannot run yet.
+// Mirrors `StateHit` in kv/linear_state.py.
+struct StateHit {
+  int index = 0;
+  KvBlock* block = nullptr;
+  bool deferred = false;
+};
+
 // What one allocation would prune, free, allocate and revive.
 struct StatePlan {
   std::vector<int> prunable;
@@ -38,7 +48,8 @@ class LinearStateManager {
   //   pool: The shared `BlockPool`.
   //   block_size: Unified block size, matching the attention group.
   //   mode: "none" (one block per request, no snapshots) or "align" (vLLM
-  //       align mode: one snapshot per block boundary, rightmost hit).
+  //       align mode: one running block, snapshotted only when a step ends on
+  //       a block boundary, rightmost hit).
   //   enable_caching: When false no snapshot hash is recorded, so nothing hits.
   LinearStateManager(BlockPool& pool, int block_size, std::string mode,
                      bool enable_caching = true);
@@ -57,6 +68,7 @@ class LinearStateManager {
   std::vector<KvBlock*> prunable_blocks(const Request& req,
                                         int start_tokens) const;
   StatePlan plan(const Request& req, int start_tokens, int end_tokens,
+                 std::optional<int> hit_state_index,
                  KvBlock* hit_state_block) const;
 
   // Prune, touch the hit snapshot, allocate new blocks, cache snapshots.
@@ -72,9 +84,28 @@ class LinearStateManager {
   template <typename Recorder>
   void reset_hashes(Recorder& rec);
 
-  // Rightmost cached state snapshot with index `< max_blocks`.
-  std::optional<std::pair<int, KvBlock*>> find_hit(const Request& req,
-                                                   int max_blocks) const;
+  // Open a scheduler step, making the previous step's snapshots adoptable.
+  void new_step_starts() { cached_this_step_.clear(); }
+
+  // Rightmost state snapshot with index `< max_blocks`, deferred or cached.
+  //
+  // `defer_same_step` is what separates a scheduling question from a read-only
+  // one: a snapshot hashed since `new_step_starts` cannot be resumed from in
+  // this same step, so vLLM refuses the request outright rather than falling
+  // back to an older snapshot (`single_type_kv_cache_manager.py:1430`). When
+  // the step epoch is consulted, one right-to-left scan decides both whether a
+  // snapshot is reusable and whether it was published too recently, so the two
+  // answers about which index this request resumes from can never disagree.
+  std::optional<StateHit> find_hit(const Request& req, int max_blocks,
+                                   bool defer_same_step) const;
+
+  // Hash of the snapshot an allocation ending at `end_tokens` publishes.
+  //
+  // Empty when this mode caches nothing, or when `end_tokens` does not land on
+  // a block boundary: the running state then covers a partial block, which
+  // vLLM never hashes.
+  std::optional<BlockHash> snapshot_hash_at_end(const Request& req,
+                                                int end_tokens) const;
 
   const std::string& mode() const { return mode_; }
   bool enable_caching() const { return enable_caching_; }
@@ -89,8 +120,11 @@ class LinearStateManager {
   friend struct LinearCachedRestore;
 
   std::vector<int> prunable(const Request& req, int start_tokens) const;
-  std::vector<int> new_indices(const Request& req, int start_tokens,
-                               int end_tokens) const;
+  // Block indices this allocation materializes, at most one. See
+  // `_new_indices` in kv/linear_state.py for why `hit_state_index` counts as
+  // held before it is in the map.
+  std::vector<int> new_indices(const Request& req, int end_tokens,
+                               std::optional<int> hit_state_index) const;
 
   template <typename Recorder>
   void cache_snapshots(const Request& req, int end_tokens, Recorder& rec);
@@ -101,6 +135,10 @@ class LinearStateManager {
   bool enable_caching_;
   std::unordered_map<int, std::map<int, KvBlock*>> held_;
   std::unordered_map<int, int> cached_;
+  // Mirrors vLLM's `MambaManager.cached_blocks_this_step`: the snapshots
+  // hashed since `new_step_starts`. Only the scheduling lookup reads it, inside
+  // the step that emptied it, so it needs no undo entry.
+  BlockHashSet cached_this_step_;
 };
 
 template <typename Recorder>
@@ -146,7 +184,7 @@ std::vector<KvBlock*> LinearStateManager::allocate(
     cached_[req.rid] = std::max(prev, index + 1);
   }
 
-  std::vector<int> indices = new_indices(req, start_tokens, end_tokens);
+  std::vector<int> indices = new_indices(req, end_tokens, hit_state_index);
   std::vector<KvBlock*> fresh;
   if (!indices.empty()) {
     fresh = pool_->new_blocks(static_cast<int>(indices.size()), rec);
@@ -207,19 +245,25 @@ void LinearStateManager::cache_snapshots(const Request& req, int end_tokens,
   int n_cached = (cit != cached_.end()) ? cit->second : 0;
   if (n_cached >= n_full) return;
 
-  auto hit = held_.find(req.rid);
-  if (hit != held_.end()) {
-    std::vector<KvBlock*> blocks;
-    std::vector<BlockHash> hashes;
-    for (const auto& [j, block] : hit->second) {
-      if (j >= n_cached && j < n_full && !block->block_hash.has_value()) {
-        blocks.push_back(block);
-        hashes.push_back(state_block_hash_at(req, block_size_, j));
+  // The one real block this request owns is the running state, and it answers
+  // for a whole number of blocks only when the allocation ends on a boundary.
+  // A chunk ending mid-block holds the state of a later token than any boundary
+  // it crossed, so no hash of those boundaries is serviceable. vLLM never
+  // reaches that case, because its scheduler splits prefill on the block grid
+  // (`sched/scheduler.py:355`, `single_type_kv_cache_manager.py:1620`).
+  std::optional<BlockHash> block_hash = snapshot_hash_at_end(req, end_tokens);
+  if (block_hash.has_value()) {
+    auto hit = held_.find(req.rid);
+    if (hit != held_.end()) {
+      auto bit = hit->second.find(n_full - 1);
+      if (bit != hit->second.end() && !bit->second->block_hash.has_value()) {
+        std::vector<KvBlock*> blocks{bit->second};
+        std::vector<BlockHash> hashes{*block_hash};
+        pool_->cache_full_blocks(blocks, hashes, 0, 1, rec, 0);
+        // Where vLLM's `MambaManager.cache_blocks` marks the hash it wrote
+        // (`single_type_kv_cache_manager.py:1643`).
+        cached_this_step_.insert(*block_hash);
       }
-    }
-    if (!blocks.empty()) {
-      pool_->cache_full_blocks(blocks, hashes, 0,
-                               static_cast<int>(blocks.size()), rec, 0);
     }
   }
   cached_[req.rid] = n_full;

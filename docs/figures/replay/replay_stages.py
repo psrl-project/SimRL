@@ -499,14 +499,14 @@ def wrap_engine(comp, sim):
     state at its end before anything is retired or evicted.
 
     `_open_log` is the moment an event is about to run, so what it sees is the
-    committed state a rollback returns to. `_retire` and
-    `_preempt_until_decodable` are where an event releases blocks, so what they
-    see first is the most it held. A rollback and a commit both end the event,
-    and the next speculation overwrites both views.
+    committed state a rollback returns to. `_retire` and `_preempt_request` are
+    where an event releases blocks, so what they see first is the most it held.
+    A rollback and a commit both end the event, and the next speculation
+    overwrites both views.
     """
     inst = comp.backend
     probe = sim._probes[comp.cid] = {"committed": None, "peak": None}
-    open_log, retire, preempt = inst._open_log, inst._retire, inst._preempt_until_decodable
+    open_log, retire, preempt = inst._open_log, inst._retire, inst._preempt_request
 
     def traced_open_log():
         probe["committed"] = resident_rows(inst)
@@ -518,14 +518,14 @@ def wrap_engine(comp, sim):
             probe["peak"] = resident_rows(inst)
         return retire(reqs)
 
-    def traced_preempt():
+    def traced_preempt(victim):
         if probe["peak"] is None:
             probe["peak"] = resident_rows(inst)
-        return preempt()
+        return preempt(victim)
 
     inst._open_log = traced_open_log
     inst._retire = traced_retire
-    inst._preempt_until_decodable = traced_preempt
+    inst._preempt_request = traced_preempt
 
 
 def wrap_router(sim):

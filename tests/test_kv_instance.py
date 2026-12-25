@@ -6,7 +6,9 @@ import random
 
 import pytest
 
-from srl.component.rollout.engine import PythonRolloutInstance, Request
+from srl.component.rollout.engine import PythonRolloutInstance, Request, is_decoding
+from srl.component.rollout.engine.eviction import build_eviction
+from srl.component.rollout.engine.kv.decode_bound import decode_segment_bound
 from srl.cost.rollout import UnifiedRoofline
 
 pytestmark = pytest.mark.core
@@ -403,7 +405,7 @@ class TestThePoolNeverOvercommits:
 
 
 class TestExhaustionAccountsForSharing:
-    """`_kv_exhaustion_steps` must measure growth, not an absolute sum.
+    """`decode_segment_bound` must measure growth, not an absolute sum.
 
     Its increments are residue-bucketed differences of `blocks_for`, which stay
     correct under sharing because decode only ever grows *private* blocks. Its
@@ -446,7 +448,7 @@ class TestExhaustionAccountsForSharing:
         for _ in range(6):
             if inst.advance_one_event(version=0) is None:
                 break
-            assert inst._kv_exhaustion_steps() == self._exact(inst)
+            assert decode_segment_bound(inst.kv, inst.running, inst.block_size) == self._exact(inst)
 
     def test_matches_brute_force_without_sharing(self):
         inst = _inst(kv_blocks=1000)
@@ -458,7 +460,7 @@ class TestExhaustionAccountsForSharing:
         for _ in range(6):
             if inst.advance_one_event(version=0) is None:
                 break
-            assert inst._kv_exhaustion_steps() == self._exact(inst)
+            assert decode_segment_bound(inst.kv, inst.running, inst.block_size) == self._exact(inst)
 
     def test_a_group_with_room_to_spare_never_preempts(self):
         """The livelock guard. Eight siblings of a 2048-token prompt fit in 1000
@@ -497,17 +499,14 @@ class TestExhaustionAccountsForSharing:
 class TestAFullPoolStillMakesProgress:
     """A workload larger than the pool must run in waves, not stall.
 
-    Three mechanisms have to agree for this, and each one alone looks fine:
+    Two mechanisms have to agree for this, and each one alone looks fine:
 
     1. The step serves `running` before `waiting`, as vLLM does. Prefilling
        first takes the blocks decode then needs, so the step overflows and
        preempts the request it just admitted.
-    2. A step that could not fund every decode token admits no new work, which
-       is vLLM's `if not preempted_reqs:` guard.
-    3. A fresh admission must leave the resident batch a watermark. Without it
-       every request gets a toe-hold and none can finish: 128 requests needing
-       78,335 blocks against a 31,294-block pool end at `running=1,
-       waiting=127` with the pool full and nothing able to advance.
+    2. A step that had to preempt admits no new work, which is vLLM's
+       `if not preempted_reqs:` guard. Without it an admission takes back the
+       blocks the eviction just freed and the instance oscillates.
 
     Capacity allows roughly 61 residents here, and the real engine's measured
     median running on this workload is 59, so the wave size is right too.
@@ -587,40 +586,58 @@ class TestAFullPoolStillMakesProgress:
             f"drain in waves rather than stall"
         )
 
+    @staticmethod
+    def _full_pool_mid_block():
+        """Two requests filling a 6-block pool exactly, both mid-block.
+
+        40 prompt tokens is `ceil(40 / 16) = 3` blocks, so two of them hold all
+        6. `40 % 16 == 8`, so the next decode token writes into a block each
+        already holds and asks the pool for nothing.
+        """
+        inst = _inst(kv_blocks=6, block_size=16, enable_prefix_caching=False)
+        for rid in range(2):
+            assert inst.add_request(
+                _req(rid=rid, prompt_len=40, source_group_id=rid, target_len=56), t=float(rid)
+            )
+        inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert inst.free_blocks() == 0, "the fixture must fill the pool exactly"
+        assert [r.prefilled for r in inst.running] == [40, 40]
+        return inst
+
     def test_a_full_pool_alone_is_not_a_stall(self):
-        """Preemption needs a refused decode token, not merely a full pool.
+        """Preemption needs a refused allocation, not merely a full pool.
 
         Asking whether any resident *could* need a block reads a full pool as
         stalled whenever one sits on a block boundary, which at 175 running has
         probability 1.0. On the matched run that fired on 96% of a plateau's
-        prefill steps, every one of which decoded 93-182 tokens.
+        prefill steps, every one of which decoded 93-182 tokens. Now the pool
+        itself is asked, so a mid-block batch decodes on regardless.
         """
-        inst = _inst(kv_blocks=200, token_budget=12_800, max_concurrency=1024)
-        for rid in range(8):
-            req = _req(rid=rid, prompt_len=320, source_group_id=rid, target_len=2_000)
-            inst.add_request(req, t=float(rid))
-        while inst.free_blocks() > 0:
-            if inst.advance_one_event(version=0) is None:
-                break
-            inst.commit_last_event()
-        assert inst.free_blocks() == 0, "the fixture must drive the pool full"
-        assert len(inst.running) > 1, "the fixture must leave a resident batch"
-        # A request sitting exactly on a block boundary is what the old proxy
-        # keyed on, so put one there rather than waiting for the batch to drift
-        # into that state.
-        inst.running[0].prefilled -= inst.running[0].prefilled % inst.block_size
-        boundary = sum(1 for r in inst.running if (r.prefilled % inst.block_size) == 0)
-        assert boundary > 0
-        # The pool granted every decode token it was asked for on the last step,
-        # so this is not a stall however many residents sit on a boundary.
-        inst._last_decode_blocked = False
-        assert not inst._deadlocked(), (
-            f"full pool with {boundary} of {len(inst.running)} residents on a block "
-            f"boundary read as a stall, though the decode pass was never refused"
-        )
-        # And the converse: a genuine refusal must still be reported.
-        inst._last_decode_blocked = True
-        assert inst._deadlocked(), "a refused decode token must still count as a stall"
+        inst = self._full_pool_mid_block()
+        event = inst.advance_one_event(version=0)
+        assert event is not None and not event.preempted
+        assert inst.n_preemptions == 0
+        # 40 is 8 tokens into the third block, so 8 more tokens fit before
+        # position 48 would need a fourth the pool cannot give.
+        assert [r.generated for r in inst.running] == [8, 8]
+
+    def test_a_refused_allocation_preempts_inside_the_step(self):
+        """The converse: a resident really out of blocks evicts, in that step.
+
+        Moving one request onto its block boundary (48 is exactly the 3 blocks
+        it holds) makes its next token need a 4th block that the full pool
+        cannot give, so the step evicts the back of the running queue and
+        retries the same allocation.
+        """
+        inst = self._full_pool_mid_block()
+        first, second = inst.running
+        first.prefilled = 48
+        event = inst.advance_one_event(version=0)
+        assert event is not None
+        assert event.preempted == [second], "the back of the running queue pays"
+        assert list(inst.waiting) == [second] and second.prefilled == 0
+        assert first.prefilled == 49, "the retry granted the block the eviction freed"
 
     def test_a_genuine_stall_is_still_broken_by_preemption(self):
         """The other side of the same rule: the escape must survive.
@@ -645,7 +662,13 @@ class TestAFullPoolStillMakesProgress:
         )
 
     def test_a_pool_with_room_admits_everything_at_once(self):
-        """The control: the watermark must not throttle a batch that fits."""
+        """The control: no admission gate may throttle a batch that fits.
+
+        200_000 blocks against 64 prompts of 140 tokens (9 blocks each, 576
+        in all) leaves `allocate_slots` nothing to refuse, so neither the
+        `full_sequence_must_fit` reservation nor `max_concurrency` has any
+        say and the whole batch is admitted in the first event.
+        """
         inst = _inst(kv_blocks=200_000, token_budget=12800, max_concurrency=1024)
         for rid in range(64):
             assert inst.add_request(
@@ -657,96 +680,183 @@ class TestAFullPoolStillMakesProgress:
         assert inst.n_preemptions == 0
 
 
-class TestTheEstimateMatchesTheStep:
-    """`_step_time_estimate` must price what `_engine_step` does.
+class TestTheRunningQueueHoldsInFlightPrefills:
+    """vLLM appends a request to `running` the moment it is admitted.
 
-    `advance_to` has no snapshot, so it asks the twin how long the next
-    iteration will take before performing it. Any disagreement advances the
-    clock by work that does not happen: the two differed by 369.6% on one
-    workload's `t_local` before the twin was given the step's own gates.
+    `waiting` then means only un-admitted and preempted, and the decode batch is
+    `is_decoding`, not list membership. Every number below is read off block and
+    budget arithmetic, never off the engine.
     """
 
-    @staticmethod
-    def _priced(inst) -> tuple:
-        """The step arguments each path hands the cost model for the current state."""
-        captured: list[tuple] = []
-        inner = inst.cost
+    def test_an_in_flight_prefill_sits_in_running(self):
+        """A 64-token prompt against a 16-token budget takes four steps.
 
-        class Spy:
-            def __getattr__(self, name):
-                return getattr(inner, name)
-
-            def step_time(
-                self,
-                n_tokens,
-                t2,
-                ctxsum,
-                n_reqs=0,
-                prefill_ctx=0.0,
-                prefill_work=0.0,
-                prefill_reqs=0,
-            ):
-                captured.append((n_tokens, prefill_work, prefill_reqs))
-                return inner.step_time(
-                    n_tokens,
-                    t2,
-                    ctxsum,
-                    n_reqs,
-                    prefill_ctx,
-                    prefill_work,
-                    prefill_reqs,
-                )
-
-        inst.cost = Spy()
-        try:
-            inst._step_time_estimate()
-            inst._open_log()
-            inst._engine_step(0)
-            inst.undo_last_event()
-        finally:
-            inst.cost = inner
-        return captured[0], captured[1]
-
-    @pytest.mark.parametrize("kv_blocks", [500, 2000, 31_294])
-    def test_the_twin_prices_the_same_step(self, kv_blocks):
-        """Swept rather than spot-checked: the gates drifted apart silently.
-
-        Prefix caching is off because `peek_hit_tokens` deliberately does not
-        reserve the blocks a hit claims, so the twin cannot see what the real
-        step's `_apply_prefix_hit` consumes. That is a known approximation,
-        measured at 6 divergent states in 540 trials, against 0 in 19,408 with
-        caching off.
+        The first step admits the request, chunks 16 of its 64 prompt tokens,
+        and leaves it in `running` owing 48 more.
         """
-        rng = random.Random(kv_blocks)
-        inst = _inst(kv_blocks=kv_blocks, token_budget=12_800,
-                     max_concurrency=1024, enable_prefix_caching=False)
-        # `add_request` refuses a request that can never fit even in an empty
-        # pool, so prompt and target together stay under half of it. The batch
-        # as a whole still oversubscribes, which is the regime being probed.
-        budget = kv_blocks * 16 // 2
-        for rid in range(40):
-            prompt = min(rng.choice([140, 1024, 4096]), budget // 2)
-            target = budget - prompt
-            req = _req(rid=rid, prompt_len=prompt,
-                       source_group_id=rid // 8, target_len=target)
-            req.generated = rng.randint(0, max(1, target - 1))
-            inst.add_request(req, t=float(rid))
-        probed = 0
-        for _ in range(150):
-            if inst.waiting:
-                twin, real = self._priced(inst)
-                assert twin == real, (
-                    f"twin priced {twin}, the step did {real}, with "
-                    f"running={len(inst.running)} waiting={len(inst.waiting)} "
-                    f"free={inst.free_blocks()}"
-                )
-                probed += 1
-            if inst.advance_one_event(version=0) is None:
-                break
+        inst = _inst(token_budget=16, kv_blocks=64, enable_prefix_caching=False)
+        req = _req(rid=1, prompt_len=64, source_group_id=1, target_len=32)
+        assert inst.add_request(req, t=0.0)
+        inst.advance_one_event(version=0)
+        inst.commit_last_event()
+
+        assert [r.rid for r in inst.running] == [1]
+        assert not inst.waiting
+        assert req.prefilled == 16 and not is_decoding(req)
+        assert inst.step_stats[-1].n_running_after == 1, "vLLM counts it as running"
+
+    def test_an_in_flight_prefill_resumes_from_the_running_loop(self):
+        """Steps two to four chunk 16 more each, then decoding starts.
+
+        64 prompt tokens at 16 per step is exactly four chunks, so after the
+        fourth `prefilled == 64 == ctx` and the fifth step is the first decode.
+        """
+        inst = _inst(token_budget=16, kv_blocks=64, enable_prefix_caching=False)
+        req = _req(rid=1, prompt_len=64, source_group_id=1, target_len=32)
+        assert inst.add_request(req, t=0.0)
+        for step in range(1, 5):
+            inst.advance_one_event(version=0)
             inst.commit_last_event()
-            if not inst.running and not inst.waiting:
+            assert req.prefilled == 16 * step, f"chunk {step} of 4"
+            assert [r.rid for r in inst.running] == [1]
+        assert is_decoding(req) and req.generated == 0, "prefill done, nothing decoded yet"
+
+        # With the prefill done and nothing queued, the step loop hands over to
+        # the closed-form decode segment, which runs the whole 32 tokens: the
+        # 96-token context needs 6 of the 64 blocks, so the pool never binds.
+        inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert req.generated == 32 and len(inst.completed) == 1
+
+    def test_admission_on_an_empty_instance_is_capacity_checked(self):
+        """An empty instance still checks capacity before admitting anything.
+
+        Each 16-token prompt is exactly one block against a 4-block pool, so an
+        empty instance may admit four and no more, whatever the token budget
+        allows.
+        """
+        inst = _inst(token_budget=8192, kv_blocks=4, block_size=16, enable_prefix_caching=False)
+        for rid in range(6):
+            assert inst.add_request(
+                _req(rid=rid, prompt_len=16, source_group_id=rid, target_len=16), t=float(rid)
+            )
+        assert inst.free_blocks() == 4 and not inst.running
+
+        inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert [r.rid for r in inst.running] == [0, 1, 2, 3]
+        assert [r.rid for r in inst.waiting] == [4, 5]
+        assert inst.free_blocks() == 0
+
+    def test_a_step_that_preempted_admits_nothing_new(self):
+        """vLLM's `if not preempted_reqs:` guard, pinned on the step that evicts.
+
+        Two 16-token prompts and one 64-token prompt fill a 6-block pool
+        exactly (1 + 1 + 4), leaving a fourth request queued. Every resident
+        then sits on a block boundary, so the first request to decode needs a
+        block the pool has not got and the back of the queue pays: evicting the
+        64-token resident returns 4 blocks where the retry wanted 1. Two of them
+        are still free when the waiting loop is reached, and the guard is the
+        only reason they are not handed straight back.
+        """
+        inst = _inst(token_budget=8192, kv_blocks=6, block_size=16, enable_prefix_caching=False)
+        for rid, prompt_len in enumerate((16, 16, 64, 16)):
+            assert inst.add_request(
+                _req(rid=rid, prompt_len=prompt_len, source_group_id=rid, target_len=16),
+                t=float(rid),
+            )
+        inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert [r.rid for r in inst.running] == [0, 1, 2]
+        assert [r.rid for r in inst.waiting] == [3] and inst.free_blocks() == 0
+
+        event = inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert event is not None and [r.rid for r in event.preempted] == [2]
+        assert [r.rid for r in inst.waiting] == [2, 3], "the victim leads the queue"
+        assert [r.rid for r in inst.running] == [0, 1], "nothing was admitted in its place"
+        assert [r.generated for r in inst.running] == [1, 1]
+        # 4 freed, one each to requests 0 and 1 for their 17th token.
+        assert inst.free_blocks() == 2
+
+    def test_the_victim_comes_from_the_back_of_the_running_queue(self):
+        """vLLM's FCFS victim is `running.pop()`, so the newest admission pays.
+
+        Four 16-token prompts fill a 4-block pool and all four sit on a block
+        boundary. Request 0's 17th token needs a second block, so request 3 is
+        evicted to fund it. Request 1 then needs one too, so request 2 goes. The
+        eviction order is the queue read right to left, and the oldest request
+        is never reached.
+        """
+        inst = _inst(token_budget=8192, kv_blocks=4, block_size=16, enable_prefix_caching=False)
+        for rid in range(4):
+            assert inst.add_request(
+                _req(rid=rid, prompt_len=16, source_group_id=rid, target_len=16), t=float(rid)
+            )
+        inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert [r.rid for r in inst.running] == [0, 1, 2, 3]
+
+        event = inst.advance_one_event(version=0)
+        inst.commit_last_event()
+        assert event is not None
+        assert [r.rid for r in event.preempted] == [3, 2], "newest admission first"
+        assert [r.rid for r in inst.running] == [0, 1]
+        assert [r.rid for r in inst.waiting] == [2, 3], "each victim is prepended"
+
+    def test_a_victim_already_granted_tokens_is_preempted_not_retired(self):
+        """A finished decoder may be the victim a later request's refusal picks.
+
+        `longest_ctx` ranks the whole running queue, which includes requests
+        this step already granted a token. Picking one must not both preempt and
+        retire it: request 0 completes on its 17th token, and request 1's next
+        token is refused, so request 0 is evicted mid-step and its single decode
+        token is withdrawn.
+
+        The withdrawal step: both requests reach `ctx == 32` (`generated ==
+        16`), exactly 2 of their 5-block pool. Request 0 decodes first and is
+        granted a 3rd block (1 still free), reaching `ctx == 33`. Request 1
+        decodes next and also needs a 3rd block, but the pool is now full
+        (5 of 5), so its allocation fails. `longest_ctx` then picks the longer
+        of the two residents, request 0 at `ctx == 33`, which is the request
+        this very step already granted. Withdrawing that grant must leave only
+        request 1's token priced (`n_decode == 1`, `n_tokens == 1`, the sum
+        actually scheduled once request 0's budget is handed back) and must
+        put request 0's `generated` back at 16, not 17.
+        """
+        inst = _inst(
+            token_budget=8192,
+            kv_blocks=5,
+            block_size=16,
+            enable_prefix_caching=False,
+            eviction=build_eviction("longest_ctx"),
+        )
+        for rid, target in enumerate((17, 56)):
+            assert inst.add_request(
+                _req(rid=rid, prompt_len=16, source_group_id=rid, target_len=target),
+                t=float(rid),
+            )
+        withdrawal_checked = False
+        for _ in range(500):
+            event = inst.advance_one_event(version=0)
+            if event is None:
                 break
-        assert probed > 20, f"only {probed} states exercised the prefill path"
+            completed = {r.rid for r in event.completed}
+            preempted = {r.rid for r in event.preempted}
+            assert not completed & preempted, (
+                f"Request(s) {completed & preempted} were both retired and preempted in one step."
+            )
+            if not withdrawal_checked and 0 in preempted:
+                victim = next(r for r in event.preempted if r.rid == 0)
+                assert victim.generated == 16, "the withdrawn token must not stick to `generated`"
+                step = inst.step_stats[-1]
+                assert step.n_decode == 1, "only request 1's token is still priced this step"
+                assert step.n_tokens == 1, "the step's total is the sum actually scheduled"
+                withdrawal_checked = True
+            inst.commit_last_event()
+        assert withdrawal_checked, "the fixture never reached the withdrawal step"
+        completed_rids = [r.rid for r in inst.completed]
+        assert sorted(completed_rids) == [0, 1], "A request completed more than once."
 
 
 class TestUndoJournalComposesOverManyMutations:
@@ -827,3 +937,83 @@ class TestUndoJournalComposesOverManyMutations:
                     break
             inst.commit_last_event()
         assert checked > 40, f"only {checked} undos were exercised"
+
+
+class TestPriorityPolicy:
+    """`SchedulingPolicy.PRIORITY`, wired through `RequestQueue` and `_choose_victim`."""
+
+    def test_priority_policy_preempts_the_lowest_priority_request(self):
+        """A 4-block pool, two 16-token prompts, priority 5 versus priority 0.
+
+        Event 0: the waiting loop drains the priority queue by `(priority,
+        arrival_time, rid)`, so `hi` (priority 0) is admitted before `lo`
+        (priority 5) despite arriving a second later. Each prompt is exactly
+        one block (16 / 16), so both fit in the 4-block pool: 2 used, 2 free.
+        Both land on a block boundary (`prefilled == 16 == prompt_len`), so
+        both are already `is_decoding`.
+
+        Event 1: `waiting` is now empty and every resident decodes, so the
+        closed form runs a whole decode segment. The next block boundary is
+        16 decode tokens away (position 32), and that is exactly what the
+        2 free blocks fund: `decode_segment_bound` returns 17, the segment
+        runs `k = 16`, and the pool lands at 0 free blocks.
+
+        Event 2: both residents need a 3rd block for their 17th decode token
+        and the pool has none. `lo` outranks nobody in `priority`, vLLM's
+        PRIORITY branch evicts the worst ranked resident regardless of
+        queue position, and `lo` (priority 5) loses to `hi` (priority 0).
+        `lo` goes back to `waiting` with `num_preemptions == 1`, freeing the
+        block `hi`'s retry then spends.
+        """
+        inst = _inst(token_budget=4096, kv_blocks=4, enable_prefix_caching=False, scheduling_policy="priority")
+        lo = _req(rid=1, prompt_len=16, source_group_id=1, target_len=32)
+        lo.priority = 5
+        hi = _req(rid=2, prompt_len=16, source_group_id=2, target_len=32)
+        hi.priority = 0
+        inst.add_request(lo, t=0.0)
+        inst.add_request(hi, t=1.0)
+        for _ in range(4):
+            ev = inst.advance_one_event(version=0)
+            assert ev is not None
+            inst.commit_last_event()
+        victims = [r for r in (*inst.waiting.list(), *inst.running) if r.num_preemptions > 0]
+        assert victims and all(r.rid == 1 for r in victims)
+
+    def test_priority_overrides_both_position_and_a_configured_eviction_strategy(self):
+        """The resident ranked worst by priority pays even when it leads
+        `running` rather than trailing it, which is where the FCFS tail rule
+        and a configured `longest_ctx` eviction would both look instead.
+        """
+        inst = _inst(kv_blocks=64, scheduling_policy="priority", eviction=build_eviction("longest_ctx"))
+        worst = _req(rid=1, prompt_len=16, source_group_id=1)
+        worst.priority = 5
+        worst.arrival_time = 0.0
+        worst.generated = 0
+        best = _req(rid=2, prompt_len=16, source_group_id=2)
+        best.priority = 0
+        best.arrival_time = 1.0
+        best.generated = 100
+        inst.running = [worst, best]
+        assert inst._choose_victim(worst) is worst
+
+
+class TestQueueSnapshotRoundTrips:
+    """The `_QueueSnapshot` undo entry, exercised directly for both policies
+    rather than only incidentally through the general undo tests above, none
+    of which construct a `priority` queue.
+    """
+
+    @pytest.mark.parametrize("policy", ["fcfs", "priority"])
+    def test_undo_restores_waiting_in_the_same_order(self, policy):
+        inst = _inst(kv_blocks=4, block_size=16, enable_prefix_caching=False, scheduling_policy=policy)
+        for rid in range(6):
+            req = _req(rid=rid, prompt_len=16, source_group_id=rid, target_len=16)
+            req.priority = 6 - rid
+            assert inst.add_request(req, t=float(rid))
+        before = inst.waiting.list()
+        assert inst.advance_one_event(version=0) is not None
+        # The pool only holds 4 of the 6 one-block prompts, so this event
+        # actually drains the queue rather than leaving it untouched.
+        assert inst.waiting.list() != before
+        inst.undo_last_event()
+        assert inst.waiting.list() == before

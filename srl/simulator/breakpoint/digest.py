@@ -21,11 +21,11 @@ What it does not cover, so a divergence in any of these is invisible to it:
 - The policy's own state.
 - The simulator's training deadline, its train timestamps, the route decision
   totals and the ledger.
-- On the C++ backend: each instance's completed request list, its
-  `last_decode_blocked` flag, the concurrency limits fixed at construction, the
-  eviction strategy object and the cost model wrapper. These are pickled and
-  rebuilt by the C++ extension itself, not read into this digest, and are
-  covered instead by the dedicated tests in `tests/test_engine_cpp_pickle.py`.
+- On the C++ backend: each instance's completed request list, the concurrency
+  limits fixed at construction, the eviction strategy object and the cost model
+  wrapper. These are pickled and rebuilt by the C++ extension itself, not read
+  into this digest, and are covered instead by the dedicated tests in
+  `tests/test_engine_cpp_pickle.py`.
 
 Requests are identified by `rid` rather than object identity, because `id()`
 values are not comparable across two processes.
@@ -52,6 +52,8 @@ _REQUEST_SCALARS = (
     "instance_id",
     "admit_time",
     "dispatch_time",
+    "arrival_time",
+    "priority",
     "generated",
     "prefilled",
     "complete_time",
@@ -62,6 +64,7 @@ _REQUEST_SCALARS = (
     "router_enqueue_time",
     "reprefill_tokens",
     "prefix_hit_tokens",
+    "shared_prefix_boundary",
 )
 """Request fields read as they are. Every one exists on the Python `Request` and
 the C++ one. `status` is read by name and `segments` as a list, below."""

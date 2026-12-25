@@ -150,7 +150,9 @@ def run(
                 {
                     "kind": "abort",
                     "t": inst.t_local,
-                    "generated": {str(r.rid): r.generated for r in inst.running + inst.waiting},
+                    "generated": {
+                        str(r.rid): r.generated for r in (*inst.running, *inst.waiting)
+                    },
                 }
             )
             resumed = sorted(inst.abort_all(requeue=False), key=lambda r: r.rid)

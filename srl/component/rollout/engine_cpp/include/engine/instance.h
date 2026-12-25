@@ -15,12 +15,15 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "engine/cost_model.h"
+#include "engine/decode_bound.h"
 #include "engine/event.h"
 #include "engine/kv_manager.h"
+#include "engine/queue.h"
 #include "engine/request.h"
 #include "engine/undo.h"
 
@@ -30,6 +33,14 @@ namespace srl::engine {
 inline int blocks_for(int n_tokens, int block_size) {
   return (n_tokens + block_size - 1) / block_size;
 }
+
+// What one engine step did: the iteration's latency, requests the decode pass
+// finished (left for the caller to retire), and the victims this step evicted.
+struct StepResult {
+  double dt = 0.0;
+  std::vector<RequestPtr> newly_done;
+  std::vector<RequestPtr> preempted;
+};
 
 // Which kind of participant produced a shared-queue entry on the Python
 // side. Ordering matters: entries there sort by (t, kind, id), so on an
@@ -109,7 +120,7 @@ struct InstanceLoad {
 struct InstanceState {
   double t_local = 0.0;
   int n_preemptions = 0;
-  bool last_decode_blocked = false;
+  SchedulingPolicy scheduling_policy = SchedulingPolicy::kFcfs;
   HistoryPtr step_history;
   std::vector<RequestPtr> waiting;
   std::vector<RequestPtr> running;
@@ -130,19 +141,19 @@ class RolloutInstance {
                 bool reject_if_waiting = false,
                 bool reject_if_running_full = false,
                 bool enable_prefix_caching = true,
-                std::string mamba_cache_mode = "off");
+                std::string mamba_cache_mode = "off",
+                std::string scheduling_policy = "fcfs");
 
   // --- Public accessors ---
 
   int n_active() const {
-    return static_cast<int>(waiting_.size() + running_.size());
+    return static_cast<int>(waiting_->size() + running_.size());
   }
   InstanceLoad get_load() const;
   int blocks_used() const { return kv_.num_used_blocks(); }
   int free_blocks() const { return kv_.num_free_blocks(); }
   int committed_blocks() const;
   double step_time_delta(const RequestPtr& req) const;
-  double step_time_estimate() const;
   const HistoryPtr& step_history() const { return step_history_; }
 
   // Expose the Python-side attribute names.
@@ -167,10 +178,11 @@ class RolloutInstance {
   bool reject_if_running_full() const { return reject_if_running_full_; }
   bool enable_prefix_caching() const { return enable_prefix_caching_; }
   const std::string& mamba_cache_mode() const { return mamba_cache_mode_; }
+  const char* scheduling_policy() const {
+    return scheduling_policy_name(scheduling_policy_);
+  }
   // State blocks a new request may transiently hold at its peak.
   int state_peak() const;
-  // Blocks one decode token needs when it crosses a block boundary.
-  int boundary_cost() const;
   const std::shared_ptr<EngineCost>& cost() const { return cost_; }
   int n_preemptions() const { return n_preemptions_; }
   int kv_queries() const { return kv_.queries; }
@@ -183,7 +195,8 @@ class RolloutInstance {
     return kv_.peek_hit_tokens(*req);
   }
 
-  const std::vector<RequestPtr>& waiting() const { return waiting_; }
+  std::vector<RequestPtr> waiting() const { return waiting_->list(); }
+  int waiting_size() const { return static_cast<int>(waiting_->size()); }
   const std::vector<RequestPtr>& running() const { return running_; }
   const std::vector<RequestPtr>& completed() const { return completed_; }
   const std::vector<StepStat>& step_stats() const { return step_stats_; }
@@ -250,47 +263,33 @@ class RolloutInstance {
 
   // --- Internal engine methods ---
 
-  int n_in_batch() const;
-  bool can_run_more() const;
-  bool can_schedule_new() const;
-  void promote_ready();
-  std::pair<std::vector<RequestPtr>, bool> decode_running_once(int version);
-  int prefill_chunk(const Request& req, int prefilled, int budget, int free,
-                    int state_held, int state_freed) const;
-  // The cached prefix `req` could reuse right now, or nothing. Non-mutating in
-  // the request: the admission gate needs the answer before it decides, and
-  // vLLM reaches it the same way with one `get_computed_blocks` call whose
-  // result is then handed to `allocate_slots`.
-  PrefixHit prefix_hit_lookup(const RequestPtr& req);
-  // `lookup` lets the caller pass an already-computed answer so the prefix
-  // cache's query/hit counters advance once per admission, not twice.
-  int apply_prefix_hit(const RequestPtr& req,
-                       const PrefixHit* lookup = nullptr);
-  std::pair<double, std::vector<RequestPtr>> engine_step(int version);
+  // Whether the running queue has reached `max_concurrency`, vLLM's
+  // `num_running >= max_num_running_reqs` guard on the waiting loop.
+  bool batch_full() const;
+  // Whether any request still needs prefill, so the step loop must run. The
+  // closed-form decode segment advances every running request by whole decode
+  // tokens, so it is valid only when the running queue holds nothing but
+  // decoders and nothing is queued behind them.
+  bool has_prefill_work() const;
+  // Clip a prefill chunk to a position whose linear state can be cached. Port
+  // of `Scheduler._mamba_block_aligned_split`
+  // (`vllm/v1/core/sched/scheduler.py:355`). `boundary` is the shared-prefix
+  // junction to pin, 0 for none.
+  int align_chunk(const Request& req, int start, int chunk,
+                  int boundary) const;
+  // Tokens of `req` the next prefill would compute, or 0 for none. Size only:
+  // `allocate_slots` is the authority on what the pool can fund.
+  int prefill_chunk(const Request& req, int start, int budget) const;
+  StepResult engine_step(int version);
   std::pair<int, double> decode_batch() const;
-  std::optional<int> kv_exhaustion_steps() const;
-  // Simulate the first decode steps exactly, until state sharing is gone.
-  // Returns (failed_step, occupancy_at_limit, limit).
-  struct AlignPrefix {
-    std::optional<int> failed_step;
-    int occupancy = 0;
-    int limit = 0;
-  };
-  AlignPrefix align_prefix_decode(int cap) const;
-  // Steps where `req`'s blocks change under sequential decode, as
-  // (step, start) pairs.
-  std::vector<std::pair<int, int>> align_decode_steps(const Request& req,
-                                                      int p0, int k) const;
   EngineEvent iteration_event(int version);
   void decode_segment(int version, int k);
   EngineEvent decode_segment_event(int version);
-  bool deadlocked() const;
-  std::vector<RequestPtr> preempt_for_progress();
   std::vector<RequestPtr> retire(const std::vector<RequestPtr>& reqs);
-  RequestPtr preempt_one(RequestPtr victim = nullptr);
-  std::vector<RequestPtr> preempt_until_decodable();
-  RequestPtr pick_victim(const std::vector<RequestPtr>& victims) const;
+  void preempt_request(const RequestPtr& victim);
+  RequestPtr choose_victim() const;
   void release(const RequestPtr& req, bool keep_tokens);
+  std::vector<RequestPtr> committed_step(int version);
   void open_log();
   StepQuote quote(const Schedule& rows) const;
 
@@ -316,15 +315,15 @@ class RolloutInstance {
   bool reject_if_running_full_;
   bool enable_prefix_caching_;
   std::string mamba_cache_mode_;
+  SchedulingPolicy scheduling_policy_;
 
   mutable KvCacheManager kv_;
   double t_local_ = 0.0;
-  std::vector<RequestPtr> waiting_;
+  std::unique_ptr<RequestQueue> waiting_;
   std::vector<RequestPtr> running_;
   std::vector<StepStat> step_stats_;
   int n_preemptions_ = 0;
   std::vector<RequestPtr> completed_;
-  bool last_decode_blocked_ = false;
 
   // Undo log for speculative events. nullptr when no event is in flight.
   std::unique_ptr<UndoLog> log_;

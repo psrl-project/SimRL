@@ -302,7 +302,22 @@ def test_pausing_on_the_batched_iteration_path_lands_exactly(backend, shape):
     got = _replay(None, shape, backend, "off", targets)
     assert got.batched > 0, "No speculation committed a run of iterations."
     n_versions = _n_versions(shape, backend)
-    assert all(pause.t in targets for pause in got.advanced if pause.train_version < n_versions)
+    events = _event_times(shape, backend)
+    # A batched run commits nothing past its target. A pause can still report a
+    # later time through `run_until`'s documented rule: a committing event
+    # aligns the fleet, and `advance_to` runs an instance's next step even when
+    # it carries past the alignment target rather than skipping the work. The
+    # clock then widens to that instance's committed event time.
+    for target, pause in zip(got.advanced_targets, got.advanced):
+        if pause.train_version >= n_versions:
+            continue
+        if pause.t == target:
+            continue
+        first_after = min(t for t in events if t >= target)
+        assert pause.t == first_after, (
+            f"A pause reported {pause.t!r} for target {target!r}, neither the "
+            f"target nor the first committed event at or after it ({first_after!r})."
+        )
     _assert_same(got, want, "Pausing on the batched path", streams=False)
 
 

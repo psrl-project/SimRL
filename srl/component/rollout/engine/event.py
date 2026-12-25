@@ -12,10 +12,9 @@ class EventKind(Enum):
     """What an event did, not which code path produced it.
 
     There is one preemption kind because there is one preemption: a victim is
-    evicted and its blocks are freed. The engine reaches that from a decode
-    segment hitting the KV ceiling and from a step whose decode pass was
-    refused a block, but the two are indistinguishable downstream and vLLM
-    models them as one mechanism (`_preempt_request`).
+    evicted and its blocks are freed. It happens in one place, inside the step
+    loop's refused allocation, which is where vLLM's `_preempt_request` is
+    reached from too.
     """
 
     ITERATION_DONE = "iteration_done"
@@ -27,8 +26,9 @@ class EventKind(Enum):
     neither retired nor evicted anything, so it carries no payload and exists
     to tell the engine loop to seed the next one.
 
-    A decode segment never emits this. A segment runs until something happens,
-    so it always ends in `REQUEST_COMPLETE` or `PREEMPT`.
+    A decode segment emits this when the KV ceiling stopped it one step short
+    of overflow, having retired nobody. The step that follows finds the closed
+    form unable to advance and runs the step loop, which preempts.
     """
 
     REQUEST_COMPLETE = "request_complete"

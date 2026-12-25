@@ -75,7 +75,9 @@ class InstanceSnapshot:
     tp: int
     t_local: float
     n_running: int
+    """The engine's running queue: the decode batch plus every in-flight prefill, as vLLM counts it."""
     n_waiting: int
+    """Requests not admitted yet, plus the ones preemption sent back. None of them holds a block."""
     blocks_used: int
     kv_blocks: int
 

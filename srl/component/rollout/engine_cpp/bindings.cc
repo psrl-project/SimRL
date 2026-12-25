@@ -510,6 +510,7 @@ py::dict instance_config_to_py(const srl::engine::RolloutInstance& inst) {
   out["reject_if_running_full"] = inst.reject_if_running_full();
   out["enable_prefix_caching"] = inst.enable_prefix_caching();
   out["mamba_cache_mode"] = inst.mamba_cache_mode();
+  out["scheduling_policy"] = inst.scheduling_policy();
   return out;
 }
 
@@ -527,7 +528,6 @@ py::dict instance_getstate(const py::object& self_obj) {
   out["cost"] = py::cast(self.cost());
   out["t_local"] = st.t_local;
   out["n_preemptions"] = st.n_preemptions;
-  out["last_decode_blocked"] = st.last_decode_blocked;
   if (st.step_history) out["step_history"] = history_to_py(st.step_history);
   // The requests themselves, not copies: the inventory and the router hold the same
   // objects, and pickle's memo only keeps that true if they are saved as objects.
@@ -543,6 +543,9 @@ py::dict instance_getstate(const py::object& self_obj) {
 std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_setstate(
     const py::dict& state) {
   auto config = py::cast<py::dict>(state["config"]);
+  // The constructor parses this too, and throws there first on a spelling
+  // neither engine knows.
+  auto policy = config["scheduling_policy"].cast<std::string>();
   auto inst = std::make_unique<srl::engine::RolloutInstance>(
       state["cost"].cast<std::shared_ptr<srl::engine::EngineCost>>(),
       config["token_budget"].cast<int>(), config["kv_blocks"].cast<int>(),
@@ -552,11 +555,11 @@ std::pair<std::unique_ptr<srl::engine::RolloutInstance>, py::dict> instance_sets
       config["reject_if_kv_full"].cast<bool>(), config["reject_if_waiting"].cast<bool>(),
       config["reject_if_running_full"].cast<bool>(),
       config["enable_prefix_caching"].cast<bool>(),
-      config["mamba_cache_mode"].cast<std::string>());
+      config["mamba_cache_mode"].cast<std::string>(), policy);
   srl::engine::InstanceState st;
   st.t_local = state["t_local"].cast<double>();
   st.n_preemptions = state["n_preemptions"].cast<int>();
-  st.last_decode_blocked = state["last_decode_blocked"].cast<bool>();
+  st.scheduling_policy = srl::engine::scheduling_policy_from_string(policy);
   if (state.contains("step_history")) {
     st.step_history = std::make_shared<PyStepHistory>(state["step_history"]);
   }
@@ -616,7 +619,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
              return r;
            }),
            py::arg("rid"), py::arg("prompt_len"), py::arg("target_len"),
-           py::arg("v_traj"), py::arg("group_id") = 0,
+           py::arg("v_traj"), py::arg("group_id") = srl::engine::kNoGroupId,
            py::arg("group_index") = 0, py::arg("source_group_id") = 0)
       .def_readwrite("rid", &srl::engine::Request::rid)
       .def_readwrite("prompt_len", &srl::engine::Request::prompt_len)
@@ -629,6 +632,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_readwrite("instance_id", &srl::engine::Request::instance_id)
       .def_readwrite("admit_time", &srl::engine::Request::admit_time)
       .def_readwrite("dispatch_time", &srl::engine::Request::dispatch_time)
+      .def_readwrite("priority", &srl::engine::Request::priority)
+      .def_readwrite("arrival_time", &srl::engine::Request::arrival_time)
       .def_readwrite("generated", &srl::engine::Request::generated)
       .def_readwrite("prefilled", &srl::engine::Request::prefilled)
       // Accept both the C++ ReqStatus and the Python ReqStatus by name.
@@ -671,6 +676,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
                      &srl::engine::Request::reprefill_tokens)
       .def_readwrite("prefix_hit_tokens",
                      &srl::engine::Request::prefix_hit_tokens)
+      .def_readwrite("shared_prefix_boundary",
+                     &srl::engine::Request::shared_prefix_boundary)
       .def_readwrite("segments", &srl::engine::Request::segments)
       .def_property_readonly("remaining", &srl::engine::Request::remaining)
       .def_property_readonly("ctx", &srl::engine::Request::ctx)
@@ -707,13 +714,15 @@ PYBIND11_MODULE(_engine_cpp, m) {
             return py::make_tuple(
                 r.rid, r.prompt_len, r.target_len, r.v_traj, r.group_id,
                 r.group_index, r.source_group_id, r.instance_id, r.admit_time,
-                r.dispatch_time, segments, r.generated, r.prefilled,
+                r.dispatch_time, r.priority, r.arrival_time, segments, r.generated,
+                r.prefilled,
                 static_cast<int>(r.status), r.complete_time, r.consume_version,
                 r.num_aborts, r.num_preemptions, r.num_reroutes,
-                r.router_enqueue_time, r.reprefill_tokens, r.prefix_hit_tokens);
+                r.router_enqueue_time, r.reprefill_tokens, r.prefix_hit_tokens,
+                r.shared_prefix_boundary);
           },
           [](py::tuple t) {
-            if (t.size() != 22) throw std::runtime_error("Invalid CppRequest state.");
+            if (t.size() != 25) throw std::runtime_error("Invalid CppRequest state.");
             auto r = std::make_shared<srl::engine::Request>();
             r->rid = t[0].cast<int>();
             r->prompt_len = t[1].cast<int>();
@@ -725,20 +734,23 @@ PYBIND11_MODULE(_engine_cpp, m) {
             r->instance_id = t[7].cast<std::optional<int>>();
             r->admit_time = t[8].cast<double>();
             r->dispatch_time = t[9].cast<double>();
-            for (const auto& seg : t[10].cast<std::vector<std::pair<int, int>>>()) {
+            r->priority = t[10].cast<int>();
+            r->arrival_time = t[11].cast<double>();
+            for (const auto& seg : t[12].cast<std::vector<std::pair<int, int>>>()) {
               r->segments.push_back({seg.first, seg.second});
             }
-            r->generated = t[11].cast<int>();
-            r->prefilled = t[12].cast<int>();
-            r->status = static_cast<srl::engine::ReqStatus>(t[13].cast<int>());
-            r->complete_time = t[14].cast<std::optional<double>>();
-            r->consume_version = t[15].cast<std::optional<int>>();
-            r->num_aborts = t[16].cast<int>();
-            r->num_preemptions = t[17].cast<int>();
-            r->num_reroutes = t[18].cast<int>();
-            r->router_enqueue_time = t[19].cast<double>();
-            r->reprefill_tokens = t[20].cast<int>();
-            r->prefix_hit_tokens = t[21].cast<int>();
+            r->generated = t[13].cast<int>();
+            r->prefilled = t[14].cast<int>();
+            r->status = static_cast<srl::engine::ReqStatus>(t[15].cast<int>());
+            r->complete_time = t[16].cast<std::optional<double>>();
+            r->consume_version = t[17].cast<std::optional<int>>();
+            r->num_aborts = t[18].cast<int>();
+            r->num_preemptions = t[19].cast<int>();
+            r->num_reroutes = t[20].cast<int>();
+            r->router_enqueue_time = t[21].cast<double>();
+            r->reprefill_tokens = t[22].cast<int>();
+            r->prefix_hit_tokens = t[23].cast<int>();
+            r->shared_prefix_boundary = t[24].cast<int>();
             return r;
           }));
 
@@ -903,12 +915,14 @@ PYBIND11_MODULE(_engine_cpp, m) {
                        int instance_id, int tp, int max_running,
                        int chunk_cap, bool reject_if_kv_full,
                        bool reject_if_waiting,
-                       bool reject_if_running_full) {
+                       bool reject_if_running_full,
+                       std::string scheduling_policy) {
              return std::make_unique<srl::engine::RolloutInstance>(
                  std::move(cost), token_budget, kv_blocks, block_size,
                  max_running, max_concurrency, chunk_cap, instance_id, tp,
                  reject_if_kv_full, reject_if_waiting, reject_if_running_full,
-                 enable_prefix_caching, std::move(mamba_cache_mode));
+                 enable_prefix_caching, std::move(mamba_cache_mode),
+                 std::move(scheduling_policy));
            }),
            py::arg("cost"), py::arg("token_budget"), py::arg("kv_blocks"),
            py::arg("block_size") = 16, py::arg("max_concurrency") = -1,
@@ -918,7 +932,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
            py::arg("max_running") = -1, py::arg("chunk_cap") = -1,
            py::arg("reject_if_kv_full") = false,
            py::arg("reject_if_waiting") = false,
-           py::arg("reject_if_running_full") = false)
+           py::arg("reject_if_running_full") = false,
+           py::arg("scheduling_policy") = "fcfs")
       // The whole KV state as plain Python data, so tests can compare it at block
       // level. Counters alone miss a wrong free-list order or a stale hash.
       .def("debug_kv_state",
@@ -1015,6 +1030,8 @@ PYBIND11_MODULE(_engine_cpp, m) {
           })
       .def_property_readonly("mamba_cache_mode",
                              &srl::engine::RolloutInstance::mamba_cache_mode)
+      .def_property_readonly("scheduling_policy",
+                             &srl::engine::RolloutInstance::scheduling_policy)
       .def_property_readonly("n_preemptions",
                              &srl::engine::RolloutInstance::n_preemptions)
       .def_property_readonly("kv_queries",
@@ -1045,7 +1062,7 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_property_readonly(
           "n_waiting",
           [](const srl::engine::RolloutInstance& self) {
-            return self.waiting().size();
+            return self.waiting_size();
           })
       .def_property_readonly(
           "n_step_stats",
@@ -1070,7 +1087,6 @@ PYBIND11_MODULE(_engine_cpp, m) {
       .def_property_readonly("_step_history", [](const srl::engine::RolloutInstance& self) {
         return history_to_py(self.step_history());
       })
-      .def("_step_time_estimate", &srl::engine::RolloutInstance::step_time_estimate)
       .def("step_time_delta",
            &srl::engine::RolloutInstance::step_time_delta)
       .def("peek_hit_tokens",

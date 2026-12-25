@@ -14,32 +14,35 @@ simulator.
 `PythonRolloutInstance` in `srl/component/rollout/engine/instance.py`, and the C++ engine ports
 the same two paths ({doc}`/pipeline/simulation/backends`). An instance holds:
 
-- `running`, the requests that decode one token per iteration.
-- `waiting`, the requests that are not decoding yet, new ones and preempted ones.
+- `running`, the batch the engine holds: the requests that decode one token per iteration, plus
+  the ones still being prefilled in chunks. This is vLLM's running queue, which a request joins
+  the moment it is admitted, and `is_decoding` tells the two apart.
+- `waiting`, the requests the engine has not admitted, new ones and preempted ones. None of them
+  holds a KV block.
 - A pool of KV blocks that both lists share ({doc}`/pipeline/simulation/prefix-cache`).
 - Its own clock, `t_local`, which is how far this one instance has been simulated.
 
 ## Two kinds of iteration
 
-When asked for its next event, an instance makes one choice in `advance_iterations`: whether
-`waiting` is empty.
+When asked for its next event, an instance makes one choice in `advance_iterations`: whether any
+request still owes prefill, queued or admitted.
 
-**Something is waiting.** The instance runs one engine iteration, `_engine_step`, which stands
-for one forward pass of a real engine. It decodes every running request by one token, then spends
-what is left of the token budget on the head of `waiting`, admitting requests and prefilling them
-in chunks. The token budget (`rollout.token_budget`) is the most tokens one iteration may
+**Something owes prefill.** The instance runs one engine iteration, `_engine_step`, which stands
+for one forward pass of a real engine. Its running loop gives every decoder one token and every
+admitted prefill its next chunk, then the waiting loop spends what is left of the token budget on
+the head of `waiting`, admitting requests and prefilling them in chunks. The token budget (`rollout.token_budget`) is the most tokens one iteration may
 process, so a prompt longer than the budget takes several iterations. Decode goes first, as in
 vLLM, so a full pool stops admitting new work instead of evicting a request it admitted a moment
 ago. Aggregate models price the batch with `step_time`. Scheduled models pass the actual
 request rows to `scheduled_time` together with the history of this instance.
 
-**Nothing is waiting.** A scheduled model continues to price individual iterations, including
+**Nothing owes prefill.** A scheduled model continues to price individual iterations, including
 changes in context, dispatch mode and submission history. With an aggregate model the instance jumps.
 `_decode_segment_event` advances all of them by `k` tokens in one call and prices the `k` steps
 together. The code calls this a decode segment. The sections below cover how the steps are
 priced and how `k` is chosen.
 
-For aggregate models the test is whether `waiting` is empty, not whether anything in it can be admitted. A queue the
+For aggregate models the test is whether anything owes prefill, not whether anything queued can be admitted. A queue the
 pool will not admit from therefore keeps the instance on single iterations. Jumping instead would
 barely change this one instance, but it would coarsen the events the fleet is aligned on and so
 change how instances interleave. Event granularity is part of the timing model, not only a speed
@@ -140,11 +143,12 @@ A jump runs for the smaller of two counts.
   ({doc}`/pipeline/simulation/prefix-cache`).
 
 When the completion comes first, the event is `REQUEST_COMPLETE`. When the pool binds first, or
-ties, it is `PREEMPT`, and `_preempt_until_decodable` evicts until the batch that remains can
-fund its next decode token. By default the victim is the request dispatched latest, which is
-vLLM's reverse arrival order. The oldest request is never evicted, because it is the one
-guaranteed to finish and free its blocks. {doc}`/pipeline/simulation/routing` lists the other
-eviction strategies. The victim keeps the tokens it generated and loses its blocks but not their
+ties, the jump stops one step short and the next event is an iteration, whose own allocation is
+refused and which evicts there: preemption happens inside `_engine_step`'s retry around
+`allocate_slots`, and nowhere else. By default the victim is `running[-1]`, which is vLLM's
+reverse arrival order. The oldest request leads the queue, so the pop reaches it only once it is
+the last resident, and that case ends the retry rather than evicting it.
+{doc}`/pipeline/simulation/routing` lists the other eviction strategies. The victim keeps the tokens it generated and loses its blocks but not their
 hashes, and it goes back to the head of `waiting` with nothing prefilled. Its next prefill
 covers its whole context, less whatever the cache still holds.
 

@@ -78,6 +78,7 @@ class Trajectory:
         # it as an arrival key) and any telemetry row written between park and
         # re-placement from reporting a placement that is no longer true.
         self.request.dispatch_time = 0.0
+        self.request.arrival_time = 0.0
         self.request.prefilled = 0
         self.tool_wait = PendingToolCall(
             fire_time=now + turn.tool_latency,

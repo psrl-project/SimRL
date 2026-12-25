@@ -25,12 +25,26 @@
 
 namespace srl::engine {
 
-// Attention blocks `[0, k)`, the state snapshot at block `k-1`, and `k * B`
-// tokens. Mirrors `PrefixHit` in kv/hit.py.
+// Attention blocks `[0, k)`, the state snapshot at block `k-1`, `k * B` tokens
+// the request may resume from, and how far the attention group reached alone.
+// Mirrors `PrefixHit` in kv/hit.py.
 struct PrefixHit {
   std::vector<KvBlock*> attention_blocks;
   KvBlock* state_block = nullptr;
   int tokens = 0;
+  // Tokens the attention group alone could serve, before the state group
+  // truncated the hit. vLLM's `longest_hit_length`: the scheduler pins a chunk
+  // stop here so the state at that position gets cached for later requests
+  // (`vllm/v1/core/kv_cache_manager.py:268`). Equals `tokens` when the two
+  // groups agree, and may be non-zero while `tokens` is 0.
+  int attention_tokens = 0;
+  // The state snapshot this hit would have taken was published earlier in the
+  // same scheduler step, so vLLM refuses to schedule the request at all
+  // (`single_type_kv_cache_manager.py:1430`). It still reports what the scan
+  // matched, because vLLM counts the hit in `get_computed_blocks` before
+  // `allocate_slots` can refuse it (`vllm/v1/core/kv_cache_manager.py:273`).
+  // `state_block` stays null, and `allocate` rejects such a hit outright.
+  bool deferred = false;
 };
 
 // The manager as plain ids and counters. Each held list keeps the order the
@@ -84,34 +98,49 @@ class KvCacheManager {
   LinearStateManager* linear() { return linear_.get(); }
   const LinearStateManager* linear() const { return linear_.get(); }
 
-  // The longest prefix every group can serve, without recording a query.
+  // Open a scheduler step, as vLLM's `KVCacheManager.new_step_starts`.
+  // Snapshots hashed during the previous step become adoptable here, which is
+  // the only way a deferred hit ever clears.
+  void new_step_starts();
+
+  // The longest prefix every group can serve, as the cache holds it now.
+  // A read-only question about cache contents, answered by the pool alone.
+  // The scheduling rule that a state snapshot published in this same step
+  // cannot be resumed from yet belongs to `get_computed_blocks`, so a router or
+  // a forecast reading this sees the same answer whether or not a step is in
+  // flight. Peeks a hit without recording a query.
   PrefixHit preview_hit(const Request& req) const;
 
   // --- Recorded overloads (speculative / undo-tracked paths) ---
 
-  PrefixHit computed_blocks(const Request& req, UndoLog& log);
-  std::optional<std::vector<KvBlock*>> allocate(const Request& req,
-                                                int n_tokens,
-                                                const PrefixHit& hit,
-                                                UndoLog& log);
+  // The longest cached prefix of this request's context, with counters.
+  // vLLM's `KVCacheManager.get_computed_blocks`, the lookup half of an
+  // admission whose answer the caller hands to `allocate_slots`. Being the
+  // scheduling lookup, this is the one query that consults the step epoch: a
+  // hit landing on a state snapshot published since `new_step_starts` comes
+  // back deferred rather than falling back to an older snapshot.
+  PrefixHit get_computed_blocks(const Request& req, UndoLog& log);
+  // Reserve room for `n_tokens` more of this request, or refuse with nullopt
+  // and no mutation. The single admission entry, ported from vLLM's
+  // `KVCacheManager.allocate_slots`. Returns the newly allocated attention
+  // blocks, empty when the hit already covered the increment.
+  std::optional<std::vector<KvBlock*>> allocate_slots(
+      const Request& req, int n_tokens, const PrefixHit& hit,
+      bool full_sequence_must_fit, UndoLog& log);
   void free(const Request& req, UndoLog& log);
   void reset_hashes(UndoLog& log);
 
   // --- NullRecorder overloads (committed paths) ---
 
-  PrefixHit computed_blocks(const Request& req, NullRecorder&);
-  std::optional<std::vector<KvBlock*>> allocate(const Request& req,
-                                                int n_tokens,
-                                                const PrefixHit& hit,
-                                                NullRecorder&);
+  PrefixHit get_computed_blocks(const Request& req, NullRecorder&);
+  std::optional<std::vector<KvBlock*>> allocate_slots(
+      const Request& req, int n_tokens, const PrefixHit& hit,
+      bool full_sequence_must_fit, NullRecorder&);
   void free(const Request& req, NullRecorder&);
   void reset_hashes(NullRecorder&);
 
   // Read-only: does not record a query.
   int peek_hit_tokens(const Request& req) const;
-
-  bool can_allocate(const Request& req, int n_tokens,
-                    const PrefixHit& hit) const;
 
   // Diagnostic counters (public for FieldSnapshot3 access).
   int queries = 0;
@@ -140,12 +169,15 @@ class KvCacheManager {
   friend struct LinearHeldRestore;
   friend struct LinearCachedRestore;
 
-  template <typename Recorder>
-  PrefixHit computed_blocks_impl(const Request& req, Recorder& rec);
+  PrefixHit lookup_hit(const Request& req, bool defer_same_step) const;
 
   template <typename Recorder>
-  std::optional<std::vector<KvBlock*>> allocate_impl(
-      const Request& req, int n_tokens, const PrefixHit& hit, Recorder& rec);
+  PrefixHit get_computed_blocks_impl(const Request& req, Recorder& rec);
+
+  template <typename Recorder>
+  std::optional<std::vector<KvBlock*>> allocate_slots_impl(
+      const Request& req, int n_tokens, const PrefixHit& hit,
+      bool full_sequence_must_fit, Recorder& rec);
 
   template <typename Recorder>
   void free_impl(const Request& req, Recorder& rec);
@@ -154,9 +186,16 @@ class KvCacheManager {
   void reset_hashes_impl(Recorder& rec);
 
   int attention_held(const Request& req) const;
-  int hit_state_index(const PrefixHit& hit) const;
+  // Block index of the hit's state snapshot, empty when there is none.
+  std::optional<int> hit_state_index(const PrefixHit& hit) const;
   int new_blocks_needed(const Request& req, int n_tokens,
                         const std::vector<KvBlock*>& hit_blocks) const;
+  // Free blocks `n_tokens` more of this request would consume, net.
+  int blocks_to_allocate(const Request& req, int n_tokens,
+                         const PrefixHit& hit) const;
+  template <typename Recorder>
+  void cache_full_blocks(const Request& req, std::vector<KvBlock*>& held,
+                         int n_hit_blocks, int n_tokens, Recorder& rec);
 
   HeldBlocksRestore capture_held(int rid) const;
   HeldBlocksTruncate capture_held_length(int rid) const;

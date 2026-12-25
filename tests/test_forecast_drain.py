@@ -62,7 +62,7 @@ def cost(request):
 
 
 class TrackedInstance(PythonRolloutInstance):
-    """A `PythonRolloutInstance` that records the pool's peak usage and whether it ever refused a decode block."""
+    """A `PythonRolloutInstance` recording the pool's peak usage and whether an allocation was ever refused."""
 
     peak_blocks = 0
     refused = False
@@ -71,10 +71,9 @@ class TrackedInstance(PythonRolloutInstance):
         self.peak_blocks = max(self.peak_blocks, self.blocks_used())
         return super()._retire(reqs)
 
-    def _decode_running_once(self, version):
-        stepped, blocked = super()._decode_running_once(version)
-        self.refused = self.refused or blocked
-        return stepped, blocked
+    def _preempt_request(self, victim):
+        self.refused = True
+        return super()._preempt_request(victim)
 
 
 class Engine:
@@ -168,11 +167,19 @@ class Engine:
 
     @property
     def refused_a_block(self) -> bool | None:
-        """Whether a decode step was refused a block, which the C++ instance does not report."""
+        """Whether an allocation was refused, which the engine answers with a preemption.
+
+        The C++ instance does not report it.
+        """
         return self.inst.refused if self.backend == "native" else None
 
+    @property
+    def n_prefilling(self) -> int:
+        """Admitted requests still owing prefill, which the engine keeps in `running`."""
+        return sum(1 for r in self.inst.running if r.prefilled < r.prompt_len + r.generated)
+
     def settle(self) -> None:
-        while self.n_waiting:
+        while self.n_waiting or self.n_prefilling:
             self.inst.advance_one_event(0)
             self.sample()
 
@@ -414,7 +421,7 @@ class TestArrivals:
 
     @pytest.mark.parametrize("backend", BACKENDS)
     def test_the_only_deviation_from_advance_to_is_its_iteration_pricing(self, backend, cost):
-        """`advance_to` prices a decode pass at the context before it, as `_step_time_estimate` does."""
+        """`advance_to` prices a decode pass at the context before it, as `_engine_step` does."""
         errors = []
         for seed in range(8):
             engine, state, arrivals = self.scenario(backend, cost, 200 + seed, max_concurrency="full")
@@ -657,6 +664,19 @@ class TestKvPool:
         result = InstanceForecast(state).finish_times()
         assert result.kv_overflow
         assert all(math.isinf(t) for t in result.finish_times.values())
+
+    def test_a_refused_chunk_for_an_admitted_prefill_surfaces_as_overflow(self, cost):
+        """An in-flight prefill whose next chunk the pool refuses stops the replay with the flag.
+
+        The engine answers a refusal by preempting it inside the running loop.
+        The forecast models no preemption, so the replay ends here and reports
+        `kv_overflow` rather than pricing a chunk the pool would not grant.
+        """
+        state = bare_state(cost, kv_blocks=2, waiting=(resident(0, 64, 16, 48, False),))
+        result = InstanceForecast(state).finish_times()
+        assert result.kv_overflow
+        assert all(math.isinf(t) for t in result.finish_times.values())
+        assert result.reprefill_tokens == ()
 
 
 def synthetic_state(cost, rng: random.Random) -> InstanceState:

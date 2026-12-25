@@ -46,6 +46,25 @@ def _all_routable(_instance_id: int) -> bool:
     return True
 
 
+try:
+    from srl._engine_cpp import CppRolloutInstance  # noqa: F401
+
+    BACKENDS_BUILT = ["native", "cpp"]
+except ImportError:
+    BACKENDS_BUILT = ["native"]
+
+
+def _backend_instance(backend: str):
+    """One instance of either engine, built the way the simulator builds a fleet."""
+    from srl.component.rollout.backend import build_rollout_fleet
+    from srl.cost.rollout import UnifiedRoofline
+    from srl.simulator import SimConfig
+
+    cfg = SimConfig(n_instances=1, token_budget=8192, kv_blocks=1000, block_size=16)
+    fleet, request_class, _ = build_rollout_fleet(cfg, UnifiedRoofline(F=1e-4, b=16), backend)
+    return fleet[0], request_class
+
+
 def _router(instances, strategy: str = "request_num_balance", **kwargs) -> Router:
     return Router(build_strategy(strategy), instances, routable=_all_routable, **kwargs)
 
@@ -159,7 +178,7 @@ class TestDispatch:
         router = _router(instances, gate=AdmissionGate(max_concurrent_seqs_per_instance=2))
         router.enqueue([_req(i) for i in range(4)], t=0.0)
         router.dispatch(t=0.0)
-        instances[0].cancel(instances[0].waiting[:1], keep_tokens=False)
+        instances[0].cancel(list(instances[0].waiting)[:1], keep_tokens=False)
         assert len(router.dispatch(t=1.0)) == 1
 
     def test_dispatch_stops_at_the_first_request_nothing_can_take(self):
@@ -572,6 +591,30 @@ class TestPreemptLoopback:
         assert len(instances[0].waiting) == 2
         assert len(router) == 3
 
+    @pytest.mark.parametrize("backend", BACKENDS_BUILT)
+    def test_overflow_is_reclaimed_from_either_backend(self, backend):
+        """The overflow read goes through the backend protocol, which declares
+        `waiting` a sequence. Reaching for the Python engine's queue methods
+        instead raises `AttributeError` on a C++ fleet, and nothing but an
+        overflow reaches that read."""
+        inst, request_class = _backend_instance(backend)
+        for rid in range(5):
+            req = request_class(rid=rid, prompt_len=100, target_len=50, v_traj=0)
+            assert inst.add_request(req, 0.0)
+            req.num_preemptions = 1  # these were preempted, not fresh
+        router = Router(
+            build_strategy("request_num_balance"),
+            [inst],
+            routable=_all_routable,
+            max_waiting_after_preempt=2,
+        )
+
+        reclaimed = router.reclaim_preempted(t=1.0)
+
+        assert [r.rid for r in reclaimed] == [4, 3, 2], "the newest waiters go back"
+        assert [r.rid for r in inst.waiting] == [0, 1]
+        assert len(router) == 3
+
     def test_waiting_at_the_threshold_loops_back_the_new_victim(self):
         instances = _instances(1)
         router = _router(instances, max_waiting_after_preempt=1)
@@ -584,7 +627,7 @@ class TestPreemptLoopback:
         reclaimed = router.reclaim_preempted(t=1.0)
 
         assert reclaimed == [victim]
-        assert instances[0].waiting == [local]
+        assert list(instances[0].waiting) == [local]
         assert router.queue_len == 1
 
     def test_preempt_waiting_gate_does_not_block_fresh_admission(self):

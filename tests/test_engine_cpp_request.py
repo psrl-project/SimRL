@@ -2,6 +2,8 @@
 
 import pytest
 
+from srl.component.rollout.engine import NO_GROUP_ID, same_group
+
 try:
     from srl._engine_cpp import CppEngineEvent, CppRequest, EventKind, ReqStatus
     HAS_CPP = True
@@ -21,7 +23,10 @@ def test_request_fields_and_defaults():
     assert r.ctx == 100
     assert r.remaining == 200
     assert r.status == ReqStatus.QUEUED
-    assert r.group_id == 0
+    # Read from the Python engine rather than written out, so the two defaults
+    # cannot drift apart again without this failing.
+    assert r.group_id == NO_GROUP_ID
+    assert not same_group(r, CppRequest(rid=2, prompt_len=100, target_len=200, v_traj=0))
     assert r.instance_id is None
 
 

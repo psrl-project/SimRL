@@ -229,6 +229,8 @@ class SimConfig:
     purpose: the two decisions are made by different components, and separating
     them is what lets an experiment move one and hold the other fixed.
     """
+    scheduling_policy: str = "fcfs"
+    """`fcfs` | `priority`, which order the engine serves its waiting queue in."""
     routing_strategy: str = "request_num_balance"
     """Which instance a queued request is sent to.
 

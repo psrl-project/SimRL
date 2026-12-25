@@ -32,9 +32,10 @@ cpp = pytest.importorskip("srl._engine_cpp")
 REQUEST_SAMPLES = {
     "rid": 41, "prompt_len": 33, "target_len": 99, "v_traj": 3, "group_id": 7, "group_index": 2,
     "source_group_id": 5, "instance_id": 4, "admit_time": 1.25, "dispatch_time": 2.5,
-    "generated": 12, "prefilled": 30, "complete_time": 9.75, "consume_version": 6,
+    "priority": 4, "arrival_time": 0.75, "generated": 12, "prefilled": 30, "complete_time": 9.75, "consume_version": 6,
     "num_aborts": 11, "num_preemptions": 13, "num_reroutes": 17, "router_enqueue_time": 3.5,
     "reprefill_tokens": 19, "prefix_hit_tokens": 23,
+    "shared_prefix_boundary": 29,
 }
 # Writable but not a scalar: each has its own test below.
 REQUEST_STRUCTURED = {"status", "segments"}
@@ -210,8 +211,8 @@ def _instance_view(inst):
     """What an instance shows through its public accessors, and nothing read from `__getstate__`.
 
     Reading the pickle's own state on both sides would compare the pickle with itself, so a field it
-    leaves out would never show. `last_decode_blocked` and the constructor limits that have no
-    accessor are left out here and covered by the tests that edit a state and read the result.
+    leaves out would never show. The constructor limits that have no accessor are left out here and
+    covered by the tests that edit a state and read the result.
     """
     load = inst.get_load()
     return {
@@ -376,6 +377,7 @@ def test_a_pickled_instance_carries_every_constructor_argument():
     cost = cpp.PyWrappedCostModel(UnifiedRoofline(F=0.005, W=0.001, G=0.0001, A_p=0, A_d=1e-7))
     given = dict(
         token_budget=777,
+        scheduling_policy="priority",
         kv_blocks=37,
         block_size=8,
         max_running=5,
@@ -437,7 +439,6 @@ def test_every_counter_and_list_in_a_state_is_restored_from_it():
     probes = {
         "t_local": state["t_local"] + 12.5,
         "n_preemptions": state["n_preemptions"] + 7,
-        "last_decode_blocked": not state["last_decode_blocked"],
     }
     state.update(probes)
     fresh = [cpp.CppRequest(rid=900 + i, prompt_len=8, target_len=16, v_traj=0) for i in range(4)]
@@ -453,7 +454,6 @@ def test_every_counter_and_list_in_a_state_is_restored_from_it():
 
     assert clone.t_local == probes["t_local"]
     assert clone.n_preemptions == probes["n_preemptions"]
-    assert clone.__getstate__()["last_decode_blocked"] is probes["last_decode_blocked"]
     assert (
         list(clone.waiting) == fresh[:2] and list(clone.running) == fresh[2:3] and list(clone.completed) == fresh[3:]
     )
@@ -632,7 +632,7 @@ def test_the_state_the_refusals_edit_loads_when_it_is_left_alone():
 @pytest.mark.parametrize("case", sorted(_REFUSALS))
 def test_an_inconsistent_state_is_refused(case):
     state = _rich_instance_state()
-    plain = ("config", "t_local", "n_preemptions", "last_decode_blocked", "step_stats", "kv")
+    plain = ("config", "t_local", "n_preemptions", "step_stats", "kv")
     untouched = copy.deepcopy({k: state[k] for k in plain})
     edit, message = _REFUSALS[case]
     edit(state)
@@ -818,6 +818,7 @@ _MEMBER_DISPOSITIONS = {
         "reject_if_running_full_": "pickled",
         "enable_prefix_caching_": "pickled",
         "mamba_cache_mode_": "pickled",
+        "scheduling_policy_": "pickled",
         "kv_": "pickled",
         "t_local_": "pickled",
         "waiting_": "pickled",
@@ -825,9 +826,17 @@ _MEMBER_DISPOSITIONS = {
         "step_stats_": "pickled",
         "n_preemptions_": "pickled",
         "completed_": "pickled",
-        "last_decode_blocked_": "pickled",
         "log_": "not saved: null at a settled boundary, and saving refuses an instance with an event in flight",
         "spare_log_": "not saved: always an empty log kept for reuse of its storage",
+    },
+    ("queue.h", "RequestQueue"): {},
+    ("queue.h", "FcfsRequestQueue"): {
+        "items_": "pickled",
+    },
+    ("queue.h", "PriorityRequestQueue"): {
+        # The saved `waiting` list is the queue's service order, which the load
+        # pushes back one by one to rebuild the heap.
+        "heap_": "rebuilt",
     },
     ("kv_manager.h", "KvCacheManager"): {
         "queries": "pickled",
@@ -847,6 +856,7 @@ _MEMBER_DISPOSITIONS = {
         "enable_caching_": "rebuilt",
         "held_": "pickled",
         "cached_": "pickled",
+        "cached_this_step_": "not saved: snapshots published since the last new_step_starts, cleared by the next",
     },
     ("pool.h", "BlockPool"): {
         "eviction_count": "pickled",
@@ -1034,7 +1044,7 @@ def test_the_member_reader_finds_what_the_instance_header_declares():
     found = _members_of("instance.h", "RolloutInstance")
     assert len(found) >= 20
     assert found["kv_"][0] == "KvCacheManager"
-    assert found["waiting_"][0] == "std::vector<RequestPtr>"
+    assert found["waiting_"][0] == "std::unique_ptr<RequestQueue>"
     assert found["log_"][0] == "std::unique_ptr<UndoLog>"
     assert found["eviction_"][0] == "EvictionFn"
     assert "IterationBatch" not in found and "recycle_log" not in found
